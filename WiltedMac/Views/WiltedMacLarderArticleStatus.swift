@@ -27,9 +27,7 @@ struct WiltedMacLarderArticlePreparationRow: View {
                         .accessibilityValue("\(Int(fraction * 100)) percent")
                         .accessibilityIdentifier("wilted-larder-article-preparation-progress")
                 } else if !preparation.phase.isTerminal {
-                    ProgressView()
-                        .controlSize(.small)
-                        .accessibilityLabel(preparation.phase.title)
+                    WiltedLoadingMotif(size: .compact, label: preparation.phase.title)
                         .accessibilityIdentifier("wilted-larder-article-preparation-progress")
                 }
                 if preparation.cancellable {

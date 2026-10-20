@@ -79,9 +79,7 @@ struct WiltedMacPlaylistRulesSheet: View {
             Divider()
             HStack {
                 if isSaving {
-                    ProgressView()
-                        .controlSize(.small)
-                        .accessibilityLabel("Saving rules")
+                    WiltedLoadingMotif(size: .compact, label: "Saving rules")
                         .accessibilityIdentifier("wilted-playlist-rules-saving")
                 }
                 Spacer()
@@ -202,9 +200,7 @@ struct WiltedMacPlaylistRulesSheet: View {
                 }
                 .frame(minHeight: 40, maxHeight: 160)
             } else if editor.validationProblem == nil {
-                ProgressView()
-                    .controlSize(.small)
-                    .accessibilityLabel("Previewing matches")
+                WiltedLoadingMotif(size: .compact, label: "Previewing matches")
             }
         }
         .accessibilityElement(children: .contain)

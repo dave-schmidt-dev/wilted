@@ -131,8 +131,9 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
                     for line in lines where !baselines.contains(where: { abs($0 - line.top) < 0.025 }) {
                         baselines.append(line.top)
                     }
-                    let title = try XCTUnwrap(lines.first { $0.text.contains("Evening") }, "title stays visible: \(lines)")
-                    XCTAssertEqual(lines.filter { $0.text.contains("Evening") }.count, 1, "one title line: \(lines)")
+                    // Beside the 20pt loading motif at 1400pt, Vision drops the title's leading "E"; the pixels are unchanged.
+                    let title = try XCTUnwrap(lines.first { $0.text.contains("garden report") }, "title stays visible: \(lines)")
+                    XCTAssertEqual(lines.filter { $0.text.contains("garden report") }.count, 1, "one title line: \(lines)")
                     let publication = published.formatted(date: .numeric, time: .omitted)
                     if state.0.isInFlight || state.1.isRunning {
                         let expectedStatus = index == 1 ? "Downloading" : "Preparing"

@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wilted loading indicator preview, 2026-10-20</title>
+<style>
+  /* Tokens copied from Shared/WiltedTheme.swift (lightHex / darkHex). */
+  :root { font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; }
+  body { margin: 0; padding: 24px; background: #E4E9E4; color: #141815; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 8px; }
+  p.lede { margin: 0 0 24px; max-width: 760px; line-height: 1.45; font-size: 14px; }
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(320px, 1fr)); gap: 16px; }
+  .panel { border-radius: 8px; padding: 16px; }
+  .light { background: #F4F7F3; color: #141815; --card: #FFFFFF; --secondary: #4F5D54; --leaf: #4D6B22; --steel: #C3D2C7; }
+  .dark { background: #0D110F; color: #ECF2ED; --card: #151B17; --secondary: #92A398; --leaf: #7FD48C; --steel: #26332C; }
+  .panel h2 { font-size: 13px; font-weight: 600; margin: 0 0 12px; }
+  .sizes { display: flex; align-items: flex-end; gap: 24px; margin-bottom: 16px; }
+  .sizes figure { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  figcaption, .utility { font: 500 12px ui-monospace, "SF Mono", Menlo, monospace; color: var(--secondary); }
+  .card { background: var(--card); border: 1px solid var(--steel); border-radius: 8px; padding: 12px; margin-top: 8px; }
+  .row { display: flex; align-items: flex-start; gap: 12px; }
+  .row.center { align-items: center; gap: 8px; }
+  .body { font-size: 15px; }
+  .stack { display: flex; flex-direction: column; gap: 4px; }
+  .button { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; height: 24px;
+            border: 1px solid var(--steel); border-radius: 6px; font-size: 13px; padding: 0 8px; }
+  svg.motif { color: var(--leaf); display: block; overflow: visible; }
+  svg.motif .trace { animation: wilted-trace 1600ms linear infinite; }
+  .reduced svg.motif .trace { animation: none; stroke-dashoffset: 0; }
+  @keyframes wilted-trace { from { stroke-dashoffset: 0; } to { stroke-dashoffset: -100; } }
+  .notes { margin-top: 24px; max-width: 760px; font-size: 13px; line-height: 1.5; }
+  .notes li { margin-bottom: 4px; }
+</style>
+</head>
+<body>
+<h1>Wilted loading indicator</h1>
+<p class="lede">Every indeterminate system spinner in the iPhone, iPad and Mac apps becomes the owner-approved
+larder shelf serpentine (2026-10-12 motif package): one leaf-coloured dash travels the larder outline every
+1.6 seconds while the shelves stay still at 58% opacity. Rows, banners and buttons use the 20-point form; the
+startup well keeps the 64-point form. With Reduce Motion on, and in test and fixture runs, it holds the settled
+first frame. Determinate progress bars stay native.</p>
+
+<div class="grid">
+  <section class="panel light"><h2>Light · full motion</h2><div data-demo></div></section>
+  <section class="panel dark"><h2>Dark · full motion</h2><div data-demo></div></section>
+  <section class="panel light reduced"><h2>Light · Reduce Motion (settled frame)</h2><div data-demo></div></section>
+  <section class="panel dark reduced"><h2>Dark · Reduce Motion (settled frame)</h2><div data-demo></div></section>
+</div>
+
+<ul class="notes">
+  <li>Geometry, strokes and timing are transcribed from <code>docs/motifs/2026-10-12/assets/loading-larder-serpentine-{20,64}-template.svg</code>
+    and <code>approved.json</code>; the native drawing is <code>Shared/WiltedLoadingMotif.swift</code>.</li>
+  <li>Decorative where words beside it name the wait (as here); it speaks its own label where it stands alone,
+    for example “Verifying download” or “Saving rules”.</li>
+  <li>Still native: the Mac Feeds refresh spinner beside Cancel (kept by the earlier decision), the iPhone download
+    ring of unknown size (the art would sit under the Cancel glyph), and determinate bars.</li>
+</ul>
+
+<script>
+  // Builds each demo from one template so all four panels draw the same approved geometry.
+  const motif = (size) => {
+    const shelf = size === 20 ? 3 : 2.3;
+    return `<svg class="motif" viewBox="0 0 64 64" width="${size}" height="${size}" aria-hidden="true">
+      <g opacity="0.58" fill="none" stroke="currentColor" stroke-width="${shelf}" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="14" y="8" width="36" height="48" rx="3"/>
+        <path d="M14 27h36M14 41h36M32 8v48M27 17v5M37 17v5M21 33h7M36 33h8M21 47h7M36 47h8"/>
+      </g>
+      <path class="trace" d="M17 8 H47 Q50 8 50 11 V24 Q50 27 47 27 H17 Q14 27 14 30 V38 Q14 41 17 41 H47 Q50 41 50 44 V53 Q50 56 47 56 H17 Q14 56 14 53 V11 Q14 8 17 8Z"
+        pathLength="100" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"
+        stroke-dasharray="18 82" opacity="0.98"/>
+    </svg>`;
+  };
+  const demo = `
+    <div class="sizes">
+      <figure>${motif(20)}<figcaption>20 pt inline</figcaption></figure>
+      <figure>${motif(64)}<figcaption>64 pt startup</figcaption></figure>
+    </div>
+    <div class="card">
+      <div class="row">${motif(20)}
+        <div class="stack"><span class="body">Connecting to your Mac</span>
+          <span class="utility">Downloads start once your Mac links this iPhone. Keep Wilted open on your Mac.</span></div>
+      </div>
+    </div>
+    <div class="card"><div class="row center">${motif(20)}<span class="utility">Loading transcript…</span></div></div>
+    <div class="card"><div class="row center"><span class="body">Episode 212</span><span style="flex:1"></span>
+      <span class="button">${motif(20)}</span></div></div>`;
+  document.querySelectorAll("[data-demo]").forEach((node) => { node.innerHTML = demo; });
+</script>
+</body>
+</html>

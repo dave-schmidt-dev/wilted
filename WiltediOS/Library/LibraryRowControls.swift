@@ -61,9 +61,8 @@ struct LibraryDownloadControl: View {
                     .imageScale(.small)
             }
         case .verifying:
-            ProgressView()
+            WiltedLoadingMotif(size: .compact, label: "Verifying download")
                 .frame(minWidth: WiltedTheme.Spacing.minimumTouchTarget, minHeight: WiltedTheme.Spacing.minimumTouchTarget)
-                .accessibilityLabel("Verifying download")
         case .onPhone:
             LibraryIconButton(
                 symbol: "trash", label: "Delete download", identifier: "wilted-library-media-remove-\(entryID.rawValue)",

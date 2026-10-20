@@ -104,6 +104,61 @@ final class WiltedLoadingMotifTests: XCTestCase {
         XCTAssertFalse(review.contains(".scaleEffect(0.28)"))
     }
 
+    func testTraceMovesOnlyWithoutReduceMotionAndOutsideAutomation() {
+        XCTAssertTrue(WiltedLoadingMotif.animates(reduceMotion: false, frozen: false))
+        XCTAssertFalse(WiltedLoadingMotif.animates(reduceMotion: true, frozen: false), "Reduce Motion settles the trace")
+        XCTAssertFalse(WiltedLoadingMotif.animates(reduceMotion: false, frozen: true), "captures never depend on timing")
+        XCTAssertFalse(WiltedLoadingMotif.animates(reduceMotion: true, frozen: true))
+        XCTAssertTrue(WiltedLoadingMotif.isAutomation(
+            arguments: [], environment: ["XCTestConfigurationFilePath": "host.xctestconfiguration"]))
+        XCTAssertTrue(WiltedLoadingMotif.isAutomation(arguments: ["--wilted-ui-fixture-ready"], environment: [:]))
+        XCTAssertTrue(WiltedLoadingMotif.isAutomation(arguments: ["--wilted-library-root-fixture"], environment: [:]))
+        XCTAssertFalse(WiltedLoadingMotif.isAutomation(
+            arguments: ["/Applications/Wilted.app/Contents/MacOS/Wilted", "-ApplePersistenceIgnoreState", "YES"],
+            environment: ["HOME": "/Users/listener"]))
+        XCTAssertTrue(WiltedLoadingMotif.frozenForAutomation, "this unit-test host renders the pixel baselines")
+    }
+
+    func testLiveIndicatorHoldsTheSettledFrameInATestHost() async throws {
+        for scheme in [ColorScheme.light, .dark] {
+            let settled = try render(size: .compact, scheme: scheme, elapsed: 0, reduced: true)
+            let first = try renderLive(scheme: scheme)
+            try await Task.sleep(nanoseconds: 300_000_000)
+            XCTAssertEqual(rgba(first), rgba(try renderLive(scheme: scheme)), "a test host never moves the trace")
+            assertChannels(first, equalTo: settled, tolerance: 2)
+        }
+    }
+
+    func testEveryIndeterminateSpinnerIsTheMotifExceptTheListedNativeOnes() throws {
+        let root = WiltedMacHeadless.sourceRoot()
+        let native: [String: Int] = [
+            // Owner-documented: an active Feeds refresh keeps native progress beside Cancel (README).
+            "WiltedMac/Views/WiltedMacFeedsView.swift": 1,
+            // Under the Cancel glyph in the iPhone download ring, where the larder art would collide with it.
+            "WiltediOS/Library/LibraryRowControls.swift": 1,
+            // The UI-test fixture's own loading marker, not app UI.
+            "WiltediOS/Library/LibraryUITestFixture.swift": 1
+        ]
+        var found: [String: Int] = [:]
+        for directory in ["Shared", "WiltedMac", "WiltediOS"] {
+            let files = FileManager.default.enumerator(at: root.appendingPathComponent(directory),
+                                                       includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []
+            for file in files where file.pathExtension == "swift" {
+                let count = WiltedMacHeadless.occurrences(of: "ProgressView()", in: try String(contentsOf: file, encoding: .utf8))
+                if count > 0 { found["\(directory)/" + file.path.components(separatedBy: "/\(directory)/").last!] = count }
+            }
+        }
+        XCTAssertEqual(found, native)
+    }
+
+    private func renderLive(scheme: ColorScheme) throws -> NSBitmapImageRep {
+        let renderer = ImageRenderer(content: WiltedLoadingMotif(size: .compact)
+            .environment(\.colorScheme, scheme)
+            .background(WiltedLoadingMotifGeometry.surface(scheme)))
+        renderer.scale = 8
+        return NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+    }
+
     private func elements(_ path: Path, dividedBy scale: CGFloat = 1) -> [[CGFloat]] {
         var result: [[CGFloat]] = []
         path.forEach { element in

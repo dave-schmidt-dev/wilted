@@ -154,7 +154,7 @@ struct WiltedMacFeedRulesPreview: View {
     private var status: some View {
         HStack(spacing: WiltedTheme.Spacing.small) {
             if let progress = editor.progress {
-                ProgressView().controlSize(.small)
+                WiltedLoadingMotif(size: .compact)
                 Text(progress.total == 0 ? "Checking episodes…" : "Checked \(progress.done) of \(progress.total) episodes")
                     .accessibilityLabel("Checked \(progress.done) of \(progress.total) episodes")
                     .accessibilityIdentifier("wilted-feed-rules-progress")
@@ -164,10 +164,10 @@ struct WiltedMacFeedRulesPreview: View {
                     .accessibilityIdentifier("wilted-feed-rules-cancel")
             } else if editor.isBusy {
                 // Only Undo works without a count.
-                ProgressView().controlSize(.small)
+                WiltedLoadingMotif(size: .compact)
                 Text("Undoing…")
             } else if isUpdating {
-                ProgressView().controlSize(.small)
+                WiltedLoadingMotif(size: .compact)
                 Text("Checking episodes…")
                     .accessibilityIdentifier("wilted-feed-rules-updating")
             } else if let message = editor.message {

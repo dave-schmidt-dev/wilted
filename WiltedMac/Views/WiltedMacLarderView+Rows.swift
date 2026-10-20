@@ -196,7 +196,7 @@ extension WiltedMacLarderView {
                 let opening = model.playbackCommands.pending?.command.kind == .select
                     && model.playbackCommands.pending?.command.itemID == episode.id
                 Button { model.playLarderEpisode(episode) } label: {
-                    if opening { ProgressView().controlSize(.small) }
+                    if opening { WiltedLoadingMotif(size: .compact) }
                     else { Label("Play now", systemImage: "play.fill") }
                 }
                 .labelStyle(.iconOnly)
@@ -216,7 +216,7 @@ extension WiltedMacLarderView {
                     if stage == WiltedMacModel.preparationQueuedStage { Text("Queued") }
                     else if let fraction = model.preparationFraction(forEpisode: episode.id) {
                         ProgressView(value: fraction).frame(width: 28)
-                    } else { ProgressView().controlSize(.small) }
+                    } else { WiltedLoadingMotif(size: .compact) }
                 }
                 .help("Stop preparing")
                 .accessibilityLabel("Stop preparing \(episode.title)")
@@ -243,7 +243,7 @@ extension WiltedMacLarderView {
                     if let expected, expected > 0 {
                         ProgressView(value: min(1, max(0, Double(received) / Double(expected))))
                             .frame(width: 28)
-                    } else { ProgressView().controlSize(.small) }
+                    } else { WiltedLoadingMotif(size: .compact) }
                 }
                 .help("Cancel download")
                 .accessibilityLabel("Cancel download \(episode.title)")

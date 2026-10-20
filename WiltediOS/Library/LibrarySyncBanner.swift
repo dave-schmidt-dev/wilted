@@ -46,7 +46,7 @@ struct LibrarySyncBannerView: View {
             HStack(spacing: WiltedTheme.Spacing.small) {
                 // Live progress while the retry runs: a spinner, never the old time (no silent waits).
                 if retrying {
-                    ProgressView().accessibilityIdentifier("wilted-library-throttle-progress")
+                    WiltedLoadingMotif(size: .compact)
                 } else {
                     Image(systemName: "hourglass").accessibilityHidden(true)
                 }

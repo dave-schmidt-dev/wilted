@@ -281,7 +281,7 @@ struct WiltedMacNowPlayingPane: View {
                 .wiltedSquare(size)
                 .opacity(busy ? 0 : 1)
                 .overlay {
-                    if busy { ProgressView().controlSize(.small).accessibilityHidden(true) }
+                    if busy { WiltedLoadingMotif(size: .compact) }
                 }
         }
         .buttonStyle(.borderless)

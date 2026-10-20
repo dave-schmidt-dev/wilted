@@ -23,7 +23,7 @@ struct WiltedMacFeedsArticleRow: View {
                     .accessibilityIdentifier("wilted-feeds-article-metadata-\(article.id)")
                 if isPending {
                     HStack(spacing: WiltedTheme.Spacing.xSmall) {
-                        ProgressView().controlSize(.small)
+                        WiltedLoadingMotif(size: .compact)
                         Text("Saving decision…")
                     }
                     .wiltedFont(.utility)

@@ -390,7 +390,7 @@ extension WiltedVisualSystemTests {
         )?.lowerBound)
         let bulkAction = source[start.lowerBound..<end]
 
-        XCTAssertTrue(bulkAction.contains("ProgressView()"))
+        XCTAssertTrue(bulkAction.contains("WiltedLoadingMotif(size: .compact)"))
         XCTAssertTrue(bulkAction.contains("\"\\(identifier)-progress\""))
         XCTAssertTrue(bulkAction.contains("inFlight.isEmpty"))
         XCTAssertTrue(bulkAction.contains(".disabled(model.isSearchingLarder)"))

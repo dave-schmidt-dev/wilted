@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The Larder's one notice while the Mac has not linked this device: the Mac reads requests only from a
-/// device it knows, so until it does, no download can be answered and the rows offer none. A spinner shows
+/// device it knows, so until it does, no download can be answered and the rows offer none. The loading motif shows
 /// that the phone is working on it; the notice leaves, and the downloads return, when the link arrives.
 struct LibraryMacLinkNotice: View {
     /// "iPad" or "iPhone".
@@ -16,8 +16,7 @@ struct LibraryMacLinkNotice: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: WiltedTheme.Spacing.medium) {
-            ProgressView()
-                .accessibilityHidden(true)
+            WiltedLoadingMotif(size: .compact)
             VStack(alignment: .leading, spacing: WiltedTheme.Spacing.xSmall) {
                 Text(Self.title).wiltedFont(.body)
                 Text(Self.detail(deviceKind: deviceKind))

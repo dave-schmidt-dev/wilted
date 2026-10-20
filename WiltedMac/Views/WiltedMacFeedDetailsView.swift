@@ -71,7 +71,7 @@ struct WiltedMacFeedDetailsView: View {
                 }
             } else if board.loadFailureMessage == nil {
                 HStack(spacing: WiltedTheme.Spacing.small) {
-                    ProgressView().controlSize(.small)
+                    WiltedLoadingMotif(size: .compact)
                     Text("Loading saved settings…").wiltedFont(.utility)
                 }
                 .accessibilityIdentifier("wilted-feed-details-settings-loading")

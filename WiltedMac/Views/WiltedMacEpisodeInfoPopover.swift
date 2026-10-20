@@ -125,7 +125,7 @@ struct WiltedMacEpisodeInfoPopoverContent<Actions: View>: View {
 
     private var loading: some View {
         VStack(spacing: WiltedTheme.Spacing.small) {
-            ProgressView().controlSize(.small)
+            WiltedLoadingMotif(size: .compact)
             Text("Loading episode…")
                 .wiltedFont(.body)
                 .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))

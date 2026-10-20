@@ -40,6 +40,29 @@ final class LibraryLoadingMotifTests: XCTestCase {
         XCTAssertFalse(motif.contains(".accessibilityValue("), "indeterminate art never announces a percentage")
     }
 
+    func testReduceMotionAndFixtureLaunchesSettleTheTrace() {
+        XCTAssertTrue(WiltedLoadingMotif.animates(reduceMotion: false, frozen: false))
+        XCTAssertFalse(WiltedLoadingMotif.animates(reduceMotion: true, frozen: false), "Reduce Motion settles the trace")
+        XCTAssertFalse(WiltedLoadingMotif.animates(reduceMotion: false, frozen: true), "captures never depend on timing")
+        XCTAssertTrue(WiltedLoadingMotif.isAutomation(
+            arguments: ["--wilted-library-root-fixture", "--wilted-library-root-scenario=pixel"], environment: [:]))
+        XCTAssertFalse(WiltedLoadingMotif.isAutomation(arguments: ["-ApplePersistenceIgnoreState", "YES"], environment: [:]))
+        XCTAssertTrue(WiltedLoadingMotif.frozenForAutomation, "this unit-test host renders the pixel baselines")
+    }
+
+    func testALabelledIndicatorIsOneSpokenElementAndAnUnlabelledOneIsSilent() async throws {
+        await HostedAccessibility.prepare()
+        let hosted = HostedView(VStack {
+            WiltedLoadingMotif(size: .compact, label: "Verifying download").accessibilityIdentifier("motif-labelled")
+            WiltedLoadingMotif(size: .compact).accessibilityIdentifier("motif-decorative")
+        })
+        let labelled = try XCTUnwrap(hosted.element("motif-labelled"), "the label makes the indicator an element")
+        XCTAssertEqual(labelled.label, "Verifying download")
+        XCTAssertEqual(labelled.frame.size, CGSize(width: 20, height: 20))
+        XCTAssertNil(hosted.element("motif-decorative"), "adjacent words carry the wait; the art stays silent")
+        XCTAssertEqual(hosted.elements().count, 1, "\(hosted.elements().map(\.label))")
+    }
+
     func testBothNativeSizesHonorLightDarkSampledMotionAndSettledReducedMotion() throws {
         // Independently transcribed motion samples from the dated approved package.
         // Exact same-renderer PNG equality is stronger than its two-channel limit;

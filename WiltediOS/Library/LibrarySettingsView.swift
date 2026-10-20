@@ -140,7 +140,7 @@ struct LibrarySettingsView: View {
             if model.accountQuarantined { WiltedAccountRecoveryNotice(role: .phone) { Task { await model.recoverFromAccountChange() } } }
             iconRow("arrow.triangle.2.circlepath", "Status") {
                 Spacer(minLength: 0)
-                if sync.tone == .active { ProgressView().accessibilityIdentifier("wilted-library-settings-sync-progress") }
+                if sync.tone == .active { WiltedLoadingMotif(size: .compact) }
                 Text(LibrarySettingsFormat.syncLine(sync, lastRefresh: model.lastSynchronizedAt))
                     .wiltedFont(.utility)
                     .foregroundStyle(sync.tone.color(colorScheme))
