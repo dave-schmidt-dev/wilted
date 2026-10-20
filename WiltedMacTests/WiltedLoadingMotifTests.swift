@@ -124,8 +124,12 @@ final class WiltedLoadingMotifTests: XCTestCase {
             let settled = try render(size: .compact, scheme: scheme, elapsed: 0, reduced: true)
             let first = try renderLive(scheme: scheme)
             try await Task.sleep(nanoseconds: 300_000_000)
-            XCTAssertEqual(rgba(first), rgba(try renderLive(scheme: scheme)), "a test host never moves the trace")
+            // ImageRenderer can round a few edge channels by 1 between identical renders; 300ms of real motion
+            // moves the dash and changes channels far past this tolerance, as the guard below shows.
+            assertChannels(try renderLive(scheme: scheme), equalTo: first, tolerance: 2)
             assertChannels(first, equalTo: settled, tolerance: 2)
+            let moved = try render(size: .compact, scheme: scheme, elapsed: 0.3, reduced: false)
+            XCTAssertGreaterThan(maximumDelta(moved, settled), 2, "300ms of motion would exceed the tolerance")
         }
     }
 
@@ -242,7 +246,11 @@ final class WiltedLoadingMotifTests: XCTestCase {
         let first = rgba(actual), second = rgba(expected)
         XCTAssertEqual(first.count, actual.pixelsWide * actual.pixelsHigh * 4, file: file, line: line)
         XCTAssertEqual(first.count, second.count, file: file, line: line)
-        let maximum = zip(first, second).map { abs(Int($0) - Int($1)) }.max() ?? 0
-        XCTAssertLessThanOrEqual(maximum, tolerance, "native settled/frame0 RGBA maximum channel delta", file: file, line: line)
+        XCTAssertLessThanOrEqual(maximumDelta(actual, expected), tolerance, "native settled/frame0 RGBA maximum channel delta",
+                                 file: file, line: line)
+    }
+
+    private func maximumDelta(_ actual: NSBitmapImageRep, _ expected: NSBitmapImageRep) -> Int {
+        zip(rgba(actual), rgba(expected)).map { abs(Int($0) - Int($1)) }.max() ?? 0
     }
 }
