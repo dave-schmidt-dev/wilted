@@ -212,6 +212,12 @@ Playback progress polling queries observed device-entry pairs and explicit track
 
 `make install` (`scripts/install-mac-app.sh`) builds the **Development** configuration and replaces the copy in `/Applications`, quitting a running copy first. Development compiles `WILTED_CLOUDKIT_LIVE` and carries the iCloud/CloudKit and development-push entitlements, so the installed app runs the library publisher against the Development CloudKit environment by default. It signs with the Apple Development identity and the provisioning profile already cached on the Mac, never passes `-allowProvisioningUpdates` and never contacts the developer portal. A missing or expired cached profile fails the build, and refreshing it is an attended step in Xcode. Debug (unit tests) has no live transport and Release is the separate Developer ID build.
 
+**Keep `/Applications` current.** `/Applications/WiltedMac.app` is the only copy to launch or bind to; the OpenLogi action ring opens it by that path. To use a change, reinstall with `make install`. Never copy a build there by hand. Xcode, worktree and side-worker builds leave extra `WiltedMac.app` copies in `~/Library/Developer/Xcode/DerivedData` and `build/`, and LaunchServices may open one of those instead. After a delivery:
+
+1. Delete DerivedData folders whose `info.plist` `WorkspacePath` no longer exists (removed worktrees and side-worker clones). Keep the canonical checkout's own cache.
+2. Unregister (`lsregister -u <path>`) and delete any other `WiltedMac.app` copy outside `/Applications`, including the Debug product in the kept cache.
+3. Check: `mdfind "kMDItemCFBundleIdentifier == 'com.zerodelta.wilted.mac'"` lists only `/Applications/WiltedMac.app`.
+
 `WILTED_LIBRARY_SYNC` picks the sync engine for a launch (`WiltedMacLibraryRuntimeSelection`): unset selects the library publisher in a live Development or Release build; `1` forces it on; any other non-empty value (for example `0`) forces it off (`.none`). There is no legacy engine to return to. Test hosts, non-live builds and UI fixtures run with no sync engine (`.none`).
 
 **Account binding.** The publisher is bound to one iCloud account owner and sends nothing until the current account is that owner (W-INV-021). An empty library binds its first owner without review. A library that has data but no binding, a sign-out, or a different account holds sending. Settings then shows why and offers a review, and approving it ("Use reviewed account") resumes sending for the reviewed account. Status text and logs carry no account identifier.
