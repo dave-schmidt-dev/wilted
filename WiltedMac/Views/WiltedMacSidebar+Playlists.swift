@@ -85,6 +85,10 @@ extension WiltedMacSidebar {
 
     @ViewBuilder
     func playlistActions(_ playlist: Playlist) -> some View {
+        if playlist.kind == .automatic {
+            Button("Settings…") { model.playlists.prompt = .settings(playlist.id) }
+                .disabled(model.playlists.ruleReadErrors[playlist.id] != nil)
+        }
         Button("Rename…") { model.playlists.prompt = .rename(playlist.id) }
         Button("Delete…", role: .destructive) { model.playlists.prompt = .delete(playlist.id) }
     }
@@ -122,6 +126,11 @@ struct WiltedMacPlaylistPrompts: ViewModifier {
     @Bindable var model: WiltedMacModel
     @State private var draftName = ""
 
+    private var settingsPlaylist: Playlist? {
+        guard case let .settings(id) = model.playlists.prompt else { return nil }
+        return model.playlist(id)
+    }
+
     private var renamingID: String? {
         if case let .rename(id) = model.playlists.prompt { return id }
         return nil
@@ -133,6 +142,11 @@ struct WiltedMacPlaylistPrompts: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .sheet(isPresented: Binding(
+                get: { settingsPlaylist != nil }, set: { if !$0, settingsPlaylist != nil { model.playlists.prompt = nil } }
+            )) {
+                if let settingsPlaylist { WiltedMacPlaylistRulesSheet(model: model, playlist: settingsPlaylist) }
+            }
             .onChange(of: model.playlists.prompt) { _, prompt in
                 if case let .rename(id) = prompt { draftName = model.playlist(id)?.name ?? "" }
             }

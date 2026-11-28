@@ -61,6 +61,7 @@ struct WiltedMacPlaylistSession: Equatable {
 enum WiltedMacPlaylistError: Error { case notReady }
 
 enum WiltedMacPlaylistPrompt: Equatable {
+    case settings(String)
     case rename(String)
     case delete(String)
 }

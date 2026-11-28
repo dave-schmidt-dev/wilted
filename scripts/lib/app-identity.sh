@@ -25,17 +25,21 @@ wilted_bundle_identifier() {
     /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null || true
 }
 
-# Prints every *.app under <dir> that claims <identifier>, except <keep>.
+# Prints every *.app under <dir> that claims <identifier>, except <keep> and
+# an optional <ignore>. The installer passes the verified former product
+# `WiltedMac.app` as <ignore>: it is this app's known predecessor, retired
+# separately to the Trash, not a competing bundle.
 #
 # Depth 3 with -prune covers /Applications/Foo.app and the one level of
 # grouping folders macOS itself uses (/Applications/Utilities/Foo.app) without
 # descending into bundles, whose nested helper apps carry their own identifiers.
 wilted_conflicting_bundles() {
-    local dir="$1" identifier="$2" keep="${3:-}" app
+    local dir="$1" identifier="$2" keep="${3:-}" ignore="${4:-}" app
     [[ -d "$dir" ]] || return 0
     while IFS= read -r app; do
         [[ -n "$app" ]] || continue
         [[ "$app" == "$keep" ]] && continue
+        [[ -n "$ignore" && "$app" == "$ignore" ]] && continue
         [[ "$(wilted_bundle_identifier "$app")" == "$identifier" ]] && printf '%s\n' "$app"
     done < <(find "$dir" -maxdepth 3 -type d -name '*.app' -prune -print 2>/dev/null | sort)
     return 0
@@ -165,4 +169,58 @@ wilted_replace_bundle() {
         return 1
     fi
     rm -rf "$previous"
+}
+
+# Moves a known former install of this app out of <destination> and into the
+# Trash, after proving the bundle identifier is ours. The Mac product shipped
+# as WiltedMac.app before the rename to Wilted.app; the identifier never
+# changed, so an old copy is a predecessor, not a foreign app. Nothing is
+# deleted here: the move is reversible from the Trash, and a bundle at the same
+# path that claims a different identifier is left untouched.
+#
+# Prints one tab-separated `<old-path>\t<trash-path>` line per moved bundle so
+# the caller can report it and move it back if the install fails. Honors
+# WILTED_INSTALL_TRASH_DIR for a hermetic test; defaults to ~/.Trash.
+wilted_retire_legacy_install() {
+    local destination="$1" identifier="$2" target="$3"
+    shift 3
+    local name legacy trash_dir stamp trash attempt
+    trash_dir="${WILTED_INSTALL_TRASH_DIR:-${HOME:-}/.Trash}"
+    stamp="$(date +%Y%m%d-%H%M%S)"
+    for name in "$@"; do
+        legacy="$destination/$name"
+        [[ -e "$legacy" && "$legacy" != "$target" ]] || continue
+        # Only a real bundle directory is a predecessor; a file or symlink at
+        # the former name is not ours to move and is left for the owner.
+        [[ -d "$legacy" && ! -L "$legacy" ]] || continue
+        [[ "$(wilted_bundle_identifier "$legacy")" == "$identifier" ]] || continue
+        mkdir -p "$trash_dir" || return 1
+        attempt=0
+        while :; do
+            if (( attempt == 0 )); then
+                trash="$trash_dir/${name%.app} (legacy $stamp).app"
+            else
+                trash="$trash_dir/${name%.app} (legacy $stamp-$attempt).app"
+            fi
+            [[ -e "$trash" ]] || break
+            attempt=$((attempt + 1))
+        done
+        mv "$legacy" "$trash" || return 1
+        printf '%s\t%s\n' "$legacy" "$trash"
+    done
+    return 0
+}
+
+# Moves retired installs from <report> back to their original paths. Used when
+# the replacement fails after retirement, so an upgrade that cannot install
+# still leaves the previous app where the owner can launch it.
+wilted_restore_retired_install() {
+    local report="$1" legacy trash restored=0
+    while IFS=$'\t' read -r legacy trash; do
+        [[ -n "$legacy" && -n "$trash" ]] || continue
+        [[ -d "$trash" && ! -e "$legacy" ]] || continue
+        mv "$trash" "$legacy" || return 1
+        restored=$((restored + 1))
+    done <<<"$report"
+    (( restored > 0 ))
 }

@@ -72,7 +72,7 @@ derived="$(python3 "$build_cache" path xcode attended-cloudkit)"
 log_dir="$repo_root/.logs/attended-cloudkit"
 container='iCloud.com.zerodelta.wilted'
 mac_bundle_id='com.zerodelta.wilted.mac'
-mac_app_path="$derived/Build/Products/Development/WiltedMac.app"
+mac_app_path="$derived/Build/Products/Development/Wilted.app"
 ios_app_path="$derived/Build/Products/Development-iphoneos/WiltediOS.app"
 
 step() { printf '\n== %s\n' "$*"; }

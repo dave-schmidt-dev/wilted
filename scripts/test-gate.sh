@@ -646,9 +646,9 @@ PYMETADATA
     fail 'macOS UI test runner was not produced'
     return 1
   fi
-  host="$label_data/Build/Products/Debug/WiltedMac.app"
+  host="$label_data/Build/Products/Debug/Wilted.app"
   if [[ ! -d "$host" ]]; then
-    host="$(find "$label_data/Build/Products" -type d -name 'WiltedMac.app' -print -quit)"
+    host="$(find "$label_data/Build/Products" -type d -name 'Wilted.app' -print -quit)"
   fi
   if [[ -z "$host" || ! -d "$host" ]]; then
     fail 'macOS UI host app was not produced'

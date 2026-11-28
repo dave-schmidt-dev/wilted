@@ -42,7 +42,8 @@ lock, a wait heartbeat is emitted at least every 15 seconds. The start line
 carrying the cache path goes to stderr.
 
 For installer builds, `--clean-app-product` removes only the Debug and Development
-WiltedMac.app inside the Xcode cache lock before building.
+Wilted.app inside the Xcode cache lock before building, plus any stale
+WiltedMac.app product from before the rename.
 
 The helper owns the cache location, so a child command that already supplies
 `--scratch-path`, `--build-path`, or `-derivedDataPath` is rejected, as are
@@ -241,6 +242,10 @@ def parse_arguments(argv: list[str]) -> tuple[str, str, str, bool, list[str]]:
 
 
 INSTALLER_APP_CONFIGURATIONS = ("Debug", "Development")
+# Wilted.app is the shipped product; WiltedMac.app is its former name. A stale
+# product under the old name must not survive a clean and stay launchable by
+# path while claiming the same identifier.
+INSTALLER_APP_NAMES = ("Wilted.app", "WiltedMac.app")
 
 
 def clean_app_product(cache: Path) -> None:
@@ -248,22 +253,26 @@ def clean_app_product(cache: Path) -> None:
 
     The installer builds Development; Debug is cleaned too so a product left by an
     earlier installer cannot carry stale Finder metadata into a later signing pass.
+    The former WiltedMac.app product is cleaned for the same reason: it is a
+    repo-owned build artifact, and leaving it launchable would compete with the
+    installed app for the shared bundle identifier.
     """
     for configuration in INSTALLER_APP_CONFIGURATIONS:
-        target = cache / "Build/Products" / configuration / "WiltedMac.app"
-        for parent in (cache / "Build", cache / "Build/Products", target.parent):
-            if parent.is_symlink():
-                raise ValueError(f"clean-app-product-symlink-parent: {parent}")
-        try:
-            if target.is_symlink():
-                target.unlink()
-            elif target.is_dir():
-                shutil.rmtree(target)
-            elif target.exists():
-                raise ValueError(f"clean-app-product-unexpected-type: {target}")
-        except OSError as error:
-            raise ValueError(f"clean-app-product-failed: {error}") from error
-        emit(f"clean-app-product path={target}")
+        for app_name in INSTALLER_APP_NAMES:
+            target = cache / "Build/Products" / configuration / app_name
+            for parent in (cache / "Build", cache / "Build/Products", target.parent):
+                if parent.is_symlink():
+                    raise ValueError(f"clean-app-product-symlink-parent: {parent}")
+            try:
+                if target.is_symlink():
+                    target.unlink()
+                elif target.is_dir():
+                    shutil.rmtree(target)
+                elif target.exists():
+                    raise ValueError(f"clean-app-product-unexpected-type: {target}")
+            except OSError as error:
+                raise ValueError(f"clean-app-product-failed: {error}") from error
+            emit(f"clean-app-product path={target}")
 
 
 def clear_xattrs_if_present(

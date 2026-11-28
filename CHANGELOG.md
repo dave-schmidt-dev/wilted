@@ -4,12 +4,16 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-11-28
+
 ### Added
 
+- Right-click an automatic playlist and choose Settings to edit its rules.
 - Choose separate voices for headlines, the morning report, and weather alerts in Mac Settings.
 
 ### Changed
 
+- The Mac app installs as `Wilted.app` (executable `Wilted`, same `com.zerodelta.wilted.mac` identifier and `WiltedMac` target and scheme names). `make install` verifies and moves a previous `WiltedMac.app` to the Trash instead of deleting it or leaving two bundles claiming the identifier.
 - The Mac headline ticker scrolls continuously. Hover to pause, click for story actions, or right-click to add the article to Larder or save it to Notebook.
 - Recent stories keeps the last 24 hours. Save a story to Notebook to keep it longer.
 - Mac podcast shares include the episode page or a labeled Apple Podcasts search link. Shared summaries include the episode title, show name, and link. They use a host name when the transcript or a host credit in the episode notes identifies one.

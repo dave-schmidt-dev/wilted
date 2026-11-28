@@ -61,9 +61,9 @@ if grep -Eq 'removexattr|setxattr' "$build_with_cache"; then fail 'cache helper 
 mac_ui_block="$(sed -n '/^leg_macos_ui_tests()/,/^}$/p' "$gate")"
 for needle in 'label_data="$(build_cache_path xcode "$cache_key")"' \
   'runner="$label_data/Build/Products/Debug/WiltedMacUITests-Runner.app"' \
-  'host="$label_data/Build/Products/Debug/WiltedMac.app"' \
+  'host="$label_data/Build/Products/Debug/Wilted.app"' \
   'find "$label_data/Build/Products" -type d -name '"'"'WiltedMacUITests-Runner.app'"'"'' \
-  'find "$label_data/Build/Products" -type d -name '"'"'WiltedMac.app'"'"''; do
+  'find "$label_data/Build/Products" -type d -name '"'"'Wilted.app'"'"''; do
   [[ "$mac_ui_block" == *"$needle"* ]] || fail "Mac UI products are no longer scoped to the cache: $needle"
 done
 cache_root="$(python3 - "$build_with_cache" <<'PY'
@@ -98,7 +98,7 @@ tree_digest() { (cd "$1" && find . -type f -print0 | sort -z | xargs -0 shasum -
 
 products="$root/cache/Build/Products/Debug"
 runner="$products/WiltedMacUITests-Runner.app"
-host="$products/WiltedMac.app"
+host="$products/Wilted.app"
 make_bundle "$runner" Runner
 make_bundle "$host" Host
 finder_info=0000000000000000040000000000000000000000000000000000000000000000

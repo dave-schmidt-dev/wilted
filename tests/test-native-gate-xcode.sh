@@ -222,7 +222,7 @@ xcode_test_leg "$2" "$repo_root" WiltediOS "platform=iOS Simulator,id=11111111-1
                     self.assertEqual(self.events.read_text().splitlines(), ['build', 'cached'])
 
     def test_cleanup_selftest_preserves_a_live_checkout_shaped_host(self):
-        protected=self.root / '.build/xcode/native-macos-unit-tests/WiltedMac.app/Contents/MacOS/WiltedMac'
+        protected=self.root / '.build/xcode/native-macos-unit-tests/Wilted.app/Contents/MacOS/Wilted'
         host=subprocess.Popen(['/bin/bash','-c','exec -a "$1" /bin/sleep 30','_',str(protected)])
         scratch=self.root / 'cleanup-proof';scratch.mkdir()
         try:
@@ -391,7 +391,7 @@ exit "$result"
         return subprocess.Popen(['bash',str(script),str(self.root)],env=dict(self.env,FAKE_MANAGED_PARENT=str(parent),FAKE_TEST_DELAY=delay,FAKE_TEST_STATUS=status,**(extra_env or {})),text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
 
     def test_mac_unit_delivers_own_embedded_frameworks_with_owner_proof(self):
-        expected=self.root / 'products/Debug/WiltedMac.app/Contents/Frameworks'
+        expected=self.root / 'products/Debug/Wilted.app/Contents/Frameworks'
         process=self.managed_mac_leg(extra_env=dict(FAKE_REQUIRE_FRAMEWORK='1',FAKE_EXPECTED_FRAMEWORK=str(expected)))
         out,err=process.communicate(timeout=60)
         self.assertEqual(process.returncode,0,err)

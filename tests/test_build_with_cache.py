@@ -218,21 +218,31 @@ class BuildWithCacheTests(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         cache = self.temp_path / "cache"
-        app = cache / "Build/Products/Debug/WiltedMac.app"
+        app = cache / "Build/Products/Debug/Wilted.app"
         app.mkdir(parents=True)
         (app / "old").write_text("stale")
+        legacy = cache / "Build/Products/Debug/WiltedMac.app"
+        legacy.mkdir(parents=True)
+        (legacy / "old").write_text("stale")
         other = cache / "Build/Products/Debug/Other.app"
         other.mkdir()
-        development = cache / "Build/Products/Development/WiltedMac.app"
+        development = cache / "Build/Products/Development/Wilted.app"
         development.mkdir(parents=True)
         (development / "old").write_text("stale")
-        release = cache / "Build/Products/Release/WiltedMac.app"
+        development_legacy = cache / "Build/Products/Development/WiltedMac.app"
+        development_legacy.mkdir(parents=True)
+        release = cache / "Build/Products/Release/Wilted.app"
         release.mkdir(parents=True)
+        release_legacy = cache / "Build/Products/Release/WiltedMac.app"
+        release_legacy.mkdir(parents=True)
         module.clean_app_product(cache)
         self.assertFalse(app.exists())
         self.assertFalse(development.exists(), "the installer's Development product is cleaned too")
+        self.assertFalse(legacy.exists(), "the former WiltedMac.app product is cleaned too")
+        self.assertFalse(development_legacy.exists(), "the former Development WiltedMac.app product is cleaned too")
         self.assertTrue(other.is_dir())
         self.assertTrue(release.is_dir(), "only installer configurations are cleaned")
+        self.assertTrue(release_legacy.is_dir(), "Release products are never cleaned by the installer")
         with self.assertRaisesRegex(ValueError, "clean-app-product-requires-xcode"):
             module.parse_arguments(
                 ["run", "swiftpm", "probe", "--clean-app-product", "--", "swift", "build"]

@@ -20,7 +20,9 @@ set -Eeuo pipefail
 #
 # Idempotent: run it again after any change and the installed copy is replaced
 # in place. A running copy is quit first, because ditto over a live bundle
-# leaves a half-replaced app.
+# leaves a half-replaced app. The shipped product is Wilted.app; a previous
+# WiltedMac.app from before the rename is moved to the Trash after its bundle
+# identifier is verified, so the identifier resolves to one bundle.
 #
 # Usage: scripts/install-mac-app.sh [destination-dir]   (default: /Applications)
 
@@ -31,6 +33,11 @@ source "$repo_root/scripts/lib/app-identity.sh"
 source "$repo_root/scripts/lib/source-stamp.sh"
 destination_dir="${1:-/Applications}"
 bundle_id='com.zerodelta.wilted.mac'
+# The shipped bundle and executable. The Xcode target and scheme stay named
+# WiltedMac, so every test host and gate path still resolves the same target.
+product='Wilted'
+legacy_app_name='WiltedMac.app'
+app_name="$product.app"
 build_cache="$repo_root/scripts/build-with-cache.py"
 derived=''
 build_log="$repo_root/.logs/install-mac-app.log"
@@ -88,7 +95,8 @@ wilted_refuse_live_test_host() {
     [[ -n "$pid" && "$path" == *.app/Contents/MacOS/* ]] || continue
     app="${path%%.app/Contents/MacOS/*}.app"
     [[ "$(wilted_bundle_identifier "$app")" == "$bundle_id" ]] || continue
-    [[ "$app" == "$destination_dir/WiltedMac.app" ]] && continue
+    [[ "$app" == "$destination_dir/$app_name" ]] && continue
+    [[ "$app" == "$destination_dir/$legacy_app_name" ]] && continue
     status "install.error a test run is using a test copy of Wilted (pid $pid); retry after it ends"
     return 1
   done < <(ps -axo pid=,comm= 2>/dev/null || true)
@@ -124,7 +132,7 @@ python3 "$build_cache" run xcode mac-install --clean-app-product -- xcodebuild b
     exit 1
   }
 
-app="$derived/Build/Products/$configuration/WiltedMac.app"
+app="$derived/Build/Products/$configuration/$app_name"
 [[ -n "$app" && -d "$app" ]] || { status 'install.error no app product was produced'; exit 1; }
 
 # Refuse to install something that is not this app, rather than overwriting
@@ -132,6 +140,17 @@ app="$derived/Build/Products/$configuration/WiltedMac.app"
 built_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null || true)"
 [[ "$built_id" == "$bundle_id" ]] ||
   { status "install.error built bundle identifier is '$built_id', expected '$bundle_id'"; exit 1; }
+# The bundle's metadata must name the executable that is actually inside it.
+# A stale Info.plist or a copied old bundle otherwise produces an app that
+# LaunchServices and `open` cannot start for no visible reason.
+built_executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist" 2>/dev/null || true)"
+[[ "$built_executable" == "$product" ]] ||
+  { status "install.error built bundle executable is '$built_executable', expected '$product'"; exit 1; }
+[[ -x "$app/Contents/MacOS/$built_executable" ]] ||
+  { status "install.error built bundle has no executable at Contents/MacOS/$built_executable"; exit 1; }
+built_name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$app/Contents/Info.plist" 2>/dev/null || true)"
+[[ "$built_name" == "$product" ]] ||
+  { status "install.error built bundle name is '$built_name', expected '$product'"; exit 1; }
 built_commit="$(/usr/libexec/PlistBuddy -c 'Print :WiltedSourceCommit' "$app/Contents/Info.plist" 2>/dev/null || true)"
 [[ "$built_commit" == "$source_commit" ]] ||
   { status "install.error built app carries source commit '$built_commit', expected '$source_commit'"; exit 1; }
@@ -149,11 +168,22 @@ entitlements="$(codesign --display --entitlements :- "$app" 2>/dev/null || true)
   { status 'install.error built app has no embedded provisioning profile'; exit 1; }
 status "install.audit configuration=$configuration entitlement=$container profile=embedded"
 
-target="$destination_dir/$(basename "$app")"
+target="$destination_dir/$app_name"
 if [[ -e "$target" ]]; then
   existing_id="$(wilted_bundle_identifier "$target")"
   [[ "$existing_id" == "$bundle_id" ]] ||
     { status "install.error $target exists and is not $bundle_id; refusing to replace it"; exit 1; }
+fi
+
+# The former product name is this app's known predecessor: the identifier never
+# changed, so an old WiltedMac.app still claims the same identity. It is
+# retired to the Trash after every audit passes, never deleted here. Claiming
+# the ignore slot only when its identifier is ours keeps a foreign bundle at
+# that path visible to the conflict scan instead of silently skipping it.
+legacy_app="$destination_dir/$legacy_app_name"
+legacy_ignore=''
+if [[ -d "$legacy_app" && "$(wilted_bundle_identifier "$legacy_app")" == "$bundle_id" ]]; then
+  legacy_ignore="$legacy_app"
 fi
 
 # The check above covers one path. LaunchServices does not: it resolves the
@@ -163,7 +193,7 @@ fi
 conflicts=()
 while IFS= read -r conflict; do
   [[ -n "$conflict" ]] && conflicts+=("$conflict")
-done < <(wilted_conflicting_bundles "$destination_dir" "$bundle_id" "$target")
+done < <(wilted_conflicting_bundles "$destination_dir" "$bundle_id" "$target" "$legacy_ignore")
 if (( ${#conflicts[@]} > 0 )); then
   status "install.error another bundle in $destination_dir already claims $bundle_id:"
   for conflict in "${conflicts[@]}"; do status "install.error   $conflict"; done
@@ -209,11 +239,41 @@ if (( ${#running[@]} > 0 )); then
   fi
 fi
 
+# Every audit passed and every running copy is gone, so the known predecessor
+# can leave the destination. It goes to the Trash, not the void: the move is
+# verified by identifier inside the helper, and a failed replacement moves it
+# back below. Retiring any earlier would either hide a running copy from the
+# quit loop (its bundle path disappears from ps) or strand the owner with no
+# app if the build turned out unusable.
+legacy_report=''
+legacy_report="$(wilted_retire_legacy_install "$destination_dir" "$bundle_id" "$target" "$legacy_app_name")" || {
+  status 'install.error could not retire the previous WiltedMac.app; it was left in place'
+  exit 1
+}
+while IFS=$'\t' read -r legacy_path legacy_trash; do
+  [[ -n "$legacy_path" ]] || continue
+  status "install.legacy moved=$legacy_path trash=$legacy_trash"
+done <<<"$legacy_report"
+
+restore_legacy_on_failure() {
+  [[ -n "$legacy_report" ]] || return 0
+  if wilted_restore_retired_install "$legacy_report"; then
+    status 'install.legacy restored=previous app is back in the destination'
+  else
+    status 'install.error could not restore the previous app; it remains in the Trash'
+  fi
+}
+
 wilted_replace_bundle "$app" "$target" || {
+  restore_legacy_on_failure
   status "install.error copy to $target failed; the previously installed app is unchanged"
   exit 1
 }
-codesign --verify --strict "$target" || { status 'install.error installed app failed signature verification'; exit 1; }
+if ! codesign --verify --strict "$target"; then
+  restore_legacy_on_failure
+  status 'install.error installed app failed signature verification'
+  exit 1
+fi
 
 # Stale products under the repo's legacy build roots are deleted, not merely
 # unregistered; the shared .build/xcode cache is retained: Spotlight indexes ~/Documents and the Dock remembers paths, so

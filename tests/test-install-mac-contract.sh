@@ -85,6 +85,61 @@ expect_setting Debug 'CODE_SIGN_ENTITLEMENTS: ""' 'Debug carries no CloudKit ent
 expect_setting Release 'CODE_SIGN_ENTITLEMENTS: WiltedMac/WiltedMacProduction.entitlements' \
     'Release keeps the separate Production entitlements'
 
+# 1b. The product is Wilted.app while the target, scheme and bundle identifier
+#     keep their names, so test hosts and existing gate paths still resolve the
+#     same targets.
+mac_target_block() {
+    awk '
+        /^  [A-Za-z]/ { in_target = ($0 == "  WiltedMac:") ; next }
+        in_target { print }
+    ' "$project"
+}
+target_block="$(mac_target_block)"
+[[ -n "$target_block" ]] || fail 'project.yml has no WiltedMac target block'
+grep -Fq 'PRODUCT_NAME: Wilted' <<<"$target_block" \
+    && pass 'the WiltedMac target produces Wilted.app' \
+    || fail 'the WiltedMac target does not set PRODUCT_NAME: Wilted'
+grep -Fq 'productName: Wilted' <<<"$target_block" \
+    && pass 'XcodeGen productName matches the product for test hosts and schemes' \
+    || fail 'XcodeGen productName does not match PRODUCT_NAME; test hosts and UI schemes would name WiltedMac.app'
+grep -Fq 'PRODUCT_MODULE_NAME: WiltedMac' <<<"$target_block" \
+    && pass 'the Swift module keeps its WiltedMac name for test imports' \
+    || fail 'PRODUCT_MODULE_NAME changed; @testable import WiltedMac would stop compiling'
+grep -Fq 'PRODUCT_BUNDLE_IDENTIFIER: com.zerodelta.wilted.mac' <<<"$target_block" \
+    && pass 'the Mac bundle identifier is unchanged' \
+    || fail 'the Mac bundle identifier changed'
+grep -Fq 'INFOPLIST_FILE: WiltedMac/Info.plist' <<<"$target_block" \
+    && pass 'the Mac target keeps its Info.plist' \
+    || fail 'the Mac target no longer names WiltedMac/Info.plist'
+grep -Fq '  WiltedMac:' "$project" \
+    && pass 'the target keeps the WiltedMac name' || fail 'the target was renamed'
+if awk '/^schemes:/ { schemes = 1; next } schemes && /^  [A-Za-z]/ { if ($0 == "  WiltedMac:") found = 1 } END { exit !found }' "$project"; then
+    pass 'the WiltedMac scheme is still declared'
+else
+    fail 'the WiltedMac scheme disappeared'
+fi
+info_plist="$repo_root/WiltedMac/Info.plist"
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$info_plist" 2>/dev/null)" == '$(EXECUTABLE_NAME)' ]] \
+    && pass 'Info.plist executable metadata follows the product name' \
+    || fail 'Info.plist no longer derives CFBundleExecutable from EXECUTABLE_NAME'
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$info_plist" 2>/dev/null)" == 'Wilted' ]] \
+    && pass 'Info.plist bundle name is Wilted' || fail 'Info.plist CFBundleName is not Wilted'
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$info_plist" 2>/dev/null)" == 'Wilted' ]] \
+    && pass 'Info.plist display name is Wilted' || fail 'Info.plist CFBundleDisplayName is not Wilted'
+
+# The unit-test bundle keeps one explicit host path to the renamed product.
+mac_tests_block="$(awk '
+    /^  [A-Za-z]/ { in_target = ($0 == "  WiltedMacTests:") ; next }
+    in_target { print }
+' "$project")"
+[[ -n "$mac_tests_block" ]] || fail 'project.yml has no WiltedMacTests target block'
+grep -Fq 'TEST_HOST: $(BUILT_PRODUCTS_DIR)/Wilted.app/Contents/MacOS/Wilted' <<<"$mac_tests_block" \
+    && pass 'the unit-test host path names Wilted.app/Contents/MacOS/Wilted' \
+    || fail 'the unit-test TEST_HOST does not name the shipped app'
+grep -Fq 'BUNDLE_LOADER: $(TEST_HOST)' <<<"$mac_tests_block" \
+    && pass 'the unit-test bundle loader follows its host' \
+    || fail 'the unit-test BUNDLE_LOADER does not follow TEST_HOST'
+
 # 2. The Development entitlements name the container, CloudKit and push.
 plist_value() { /usr/libexec/PlistBuddy -c "Print :$1" "$entitlements_file" 2>/dev/null || true; }
 [[ "$(plist_value com.apple.developer.icloud-container-identifiers)" == *"$container"* ]] \
@@ -110,8 +165,13 @@ refute_installer() {
 }
 assert_installer "configuration='Development'" 'installer builds the Development configuration'
 assert_installer '-configuration "$configuration"' 'installer passes its configuration to xcodebuild'
-assert_installer 'app="$derived/Build/Products/$configuration/WiltedMac.app"' \
+assert_installer "product='Wilted'" 'installer names the shipped product Wilted'
+assert_installer 'app_name="$product.app"' 'installer derives the Wilted.app bundle name'
+assert_installer 'app="$derived/Build/Products/$configuration/$app_name"' \
     'installer installs the Development product'
+assert_installer 'built_executable" == "$product"' 'installer checks CFBundleExecutable names the product executable'
+assert_installer 'Contents/MacOS/$built_executable' 'installer checks the executable exists inside the bundle'
+assert_installer 'built_name" == "$product"' 'installer checks CFBundleName matches the product'
 assert_installer 'codesign --display --entitlements' 'installer audits the built entitlements'
 assert_installer 'aps-environment</key><string>development</string>' 'installer requires the development push entitlement'
 assert_installer 'embedded.provisionprofile' 'installer requires an embedded cached profile'
@@ -136,10 +196,19 @@ printf '%s\n' '#!/usr/bin/env bash' \
     '  [[ "$1" == WILTED_SOURCE_COMMIT=* ]] && source_commit="${1#WILTED_SOURCE_COMMIT=}"' \
     '  shift' \
     'done' \
-    'app="$WILTED_TEST_DERIVED/Build/Products/$configuration/WiltedMac.app"' \
-    'mkdir -p "$app/Contents"' \
+    'app="$WILTED_TEST_DERIVED/Build/Products/$configuration/Wilted.app"' \
+    'mkdir -p "$app/Contents/MacOS"' \
     '[[ "${WILTED_TEST_NO_PROFILE:-0}" == 1 ]] || : >"$app/Contents/embedded.provisionprofile"' \
+    'if [[ "${WILTED_TEST_LEGACY_EXECUTABLE:-0}" == 1 ]]; then' \
+    '  executable=WiltedMac' \
+    'else' \
+    '  executable=Wilted' \
+    '  printf "#!/bin/sh\\nexit 0\\n" >"$app/Contents/MacOS/$executable"' \
+    '  chmod +x "$app/Contents/MacOS/$executable"' \
+    'fi' \
     '/usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string com.zerodelta.wilted.mac" "$app/Contents/Info.plist" >/dev/null' \
+    '/usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string $executable" "$app/Contents/Info.plist" >/dev/null' \
+    '/usr/libexec/PlistBuddy -c "Add :CFBundleName string Wilted" "$app/Contents/Info.plist" >/dev/null' \
     '/usr/libexec/PlistBuddy -c "Add :WiltedSourceCommit string $source_commit" "$app/Contents/Info.plist" >/dev/null' \
     >"$fake_bin/xcodebuild"
 printf '%s\n' '#!/usr/bin/env bash' \
@@ -161,15 +230,17 @@ done
 chmod +x "$fake_bin"/*
 
 run_installer() {
-    local output="$1" entitlements="$2" no_profile="${3:-0}"
+    local output="$1" entitlements="$2" no_profile="${3:-0}" legacy_executable="${4:-0}"
     rm -rf "$tmp_root/derived" "$tmp_root/markers"
     mkdir -p "$tmp_root/markers"
     PATH="$fake_bin:/usr/bin:/bin:/usr/sbin:/sbin" \
         WILTED_INSTALL_LIBRARY_URL="$tmp_root/absent.sqlite" \
+        WILTED_INSTALL_TRASH_DIR="$tmp_root/trash" \
         WILTED_TEST_ARGV="$tmp_root/argv" \
         WILTED_TEST_DERIVED="$tmp_root/derived" \
         WILTED_TEST_ENTITLEMENTS="$entitlements" \
         WILTED_TEST_NO_PROFILE="$no_profile" \
+        WILTED_TEST_LEGACY_EXECUTABLE="$legacy_executable" \
         WILTED_TEST_MARKERS="$tmp_root/markers" \
         bash "$installer" "$destination" >"$output" 2>&1
 }
@@ -180,7 +251,7 @@ assert_refused() {
         fail "$label: quit, replace or launch ran ($(ls "$tmp_root/markers" | tr '\n' ' '))"
     elif ! grep -Fq -- "$message" "$output"; then
         fail "$label: missing '$message'"
-    elif [[ -e "$destination/WiltedMac.app" ]]; then
+    elif [[ -e "$destination/Wilted.app" ]]; then
         fail "$label: a bundle reached the destination"
     else
         pass "$label"
@@ -218,6 +289,38 @@ else
     assert_refused "$tmp_root/no-profile.out" 'install.error built app has no embedded provisioning profile' \
         'a product without the cached profile is refused before quit or replace'
 fi
+if run_installer "$tmp_root/legacy-executable.out" "$entitled" 0 1; then
+    fail 'installer accepted a product whose metadata names the former executable'
+else
+    assert_refused "$tmp_root/legacy-executable.out" \
+        "install.error built bundle executable is 'WiltedMac', expected 'Wilted'" \
+        'a product whose CFBundleExecutable does not match the shipped executable is refused'
+fi
+
+# 4b. The previous WiltedMac.app is retired to the Trash only after every audit
+#     passes, and a failed replacement puts it back. The shared bundle
+#     identifier never changed, so this predecessor is not treated as a rival.
+legacy_bundle="$destination/WiltedMac.app"
+mkdir -p "$legacy_bundle/Contents/MacOS" "$legacy_bundle/Contents/Resources"
+/usr/libexec/PlistBuddy -c 'Add :CFBundleIdentifier string com.zerodelta.wilted.mac' \
+    -c 'Add :CFBundleExecutable string WiltedMac' "$legacy_bundle/Contents/Info.plist" >/dev/null
+printf '%s\n' previous >"$legacy_bundle/Contents/Resources/marker"
+if run_installer "$tmp_root/legacy-retired.out" "$entitled"; then
+    fail 'installer completed with a deliberately failing replacement'
+elif ! grep -Fq "install.legacy moved=$legacy_bundle trash=" "$tmp_root/legacy-retired.out"; then
+    fail 'installer did not move the verified WiltedMac.app to the Trash'
+elif ! grep -Fq 'install.legacy restored=' "$tmp_root/legacy-retired.out"; then
+    fail 'installer did not restore the predecessor after replacement failed'
+elif [[ "$(cat "$legacy_bundle/Contents/Resources/marker" 2>/dev/null)" != previous ]]; then
+    fail 'the restored predecessor lost its contents'
+elif [[ -e "$destination/Wilted.app" ]]; then
+    fail 'a failed replacement left a Wilted.app in the destination'
+elif find "$tmp_root/trash" -name '*legacy*.app' -print -quit 2>/dev/null | grep -q .; then
+    fail 'the restored predecessor was left in the Trash'
+else
+    pass 'the previous WiltedMac.app is retired to the Trash and restored when replacement fails'
+fi
+rm -rf "$legacy_bundle"
 
 # 5. Swift source contract: one pure selection decides the engine; no env-only gate.
 grep -Fq 'struct WiltedMacLibraryRuntimeSelection' "$selection_source" \

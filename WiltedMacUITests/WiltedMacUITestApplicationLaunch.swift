@@ -25,7 +25,7 @@ enum WiltedMacUITestApplicationLaunch {
               products.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent == "Build" else {
             throw LaunchError.refused("The UI runner must be inside native build products.")
         }
-        let targetURL = products.appendingPathComponent("WiltedMac.app", isDirectory: true)
+        let targetURL = products.appendingPathComponent("Wilted.app", isDirectory: true)
         let bundleID = "com.zerodelta.wilted.mac"
         guard let target = Bundle(url: targetURL), target.bundleIdentifier == bundleID,
               let executableURL = target.executableURL else {

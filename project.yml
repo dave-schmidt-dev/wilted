@@ -26,8 +26,8 @@ configs:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "0.10.0"
-    CURRENT_PROJECT_VERSION: "23"
+    MARKETING_VERSION: "0.10.1"
+    CURRENT_PROJECT_VERSION: "24"
     WILTED_SOURCE_COMMIT: ""
     CODE_SIGN_STYLE: Manual
     CODE_SIGN_IDENTITY: "-"
@@ -39,6 +39,10 @@ targets:
     type: application
     platform: macOS
     deploymentTarget: "14.0"
+    # XcodeGen derives the scheme's buildable and the unit-test TEST_HOST from
+    # productName; PRODUCT_NAME below makes the built bundle agree with it.
+    # Both are required when the product name differs from the target name.
+    productName: Wilted
     sources:
       - path: WiltedMac
       - path: Producer/Runtime/src/wilted/article_voice.py
@@ -65,6 +69,16 @@ targets:
         # Source bundle ID; Apple App ID ownership and portal registration remain
         # separate attended evidence.
         PRODUCT_BUNDLE_IDENTIFIER: com.zerodelta.wilted.mac
+        # The shipped product is Wilted.app with a Wilted executable. The target
+        # and scheme keep their historical WiltedMac names so test hosts,
+        # schemes, derived data keys and build scripts still name the same
+        # targets. Info.plist reads CFBundleExecutable from EXECUTABLE_NAME, so
+        # it follows this product name.
+        PRODUCT_NAME: Wilted
+        # Every source file and unit test addresses the app as `WiltedMac`
+        # (`@testable import WiltedMac`), so the Swift module keeps its name
+        # while the bundle and executable rename.
+        PRODUCT_MODULE_NAME: WiltedMac
         INFOPLIST_FILE: WiltedMac/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         # The leaf green is the app accent, so controls and sidebar labels
@@ -412,6 +426,10 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.zerodelta.wilted.mac.tests
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_NSPrincipalClass: WiltedMacTests.WiltedMacTestBundleObserver
+        # The unit-test bundle loads inside the shipped app. Pinned explicitly
+        # so the Wilted.app product and the host path cannot drift apart.
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Wilted.app/Contents/MacOS/Wilted
+        BUNDLE_LOADER: $(TEST_HOST)
 
   WiltediOSTests:
     type: bundle.unit-test

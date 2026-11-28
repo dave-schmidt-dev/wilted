@@ -8,7 +8,7 @@ assert_gatekeeper_contract() {
   assert_contains 'test-without-building' "$gate"
   assert_contains 'codesign --verify --deep --strict' "$gate"
   assert_contains 'WiltedMacUITests-Runner.app' "$gate"
-  assert_contains 'WiltedMac.app' "$gate"
+  assert_contains 'Wilted.app' "$gate"
   assert_contains 'WILTED_DEVELOPMENT_TEAM' "$gate"
   assert_contains "wilted_development_team=\"\${WILTED_DEVELOPMENT_TEAM:-4CJ49V6QHW}\"" "$gate"
   assert_contains "CODE_SIGN_IDENTITY='Apple Development'" "$gate"

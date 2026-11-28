@@ -17,7 +17,7 @@ wilted_mac_test_host_pattern() {
   canonical_root="$(cd -P "$repo_root" 2>/dev/null && pwd)" || return 1
   cache_root="$canonical_root/.build/xcode"
   cache_root="$(printf '%s' "$cache_root" | sed 's/[][\\.^$*+?(){}|]/\\&/g')"
-  printf '%s/.*/WiltedMac\\.app/Contents/MacOS/WiltedMac\n' "$cache_root"
+  printf '%s/.*/Wilted\\.app/Contents/MacOS/Wilted\n' "$cache_root"
 }
 
 ## Matches only hosts this gate run built into its own unique temp root, so a
@@ -27,7 +27,7 @@ wilted_gate_owned_mac_test_host_pattern() {
   [[ -n "$gate_root" && -d "$gate_root" && ! -L "$gate_root" ]] || return 1
   canonical_root="$(cd -P "$gate_root" 2>/dev/null && pwd)" || return 1
   canonical_root="$(printf '%s' "$canonical_root" | sed 's/[][\\.^$*+?(){}|]/\\&/g')"
-  printf '%s/legs/.*/WiltedMac\\.app/Contents/MacOS/WiltedMac\n' "$canonical_root"
+  printf '%s/legs/.*/Wilted\\.app/Contents/MacOS/Wilted\n' "$canonical_root"
 }
 
 ## Quits every Mac test host still running from this gate run's temp root.
@@ -106,13 +106,13 @@ wilted_mac_test_host_cleanup_fixture() (
   set -Eeuo pipefail
   local scratch="$1" repo_root="$2" pattern owned_repo owned_host foreign_host protected_host
   local owned_pid foreign_pid protected_pid owned_matches="" attempt gate_root gate_pid peer_gate_pid
-  local gate_host_tail="legs/macos-unit-tests/products/Debug/WiltedMac.app/Contents/MacOS/WiltedMac"
+  local gate_host_tail="legs/macos-unit-tests/products/Debug/Wilted.app/Contents/MacOS/Wilted"
   mkdir -p "$scratch/mac-cleanup-owned-worktree"
   owned_repo="$(cd -P "$scratch/mac-cleanup-owned-worktree" && pwd)"
   pattern="$(wilted_mac_test_host_pattern "$owned_repo")"
-  owned_host="$owned_repo/.build/xcode/native-cleanup-selftest/WiltedMac.app/Contents/MacOS/WiltedMac"
-  foreign_host="$scratch/peer-worktree/.build/xcode/native-cleanup-selftest/WiltedMac.app/Contents/MacOS/WiltedMac"
-  protected_host="$(cd -P "$repo_root" && pwd)/.build/xcode/native-macos-ui-tests/WiltedMac.app/Contents/MacOS/WiltedMac"
+  owned_host="$owned_repo/.build/xcode/native-cleanup-selftest/Wilted.app/Contents/MacOS/Wilted"
+  foreign_host="$scratch/peer-worktree/.build/xcode/native-cleanup-selftest/Wilted.app/Contents/MacOS/Wilted"
+  protected_host="$(cd -P "$repo_root" && pwd)/.build/xcode/native-macos-ui-tests/Wilted.app/Contents/MacOS/Wilted"
   /bin/bash -c 'exec -a "$1" /bin/sleep 60' _ "$owned_host" &
   owned_pid=$!
   /bin/bash -c 'exec -a "$1" /bin/sleep 60' _ "$foreign_host" &

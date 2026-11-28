@@ -14,6 +14,7 @@ test-audit-walkthrough test-audit-walkthrough.sh
 test-pipeline-worker test-pipeline-worker.sh
 test-preparation-runtime test-preparation-runtime.sh
 test-install-mac-app test-install-mac-app.sh
+test-install-mac-legacy test-install-mac-legacy.sh
 test-install-mac-contract test-install-mac-contract.sh
 test-source-stamp test-source-stamp.sh
 test-temp-sweep test-temp-sweep.sh

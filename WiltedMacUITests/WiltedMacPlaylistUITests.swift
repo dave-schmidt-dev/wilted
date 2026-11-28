@@ -133,8 +133,18 @@ extension WiltedMacJourneyUITests {
         try waitForPlaylistWriteAcknowledgments(1)
         let editRules = app.buttons["wilted-playlist-edit-rules"]
         try requireControl(editRules, name: "Edit Rules", timeout: 10)
-        editRules.click()
+        element(app, "wilted-navigation-larder").click()
+        let playlistRow = element(app, "wilted-navigation-playlist:\(playlistID)")
+        playlistRow.rightClick()
+        let settings = app.menuItems["Settings…"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.click()
         let sheet = element(app, "wilted-playlist-rules-sheet")
+        try requireElement(sheet, name: "Rules sheet", timeout: 10)
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+        playlistRow.click()
+        editRules.click()
         try requireElement(sheet, name: "Rules sheet", timeout: 10)
 
         let help = app.buttons["wilted-playlist-rule-help"]

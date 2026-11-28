@@ -101,7 +101,7 @@ xcode_test_leg() {
     local -a mac_test_env=()
     if [[ "$label" == macos-unit-tests ]]; then
       mac_test_env=("WILTED_TEST_TMPDIR=$WILTED_TEMP_LEG_WORK")
-      mac_test_env+=("DYLD_FRAMEWORK_PATH=$products_dir/Debug/WiltedMac.app/Contents/Frameworks")
+      mac_test_env+=("DYLD_FRAMEWORK_PATH=$products_dir/Debug/Wilted.app/Contents/Frameworks")
     elif [[ "$label" == ios-unit-tests ]]; then
       mac_test_env=("DYLD_FRAMEWORK_PATH=$products_dir/Debug-iphonesimulator/WiltediOS.app/Frameworks")
     elif [[ "$label" == ios27-appintents-tests ]]; then
