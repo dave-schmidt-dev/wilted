@@ -171,6 +171,37 @@ struct WiltedMacSettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("wilted-text-scale")
+                Picker("Contrast", selection: Binding(
+                    get: { model.contrast },
+                    set: { model.setContrast($0) }
+                )) {
+                    ForEach(WiltedTheme.Contrast.allCases) { contrast in
+                        Text(contrast.label).tag(contrast)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("wilted-contrast")
+                Text("System follows your Mac's Increase Contrast setting. Higher uses the stronger palette in light and dark.")
+                    .wiltedFont(.utility)
+                    .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("wilted-contrast-notice")
+                Picker("Reading font", selection: Binding(
+                    get: { model.readingFont },
+                    set: { model.setReadingFont($0) }
+                )) {
+                    ForEach(WiltedTheme.ReadingFont.allCases) { font in
+                        Text(font.label).tag(font)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("wilted-reading-font")
+                Text("OpenDyslexic by Abbie Gonzalez is bundled under the SIL Open Font License. "
+                    + "It applies to transcripts and Notebook reading text.")
+                    .wiltedFont(.utility)
+                    .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("wilted-reading-font-notice")
                 Toggle("Show counts in the sidebar", isOn: Binding(
                     get: { model.showsSidebarCounts },
                     set: { model.showsSidebarCounts = $0 }
@@ -188,6 +219,8 @@ struct WiltedMacSettingsView: View {
 
     var appearanceHelp: WiltedMacHelpContent {
         WiltedMacHelpContent(title: "Appearance", text: "Applies to every screen. Icons and artwork grow with the text. "
+            + "System contrast follows your Mac's Increase Contrast setting; Higher uses the stronger palette in light and dark. "
+            + "The reading font changes transcript prose, cue text, and Notebook excerpts and notes. "
             + "Sidebar counts number the episodes ready to play beside Larder and the episodes still to decide beside Feeds.")
     }
 

@@ -95,7 +95,7 @@ struct LibraryTranscriptView: View {
                         .accessibilityIdentifier("wilted-library-transcript-speaker-\(index)")
                 }
                 Text(cue.text)
-                    .wiltedFont(.body)
+                    .wiltedReadingFont()
                     .fontWeight(isCurrent ? .bold : .regular)
                     .foregroundStyle(isCurrent ? WiltedTheme.color(.progress, scheme: colorScheme) : primary)
                     .multilineTextAlignment(.leading)
@@ -127,9 +127,10 @@ struct LibraryTranscriptView: View {
 
     private func proseText(_ text: String) -> some View {
         Text(text)
-            .wiltedFont(.body)
+            .wiltedReadingFont()
             .foregroundStyle(primary)
             .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityIdentifier("wilted-library-transcript-text")
     }

@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.10.3] - 2026-11-29
+
+### Added
+
+- Choose OpenDyslexic for transcripts, Notebook excerpts, and editable notes on Mac or iPhone. Each device starts with the system font.
+- Choose Higher contrast in Appearance, or leave contrast on System to follow Increase Contrast in light and dark appearances.
+
 ### Changed
 
 - Clickable feed names, episode titles, and inline text actions on Mac now show a link color and underline before hover.

@@ -112,7 +112,9 @@ struct WiltedMacNotebookView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func clipCard(_ entry: LibraryNotebookEntry) -> some View {
+    /// Internal rather than private so the reading-font rendering regressions
+    /// can draw one real saved-moment card without opening the owner's store.
+    func clipCard(_ entry: LibraryNotebookEntry) -> some View {
         VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -133,8 +135,9 @@ struct WiltedMacNotebookView: View {
 
             if let excerpt = entry.textExcerpt, !excerpt.isEmpty {
                 Text(excerpt)
-                    .wiltedFont(.body)
+                    .wiltedReadingFont()
                     .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("wilted-notebook-excerpt-\(entry.id.rawValue)")
             } else {
                 Text("Transcript excerpt unavailable for this revision.")
@@ -144,6 +147,7 @@ struct WiltedMacNotebookView: View {
 
             TextField("Add a note", text: draft(for: entry), axis: .vertical)
                 .textFieldStyle(.roundedBorder)
+                .wiltedReadingFont()
                 .lineLimit(2...5)
                 .accessibilityIdentifier("wilted-notebook-note-\(entry.id.rawValue)")
 

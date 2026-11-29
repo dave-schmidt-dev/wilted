@@ -129,6 +129,8 @@ final class LibraryHitTargetTests: XCTestCase {
         let settings = LibrarySettingsStore(defaults: fixture.defaults)
         let hosted = HostedView(LibrarySettingsView(settings: settings, model: fixture.model, playingID: nil, onDone: {}))
         let ids = ["wilted-library-settings-text-scale-standard", "wilted-library-settings-text-scale-largest",
+                   "wilted-library-settings-contrast-system", "wilted-library-settings-contrast-higher",
+                   "wilted-library-settings-reading-font-system", "wilted-library-settings-reading-font-openDyslexic",
                    "wilted-library-settings-skip-back", "wilted-library-settings-skip-forward",
                    "wilted-library-settings-storage-info", "wilted-library-settings-remove-audio"]
         assertTargets(ids.compactMap { hosted.element($0) }, in: "Settings")

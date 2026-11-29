@@ -41,9 +41,11 @@ final class WiltedMacNowPlayingControlsTests: XCTestCase {
                     let completion = try line { $0.contains("Mark completed") }
                     let more = try line { words($0).contains("More") }
                     let transcript = try line { $0.contains("Transcript") }
-                    let notes = try line { $0.contains("Notes") && !$0.contains("Field") }
                     let speed = try line { $0.contains("Speed") }
                     let rate = try line { $0.contains("1.25") }
+                    let notes = try XCTUnwrap(lines.first {
+                        $0.text == "Notes" && abs($0.frame.midY - transcript.frame.midY) < 6
+                    }, context)
 
                     // The header is artwork, title and show only; the controls follow it.
                     XCTAssertLessThan(title.frame.minY, 72, context)

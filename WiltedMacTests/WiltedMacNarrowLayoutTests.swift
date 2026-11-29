@@ -126,12 +126,32 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
                 for active in [false, true] {
                     let view = WiltedMacLarderView(model: model, paneMode: .side)
                         .larderRow(episode, position: 1, count: 1, showsGroupName: active)
-                    let lines = try WiltedMacHeadless.recognizedLines(view, size: CGSize(width: width, height: 200))
+                    let size = CGSize(width: width, height: 200)
+                    let recognitionCanvas = view.padding(24)
+                        .frame(width: width, height: 200, alignment: .topLeading)
+                        .background(Color.white)
+                    let recognitionBitmap = try WiltedMacHeadless.render(recognitionCanvas, size: size, scale: 2)
+                    let recognitionImage = try XCTUnwrap(recognitionBitmap.cgImage)
+                    let textImage = recognitionImage.width > 2_048
+                        ? try XCTUnwrap(recognitionImage.cropping(to: CGRect(
+                            x: 0, y: 0, width: min(2_000, recognitionImage.width), height: recognitionImage.height)))
+                        : recognitionImage
+                    let lines = try WiltedMacHeadless.recognizedLines(in: NSBitmapImageRep(cgImage: textImage))
                     var baselines: [CGFloat] = []
                     for line in lines where !baselines.contains(where: { abs($0 - line.top) < 0.025 }) {
                         baselines.append(line.top)
                     }
-                    let title = try XCTUnwrap(lines.first { $0.text.contains("Evening") }, "title stays visible: \(lines)")
+                    guard let titleLine = lines.first(where: { $0.text.contains("Evening") }) else {
+                        let attachment = XCTAttachment(
+                            data: try XCTUnwrap(recognitionBitmap.representation(using: .png, properties: [:])),
+                            uniformTypeIdentifier: "public.png")
+                        attachment.name = "missing-larder-title-state-\(index)-\(Int(width))-\(active ? "active" : "larder")"
+                        attachment.lifetime = .keepAlways
+                        add(attachment)
+                        XCTFail("title stays visible: state=\(index) width=\(width) active=\(active): \(lines)")
+                        continue
+                    }
+                    let title = titleLine
                     XCTAssertEqual(lines.filter { $0.text.contains("Evening") }.count, 1, "one title line: \(lines)")
                     let publication = published.formatted(date: .numeric, time: .omitted)
                     if state.0.isInFlight || state.1.isRunning {

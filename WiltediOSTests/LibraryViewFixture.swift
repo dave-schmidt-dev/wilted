@@ -20,7 +20,7 @@ final class LibraryViewFixture {
     private let mirror: FileLibraryStore
 
     /// `linked` is whether the Mac has linked the phone; the hosted views offer no download until it has.
-    init(linked: Bool = true) throws {
+    init(linked: Bool = true, writableNotebook: Bool = false) throws {
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
         defaults = UserDefaults(suiteName: suite)!
         let cache = FileMediaCache(rootURL: scratch.appendingPathComponent("cache"))
@@ -31,7 +31,7 @@ final class LibraryViewFixture {
             transport: phone, store: mirror, deviceID: "phone",
             mediaCache: cache,
             mediaTiming: LibraryMediaTiming(pollInterval: .milliseconds(5), offerTimeout: .seconds(5), watchdog: .seconds(30)),
-            preferences: defaults, timeZone: TimeZone(identifier: "UTC")!)
+            preferences: defaults, notebookOutboxURL: writableNotebook ? scratch.appendingPathComponent("notebook.json") : nil, timeZone: TimeZone(identifier: "UTC")!)
         model.deviceLinked = linked
     }
 

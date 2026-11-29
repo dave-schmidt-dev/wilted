@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import XCTest
+@testable import WiltediOS
 
 /// One element of a hosted SwiftUI view's accessibility tree, in window coordinates.
 @MainActor
@@ -63,14 +64,33 @@ enum HostedAccessibility {
 @MainActor
 final class HostedView<Content: View> {
     let window: UIWindow
-    let controller: UIHostingController<Content>
+    let controller: UIHostingController<HostedContrastScope<Content>>
 
-    init(_ content: Content, size: CGSize = CGSize(width: 390, height: 844), dark: Bool = false) {
+    /// - Parameter systemContrast: Pins the resolved platform contrast for a
+    ///   deterministic hosted baseline. Pass `nil` when the test is proving
+    ///   the real UIKit trait instead.
+    init(
+        _ content: Content, size: CGSize = CGSize(width: 390, height: 844), dark: Bool = false,
+        contentSizeCategory: UIContentSizeCategory? = nil,
+        accessibilityContrast: UIAccessibilityContrast? = nil,
+        systemContrast: WiltedTheme.Contrast? = .system
+    ) {
         if !HostedAccessibility.isPrepared {
             XCTFail("call `await HostedAccessibility.prepare()` in setUp, or ScrollView content is missing from the tree")
         }
         _ = HostedAccessibility.enabled
-        controller = UIHostingController(rootView: content)
+        controller = UIHostingController(
+            rootView: HostedContrastScope(content: content, systemContrast: systemContrast))
+        if let contentSizeCategory {
+            // UIViewController's trait overrides are the real UIKit category,
+            // not only the SwiftUI environment value.
+            controller.traitOverrides.preferredContentSizeCategory = contentSizeCategory
+        }
+        if let accessibilityContrast {
+            // The real UIKit Increase Contrast trait, so the SwiftUI
+            // environment signal is proved instead of assumed.
+            controller.traitOverrides.accessibilityContrast = accessibilityContrast
+        }
         window = UIWindow(frame: CGRect(origin: .zero, size: size))
         window.overrideUserInterfaceStyle = dark ? .dark : .light
         window.rootViewController = controller
@@ -142,4 +162,19 @@ final class HostedView<Content: View> {
     }
 
     func element(_ identifier: String) -> HostedElement? { elements().first { $0.identifier == identifier } }
+}
+
+/// Keeps a hosted baseline independent of the simulator's Increase Contrast
+/// setting unless a test deliberately releases the real signal.
+struct HostedContrastScope<Content: View>: View {
+    let content: Content
+    let systemContrast: WiltedTheme.Contrast?
+
+    @ViewBuilder var body: some View {
+        if let systemContrast {
+            content.environment(\.wiltedSystemContrast, systemContrast)
+        } else {
+            content
+        }
+    }
 }

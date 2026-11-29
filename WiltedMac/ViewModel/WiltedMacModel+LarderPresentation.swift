@@ -73,6 +73,8 @@ extension WiltedMacModel {
     /// crash.
     static let preparationRequestSequencePreferenceKey = "wilted.preparation.requestSequence"
     static let textScalePreferenceKey = "wilted.appearance.textScale"
+    static let readingFontPreferenceKey = "wilted.appearance.readingFont"
+    static let contrastPreferenceKey = "wilted.appearance.contrast"
     /// When automation last completed a refresh.
     ///
     /// Kept in preferences rather than the store because losing it costs one
@@ -191,5 +193,7 @@ extension WiltedMacModel {
             deferredAutomaticPreparations = Self.loadDeferredAutomaticPreparations(from: preferences)
         }
         textScale = Self.loadTextScale(from: preferences)
+        readingFont = Self.loadReadingFont(from: preferences)
+        contrast = Self.loadContrast(from: preferences)
     }
 }

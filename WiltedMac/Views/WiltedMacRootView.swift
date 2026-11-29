@@ -62,6 +62,10 @@ struct WiltedMacRootView: View {
                 startupRecovery(failure)
             }
         }
+        // The reader's contrast choice belongs to every state in the window,
+        // not only the ready destination: startup and recovery draw the same
+        // palette, and a sheet or player inherits it from here.
+        .environment(\.wiltedContrast, model.contrast)
         .task {
             // The unit-test host is the app bundle, so this view is shown
             // there too, and it would open the daily driver's own library
@@ -348,6 +352,9 @@ struct WiltedMacRootView: View {
         // One place the chosen size enters the window. Every typographic
         // site reads it back out through `wiltedFont`.
         .environment(\.wiltedTextScale, model.textScale)
+        // The reader's reading face, for the transcript and Notebook text that
+        // opts into it; everything else keeps the platform font above.
+        .environment(\.wiltedReadingFont, model.readingFont)
         // And a base font for everything that never named one. A button, a
         // picker and a sidebar row take the platform's default font rather
         // than a theme role, so they are invisible to `wiltedFont` and stayed

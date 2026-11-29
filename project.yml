@@ -26,8 +26,8 @@ configs:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "0.10.2"
-    CURRENT_PROJECT_VERSION: "25"
+    MARKETING_VERSION: "0.10.3"
+    CURRENT_PROJECT_VERSION: "26"
     WILTED_SOURCE_COMMIT: ""
     CODE_SIGN_STYLE: Manual
     CODE_SIGN_IDENTITY: "-"
@@ -49,6 +49,12 @@ targets:
         buildPhase: resources
       - path: Shared
         optional: true
+        excludes:
+          - Fonts/OpenDyslexic-Regular.otf
+          - Fonts/OFL.txt
+      # The pinned reading face and its licence ship inside the app bundle.
+      - path: Shared/Fonts
+        buildPhase: resources
     dependencies:
       - package: WiltedKit
         product: WiltedDomain
@@ -138,6 +144,9 @@ targets:
         NSLocalNetworkUsageDescription: Wilted uses your local network to send prepared audio directly to your iPhone.
         NSBonjourServices:
           - _wilted-media._tcp
+        # App-local font registration: the reading face stays in the bundle
+        # and is never installed into the user's font library.
+        ATSApplicationFontsPath: .
         WiltedSourceCommit: $(WILTED_SOURCE_COMMIT)
 
   WiltediOS:
@@ -148,6 +157,11 @@ targets:
       - path: WiltediOS
       - path: Shared
         optional: true
+        excludes:
+          - Fonts/OpenDyslexic-Regular.otf
+          - Fonts/OFL.txt
+      - path: Shared/Fonts
+        buildPhase: resources
     dependencies:
       - package: WiltedKit
         product: WiltedDomain
@@ -260,6 +274,10 @@ targets:
         # Weather alerts: asked only when the user turns alerts on for this iPhone; approximate, foreground only.
         NSLocationWhenInUseUsageDescription: Wilted uses your approximate location, only while the app is in use, to check for severe weather alerts near you. It is rounded and sent to the National Weather Service only for that check.
         NSLocationDefaultAccuracyReduced: true
+        # The pinned reading face, registered by the app and never installed
+        # system-wide.
+        UIAppFonts:
+          - OpenDyslexic-Regular.otf
         # The intent the app answers itself (PlayMediaIntentHandler); in-app handling needs it declared here.
         INIntentsSupported:
           - INPlayMediaIntent

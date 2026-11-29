@@ -276,7 +276,7 @@ private struct LibraryNotebookEntryCard: View {
             }
             if let excerpt = entry.textExcerpt, !excerpt.isEmpty {
                 Text(excerpt)
-                    .wiltedFont(.body)
+                    .wiltedReadingFont()
                     .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("wilted-notebook-excerpt-\(entry.id.rawValue)")
@@ -293,7 +293,7 @@ private struct LibraryNotebookEntryCard: View {
             .accessibilityIdentifier("wilted-notebook-source-\(entry.id.rawValue)")
 
             TextField("Add a note", text: $noteDraft, axis: .vertical)
-                .wiltedFont(.body)
+                .wiltedReadingFont()
                 .lineLimit(2...5)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("wilted-notebook-note-\(entry.id.rawValue)")
@@ -334,8 +334,8 @@ private struct LibraryNotebookEntryCard: View {
                         Text("Latest version on Mac")
                             .wiltedFont(.utility)
                             .accessibilityAddTraits(.isHeader)
-                        if let note = remote.note, !note.isEmpty { Text(note).wiltedFont(.body) }
-                        if let excerpt = remote.textExcerpt, !excerpt.isEmpty { Text(excerpt).wiltedFont(.body) }
+                        if let note = remote.note, !note.isEmpty { Text(note).wiltedReadingFont() }
+                        if let excerpt = remote.textExcerpt, !excerpt.isEmpty { Text(excerpt).wiltedReadingFont() }
                     }
                 }
                 Button("Reapply my version") { Task { await model.reapplyNotebookCommand(command.id) } }

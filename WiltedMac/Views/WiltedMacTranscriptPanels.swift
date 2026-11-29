@@ -142,7 +142,7 @@ struct WiltedMacTranscriptPanel: View {
                         if transcript.isReadable, let text = transcript.text {
                             if search.trimmedQuery.isEmpty {
                                 Text(text)
-                                    .wiltedFont(.body)
+                                    .wiltedReadingFont()
                                     .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
                                     .textSelection(.enabled)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -155,7 +155,7 @@ struct WiltedMacTranscriptPanel: View {
                                         WiltedTranscriptTextHighlight.text(
                                             lines[lineIndex], query: search.trimmedQuery, scheme: colorScheme
                                         )
-                                        .wiltedFont(.body)
+                                        .wiltedReadingFont()
                                         .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
                                         .fixedSize(horizontal: false, vertical: true)
                                         .padding(.vertical, 2)

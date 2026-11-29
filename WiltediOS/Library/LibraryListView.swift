@@ -83,11 +83,15 @@ struct LibraryRoot: View {
                 player: player, model: model, onClose: { isPlayerPresented = false }, command: model.playbackCommand,
                 onRetry: { Task { await model.retryFailedStart() } })
                 .environment(\.wiltedTextScale, settings.textScale)
+                .environment(\.wiltedReadingFont, settings.readingFont)
+                .environment(\.wiltedContrast, settings.contrast)
                 .presentationDetents([.large])
         }
         .sheet(isPresented: $isAddPresented) {
             LibraryAddSheet(model: model) { isAddPresented = false }
                 .environment(\.wiltedTextScale, settings.textScale)
+                .environment(\.wiltedReadingFont, settings.readingFont)
+                .environment(\.wiltedContrast, settings.contrast)
                 .presentationDetents([.large])
         }
         .sheet(isPresented: $isSettingsPresented) {
@@ -95,6 +99,8 @@ struct LibraryRoot: View {
                 settings: settings, model: model, playingID: player.item?.entryID,
                 onDone: { isSettingsPresented = false })
                 .environment(\.wiltedTextScale, settings.textScale)
+                .environment(\.wiltedReadingFont, settings.readingFont)
+                .environment(\.wiltedContrast, settings.contrast)
                 .presentationDetents([.large])
         }
         .sheet(isPresented: $isOnboardingPresented) {
@@ -102,11 +108,21 @@ struct LibraryRoot: View {
                 settings: settings, model: model,
                 onContinue: { isOnboardingPresented = false })
                 .environment(\.wiltedTextScale, settings.textScale)
+                .environment(\.wiltedReadingFont, settings.readingFont)
+                .environment(\.wiltedContrast, settings.contrast)
                 .presentationDetents([.large])
                 .interactiveDismissDisabled()
         }
         .tint(WiltedTheme.color(.wiltedLeaf, scheme: colorScheme))
         .environment(\.wiltedTextScale, settings.textScale)
+        .environment(\.wiltedReadingFont, settings.readingFont)
+        .environment(\.wiltedContrast, settings.contrast)
+        .background {
+            LibraryContrastTraitOverride(preference: settings.contrast)
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
         .task { await runtime.start() }
         .task { SiriAuthorization.requestIfNeeded() }
         .task {

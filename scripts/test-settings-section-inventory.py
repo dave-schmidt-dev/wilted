@@ -228,6 +228,10 @@ class ShowSettingsInventory(unittest.TestCase):
 INVENTORY = {
     "general": [
         'wilted-text-scale',
+        'wilted-contrast',
+        'wilted-contrast-notice',
+        'wilted-reading-font',
+        'wilted-reading-font-notice',
         'wilted-sidebar-counts',
         'wilted-appearance-controls',
         'wilted-appearance-help',

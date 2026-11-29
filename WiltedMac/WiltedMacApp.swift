@@ -15,6 +15,9 @@ struct WiltedMacApp: App {
     @NSApplicationDelegateAdaptor(WiltedMacAppDelegate.self) private var appDelegate
 
     init() {
+        // App-local, process-scoped: the pinned face lives inside this bundle
+        // and is never installed into the user's font library.
+        WiltedReadingFontRegistry.registerBundledFont()
         let arguments = ProcessInfo.processInfo.arguments
         let model = Self.makeLaunchModel(arguments: arguments)
         let host = WiltedMacModelHost(model: model)

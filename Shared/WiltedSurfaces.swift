@@ -381,7 +381,7 @@ public struct WiltedSyncedTranscriptView: View {
                     .monospacedDigit()
                     .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
         WiltedTranscriptTextHighlight.text(cue.text, query: highlightQuery, scheme: colorScheme)
-                    .wiltedFont(.body)
+                    .wiltedReadingFont()
                     .foregroundStyle(WiltedTheme.color(isActive ? .primaryText : .secondaryText, scheme: colorScheme))
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)

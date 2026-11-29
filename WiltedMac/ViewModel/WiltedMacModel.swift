@@ -127,6 +127,13 @@ final class WiltedMacModel {
     /// default because 13pt is the system's body size and this is a window
     /// read across a room as often as at a desk.
     var textScale: WiltedTheme.TextScale = .large
+    /// Which face draws reading text. Unlike the scale this defaults to the
+    /// platform's own font, so an untouched preference changes nothing.
+    var readingFont: WiltedTheme.ReadingFont = .system
+    /// Whether the window uses the stronger palette. `system` follows the
+    /// Mac's Increase Contrast setting, so an untouched preference changes
+    /// nothing; `higher` asks for the increased palette explicitly.
+    var contrast: WiltedTheme.Contrast = .system
     var automaticRefreshProblem: String?
     /// What automation is doing, so Settings can show it and a listener can stop it.
     var automationStatus: WiltedAutomationStatus = .idle

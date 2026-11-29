@@ -24,6 +24,8 @@ final class LibrarySettingsStore: ObservableObject {
     nonisolated static let defaultSkipForward = 30
 
     nonisolated static let textScaleKey = "wilted.appearance.textScale"
+    nonisolated static let readingFontKey = "wilted.appearance.readingFont"
+    nonisolated static let contrastKey = "wilted.appearance.contrast"
     nonisolated static let speedKey = "wilted.library.defaultSpeed"
     nonisolated static let skipBackKey = "wilted.library.skipBackSeconds"
     nonisolated static let skipForwardKey = "wilted.library.skipForwardSeconds"
@@ -35,6 +37,16 @@ final class LibrarySettingsStore: ObservableObject {
 
     @Published var textScale: WiltedTheme.TextScale {
         didSet { if textScale != oldValue { defaults.set(textScale.rawValue, forKey: Self.textScaleKey) } }
+    }
+    /// Which face draws transcript and Notebook reading text. The platform
+    /// font unless the listener chooses the bundled OpenDyslexic face.
+    @Published var readingFont: WiltedTheme.ReadingFont {
+        didSet { if readingFont != oldValue { defaults.set(readingFont.rawValue, forKey: Self.readingFontKey) } }
+    }
+    /// System follows the phone's Increase Contrast setting; Higher asks for
+    /// the stronger palette regardless. The default changes nothing.
+    @Published var contrast: WiltedTheme.Contrast {
+        didSet { if contrast != oldValue { defaults.set(contrast.rawValue, forKey: Self.contrastKey) } }
     }
     @Published var defaultSpeed: Double {
         didSet {
@@ -89,6 +101,8 @@ final class LibrarySettingsStore: ObservableObject {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         textScale = Self.loadTextScale(from: defaults)
+        readingFont = Self.loadReadingFont(from: defaults)
+        contrast = Self.loadContrast(from: defaults)
         defaultSpeed = defaults.object(forKey: Self.speedKey) is NSNumber
             ? Self.clampSpeed(defaults.double(forKey: Self.speedKey)) : Self.defaultSpeed
         skipBackSeconds = Self.snapSkip(defaults.object(forKey: Self.skipBackKey) as? Int, fallback: Self.defaultSkipBack)
@@ -142,5 +156,15 @@ final class LibrarySettingsStore: ObservableObject {
     /// system's own sizing until asked, and an unreadable stored value falls back to that.
     nonisolated static func loadTextScale(from defaults: UserDefaults) -> WiltedTheme.TextScale {
         defaults.string(forKey: textScaleKey).flatMap(WiltedTheme.TextScale.init(rawValue:)) ?? .standard
+    }
+
+    /// An unreadable stored face keeps the platform font rather than guessing.
+    nonisolated static func loadReadingFont(from defaults: UserDefaults) -> WiltedTheme.ReadingFont {
+        defaults.string(forKey: readingFontKey).flatMap(WiltedTheme.ReadingFont.init(rawValue:)) ?? .system
+    }
+
+    /// An unreadable stored choice follows the platform rather than guessing.
+    nonisolated static func loadContrast(from defaults: UserDefaults) -> WiltedTheme.Contrast {
+        defaults.string(forKey: contrastKey).flatMap(WiltedTheme.Contrast.init(rawValue:)) ?? .system
     }
 }

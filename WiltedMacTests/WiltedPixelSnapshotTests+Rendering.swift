@@ -15,6 +15,9 @@ extension WiltedPixelSnapshotTests {
         let canvas = size ?? self.canvas
         let content = view
             .environment(\.colorScheme, variant.appearance == .dark ? .dark : .light)
+            // Baseline capture predates the optional palette and must not
+            // follow the recording Mac's Increase Contrast setting.
+            .environment(\.wiltedSystemContrast, .system)
             .environment(
                 \.dynamicTypeSize,
                 variant.dynamicType == .xxxLarge ? .xxxLarge : .medium

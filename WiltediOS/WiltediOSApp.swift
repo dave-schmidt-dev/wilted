@@ -12,14 +12,18 @@ struct WiltediOSApp: App {
 #if DEBUG
     @UIApplicationDelegateAdaptor(WiltediOSDebugAppDelegate.self) private var pushDelegate
 
-    init() {
-        if let scenario = LibraryUITestFixture.scenario() {
-            LibraryUITestFixture.launch(scenario)
-        }
-    }
 #else
     @UIApplicationDelegateAdaptor(LibraryPushAppDelegate.self) private var pushDelegate
 #endif
+
+    init() {
+        WiltedReadingFontRegistry.registerBundledFont()
+#if DEBUG
+        if let scenario = LibraryUITestFixture.scenario() {
+            LibraryUITestFixture.launch(scenario)
+        }
+#endif
+    }
 
     var body: some Scene {
         WindowGroup {

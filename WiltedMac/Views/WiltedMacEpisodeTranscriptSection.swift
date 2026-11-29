@@ -23,7 +23,7 @@ struct WiltedMacEpisodeTranscriptSection: View {
             case .loaded(let transcript):
                 if transcript.isReadable, let text = transcript.text {
                     Text(text)
-                        .wiltedFont(.body)
+                        .wiltedReadingFont()
                         .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)

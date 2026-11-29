@@ -326,9 +326,20 @@ final class WiltedMacFeedPolicyViewTests: XCTestCase {
             }
         }
         fixture.model.settingsSection = .newEpisodes
-        let settings = try WiltedMacHeadless.recognizedText(
-            WiltedMacSettingsView(model: fixture.model), size: CGSize(width: narrowWidth, height: 1_400)
-        ).joined(separator: "\n")
+        let settingsSize = CGSize(width: narrowWidth, height: 1_400)
+        let mountedSettings = WiltedMacHeadless.hosted(
+            WiltedMacSettingsView(model: fixture.model), size: settingsSize
+        )
+        defer { withExtendedLifetime(mountedSettings.window) {} }
+        let selectedSectionRendered = await WiltedMacHeadless.eventually("the selected Settings section renders") {
+            mountedSettings.window.displayIfNeeded()
+            mountedSettings.view.layoutSubtreeIfNeeded()
+            guard let text = try? WiltedMacHeadless.recognizedText(in: mountedSettings.view) else { return false }
+            return fixture.model.settingsSection == .newEpisodes
+                && text.contains { $0.contains("Auto keep") }
+        }
+        let settings = try WiltedMacHeadless.recognizedText(in: mountedSettings.view).joined(separator: "\n")
+        XCTAssertTrue(selectedSectionRendered, settings)
         XCTAssertTrue(settings.contains("Feed defaults"), settings)
         XCTAssertTrue(settings.contains("Auto keep"), settings)
     }

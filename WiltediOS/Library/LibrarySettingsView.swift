@@ -70,7 +70,28 @@ struct LibrarySettingsView: View {
     private var generalCard: some View {
         WiltedSettingsCard(title: LibrarySettingsSection.general.title) {
             iconRow("textformat.size", "Text and icon size") { EmptyView() }
-            segmented(selection: $settings.textScale, identifier: "wilted-library-settings-text-scale")
+            segmented(
+                "Text and icon size", WiltedTheme.TextScale.allCases, selection: $settings.textScale, label: { $0.label },
+                identifier: "wilted-library-settings-text-scale")
+            iconRow("circle.lefthalf.filled", "Contrast") { EmptyView() }
+            segmented(
+                "Contrast", WiltedTheme.Contrast.allCases, selection: $settings.contrast, label: { $0.label },
+                identifier: "wilted-library-settings-contrast")
+            Text("System follows Increase Contrast in Accessibility settings. Higher uses the stronger palette in light and dark.")
+                .wiltedFont(.utility)
+                .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("wilted-library-settings-contrast-notice")
+            iconRow("textformat", "Reading font") { EmptyView() }
+            segmented(
+                "Reading font", WiltedTheme.ReadingFont.allCases, selection: $settings.readingFont, label: { $0.label },
+                identifier: "wilted-library-settings-reading-font")
+            Text("OpenDyslexic by Abbie Gonzalez is bundled under the SIL Open Font License. "
+                + "It applies to transcripts and Notebook reading text.")
+                .wiltedFont(.utility)
+                .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("wilted-library-settings-reading-font-notice")
             scopeNote(.general)
         }
         .accessibilityElement(children: .contain)
@@ -334,13 +355,15 @@ struct LibrarySettingsView: View {
         }
     }
 
-    /// The text-size choice as a row of themed segments (the system control ignores the app's type).
-    private func segmented(selection: Binding<WiltedTheme.TextScale>, identifier: String) -> some View {
+    /// A choice as a row of themed segments (the system control ignores the app's type).
+    private func segmented<Option: Identifiable & Hashable>(
+        _ group: String, _ options: [Option], selection: Binding<Option>, label: @escaping (Option) -> String, identifier: String
+    ) -> some View {
         HStack(spacing: 2) {
-            ForEach(WiltedTheme.TextScale.allCases) { option in
+            ForEach(options) { option in
                 let isSelected = selection.wrappedValue == option
                 Button { selection.wrappedValue = option } label: {
-                    Text(option.label).wiltedFont(.utility)
+                    Text(label(option)).wiltedFont(.utility)
                         .lineLimit(1).minimumScaleFactor(0.7)
                         .frame(maxWidth: .infinity, minHeight: WiltedTheme.Spacing.minimumTouchTarget)
                         .foregroundStyle(isSelected
@@ -353,6 +376,7 @@ struct LibrarySettingsView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .accessibilityLabel("\(group), \(label(option))")
                 .accessibilityIdentifier("\(identifier)-\(option.id)")
             }
         }

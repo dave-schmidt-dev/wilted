@@ -94,6 +94,16 @@ extension WiltedMacModel {
         preferences.set(scale.rawValue, forKey: Self.textScalePreferenceKey)
     }
 
+    func setReadingFont(_ font: WiltedTheme.ReadingFont) {
+        readingFont = font
+        preferences.set(font.rawValue, forKey: Self.readingFontPreferenceKey)
+    }
+
+    func setContrast(_ contrast: WiltedTheme.Contrast) {
+        self.contrast = contrast
+        preferences.set(contrast.rawValue, forKey: Self.contrastPreferenceKey)
+    }
+
     /// An absent or unrecognised value takes the default rather than the
     /// smallest step, so a preference written by a later version that named a
     /// step this one does not know does not silently shrink the window.
@@ -101,6 +111,22 @@ extension WiltedMacModel {
         guard let raw = preferences.string(forKey: textScalePreferenceKey),
               let scale = WiltedTheme.TextScale(rawValue: raw) else { return .large }
         return scale
+    }
+
+    /// An absent, unknown, or later-version face keeps the platform font, so a
+    /// stale preference can never leave reading text unreadable.
+    static func loadReadingFont(from preferences: UserDefaults) -> WiltedTheme.ReadingFont {
+        guard let raw = preferences.string(forKey: readingFontPreferenceKey),
+              let font = WiltedTheme.ReadingFont(rawValue: raw) else { return .system }
+        return font
+    }
+
+    /// An absent or unknown value follows the platform, so a preference from a
+    /// later build cannot strand this one in a palette it does not know.
+    static func loadContrast(from preferences: UserDefaults) -> WiltedTheme.Contrast {
+        guard let raw = preferences.string(forKey: contrastPreferenceKey),
+              let contrast = WiltedTheme.Contrast(rawValue: raw) else { return .system }
+        return contrast
     }
 
     static func loadAutomationSettings(from preferences: UserDefaults) -> WiltedAutomationSettings {
