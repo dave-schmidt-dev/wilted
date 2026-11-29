@@ -81,7 +81,8 @@ extension PodcastPreparationPipeline {
               old.revision.revisionID == candidate.readyRevision.revision.revisionID,
               FileManager.default.fileExists(atPath: old.mediaURL.path) else {
             await journalTerminal(episodeID: episodeID, requestID: requestID, attempt: attempt,
-                                  error: PodcastPreparationError.readyAudioChanged, revisionID: nil)
+                                  error: PodcastPreparationError.readyAudioChanged, revisionID: nil,
+                                  alignedTranscriptModel: policy.alignedTranscriptModel)
             await onJournaled()
             throw PodcastPreparationError.readyAudioChanged
         }
@@ -96,7 +97,8 @@ extension PodcastPreparationPipeline {
             report(PodcastPreparationProgress(
                 stage: "pipeline.start", detail: episode.title,
                 evidence: provenanceEvidence(sourceRevisionID: source.revisionID, sourceHash: source.contentHash,
-                                             codeRevision: codeRevision, policyDigest: attemptDigest)))
+                                             codeRevision: codeRevision, policyDigest: attemptDigest,
+                                             alignedTranscriptModel: policy.alignedTranscriptModel)))
             var keptFields = ["reason": String(summary.prefix(200))]
             if attemptDigest.count <= 256 { keptFields["policyDigest"] = attemptDigest }
             let marker = try? PreparationEvidence(kind: LocalLibraryStore.keptExistingAudioEvidenceKind,
@@ -107,7 +109,8 @@ extension PodcastPreparationPipeline {
                                   revisionID: old.revision.revisionID, summary: summary, fingerprint: fingerprint,
                                   sourceRevisionID: source.revisionID, sourceHash: source.contentHash,
                                   sourceURL: candidate.enclosureURL, codeRevision: codeRevision,
-                                  policyDigest: attemptDigest)
+                                  policyDigest: attemptDigest,
+                                  alignedTranscriptModel: policy.alignedTranscriptModel)
             await onJournaled()
         }
 
@@ -130,7 +133,8 @@ extension PodcastPreparationPipeline {
             let recorded: any Error = cancelled ? CancellationError() : error
             await writes.drain()
             await journalTerminal(episodeID: episodeID, requestID: requestID, attempt: attempt,
-                                  error: recorded, revisionID: nil)
+                                  error: recorded, revisionID: nil,
+                                  alignedTranscriptModel: policy.alignedTranscriptModel)
             await onJournaled()
             throw cancelled ? PodcastPreparationError.cancelled : error
         }
@@ -152,7 +156,8 @@ extension PodcastPreparationPipeline {
         report(PodcastPreparationProgress(
             stage: "pipeline.start", detail: episode.title,
             evidence: provenanceEvidence(sourceRevisionID: stagedRevisionID, sourceHash: staged.contentHash,
-                                         codeRevision: codeRevision, policyDigest: attemptDigest)))
+                                         codeRevision: codeRevision, policyDigest: attemptDigest,
+                                         alignedTranscriptModel: policy.alignedTranscriptModel)))
         do {
             let sourceChapters = try await chapterMarks(for: episode, audioURL: staged.url)
             let preparedURL = preparedAudioURL(for: staged.url)
@@ -195,7 +200,8 @@ extension PodcastPreparationPipeline {
                                   fingerprint: fingerprint, sourceRevisionID: stagedRevisionID,
                                   sourceHash: staged.contentHash, sourceURL: candidate.enclosureURL,
                                   timeline: payload.timeline, codeRevision: codeRevision,
-                                  policyDigest: attemptDigest)
+                                  policyDigest: attemptDigest,
+                                  alignedTranscriptModel: policy.alignedTranscriptModel)
             await onJournaled()
             return .prepared(result)
         } catch let refused as PrepareAgainRefused {
@@ -206,7 +212,8 @@ extension PodcastPreparationPipeline {
             await journalTerminal(episodeID: episodeID, requestID: requestID, attempt: attempt, error: error,
                                   revisionID: nil, fingerprint: fingerprint, sourceRevisionID: stagedRevisionID,
                                   sourceHash: staged.contentHash, sourceURL: candidate.enclosureURL,
-                                  codeRevision: codeRevision, policyDigest: attemptDigest)
+                                  codeRevision: codeRevision, policyDigest: attemptDigest,
+                                  alignedTranscriptModel: policy.alignedTranscriptModel)
             await onJournaled()
             throw error
         }

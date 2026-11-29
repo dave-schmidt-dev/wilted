@@ -68,7 +68,12 @@ class TranscriptSegment:
 # changing it would invalidate every saved transcript and old app request.
 PARAKEET_TDT_0_6B_V3_MODEL = "mlx-community/parakeet-tdt-0.6b-v3"
 
-# The only physical weights Wilted may load for that identity: the verified
+# The 8-bit choice's logical identity. It names the same pinned snapshot as the
+# 16-bit choice, but asks the daemon to load it with the int8 kernel. The
+# aligned cache and replay records keep this name distinct on purpose.
+PARAKEET_TDT_0_6B_V3_INT8_MODEL = "wilted/parakeet-tdt-0.6b-v3-int8"
+
+# The only physical weights Wilted may load for those identities: the verified
 # packaged MLX bfloat16 conversion. The daemon resolves artifacts and provenance
 # from this repository, so requesting the logical ID would load float32 bytes.
 PARAKEET_TDT_0_6B_V3_WEIGHTS = (
@@ -77,17 +82,35 @@ PARAKEET_TDT_0_6B_V3_WEIGHTS = (
 
 _BF16_REVISION = "5668bb2ddf29647ad38cecda5f09371a306381e5"
 
+# Appended to the local snapshot directory only for the explicit 8-bit request.
+# The speech daemon owns the suffix and quantizes the same pinned weights; this
+# runtime never claims a different repository, revision or on-disk size.
+_DAEMON_INT8_SUFFIX = "#linear-int8-g64"
+
 
 def _daemon_model(model_name: str) -> str:
-    """Give the local daemon the exact BF16 snapshot verified against Wilted’s model."""
-    if model_name not in (PARAKEET_TDT_0_6B_V3_MODEL, PARAKEET_TDT_0_6B_V3_WEIGHTS):
+    """Give the local daemon the exact BF16 snapshot verified against Wilted’s model.
+
+    The 8-bit logical identity resolves to that same pinned directory with
+    ``#linear-int8-g64`` appended, which the daemon handles as its int8 load.
+    Every other model name, including an explicit test or recovery model, is
+    requested unchanged.
+    """
+    if model_name not in (
+        PARAKEET_TDT_0_6B_V3_MODEL,
+        PARAKEET_TDT_0_6B_V3_INT8_MODEL,
+        PARAKEET_TDT_0_6B_V3_WEIGHTS,
+    ):
         return model_name
 
     from huggingface_hub import hf_hub_download
 
     for filename in ("config.json", "model.safetensors"):
         path = hf_hub_download(PARAKEET_TDT_0_6B_V3_WEIGHTS, filename, revision=_BF16_REVISION, token=False)
-    return str(Path(path).parent)
+    directory = str(Path(path).parent)
+    if model_name == PARAKEET_TDT_0_6B_V3_INT8_MODEL:
+        return directory + _DAEMON_INT8_SUFFIX
+    return directory
 
 
 # Wall-clock ceiling for one STT transcription run. Matches speech-stack's
@@ -191,8 +214,10 @@ def transcribe_audio(
             ``Path``; callers pass either, so it is coerced to ``Path`` on entry.
         model_name: Logical model identity (default
             ``mlx-community/parakeet-tdt-0.6b-v3``). The live daemon request
-            resolves it to the verified packaged bfloat16 weights repository;
-            an explicit alternate model is requested unchanged.
+            resolves it to the verified packaged bfloat16 weights repository.
+            ``wilted/parakeet-tdt-0.6b-v3-int8`` resolves to that same pinned
+            directory plus the daemon's ``#linear-int8-g64`` suffix; an explicit
+            alternate model is requested unchanged.
         chunk_duration: Seconds of audio decoded per GPU chunk (default 120s).
         overlap_duration: Seconds of overlap between adjacent chunks (default 15s).
 

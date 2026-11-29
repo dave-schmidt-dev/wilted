@@ -156,6 +156,7 @@ extension PodcastPreparationPipeline {
     static func adRemovalOff(_ policy: PodcastPreparationPolicySnapshot) -> PodcastPreparationPolicySnapshot {
         PodcastPreparationPolicySnapshot(
             transcriptPolicy: policy.transcriptPolicy,
+            transcriptionPrecision: policy.transcriptionPrecision,
             removeAds: false,
             removeSelfPromotion: policy.removeSelfPromotion,
             evenOutVoiceLoudness: policy.evenOutVoiceLoudness)

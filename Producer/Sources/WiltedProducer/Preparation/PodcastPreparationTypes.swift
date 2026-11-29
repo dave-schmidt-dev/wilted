@@ -339,12 +339,36 @@ public enum PodcastTranscriptPolicy: String, Codable, Equatable, Sendable {
     case noLocalSTT
 }
 
+/// The local Parakeet precision a new podcast preparation may use.
+///
+/// Both cases name a logical identity. Only the speech daemon resolves it to
+/// the pinned bfloat16 snapshot; 8-bit asks the daemon to quantize that snapshot
+/// on load. The 16-bit case keeps the legacy identity every saved transcript,
+/// cache entry and older app request already names.
+public enum PodcastTranscriptionPrecision: String, Codable, Equatable, Sendable, CaseIterable {
+    case sixteenBit
+    case eightBit
+
+    /// The identity carried in worker requests, aligned-cache keys and replay.
+    public var alignedTranscriptModel: String {
+        switch self {
+        case .sixteenBit: "mlx-community/parakeet-tdt-0.6b-v3"
+        case .eightBit: "wilted/parakeet-tdt-0.6b-v3-int8"
+        }
+    }
+}
+
 /// The processing choices captured when one preparation job is admitted.
 ///
 /// Passing this value into `prepare` keeps a queued job independent of later
 /// preference changes. The default is the pipeline's legacy behavior.
 public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
     public let transcriptPolicy: PodcastTranscriptPolicy
+    /// The precision chosen when this job was admitted. It is part of the same
+    /// snapshot as the transcript policy so the transcript and cut stages, the
+    /// aligned cache and every refill decode cannot disagree if the preference
+    /// changes while the job waits.
+    public let transcriptionPrecision: PodcastTranscriptionPrecision
     public let removeAds: Bool
     /// Whether the show's own promotion (its sponsor roll call, ad-free or
     /// Patreon pitches, events and webinars) is cut as well. Off by default:
@@ -361,24 +385,33 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
 
     public init(
         transcriptPolicy: PodcastTranscriptPolicy,
+        transcriptionPrecision: PodcastTranscriptionPrecision = .sixteenBit,
         removeAds: Bool,
         removeSelfPromotion: Bool = false,
         evenOutVoiceLoudness: Bool = false
     ) {
         self.transcriptPolicy = transcriptPolicy
+        self.transcriptionPrecision = transcriptionPrecision
         self.removeAds = removeAds
         self.removeSelfPromotion = removeSelfPromotion
         self.evenOutVoiceLoudness = evenOutVoiceLoudness
     }
 
+    /// The logical model identity this snapshot's worker requests must carry.
+    public var alignedTranscriptModel: String { transcriptionPrecision.alignedTranscriptModel }
+
     private enum CodingKeys: String, CodingKey {
-        case transcriptPolicy, removeAds, removeSelfPromotion, evenOutVoiceLoudness
+        case transcriptPolicy, transcriptionPrecision, removeAds, removeSelfPromotion, evenOutVoiceLoudness
     }
 
     /// Snapshots stored before the option existed carry no key and read as off.
+    /// An unrecognised precision falls back to 16-bit rather than refusing the
+    /// whole snapshot, which would discard every other admitted choice.
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         transcriptPolicy = try container.decode(PodcastTranscriptPolicy.self, forKey: .transcriptPolicy)
+        transcriptionPrecision = (try? container.decodeIfPresent(
+            PodcastTranscriptionPrecision.self, forKey: .transcriptionPrecision)) ?? .sixteenBit
         removeAds = try container.decode(Bool.self, forKey: .removeAds)
         removeSelfPromotion = try container.decodeIfPresent(Bool.self, forKey: .removeSelfPromotion) ?? false
         evenOutVoiceLoudness = try container.decodeIfPresent(Bool.self, forKey: .evenOutVoiceLoudness) ?? false
@@ -390,6 +423,9 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(transcriptPolicy, forKey: .transcriptPolicy)
         try container.encode(removeAds, forKey: .removeAds)
+        if transcriptionPrecision != .sixteenBit {
+            try container.encode(transcriptionPrecision, forKey: .transcriptionPrecision)
+        }
         if removeSelfPromotion { try container.encode(true, forKey: .removeSelfPromotion) }
         if evenOutVoiceLoudness { try container.encode(true, forKey: .evenOutVoiceLoudness) }
     }

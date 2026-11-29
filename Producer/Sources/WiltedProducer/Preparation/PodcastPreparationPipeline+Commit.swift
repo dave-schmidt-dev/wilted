@@ -157,6 +157,12 @@ extension PodcastPreparationPipeline {
         var hasher = SHA256()
         hasher.update(data: Data(policy.transcriptPolicy.rawValue.utf8))
         hasher.update(data: Data([0, policy.removeAds ? 1 : 0]))
+        // 16-bit is the legacy default, so its digest stays what it always was.
+        // An 8-bit outcome carries a distinct digest, which labels it as another
+        // precision without making every existing preparation look stale.
+        if policy.transcriptionPrecision == .eightBit {
+            hasher.update(data: Data([0]) + Data("transcriptionPrecision8Bit".utf8))
+        }
         if policy.removeSelfPromotion { hasher.update(data: Data([0]) + Data("removeSelfPromotion".utf8)) }
         if policy.evenOutVoiceLoudness { hasher.update(data: Data([0]) + Data("evenOutVoiceLoudness".utf8)) }
         if let labelled {

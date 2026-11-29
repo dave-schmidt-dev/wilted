@@ -260,6 +260,8 @@ INVENTORY = {
         'wilted-processing-low-priority',
         'wilted-automation-transcript-policy',
         'wilted-automation-transcript-explanation',
+        'wilted-automation-transcription-precision',
+        'wilted-automation-transcription-precision-explanation',
     ],
     "ads": [
         'wilted-automation-remove-ads-explanation',

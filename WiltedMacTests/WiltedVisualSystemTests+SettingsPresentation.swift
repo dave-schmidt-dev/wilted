@@ -44,6 +44,12 @@ extension WiltedVisualSystemTests {
         XCTAssertTrue(card.contains("wilted-automation-remove-ads"))
         XCTAssertTrue(card.contains("wilted-automation-transcript-explanation"))
         XCTAssertTrue(card.contains("model.automationSettings.transcriptPolicyExplanation"))
+        XCTAssertTrue(card.contains("wilted-automation-transcription-precision"))
+        XCTAssertTrue(card.contains("wilted-automation-transcription-precision-explanation"))
+        XCTAssertTrue(card.contains("Text(precision.settingsControlLabel)"))
+        XCTAssertTrue(card.contains("WiltedAutomationTranscriptionPrecision.listenerNote"))
+        XCTAssertEqual(WiltedAutomationTranscriptionPrecision.allCases.count, 2,
+                       "only 16-bit and 8-bit are offered")
         XCTAssertTrue(card.contains("wilted-automation-off-peak-start"))
         XCTAssertTrue(card.contains("wilted-automation-off-peak-end"))
         XCTAssertTrue(card.contains("Uses local time. The window may continue overnight."))

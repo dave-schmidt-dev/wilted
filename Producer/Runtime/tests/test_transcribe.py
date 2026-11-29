@@ -9,6 +9,7 @@ import pytest
 from speech_stack import client, isolated
 
 from wilted.transcribe import (
+    PARAKEET_TDT_0_6B_V3_INT8_MODEL,
     PARAKEET_TDT_0_6B_V3_MODEL,
     PARAKEET_TDT_0_6B_V3_WEIGHTS,
     TranscriptionAborted,
@@ -128,6 +129,27 @@ class TestDaemonModelResolution:
             ]
             for call in cached_weights.call_args_list:
                 assert call.kwargs == {"revision": "5668bb2ddf29647ad38cecda5f09371a306381e5", "token": False}
+
+    def test_eight_bit_uses_the_same_pinned_snapshot_with_the_daemon_suffix(self, cached_weights):
+        assert _daemon_model(PARAKEET_TDT_0_6B_V3_INT8_MODEL) == "/fixture/bf16#linear-int8-g64"
+        assert [c.args for c in cached_weights.call_args_list] == [
+            ("rahulsharmavishwakarma/vesper-parakeet-tdt-0.6b-v3-mlx-bf16", file)
+            for file in ("config.json", "model.safetensors")
+        ]
+        for call in cached_weights.call_args_list:
+            assert call.kwargs == {"revision": "5668bb2ddf29647ad38cecda5f09371a306381e5", "token": False}
+
+    def test_sixteen_bit_never_carries_the_eight_bit_suffix(self, cached_weights):
+        for name in (PARAKEET_TDT_0_6B_V3_MODEL, PARAKEET_TDT_0_6B_V3_WEIGHTS):
+            assert _daemon_model(name) == "/fixture/bf16"
+
+    @patch("wilted.transcribe.client.stt_path")
+    def test_eight_bit_request_reaches_the_daemon_with_the_suffix(self, mock_stt_path):
+        mock_stt_path.return_value = self._RESULT
+
+        transcribe_audio(Path("/tmp/test.mp3"), model_name=PARAKEET_TDT_0_6B_V3_INT8_MODEL)
+
+        assert mock_stt_path.call_args.kwargs["model"] == "/fixture/bf16#linear-int8-g64"
 
     @patch("wilted.transcribe.client.stt_path")
     def test_explicit_alternate_model_reaches_the_daemon_unchanged(self, mock_stt_path):

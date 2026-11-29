@@ -4,9 +4,15 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-11-28
+
+### Added
+
+- Choose 16-bit or 8-bit transcription under Settings → Listening → Processing. New preparations default to 16-bit. The 8-bit option uses less memory and can change names or wording.
+
 ### Changed
 
-- Podcast transcription downloads the pinned 1.25 GB bfloat16 model. Existing transcripts and prepared episodes remain usable.
+- Podcast transcription downloads the pinned bfloat16 model. Existing transcripts and prepared episodes remain usable.
 
 ## [0.10.1] - 2026-11-28
 

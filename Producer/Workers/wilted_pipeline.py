@@ -56,6 +56,7 @@ from wilted_worker import silence_trim as _worker_silence_trim
 from wilted_worker import transcript_sources as _worker_transcript_sources
 from wilted_worker.constants import (
     ALIGNED_STT_CACHE_MAXIMUM_ENTRIES,
+    ALIGNED_STT_INT8_MODEL,
     ALIGNED_STT_MODEL,
     ALIGNED_STT_PREVIOUS_MODEL,
     CUT_TOOLS,
@@ -89,6 +90,11 @@ from wilted_worker.transcript_sources import (
     parse_published_transcript,
     published_transcript_matches_audio,
 )
+
+# The two precisions a current app may name. Both transcribe the same audio;
+# the logical IDs keep their aligned caches, refill decodes and cut stages apart.
+ALIGNED_STT_MODELS = (ALIGNED_STT_MODEL, ALIGNED_STT_INT8_MODEL)
+
 
 def run(request: dict) -> dict:
     if request.get("operation") == "summary":
@@ -144,17 +150,17 @@ def run(request: dict) -> dict:
         if Path(request["outputPath"]).resolve() == audio_path.resolve():
             raise WorkerError("cut-output-alias", "prepared output must not alias the downloaded audio")
         _worker_cut_support.preflight_cut_tools()
+    if need_aligned:
         requested_model = request.get("alignedTranscriptModel", ALIGNED_STT_MODEL)
         if requested_model == ALIGNED_STT_PREVIOUS_MODEL:
             _worker_reporting.progress("transcript.stt.model.substituted", f"{requested_model} -> {ALIGNED_STT_MODEL}")
-        elif requested_model != ALIGNED_STT_MODEL:
-            raise WorkerError("aligned-stt-model-required", f"ad removal requires {ALIGNED_STT_MODEL}")
-    elif ad_stage == "transcript":
-        requested_model = request.get("alignedTranscriptModel", ALIGNED_STT_MODEL)
-        if requested_model == ALIGNED_STT_PREVIOUS_MODEL:
-            _worker_reporting.progress("transcript.stt.model.substituted", f"{requested_model} -> {ALIGNED_STT_MODEL}")
-        elif requested_model != ALIGNED_STT_MODEL:
-            raise WorkerError("aligned-stt-model-required", f"ad removal requires {ALIGNED_STT_MODEL}")
+        elif requested_model not in ALIGNED_STT_MODELS:
+            raise WorkerError(
+                "aligned-stt-model-required",
+                f"audio-aligned transcription requires {ALIGNED_STT_MODEL} or {ALIGNED_STT_INT8_MODEL}",
+            )
+        elif requested_model == ALIGNED_STT_INT8_MODEL:
+            _worker_reporting.progress("transcript.stt.model.int8", ALIGNED_STT_INT8_MODEL)
 
     cues: list[dict] = []
     segments = None
@@ -187,8 +193,14 @@ def run(request: dict) -> dict:
 
     audio_duration = None
     if (need_aligned or not cues) and allow_speech_to_text:
-        aligned_model = (ALIGNED_STT_MODEL if need_aligned
-                         else (request.get("alignedTranscriptModel") or ALIGNED_STT_MODEL))
+        # Honor the admitted snapshot for aligned runs too. Substituting the
+        # 16-bit identity here would silently use the other precision, and its
+        # cache entry would hide the mismatch on every later run. The one
+        # exception is the retired 1.1b identity: an older installed app still
+        # names it, and its removal requests are served with 16-bit as before.
+        aligned_model = request.get("alignedTranscriptModel") or ALIGNED_STT_MODEL
+        if need_aligned and aligned_model == ALIGNED_STT_PREVIOUS_MODEL:
+            aligned_model = ALIGNED_STT_MODEL
         source_hash = request.get("sourceHash")
         try:
             audio_duration = _worker_cue_timing.probe_duration(audio_path) if need_aligned else None

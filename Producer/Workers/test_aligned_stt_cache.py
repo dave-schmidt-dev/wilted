@@ -37,6 +37,7 @@ from wilted_worker import gpu_admission as _worker_gpu_admission
 from wilted_worker import reporting as _worker_reporting
 from wilted_worker import transcript_sources as _worker_transcript_sources
 from wilted_worker.constants import ALIGNED_STT_CACHE_SCHEMA_VERSION
+from wilted_worker.microgap_refill import MICROGAP_ALIGNMENT_FRAME_S
 
 CLEAN_AUDIT = {"adEngine": "labelled", "incompleteError": None, "warning": None,
                "unresolvedIds": [], "heldSpans": []}
@@ -278,6 +279,98 @@ class AlignedSTTCacheTests(unittest.TestCase):
         self.run_pipeline()
         cached = json.loads(self.cache_path().read_text())
         self.assertEqual([e["text"] for e in cached["segments"]], ["Before.", "After."])
+
+    def test_int8_choice_is_accepted_cached_and_labelled_with_its_own_model(self):
+        calls = []
+        install_fake_wilted(transcriptions={wp.ALIGNED_STT_INT8_MODEL: [FakeSegment(0, 1, "eight bit words")]})
+        sys.modules["wilted.transcribe"].transcribe_audio = (
+            lambda _path, model_name, **_: calls.append(model_name) or [FakeSegment(0, 1, "eight bit words")]
+        )
+        request = {
+            "protocolVersion": 2, "adStage": "transcript", "audioPath": str(self.audio),
+            "workDir": self.temporary.name, "removeAds": False,
+            "sourceHash": "sha256:eight-bit-source",
+            "alignedTranscriptModel": wp.ALIGNED_STT_INT8_MODEL,
+        }
+        with mock.patch.object(_worker_cue_timing, "probe_duration", return_value=10.0), \
+                redirect_stderr(io.StringIO()) as progress:
+            result = wp.run(request)
+
+        self.assertEqual(result["adStage"], "transcript")
+        self.assertEqual(calls, [wp.ALIGNED_STT_INT8_MODEL])
+        self.assertIn("transcript.stt.model.int8", progress.getvalue())
+        cached = json.loads(self.cache_path(request).read_text())
+        self.assertEqual(cached["model"], wp.ALIGNED_STT_INT8_MODEL)
+        self.assertEqual(cached["sourceHash"], "sha256:eight-bit-source")
+
+    def test_cut_stage_accepts_int8_and_transcribes_with_that_model(self):
+        calls = []
+        install_fake_wilted(transcriptions={wp.ALIGNED_STT_INT8_MODEL: [FakeSegment(0, 1, "eight bit words")]})
+        sys.modules["wilted.transcribe"].transcribe_audio = (
+            lambda _path, model_name, **_: calls.append(model_name) or [FakeSegment(0, 1, "eight bit words")]
+        )
+        request = {
+            "protocolVersion": 2, "adStage": "cut", "audioPath": str(self.audio),
+            "removeAds": True, "workDir": self.temporary.name,
+            "outputPath": str(Path(self.temporary.name) / "prepared.mp3"),
+            "sourceHash": "sha256:eight-bit-cut-source",
+            "alignedTranscriptModel": wp.ALIGNED_STT_INT8_MODEL,
+            "labelledBreaks": [], "labellerCuesDigest": "dummy",
+        }
+        install_fake_ads(FakeLLM())
+        with mock.patch.object(_worker_cut_support, "preflight_cut_tools"), \
+                mock.patch.object(_worker_gpu_admission, "prepare_ad_model_lock",
+                                  return_value=wp.contextlib.nullcontext()), \
+                mock.patch.object(_worker_labelled_outcome, "cut_from_labelled_breaks") as detector, \
+                mock.patch.object(_worker_cue_timing, "probe_duration", return_value=1.0), \
+                redirect_stderr(io.StringIO()):
+            detector.return_value = (self.audio, [], [], [], CLEAN_AUDIT)
+            result = wp.run(request)
+
+        self.assertEqual(result["report"]["outcome"], "noAds")
+        self.assertEqual(calls, [wp.ALIGNED_STT_INT8_MODEL])
+        self.assertEqual(json.loads(self.cache_path(request).read_text())["model"], wp.ALIGNED_STT_INT8_MODEL)
+
+    def test_sixteen_and_eight_bit_cache_the_same_audio_separately(self):
+        calls = []
+        install_fake_wilted(transcriptions={
+            wp.ALIGNED_STT_MODEL: [FakeSegment(0, 1, "sixteen bit words")],
+            wp.ALIGNED_STT_INT8_MODEL: [FakeSegment(0, 1, "eight bit words")],
+        })
+        sys.modules["wilted.transcribe"].transcribe_audio = (
+            lambda _path, model_name, **_: calls.append(model_name) or (
+                [FakeSegment(0, 1, "sixteen bit words")] if model_name == wp.ALIGNED_STT_MODEL
+                else [FakeSegment(0, 1, "eight bit words")])
+        )
+        sixteen = {**self.request, "alignedTranscriptModel": wp.ALIGNED_STT_MODEL}
+        eight = {**self.request, "alignedTranscriptModel": wp.ALIGNED_STT_INT8_MODEL}
+        self.run_pipeline(sixteen)
+        self.run_pipeline(eight)
+
+        self.assertEqual(calls, [wp.ALIGNED_STT_MODEL, wp.ALIGNED_STT_INT8_MODEL])
+        sixteen_path, eight_path = self.cache_path(sixteen), self.cache_path(eight)
+        self.assertNotEqual(sixteen_path, eight_path)
+        self.assertEqual(json.loads(sixteen_path.read_text())["segments"][0]["text"], "sixteen bit words")
+        self.assertEqual(json.loads(eight_path.read_text())["segments"][0]["text"], "eight bit words")
+
+    def test_int8_refill_does_not_borrow_the_sixteen_bit_frame_tolerance(self):
+        install_fake_wilted(transcriptions={
+            wp.ALIGNED_STT_MODEL: [FakeSegment(0, 1, "sixteen bit words")],
+            wp.ALIGNED_STT_INT8_MODEL: [FakeSegment(0, 1, "eight bit words")],
+        })
+        tolerances = []
+
+        def refill(_path, segments, _duration, _transcribe, *, frame_tolerance_s):
+            tolerances.append(frame_tolerance_s)
+            return segments
+
+        with mock.patch.object(_worker_cue_timing, "probe_duration", return_value=1.0), \
+                mock.patch.object(_worker_transcript_sources, "refill_intercue_microgaps", side_effect=refill), \
+                redirect_stderr(io.StringIO()):
+            _worker_transcript_sources.transcribe_with_daemon(self.audio, wp.ALIGNED_STT_MODEL)
+            _worker_transcript_sources.transcribe_with_daemon(self.audio, wp.ALIGNED_STT_INT8_MODEL)
+
+        self.assertEqual(tolerances, [MICROGAP_ALIGNMENT_FRAME_S, 0.0])
 
     def test_an_app_built_before_v3_is_served_with_v3_rather_than_refused(self):
         # The installed app runs this checkout's worker and still names 1.1b

@@ -314,9 +314,12 @@ struct PodcastPreparationPipelineTests {
 
         let snapshot = try JSONDecoder().decode(PodcastPreparationPolicySnapshot.self, from: data)
         #expect(snapshot == PodcastPreparationPolicySnapshot(transcriptPolicy: .bestAvailable, removeAds: true))
+        #expect(snapshot.transcriptionPrecision == .sixteenBit)
 
         let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot)) as? [String: Any]
         #expect(encoded?["readableTranscriptPass"] == nil)
+        #expect(encoded?["transcriptionPrecision"] == nil,
+                "the 16-bit default keeps the bytes every stored snapshot already has")
     }
 
     /// An unreachable transcript document is a downgrade, not a failure: the

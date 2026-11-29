@@ -150,6 +150,77 @@ extension WiltedMacModelTests {
         XCTAssertEqual(WiltedAutomationDownloadPolicy.allNewlyAdmittedUpToTwenty.maximumEpisodesPerRefresh, 20)
     }
 
+    /// Existing installs predate the choice and transcribed at 16-bit. A value
+    /// this build does not know falls back to the same default rather than
+    /// discarding the rest of the settings envelope.
+    func testTranscriptionPrecisionDefaultsToSixteenBitForExistingPreferences() throws {
+        XCTAssertEqual(WiltedAutomationSettings.defaults.transcriptionPrecision, .sixteenBit)
+        XCTAssertEqual(WiltedAutomationTranscriptionPrecision.allCases, [.sixteenBit, .eightBit])
+        XCTAssertEqual(WiltedAutomationTranscriptionPrecision.sixteenBit.settingsControlLabel, "16-bit")
+        XCTAssertEqual(WiltedAutomationTranscriptionPrecision.eightBit.settingsControlLabel, "8-bit")
+        XCTAssertEqual(WiltedAutomationTranscriptionPrecision.listenerNote,
+                       "8-bit uses less memory and can mishear names or change words.")
+
+        let legacy = #"{"version":1,"refreshPolicy":{"kind":"manual"},"downloadPolicy":"manual","processingPolicy":{"kind":"immediate"},"transcriptPolicy":"bestAvailable","removeAds":true}"#
+        let decoded = try JSONDecoder().decode(WiltedAutomationSettings.self, from: Data(legacy.utf8))
+        XCTAssertEqual(decoded.transcriptionPrecision, .sixteenBit)
+        XCTAssertEqual(decoded, .defaults)
+
+        let future = #"{"version":1,"refreshPolicy":{"kind":"manual"},"downloadPolicy":"manual","processingPolicy":{"kind":"immediate"},"transcriptPolicy":"bestAvailable","transcriptionPrecision":"unknownFuturePrecision","removeAds":true}"#
+        let futureDecoded = try JSONDecoder().decode(WiltedAutomationSettings.self, from: Data(future.utf8))
+        XCTAssertEqual(futureDecoded.transcriptionPrecision, .sixteenBit)
+    }
+
+    /// Selection and reversal both survive a relaunch, and the stored choice is
+    /// the admitted policy's precision rather than a second source of truth.
+    func testTranscriptionPrecisionPersistsAndReversesAcrossRelaunch() throws {
+        let preferences = try automationSettingsPreferences()
+        let directory = temporaryDirectory("transcription-precision-relaunch")
+        let eightBit = WiltedAutomationSettings(
+            refreshPolicy: .manual, downloadPolicy: .manual, processingPolicy: .immediate,
+            transcriptPolicy: .bestAvailable, transcriptionPrecision: .eightBit, removeAds: true
+        )
+
+        let first = WiltedMacModel(arguments: [], stateDirectoryOverride: directory, preferences: preferences)
+        first.setAutomationSettings(eightBit)
+        let second = WiltedMacModel(arguments: [], stateDirectoryOverride: directory, preferences: preferences)
+        XCTAssertEqual(second.automationSettings.transcriptionPrecision, .eightBit)
+        XCTAssertEqual(
+            WiltedMacModel.preparationPolicySnapshot(from: second.automationSettings).transcriptionPrecision,
+            .eightBit
+        )
+        XCTAssertEqual(
+            WiltedMacModel.preparationPolicySnapshot(from: second.automationSettings).alignedTranscriptModel,
+            PodcastPreparationPipeline.alignedTranscriptInt8Model
+        )
+
+        let sixteenBit = WiltedAutomationSettings(
+            refreshPolicy: .manual, downloadPolicy: .manual, processingPolicy: .immediate,
+            transcriptPolicy: .bestAvailable, transcriptionPrecision: .sixteenBit, removeAds: true
+        )
+        second.setAutomationSettings(sixteenBit)
+        let third = WiltedMacModel(arguments: [], stateDirectoryOverride: directory, preferences: preferences)
+        XCTAssertEqual(third.automationSettings.transcriptionPrecision, .sixteenBit)
+        XCTAssertEqual(
+            WiltedMacModel.preparationPolicySnapshot(from: third.automationSettings).alignedTranscriptModel,
+            PodcastPreparationPipeline.alignedTranscriptModel
+        )
+    }
+
+    func testTranscriptionPrecisionMapsToTheWorkerModelIdentity() throws {
+        let eightBit = WiltedAutomationSettings(
+            refreshPolicy: .manual, downloadPolicy: .manual, processingPolicy: .immediate,
+            transcriptPolicy: .bestAvailable, transcriptionPrecision: .eightBit, removeAds: true
+        )
+        let policy = WiltedMacModel.preparationPolicySnapshot(from: eightBit)
+        XCTAssertEqual(policy.transcriptionPrecision, .eightBit)
+        XCTAssertEqual(policy.alignedTranscriptModel, "wilted/parakeet-tdt-0.6b-v3-int8")
+
+        let sixteenBit = WiltedMacModel.preparationPolicySnapshot(from: eightBit, transcriptionPrecision: .sixteenBit)
+        XCTAssertEqual(sixteenBit.transcriptionPrecision, .sixteenBit)
+        XCTAssertEqual(sixteenBit.alignedTranscriptModel, "mlx-community/parakeet-tdt-0.6b-v3")
+    }
+
     func testLegacyReadableTranscriptSettingDecodesButIsNotReencoded() throws {
         let payload = #"{"version":1,"refreshPolicy":{"kind":"manual"},"downloadPolicy":"manual","processingPolicy":{"kind":"immediate"},"transcriptPolicy":"bestAvailable","removeAds":true,"readableTranscriptPass":false}"#
 

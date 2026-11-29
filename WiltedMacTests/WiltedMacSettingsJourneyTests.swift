@@ -189,6 +189,17 @@ final class WiltedMacSettingsJourneyTests: XCTestCase {
         XCTAssertTrue(offPeakText.contains("The window may continue overnight"), offPeakText)
         XCTAssertTrue(offPeakText.contains("Level voices"), offPeakText)
 
+        // The precision controls live below the visible part of a tall
+        // Processing card, so read the hosted accessibility tree rather than
+        // pixels: the note and both choices still have to be present.
+        let mountedSettings = WiltedMacHeadless.hosted(WiltedMacRootView(model: model))
+        defer { withExtendedLifetime(mountedSettings.window) {} }
+        _ = try XCTUnwrap(accessibilityNode(
+            in: mountedSettings.window, identifier: "wilted-automation-transcription-precision"))
+        _ = try XCTUnwrap(accessibilityNode(
+            in: mountedSettings.window, identifier: "wilted-automation-transcription-precision-explanation"))
+        XCTAssertEqual(model.automationSettings.transcriptionPrecision, .sixteenBit)
+
         // When no sync engine runs, Settings shows the not-running text.
         let settingsText = try await visibleSettingsText(
             .devices, model: model, view: mounted.view, window: mounted.window)
@@ -236,6 +247,28 @@ final class WiltedMacSettingsJourneyTests: XCTestCase {
     private func isOffPeak(_ model: WiltedMacModel) -> Bool {
         if case .offPeak = model.automationSettings.processingPolicy { return true }
         return false
+    }
+
+    /// The hosted accessibility node carrying `identifier`, included when it is
+    /// below the scroll viewport: ScrollView clips pixels, not the tree.
+    private func accessibilityNode(in window: NSWindow, identifier: String) -> NSAccessibilityProtocol? {
+        var seen = Set<ObjectIdentifier>()
+        func visit(_ value: Any, depth: Int) -> NSAccessibilityProtocol? {
+            guard depth < 32, let node = value as? NSAccessibilityProtocol,
+                  seen.insert(ObjectIdentifier(node as AnyObject)).inserted else { return nil }
+            if node.accessibilityIdentifier() == identifier { return node }
+            for child in node.accessibilityChildren() ?? [] {
+                if let found = visit(child, depth: depth + 1) { return found }
+            }
+            if let view = value as? NSView {
+                for child in view.subviews {
+                    if let found = visit(child, depth: depth + 1) { return found }
+                }
+            }
+            return nil
+        }
+        guard let root = window.contentView else { return nil }
+        return visit(root, depth: 0)
     }
 
     private func visibleSettingsText(

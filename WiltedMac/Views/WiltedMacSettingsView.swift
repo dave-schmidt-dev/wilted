@@ -337,6 +337,19 @@ struct WiltedMacSettingsView: View {
                 .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("wilted-automation-transcript-explanation")
+
+            Picker("Transcription precision", selection: transcriptionPrecisionBinding) {
+                ForEach(WiltedAutomationTranscriptionPrecision.allCases, id: \.self) { precision in
+                    Text(precision.settingsControlLabel).tag(precision)
+                }
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("wilted-automation-transcription-precision")
+            Text(WiltedAutomationTranscriptionPrecision.listenerNote)
+                .wiltedFont(.utility)
+                .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("wilted-automation-transcription-precision-explanation")
         }
     }
 
@@ -428,6 +441,13 @@ struct WiltedMacSettingsView: View {
         )
     }
 
+    private var transcriptionPrecisionBinding: Binding<WiltedAutomationTranscriptionPrecision> {
+        Binding(
+            get: { model.automationSettings.transcriptionPrecision },
+            set: { replaceAutomationSettings(transcriptionPrecision: $0) }
+        )
+    }
+
     private var removeAdsBinding: Binding<Bool> {
         Binding(get: { model.automationSettings.removeAds }, set: { replaceAutomationSettings(removeAds: $0) })
     }
@@ -500,6 +520,7 @@ struct WiltedMacSettingsView: View {
         downloadPolicy: WiltedAutomationDownloadPolicy? = nil,
         processingPolicy: WiltedAutomationProcessingPolicy? = nil,
         transcriptPolicy: WiltedAutomationTranscriptPolicy? = nil,
+        transcriptionPrecision: WiltedAutomationTranscriptionPrecision? = nil,
         removeAds: Bool? = nil,
         levelVoices: Bool? = nil,
         autoAddPreparedToLarder: Bool? = nil,
@@ -513,6 +534,7 @@ struct WiltedMacSettingsView: View {
                 downloadPolicy: downloadPolicy ?? settings.downloadPolicy,
                 processingPolicy: processingPolicy ?? settings.processingPolicy,
                 transcriptPolicy: transcriptPolicy ?? settings.transcriptPolicy,
+                transcriptionPrecision: transcriptionPrecision ?? settings.transcriptionPrecision,
                 removeAds: removeAds ?? settings.removeAds,
                 levelVoices: levelVoices ?? settings.levelVoices,
                 autoAddPreparedToLarder: autoAddPreparedToLarder ?? settings.autoAddPreparedToLarder,

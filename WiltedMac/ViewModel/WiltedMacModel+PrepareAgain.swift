@@ -160,7 +160,8 @@ extension WiltedMacModel {
         let policies = Dictionary(knownFeedIDs.map { id -> (String, (String, String)) in
             let policy = Self.preparationPolicySnapshot(from: settings, feedID: id, preferences: preferences)
             let alternate = PodcastPreparationPolicySnapshot(
-                transcriptPolicy: policy.transcriptPolicy, removeAds: policy.removeAds,
+                transcriptPolicy: policy.transcriptPolicy,
+                transcriptionPrecision: policy.transcriptionPrecision, removeAds: policy.removeAds,
                 removeSelfPromotion: policy.removeSelfPromotion,
                 evenOutVoiceLoudness: !policy.evenOutVoiceLoudness
             )

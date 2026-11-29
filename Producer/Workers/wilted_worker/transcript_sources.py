@@ -321,7 +321,9 @@ def transcribe_with_daemon(audio_path: Path, model: str = ALIGNED_STT_MODEL):
     """
     from wilted import transcribe
 
-    _worker_reporting.progress("transcript.stt.start", str(audio_path.name))
+    # The model label rides with the event so the journal says which precision
+    # produced this pass; it is also what keeps a reader from assuming 16-bit.
+    _worker_reporting.progress("transcript.stt.start", f"{audio_path.name} · {model}")
     segments = in_time_order(transcribe.transcribe_audio(audio_path, model_name=model))
     if segments:
         duration = None
@@ -348,6 +350,9 @@ def transcribe_with_daemon(audio_path: Path, model: str = ALIGNED_STT_MODEL):
             duration,
             lambda wav: transcribe.transcribe_audio(wav, model_name=model),
         )
+        # The alignment-frame tolerance was measured on the 16-bit model. The
+        # 8-bit snapshot gets no tolerance rather than borrowing that evidence;
+        # this is a separate refill policy, not a shared one.
         segments = refill_intercue_microgaps(
             audio_path,
             segments,

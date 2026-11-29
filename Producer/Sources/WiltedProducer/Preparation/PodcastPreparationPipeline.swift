@@ -159,7 +159,11 @@ public actor PodcastPreparationPipeline {
     /// The detector was tuned against this exact aligned STT output. This is
     /// sent explicitly with the verified download hash so the worker cache
     /// cannot be reused by a different model or source revision.
-    public static let alignedTranscriptModel = "mlx-community/parakeet-tdt-0.6b-v3"
+    public static let alignedTranscriptModel = PodcastTranscriptionPrecision.sixteenBit.alignedTranscriptModel
+    /// The logical 8-bit identity. It names the same checked-in speech request
+    /// shape as the 16-bit one but selects the daemon's int8 load; the aligned
+    /// cache and every refill decode keep the two apart by this name.
+    public static let alignedTranscriptInt8Model = PodcastTranscriptionPrecision.eightBit.alignedTranscriptModel
 
     let store: LocalLibraryStore
     let runner: any PodcastPipelineRunning
@@ -186,6 +190,7 @@ public actor PodcastPreparationPipeline {
         chapterLoader: any PodcastChapterDocumentLoading = PublicHTTPSPodcastChapterLoader(),
         removeAds: Bool = true,
         allowSpeechToText: Bool = true,
+        transcriptionPrecision: PodcastTranscriptionPrecision = .sixteenBit,
         now: @escaping @Sendable () -> Date = Date.init,
         appVersion: String? = PodcastPreparationBuildStamp.hostAppVersion(),
         engineVersion: String = PodcastPreparationPipeline.semanticVersion,
@@ -198,6 +203,7 @@ public actor PodcastPreparationPipeline {
         self.workDirectory = workDirectory
         self.defaultPolicy = PodcastPreparationPolicySnapshot(
             transcriptPolicy: allowSpeechToText ? .bestAvailable : .noLocalSTT,
+            transcriptionPrecision: transcriptionPrecision,
             removeAds: removeAds
         )
         self.now = now
@@ -239,7 +245,8 @@ public actor PodcastPreparationPipeline {
               let stored = try await store.readyRevision(for: episodeID) else {
             await journalTerminal(episodeID: episodeID, requestID: requestID, attempt: attempt,
                                   error: PodcastPreparationError.episodeNotDownloaded, revisionID: nil,
-                                  fingerprint: Self.semanticFingerprintResolution)
+                                  fingerprint: Self.semanticFingerprintResolution,
+                                  alignedTranscriptModel: policy.alignedTranscriptModel)
             await onJournaled()
             throw PodcastPreparationError.episodeNotDownloaded
         }
@@ -249,7 +256,8 @@ public actor PodcastPreparationPipeline {
         let attemptDigest = Self.policyDigest(policy, labelled: route.provenance)
         let provenance = provenanceEvidence(sourceRevisionID: stored.revision.revisionID,
                                             sourceHash: stored.revision.contentHash, codeRevision: codeRevision,
-                                            policyDigest: attemptDigest)
+                                            policyDigest: attemptDigest,
+                                            alignedTranscriptModel: policy.alignedTranscriptModel)
         report(PodcastPreparationProgress(stage: "pipeline.start", detail: episode.title, evidence: provenance))
         do {
             let sourceChapters = try await chapterMarks(for: episode, audioURL: audioURL)
@@ -287,7 +295,8 @@ public actor PodcastPreparationPipeline {
                                   sourceURL: audioURL,
                                   timeline: payload.timeline,
                                   codeRevision: codeRevision,
-                                  policyDigest: attemptDigest)
+                                  policyDigest: attemptDigest,
+                                  alignedTranscriptModel: policy.alignedTranscriptModel)
             await onJournaled()
             return result
         } catch let waiting as PodcastPreparationError where waiting.isLabellerWaiting {
@@ -303,7 +312,8 @@ public actor PodcastPreparationPipeline {
                                   sourceHash: stored.revision.contentHash,
                                   sourceURL: audioURL,
                                   codeRevision: codeRevision,
-                                  policyDigest: attemptDigest)
+                                  policyDigest: attemptDigest,
+                                  alignedTranscriptModel: policy.alignedTranscriptModel)
             await onJournaled()
             throw error
         }
@@ -339,7 +349,7 @@ public actor PodcastPreparationPipeline {
     /// different pipeline.
     func provenanceEvidence(
         sourceRevisionID: RevisionID, sourceHash: String, codeRevision: String?,
-        policyDigest: String? = nil
+        policyDigest: String? = nil, alignedTranscriptModel: String? = nil
     ) -> PreparationEvidence? {
         var fields = [
             "sourceRevisionID": sourceRevisionID.rawValue,
@@ -350,6 +360,9 @@ public actor PodcastPreparationPipeline {
         if let codeRevision { fields["codeRevision"] = codeRevision }
         if let fingerprint = Self.semanticFingerprintResolution { fields["fingerprint"] = fingerprint }
         Self.attachPolicyDigest(policyDigest, to: &fields)
+        // The precision label travels with the run, so a later reader can tell
+        // which aligned model produced this attempt without decoding the cache.
+        if let alignedTranscriptModel { fields["alignedTranscriptModel"] = alignedTranscriptModel }
         return try? PreparationEvidence(kind: LocalLibraryStore.pipelineProvenanceEvidenceKind, fields: fields)
     }
 
@@ -379,7 +392,8 @@ public actor PodcastPreparationPipeline {
         sourceRevisionID: RevisionID? = nil, sourceHash: String? = nil, sourceURL: URL? = nil,
         timeline: PreparationStatus.PreparationTimeline? = nil,
         codeRevision: String? = nil,
-        policyDigest: String? = nil
+        policyDigest: String? = nil,
+        alignedTranscriptModel: String? = nil
     ) async {
         let outcome: PreparationOutcome
         let producerError: ProducerError?
@@ -409,6 +423,7 @@ public actor PodcastPreparationPipeline {
                 fields["sourceURL"] = sourceURL.absoluteString
             }
             Self.attachPolicyDigest(policyDigest, to: &fields)
+            if let alignedTranscriptModel { fields["alignedTranscriptModel"] = alignedTranscriptModel }
             return try? PreparationEvidence(kind: LocalLibraryStore.pipelineProvenanceEvidenceKind, fields: fields)
         })
         guard outcome != .failed || producerError != nil,

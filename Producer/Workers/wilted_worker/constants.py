@@ -33,6 +33,11 @@ PUBLISHED_TRANSCRIPT_GAP_FRACTION = 0.005
 # verified packaged BF16 weights only at the live speech-daemon boundary.
 ALIGNED_STT_MODEL = "mlx-community/parakeet-tdt-0.6b-v3"
 
+# The 8-bit choice's logical identity. It names the same pinned BF16 snapshot
+# to the runtime, which asks the speech daemon to load it with the int8 kernel;
+# the aligned cache and every refill decode keep it separate from the 16-bit ID.
+ALIGNED_STT_INT8_MODEL = "wilted/parakeet-tdt-0.6b-v3-int8"
+
 # The model an app built before engine v13 still names in its removal requests.
 # The app runs this checkout's worker, so it meets the new model before it is
 # rebuilt; its requests are served with ALIGNED_STT_MODEL rather than refused.

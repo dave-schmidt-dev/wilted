@@ -214,6 +214,35 @@ enum WiltedAutomationProcessingPolicy: Equatable, Sendable, Codable {
     }
 }
 
+/// The local transcription precision selected for future podcast preparation.
+///
+/// Sixteen-bit is the historical default and keeps the logical Parakeet
+/// identity every saved transcript and cache entry already names. Eight-bit
+/// asks the speech daemon to load the same pinned snapshot with its int8
+/// kernel; it is never described as a disk-size saving.
+enum WiltedAutomationTranscriptionPrecision: String, Equatable, Hashable, Sendable, Codable, CaseIterable {
+    case sixteenBit
+    case eightBit
+
+    var settingsControlLabel: String {
+        switch self {
+        case .sixteenBit: "16-bit"
+        case .eightBit: "8-bit"
+        }
+    }
+
+    static func fromSettingsControlLabel(_ label: String) -> Self? {
+        switch label {
+        case "16-bit": .sixteenBit
+        case "8-bit": .eightBit
+        default: nil
+        }
+    }
+
+    /// The one plain note shown beneath the choice.
+    static let listenerNote = "8-bit uses less memory and can mishear names or change words."
+}
+
 /// The transcript source order selected for future podcast preparation.
 enum WiltedAutomationTranscriptPolicy: String, Equatable, Sendable, Codable {
     case bestAvailable
@@ -280,6 +309,7 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
         downloadPolicy: .manual,
         processingPolicy: .immediate,
         transcriptPolicy: .bestAvailable,
+        transcriptionPrecision: .sixteenBit,
         removeAds: true,
         levelVoices: true,
         autoAddPreparedToLarder: true,
@@ -295,6 +325,10 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
     let downloadPolicy: WiltedAutomationDownloadPolicy
     let processingPolicy: WiltedAutomationProcessingPolicy
     let transcriptPolicy: WiltedAutomationTranscriptPolicy
+    /// The local Parakeet precision new preparations request. Kept in the
+    /// admitted policy snapshot, so a queued job keeps the choice it started
+    /// with even if this preference changes.
+    let transcriptionPrecision: WiltedAutomationTranscriptionPrecision
     let removeAds: Bool
     /// New preparations normalize voice level unless a show opts out.
     let levelVoices: Bool
@@ -357,6 +391,7 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
 
     init(refreshPolicy: WiltedAutomationRefreshPolicy, downloadPolicy: WiltedAutomationDownloadPolicy,
          processingPolicy: WiltedAutomationProcessingPolicy, transcriptPolicy: WiltedAutomationTranscriptPolicy,
+         transcriptionPrecision: WiltedAutomationTranscriptionPrecision = .sixteenBit,
          removeAds: Bool, levelVoices: Bool = true, autoAddPreparedToLarder: Bool = true,
          downloadEverythingOnLarder: Bool = false, prepareEverythingDownloaded: Bool = false,
          initialEpisodeMetadataCount: Int = 5, autoKeepNewEpisodes: Bool = false,
@@ -366,6 +401,7 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
         self.downloadPolicy = downloadPolicy
         self.processingPolicy = processingPolicy
         self.transcriptPolicy = transcriptPolicy
+        self.transcriptionPrecision = transcriptionPrecision
         self.removeAds = removeAds
         self.levelVoices = levelVoices
         self.autoAddPreparedToLarder = autoAddPreparedToLarder
@@ -377,7 +413,8 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, refreshPolicy, downloadPolicy, processingPolicy, transcriptPolicy, removeAds, levelVoices
+        case version, refreshPolicy, downloadPolicy, processingPolicy, transcriptPolicy, transcriptionPrecision,
+             removeAds, levelVoices
         // Stored settings keep the keys they were written under; only the Swift names moved.
         case autoAddPreparedToLarder = "autoAddPreparedToMenu"
         case downloadEverythingOnLarder = "downloadEverythingOnMenu"
@@ -408,6 +445,11 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
         downloadPolicy = try container.decode(WiltedAutomationDownloadPolicy.self, forKey: .downloadPolicy)
         processingPolicy = try container.decode(WiltedAutomationProcessingPolicy.self, forKey: .processingPolicy)
         transcriptPolicy = try container.decode(WiltedAutomationTranscriptPolicy.self, forKey: .transcriptPolicy)
+        // Absent in every file saved before this choice existed, and those
+        // installs transcribed at 16-bit. An unknown future value also falls
+        // back rather than discarding every other preference in the envelope.
+        transcriptionPrecision = (try? container.decodeIfPresent(
+            WiltedAutomationTranscriptionPrecision.self, forKey: .transcriptionPrecision)) ?? .sixteenBit
         removeAds = try container.decode(Bool.self, forKey: .removeAds)
         // Existing installs adopt the requested global default-on policy.
         levelVoices = try container.decodeIfPresent(Bool.self, forKey: .levelVoices) ?? true
@@ -467,6 +509,7 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
         try container.encode(downloadPolicy, forKey: .downloadPolicy)
         try container.encode(processingPolicy, forKey: .processingPolicy)
         try container.encode(transcriptPolicy, forKey: .transcriptPolicy)
+        try container.encode(transcriptionPrecision, forKey: .transcriptionPrecision)
         try container.encode(removeAds, forKey: .removeAds)
         try container.encode(levelVoices, forKey: .levelVoices)
         try container.encode(autoAddPreparedToLarder, forKey: .autoAddPreparedToLarder)
@@ -581,7 +624,8 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
     func settingAutoKeepNewEpisodes(_ value: Bool) -> Self {
         Self(
             refreshPolicy: refreshPolicy, downloadPolicy: downloadPolicy, processingPolicy: processingPolicy,
-            transcriptPolicy: transcriptPolicy, removeAds: removeAds, levelVoices: levelVoices,
+            transcriptPolicy: transcriptPolicy, transcriptionPrecision: transcriptionPrecision,
+            removeAds: removeAds, levelVoices: levelVoices,
             autoAddPreparedToLarder: autoAddPreparedToLarder,
             downloadEverythingOnLarder: downloadEverythingOnLarder, prepareEverythingDownloaded: prepareEverythingDownloaded,
             initialEpisodeMetadataCount: initialEpisodeMetadataCount, autoKeepNewEpisodes: value,
@@ -593,7 +637,8 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
     func settingKeptLimitPerFeed(_ limit: Int?) -> Self {
         Self(
             refreshPolicy: refreshPolicy, downloadPolicy: downloadPolicy, processingPolicy: processingPolicy,
-            transcriptPolicy: transcriptPolicy, removeAds: removeAds, levelVoices: levelVoices,
+            transcriptPolicy: transcriptPolicy, transcriptionPrecision: transcriptionPrecision,
+            removeAds: removeAds, levelVoices: levelVoices,
             autoAddPreparedToLarder: autoAddPreparedToLarder,
             downloadEverythingOnLarder: downloadEverythingOnLarder, prepareEverythingDownloaded: prepareEverythingDownloaded,
             initialEpisodeMetadataCount: initialEpisodeMetadataCount, autoKeepNewEpisodes: autoKeepNewEpisodes,
@@ -629,6 +674,16 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
 }
 
 #if canImport(WiltedProducer)
+extension WiltedAutomationTranscriptionPrecision {
+    /// The immutable model choice the preparation snapshot carries.
+    var podcastPrecision: PodcastTranscriptionPrecision {
+        switch self {
+        case .sixteenBit: .sixteenBit
+        case .eightBit: .eightBit
+        }
+    }
+}
+
 extension WiltedAutomationSettings {
     /// The global values every feed set to Use global inherits. It is the one
     /// definition admission resolves against, so Settings, the per-feed

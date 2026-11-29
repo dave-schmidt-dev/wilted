@@ -19,7 +19,9 @@ extension PodcastPreparationPipeline {
             "removeAds": policy.removeAds,
             "allowSpeechToText": policy.transcriptPolicy != .noLocalSTT,
             "sourceHash": sourceHash,
-            "alignedTranscriptModel": Self.alignedTranscriptModel,
+            // The snapshot's model, not today's preference: the transcript and
+            // cut stages of one preparation must name the same precision.
+            "alignedTranscriptModel": policy.alignedTranscriptModel,
         ]
         // The worker echoes this back into the result it stores. Sending
         // the sentinel would persist it one layer further out.
