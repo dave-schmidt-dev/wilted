@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Clickable feed names, episode titles, and inline text actions on Mac now show a link color and underline before hover.
+
 ### Fixed
 
 - Reopening Add now clears a saved address for a feed you already follow. Unfinished feed addresses still reopen for editing.

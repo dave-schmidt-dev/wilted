@@ -33,22 +33,17 @@ private struct WiltedMacPlayingEpisodeTitle: View {
     let titleLineLimit: Int
     let labelIdentifier: String
     @State private var isPresented = false
-    @State private var isHovering = false
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Button { isPresented = true } label: {
             Text(episode.title)
                 .wiltedFont(font)
-                .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
                 .multilineTextAlignment(.leading)
                 .lineLimit(titleLineLimit)
                 .fixedSize(horizontal: false, vertical: true)
-                .underline(isHovering)
                 .accessibilityIdentifier(labelIdentifier)
         }
-        .buttonStyle(.plain)
-        .onHover { isHovering = $0 }
+        .wiltedTextLink()
         .help("Show notes for \(episode.title)")
         .accessibilityLabel("Show notes for \(episode.title)")
         .accessibilityIdentifier("wilted-player-show-notes-\(episode.id)")

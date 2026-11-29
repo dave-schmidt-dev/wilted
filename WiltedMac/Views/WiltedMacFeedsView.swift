@@ -132,8 +132,7 @@ struct WiltedMacFeedsView: View {
                     }
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
+                .wiltedTextLink()
                 .accessibilityLabel("Off the list, \(model.skippedFeedEpisodes.count + model.dismissedEpisodes.count) episodes. Open history")
                 .accessibilityIdentifier("wilted-feeds-off-list-toggle")
             }
@@ -399,9 +398,8 @@ struct WiltedMacFeedsView: View {
                         Button { presentedSheet = .showSettings(subscription.id) } label: {
                             Text(subscription.title)
                                 .wiltedFont(.body)
-                                .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
                         }
-                        .buttonStyle(.plain)
+                        .wiltedTextLink()
                         .help("Show settings")
                         .accessibilityLabel("Settings for \(subscription.title)")
                         .accessibilityIdentifier("wilted-podcast-feed-name-\(subscription.id)")

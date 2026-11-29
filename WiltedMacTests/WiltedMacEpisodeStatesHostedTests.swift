@@ -106,6 +106,10 @@ final class WiltedMacEpisodeStatesHostedTests: XCTestCase {
         let source = try WiltedMacHeadless.viewSource("WiltedMacEpisodeNotes.swift")
         XCTAssertTrue(source.contains(".accessibilityLabel(\"Show notes for \\(title)\")"))
         XCTAssertTrue(source.contains(".accessibilityIdentifier(\"\\(prefix)-show-notes-\\(id)\")"))
+        XCTAssertTrue(source.contains(".wiltedTextLink()"), "every row title shares the text-link treatment")
+        XCTAssertFalse(source.contains(".buttonStyle(.plain)"))
+        XCTAssertFalse(source.contains(".underline(isHovering)"),
+                       "the cue holds at rest rather than only under the pointer")
         let rows = try WiltedMacHeadless.viewSource("WiltedMacLarderView+Rows.swift")
         XCTAssertTrue(rows.contains("source: model.episodeInfoSource(id: episode.id, showTitle: episode.feedTitle)"))
         XCTAssertTrue(rows.contains("WiltedMacEpisodeNotesTitle(episode: episode, prefix: \"wilted-larder\", isPresented: $isPresented, titleLineLimit: 1)"))

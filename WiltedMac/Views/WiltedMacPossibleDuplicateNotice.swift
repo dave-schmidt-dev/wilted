@@ -14,13 +14,14 @@ struct WiltedMacPossibleDuplicateNotice: View {
                 .lineLimit(1)
                 .accessibilityIdentifier("wilted-possible-duplicate-\(episode.id)")
             Button("Same episode") { model.removePossibleDuplicate(episode) }
+                .wiltedTextLink()
                 .accessibilityIdentifier("wilted-possible-duplicate-same-\(episode.id)")
             Button("Different") { model.clearPossibleDuplicateFlag(episode) }
+                .wiltedTextLink()
                 .accessibilityIdentifier("wilted-possible-duplicate-different-\(episode.id)")
         }
         .wiltedFont(.utility)
         .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-        .buttonStyle(.link)
         .controlSize(.small)
         .accessibilityElement(children: .contain)
     }

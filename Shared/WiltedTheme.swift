@@ -281,6 +281,17 @@ public extension View {
     }
 }
 
+#if canImport(AppKit)
+public extension View {
+    /// Marks a text action with the native link color and a persistent underline.
+    func wiltedTextLink() -> some View {
+        self
+            .buttonStyle(.link)
+            .underline()
+    }
+}
+#endif
+
 extension Color {
     /// Creates an opaque sRGB color from a six-digit RGB value.
     public init(hex: UInt32) {

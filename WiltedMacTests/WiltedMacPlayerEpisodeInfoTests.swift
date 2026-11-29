@@ -42,6 +42,10 @@ final class WiltedMacPlayerEpisodeInfoTests: XCTestCase {
         XCTAssertTrue(title.contains(".accessibilityIdentifier(labelIdentifier)"))
         XCTAssertTrue(title.contains("wilted-player-show-notes-\\(episode.id)"))
         XCTAssertTrue(title.contains("source: model.episodeInfoSource(id: episode.id, showTitle: episode.feedTitle)"))
+        XCTAssertTrue(title.contains(".wiltedTextLink()"), "the playing title uses the shared text-link treatment")
+        XCTAssertFalse(title.contains(".buttonStyle(.plain)"))
+        XCTAssertFalse(title.contains(".underline(isHovering)"),
+                       "the title's cue holds at rest rather than only under the pointer")
         for (file, limit) in [("WiltedMacNowPlayingPane.swift", 2), ("WiltedMacPlayerContent.swift", 1)] {
             let caller = try WiltedMacHeadless.viewSource(file)
             XCTAssertTrue(caller.contains("WiltedMacPlayerEpisodeTitle("))

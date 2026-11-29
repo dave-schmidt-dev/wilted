@@ -15,6 +15,30 @@ final class WiltedMacFeedDetailsTests: XCTestCase {
         XCTAssertTrue(source.contains("WiltedMacShowSettingsView(model: model, board: policyBoard, subscription: subscription)"))
     }
 
+    /// Owner report: a subscription name opens Show settings but read as a static
+    /// label until the pointer arrived. It now takes the shared text-link style,
+    /// while the pencil beside it stays an ordinary, separately disabled button.
+    func testFeedNameLooksLikeALinkBeforeHoverWhileRenameStaysAButton() throws {
+        let source = try WiltedMacHeadless.viewSource("WiltedMacFeedsView.swift")
+        let linkStart = try XCTUnwrap(
+            source.range(of: "Button { presentedSheet = .showSettings(subscription.id) } label: {"))
+        let renameStart = try XCTUnwrap(
+            source.range(of: "Button { beginFeedName(subscription) }", range: linkStart.upperBound..<source.endIndex))
+        let link = String(source[linkStart.lowerBound..<renameStart.lowerBound])
+        XCTAssertTrue(link.contains("Text(subscription.title)"), link)
+        XCTAssertTrue(link.contains(".wiltedTextLink()"), "the name is a link before hover: \(link)")
+        XCTAssertFalse(link.contains(".foregroundStyle("), "the native link tint must not be overridden: \(link)")
+        XCTAssertTrue(link.contains(".help(\"Show settings\")"), link)
+        XCTAssertTrue(link.contains(".accessibilityLabel(\"Settings for \\(subscription.title)\")"), link)
+        XCTAssertTrue(link.contains(".accessibilityIdentifier(\"wilted-podcast-feed-name-\\(subscription.id)\")"), link)
+
+        let renameEnd = try XCTUnwrap(source.range(of: "WiltedMacFeedCapacityLabel(", range: renameStart.upperBound..<source.endIndex))
+        let rename = String(source[renameStart.lowerBound..<renameEnd.lowerBound])
+        XCTAssertTrue(rename.contains(".buttonStyle(.borderless)"), "rename stays an ordinary button: \(rename)")
+        XCTAssertTrue(rename.contains(".disabled(model.isFeedWritePending(subscription.id))"), rename)
+        XCTAssertFalse(rename.contains(".wiltedTextLink()"), "the editable control must not become a link: \(rename)")
+    }
+
     func testBothFeedSheetsShareVisibleDoneCancelAction() throws {
         let source = try WiltedMacHeadless.viewSource("WiltedMacFeedsView.swift")
         let start = try XCTUnwrap(source.range(of: ".sheet(item: $presentedSheet) {"))

@@ -41,6 +41,19 @@ final class WiltedVisualSystemTests: XCTestCase {
         XCTAssertEqual(missing, [],
                        "these symbols draw as nothing at runtime: \(missing.joined(separator: ", "))")
     }
+
+    func testTextLinksPairTheNativeLinkStyleWithAStaticUnderline() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let theme = try String(
+            contentsOf: root.appendingPathComponent("Shared/WiltedTheme.swift"), encoding: .utf8)
+        let start = try XCTUnwrap(theme.range(of: "func wiltedTextLink() -> some View"))
+        let end = try XCTUnwrap(theme.range(of: "\n    }", range: start.upperBound..<theme.endIndex))
+        let helper = String(theme[start.lowerBound..<end.lowerBound])
+        XCTAssertTrue(helper.contains(".buttonStyle(.link)"), helper)
+        XCTAssertTrue(helper.contains(".underline()"), "the cue must hold before hover: \(helper)")
+    }
+
     func testPodcastOperationMessageReservesEqualShortAndWrappingRows() {
         for scale in WiltedTheme.TextScale.allCases {
             let shortHeight = WiltedMacPodcastOperationMessageLayout.rowHeight(

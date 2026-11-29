@@ -12,8 +12,6 @@ struct WiltedMacEpisodeNotesTitle<Content: View>: View {
     /// Nil -- every caller that predates the rules preview -- draws `title`.
     let attributedTitle: AttributedString?
     @ViewBuilder let content: () -> Content
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var isHovering = false
 
     /// A surface that knows only the identity and title a row carries, such as
     /// a History record or a playlist entry, without a whole `WiltedMacEpisode`.
@@ -59,10 +57,8 @@ struct WiltedMacEpisodeNotesTitle<Content: View>: View {
                 .wiltedFont(font)
                 .lineLimit(titleLineLimit)
                 .fixedSize(horizontal: false, vertical: true)
-                .underline(isHovering)
         }
-        .buttonStyle(.plain)
-        .onHover { isHovering = $0 }
+        .wiltedTextLink()
         .help("Show notes for \(title)")
         .accessibilityLabel("Show notes for \(title)")
         .accessibilityIdentifier("\(prefix)-show-notes-\(id)")
@@ -72,10 +68,8 @@ struct WiltedMacEpisodeNotesTitle<Content: View>: View {
     @ViewBuilder private var titleText: some View {
         if let attributedTitle {
             Text(attributedTitle)
-                .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
         } else {
             Text(title)
-                .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
         }
     }
 }
