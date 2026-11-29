@@ -93,6 +93,32 @@ final class WiltedMacAddSheetTests: XCTestCase {
         XCTAssertEqual(model.subscriptions.map(\.feedURL), [feed])
         XCTAssertEqual(model.subscriptions.map(\.title), ["Articles only"])
         XCTAssertEqual(session.rows.map(\.action), [.following])
+        session.close()
+        XCTAssertEqual(model.urlDraft, "")
+
+        // An older build may have already saved the completed address.
+        model.urlDraft = feed.absoluteString
+        let reopened = model.makeAddSession(classify: { _ in
+            XCTFail("A completed draft must not fetch the feed again")
+            return .podcastFeed
+        })
+        reopened.start()
+        await reopened.settle()
+        XCTAssertEqual(reopened.text, "")
+        XCTAssertTrue(reopened.rows.isEmpty)
+        XCTAssertEqual(model.subscriptions.map(\.feedURL), [feed])
+    }
+
+    func testUnfollowedFeedRemainsAnUnfinishedDraft() async throws {
+        let model = try await bootedModel("unfinished-add-feed")
+        let url = "https://feeds.example.test/unfinished.xml"
+        model.urlDraft = url
+        let session = model.makeAddSession(classify: { _ in .podcastFeed }, feedHasNoAudio: { _ in false })
+        session.start()
+        await session.settle()
+        XCTAssertEqual(session.rows.map(\.action), [.subscribe])
+        session.close()
+        XCTAssertEqual(model.urlDraft, url)
     }
 
     func testAnArticleFeedRowSaysArticleFeedAndOnceFollowedShowsTheFeedName() async throws {

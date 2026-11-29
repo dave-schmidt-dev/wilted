@@ -174,6 +174,10 @@ final class WiltedMacAddSession {
         model.linkDraftStatus = nil
         model.advertisedFeed = nil
         articleStatusMessage = nil
+        // Older versions also saved completed feed addresses as unfinished drafts.
+        if case let .link(url) = AddQuery.parse(text), isFollowed(url) {
+            model.urlDraft = ""
+        }
         restart(immediately: true)
     }
 
@@ -188,6 +192,9 @@ final class WiltedMacAddSession {
 
     /// Stops everything the sheet started, including a book import: nothing runs unseen once it is gone.
     func teardown() {
+        if case .podcastFeed = query.state, let feed = resolvedFeed, isFollowed(feed.url) {
+            model.urlDraft = ""
+        }
         cancel()
         cancelImport()
     }

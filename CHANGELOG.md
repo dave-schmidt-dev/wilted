@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Reopening Add now clears a saved address for a feed you already follow. Unfinished feed addresses still reopen for editing.
+
 ## [0.10.2] - 2026-11-28
 
 ### Added
