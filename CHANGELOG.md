@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Podcast transcription downloads the pinned 1.25 GB bfloat16 model. Existing transcripts and prepared episodes remain usable.
+
 ## [0.10.1] - 2026-11-28
 
 ### Added

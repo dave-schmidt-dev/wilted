@@ -9,14 +9,25 @@ import pytest
 from speech_stack import client, isolated
 
 from wilted.transcribe import (
+    PARAKEET_TDT_0_6B_V3_MODEL,
+    PARAKEET_TDT_0_6B_V3_WEIGHTS,
     TranscriptionAborted,
     TranscriptionError,
     TranscriptionTimeout,
     TranscriptionWorkerError,
+    _daemon_model,
     transcribe_audio,
 )
 
 pytestmark = pytest.mark.usefixtures("execution_capability")
+
+@pytest.fixture(autouse=True)
+def cached_weights():
+    with patch(
+        "huggingface_hub.hf_hub_download", side_effect=lambda repo, filename, **kwargs: "/fixture/bf16/" + filename
+    ) as fetch:
+        yield fetch
+
 
 # ---------------------------------------------------------------------------
 # Tier 3: Local transcription
@@ -52,7 +63,7 @@ class TestTranscribeAudio:
         # Dispatched with the audio path positional and the rest as kwargs.
         (audio_path,), kwargs = mock_stt_path.call_args
         assert audio_path == "/tmp/test.mp3"
-        assert kwargs["model"] == "mlx-community/parakeet-tdt-0.6b-v3"
+        assert kwargs["model"] == "/fixture/bf16"
 
     @patch("wilted.transcribe.client.stt_path")
     def test_empty_segments_raises_error(self, mock_stt_path):
@@ -92,6 +103,50 @@ class TestTranscribeAudio:
             with pytest.raises(TranscriptionError) as excinfo:
                 transcribe_audio(Path("/tmp/test.mp3"))
         assert isinstance(excinfo.value.__cause__, client.DaemonUnavailable)
+
+
+class TestDaemonModelResolution:
+    """The daemon loads verified packaged BF16 weights under the logical ID.
+
+    Wilted, the installed app, the aligned-transcript cache and replay records
+    keep naming ``mlx-community/parakeet-tdt-0.6b-v3``. Only the live daemon
+    call resolves that identity to the physical BF16 repository.
+    """
+
+    _RESULT = {
+        "text": "Hello.",
+        "segments": [{"start_s": 0.0, "end_s": 1.0, "text": "Hello."}],
+    }
+
+    def test_bf16_snapshot_is_pinned_for_both_model_names(self, cached_weights):
+        for name in (PARAKEET_TDT_0_6B_V3_MODEL, PARAKEET_TDT_0_6B_V3_WEIGHTS):
+            cached_weights.reset_mock()
+            assert _daemon_model(name) == "/fixture/bf16"
+            assert [c.args for c in cached_weights.call_args_list] == [
+                ("rahulsharmavishwakarma/vesper-parakeet-tdt-0.6b-v3-mlx-bf16", file)
+                for file in ("config.json", "model.safetensors")
+            ]
+            for call in cached_weights.call_args_list:
+                assert call.kwargs == {"revision": "5668bb2ddf29647ad38cecda5f09371a306381e5", "token": False}
+
+    @patch("wilted.transcribe.client.stt_path")
+    def test_explicit_alternate_model_reaches_the_daemon_unchanged(self, mock_stt_path):
+        mock_stt_path.return_value = self._RESULT
+
+        transcribe_audio(Path("/tmp/test.mp3"), model_name="mlx-community/parakeet-tdt-1.1b")
+
+        assert mock_stt_path.call_args.kwargs["model"] == "mlx-community/parakeet-tdt-1.1b"
+
+    @patch("wilted.transcribe.client.stt_path")
+    def test_bf16_failure_is_not_retried_with_float32(self, mock_stt_path):
+        """A missing BF16 repo fails the run; it never falls back to float32."""
+        mock_stt_path.side_effect = isolated.WorkerError("BF16 weights unavailable")
+
+        with pytest.raises(TranscriptionWorkerError):
+            transcribe_audio(Path("/tmp/test.mp3"))
+
+        mock_stt_path.assert_called_once()
+        assert mock_stt_path.call_args.kwargs["model"] == "/fixture/bf16"
 
 
 # ---------------------------------------------------------------------------
@@ -303,7 +358,7 @@ class TestTranscribeAudioDaemonOnly:
 
         assert [(s.start_s, s.end_s, s.text) for s in segments] == [(0.0, 2.0, "Hello daemon.")]
         assert captured["audio_path"] == str(audio)
-        assert captured["kwargs"]["model"] == "mlx-community/parakeet-tdt-0.6b-v3"
+        assert captured["kwargs"]["model"] == "/fixture/bf16"
         assert captured["kwargs"]["chunk_duration"] == 120.0
         assert captured["kwargs"]["overlap_duration"] == 15.0
         assert captured["kwargs"]["sentence_split"] is True

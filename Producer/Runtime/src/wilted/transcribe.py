@@ -63,6 +63,33 @@ class TranscriptSegment:
 # ---------------------------------------------------------------------------
 
 
+# The logical identity Wilted, the installed app, the aligned-transcript cache
+# and replay records all agree on. It names a model, not the weight files, so
+# changing it would invalidate every saved transcript and old app request.
+PARAKEET_TDT_0_6B_V3_MODEL = "mlx-community/parakeet-tdt-0.6b-v3"
+
+# The only physical weights Wilted may load for that identity: the verified
+# packaged MLX bfloat16 conversion. The daemon resolves artifacts and provenance
+# from this repository, so requesting the logical ID would load float32 bytes.
+PARAKEET_TDT_0_6B_V3_WEIGHTS = (
+    "rahulsharmavishwakarma/vesper-parakeet-tdt-0.6b-v3-mlx-bf16"
+)
+
+_BF16_REVISION = "5668bb2ddf29647ad38cecda5f09371a306381e5"
+
+
+def _daemon_model(model_name: str) -> str:
+    """Give the local daemon the exact BF16 snapshot verified against Wilted’s model."""
+    if model_name not in (PARAKEET_TDT_0_6B_V3_MODEL, PARAKEET_TDT_0_6B_V3_WEIGHTS):
+        return model_name
+
+    from huggingface_hub import hf_hub_download
+
+    for filename in ("config.json", "model.safetensors"):
+        path = hf_hub_download(PARAKEET_TDT_0_6B_V3_WEIGHTS, filename, revision=_BF16_REVISION, token=False)
+    return str(Path(path).parent)
+
+
 # Wall-clock ceiling for one STT transcription run. Matches speech-stack's
 # default (1800s); env-overridable via WILTED_TRANSCRIBE_TIMEOUT_S.
 _TRANSCRIBE_TIMEOUT_S = 1800.0
@@ -90,6 +117,9 @@ def _run_stt_via_daemon(request: dict, timeout: float) -> dict:
     # budget/decoding/… — pass through). Extra keys the model ignores are
     # swallowed by stt.transcribe(**_).
     params = {k: v for k, v in request.items() if k != "audio_path"}
+    # Resolve only at the live daemon boundary. Wilted keeps the logical
+    # identity in its request records, aligned-STT cache and replay data.
+    params["model"] = _daemon_model(params.get("model") or PARAKEET_TDT_0_6B_V3_MODEL)
     return client.stt_path(request["audio_path"], timeout=timeout, **params)
 
 
@@ -127,7 +157,7 @@ def _env_int_or_none(name: str) -> int | None:
 
 def transcribe_audio(
     audio_path: str | Path,
-    model_name: str = "mlx-community/parakeet-tdt-0.6b-v3",
+    model_name: str = PARAKEET_TDT_0_6B_V3_MODEL,
     chunk_duration: float = 120.0,
     overlap_duration: float = 15.0,
 ) -> list[TranscriptSegment]:
@@ -159,7 +189,10 @@ def transcribe_audio(
     Args:
         audio_path: Path to the audio file (mp3, m4a, etc.). Accepts ``str`` or
             ``Path``; callers pass either, so it is coerced to ``Path`` on entry.
-        model_name: HuggingFace model name for parakeet.
+        model_name: Logical model identity (default
+            ``mlx-community/parakeet-tdt-0.6b-v3``). The live daemon request
+            resolves it to the verified packaged bfloat16 weights repository;
+            an explicit alternate model is requested unchanged.
         chunk_duration: Seconds of audio decoded per GPU chunk (default 120s).
         overlap_duration: Seconds of overlap between adjacent chunks (default 15s).
 

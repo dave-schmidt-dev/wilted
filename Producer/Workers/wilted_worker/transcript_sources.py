@@ -313,7 +313,12 @@ def _store_cached_aligned_segments(request: dict, source_hash: str, model: str, 
         _worker_reporting.progress("transcript.stt.cache.failed", f"{type(error).__name__}: {error}")
 
 def transcribe_with_daemon(audio_path: Path, model: str = ALIGNED_STT_MODEL):
-    """Tier three: our own speech-to-text, aligned against this exact audio."""
+    """Tier three: our own speech-to-text, aligned against this exact audio.
+
+    ``model`` is the logical identity used by the cache and replay records.
+    ``wilted.transcribe`` resolves it to the verified packaged BF16 weights
+    only for the live daemon call.
+    """
     from wilted import transcribe
 
     _worker_reporting.progress("transcript.stt.start", str(audio_path.name))

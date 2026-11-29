@@ -28,6 +28,15 @@ Article and book preparation send Kokoro synthesis requests to the shared
 `local.speechd` socket. The podcast worker uses that service for Parakeet
 TDT 0.6B v3 alignment. One GPU worker handles speech for Wilted and Scarecrow.
 
+Wilted's logical Parakeet identity stays `mlx-community/parakeet-tdt-0.6b-v3`
+in Swift requests, worker requests, the aligned-transcript cache and replay.
+`wilted.transcribe.transcribe_audio` resolves it at the live daemon call to the
+verified packaged bfloat16 repository
+`rahulsharmavishwakarma/vesper-parakeet-tdt-0.6b-v3-mlx-bf16`. An explicit
+alternate model (test or recovery) is requested unchanged, and there is no
+float32 fallback when the BF16 weights are unavailable. The daemon's captured
+load provenance therefore names the BF16 repository and its pinned snapshot (`5668bb2ddf29647ad38cecda5f09371a306381e5`).
+
 The daemon loads Kokoro-82M-bf16 with the default voice `af_heart`. Its
 interpreter is `~/.venvs/speech/bin/python`. To check the deployed MLX-Audio
 version, query

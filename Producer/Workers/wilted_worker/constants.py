@@ -28,6 +28,9 @@ PUBLISHED_TRANSCRIPT_GAP_FLOOR_S = 45.0
 
 PUBLISHED_TRANSCRIPT_GAP_FRACTION = 0.005
 
+# Logical identity shared with the Swift app, the aligned-transcript cache and
+# replay records. Producer/Runtime/src/wilted/transcribe.py resolves it to the
+# verified packaged BF16 weights only at the live speech-daemon boundary.
 ALIGNED_STT_MODEL = "mlx-community/parakeet-tdt-0.6b-v3"
 
 # The model an app built before engine v13 still names in its removal requests.
