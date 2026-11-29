@@ -189,15 +189,19 @@ final class WiltedMacSettingsJourneyTests: XCTestCase {
         XCTAssertTrue(offPeakText.contains("The window may continue overnight"), offPeakText)
         XCTAssertTrue(offPeakText.contains("Level voices"), offPeakText)
 
-        // The precision controls live below the visible part of a tall
-        // Processing card, so read the hosted accessibility tree rather than
-        // pixels: the note and both choices still have to be present.
-        let mountedSettings = WiltedMacHeadless.hosted(WiltedMacRootView(model: model))
-        defer { withExtendedLifetime(mountedSettings.window) {} }
-        _ = try XCTUnwrap(accessibilityNode(
-            in: mountedSettings.window, identifier: "wilted-automation-transcription-precision"))
-        _ = try XCTUnwrap(accessibilityNode(
-            in: mountedSettings.window, identifier: "wilted-automation-transcription-precision-explanation"))
+        // Collapse the off-peak-only rows before checking the precision text;
+        // the default Processing layout is the existing scrolled snapshot.
+        setProcessing(model, .immediate)
+        let precisionText = try await visibleSettingsText(
+            .preparing, model: model, view: mounted.view, window: mounted.window)
+        // The scrolled Settings render exposes the whole Processing card,
+        // including the precision choices below the first viewport. Headless
+        // SwiftUI does not vend an accessibility tree, so assert on its visible
+        // pixels just as the Listening scrolled snapshot does.
+        for visibleText in ["Transcription precision", "16-bit", "8-bit", "uses less memory",
+                            "mishear names", "change words"] {
+            XCTAssertTrue(precisionText.localizedCaseInsensitiveContains(visibleText), precisionText)
+        }
         XCTAssertEqual(model.automationSettings.transcriptionPrecision, .sixteenBit)
 
         // When no sync engine runs, Settings shows the not-running text.
@@ -237,6 +241,7 @@ final class WiltedMacSettingsJourneyTests: XCTestCase {
             WiltedAutomationSettings(
                 refreshPolicy: settings.refreshPolicy, downloadPolicy: settings.downloadPolicy,
                 processingPolicy: policy, transcriptPolicy: settings.transcriptPolicy,
+                transcriptionPrecision: settings.transcriptionPrecision,
                 removeAds: settings.removeAds, autoAddPreparedToLarder: settings.autoAddPreparedToLarder,
                 downloadEverythingOnLarder: settings.downloadEverythingOnLarder,
                 prepareEverythingDownloaded: settings.prepareEverythingDownloaded
@@ -247,28 +252,6 @@ final class WiltedMacSettingsJourneyTests: XCTestCase {
     private func isOffPeak(_ model: WiltedMacModel) -> Bool {
         if case .offPeak = model.automationSettings.processingPolicy { return true }
         return false
-    }
-
-    /// The hosted accessibility node carrying `identifier`, included when it is
-    /// below the scroll viewport: ScrollView clips pixels, not the tree.
-    private func accessibilityNode(in window: NSWindow, identifier: String) -> NSAccessibilityProtocol? {
-        var seen = Set<ObjectIdentifier>()
-        func visit(_ value: Any, depth: Int) -> NSAccessibilityProtocol? {
-            guard depth < 32, let node = value as? NSAccessibilityProtocol,
-                  seen.insert(ObjectIdentifier(node as AnyObject)).inserted else { return nil }
-            if node.accessibilityIdentifier() == identifier { return node }
-            for child in node.accessibilityChildren() ?? [] {
-                if let found = visit(child, depth: depth + 1) { return found }
-            }
-            if let view = value as? NSView {
-                for child in view.subviews {
-                    if let found = visit(child, depth: depth + 1) { return found }
-                }
-            }
-            return nil
-        }
-        guard let root = window.contentView else { return nil }
-        return visit(root, depth: 0)
     }
 
     private func visibleSettingsText(
