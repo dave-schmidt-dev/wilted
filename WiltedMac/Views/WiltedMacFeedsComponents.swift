@@ -156,12 +156,16 @@ struct WiltedMacFeedsEpisodeRow: View {
             Button(action.rawValue) { decide(action) }
                 .buttonStyle(.borderedProminent)
                 .tint(WiltedTheme.color(.wiltedLeaf, scheme: colorScheme))
+                // The answers keep their full labels while the title column
+                // takes every line it needs at large text sizes.
+                .fixedSize()
                 .accessibilityLabel("\(action.rawValue) \(episode.title)")
                 .accessibilityIdentifier(identifier)
                 .disabled(model.pendingFeedDecisionIDs.contains(episode.id))
         } else {
             Button(action.rawValue) { decide(action) }
                 .buttonStyle(WiltedMacOutlinedButtonStyle())
+                .fixedSize()
                 .accessibilityLabel("\(action.rawValue) \(episode.title)")
                 .accessibilityIdentifier(identifier)
                 .disabled(model.pendingFeedDecisionIDs.contains(episode.id))

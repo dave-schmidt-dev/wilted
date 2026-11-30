@@ -8,6 +8,16 @@ All notable changes to this project are documented in this file.
 
 - Mac Settings now lists local tools and models under Library & Sync → Tools & Models. Wilted can download its pinned transcription model or verify and copy an existing shared-cache copy; removing Wilted’s verified copy leaves shared models untouched.
 
+## [0.10.4] - 2026-11-30
+
+### Added
+
+- Turn off Follow playback to read an iPhone transcript at your own pace. Scrolling by hand or exploring a cue with VoiceOver also pauses following. Turn it back on to return to the playing cue. Reduce Motion removes the scroll animation.
+
+### Changed
+
+- Enlarged text can wrap in narrow Mac views, and feed actions have distinct click areas and feed-specific accessibility names.
+
 ## [0.10.3] - 2026-11-29
 
 ### Added

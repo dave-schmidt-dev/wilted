@@ -39,6 +39,95 @@ final class WiltedMacFeedDetailsTests: XCTestCase {
         XCTAssertFalse(rename.contains(".wiltedTextLink()"), "the editable control must not become a link: \(rename)")
     }
 
+    /// The narrow, largest-text row keeps its complete name in the flexible
+    /// region before three trailing controls. The source binds unique spoken
+    /// names and identifiers to four separate controls; the rendered title
+    /// coordinate is checked independently of the text itself.
+    func testFeedControlNamesAndTitleStayInTheirRegionsAtLargestText() throws {
+        let model = WiltedMacModel(
+            arguments: [], stateDirectoryOverride: wiltedTemporaryDirectory("feed-row-largest"),
+            preferences: WiltedMacTestPreferences.ephemeral())
+        let title = "An exceptionally long subscription title that wraps and ends with Zucchini"
+        let subscription = WiltedMacSubscription(
+            id: "largest-feed-row", title: title,
+            feedURL: URL(string: "https://feeds.example.test/largest.xml")!, episodeCount: 0,
+            subscribedAt: Date(timeIntervalSince1970: 1_700_000_000), enabled: true)
+        let width = WiltedMacShellLayout.windowMinimumWidth(scale: .largest)
+            - WiltedMacShellLayout.railWidth - WiltedMacLarderLayout.dividerWidth
+            - 2 * WiltedTheme.Spacing.section
+        XCTAssertEqual(width, 743, "the minimum window leaves this much subscription width at the largest size")
+
+        let row = WiltedMacFeedsView(model: model).feedRow(subscription)
+            .environment(\.wiltedTextScale, .largest)
+            .frame(width: width)
+        let source = try WiltedMacHeadless.viewSource("WiltedMacFeedsView.swift")
+        let rowStart = try XCTUnwrap(source.range(of: "func feedRow(_ subscription: WiltedMacSubscription)"))
+        let rowEnd = try XCTUnwrap(
+            source.range(of: "@MainActor private func beginFeedName", range: rowStart.upperBound..<source.endIndex))
+        let rowSource = String(source[rowStart.lowerBound..<rowEnd.lowerBound])
+        let namesAndIDs = [
+            (#".accessibilityLabel("Settings for \(subscription.title)")"#, #".accessibilityIdentifier("wilted-podcast-feed-name-\(subscription.id)")"#),
+            (#".accessibilityLabel("Rename \(subscription.title)")"#, #".accessibilityIdentifier("wilted-podcast-feed-rename-\(subscription.id)")"#),
+            (#".accessibilityLabel("Show episodes from \(subscription.title)")"#, #".accessibilityIdentifier("wilted-podcast-feed-enabled-\(subscription.id)")"#),
+            (#".accessibilityLabel("Unsubscribe from \(subscription.title)")"#, #".accessibilityIdentifier("wilted-podcast-feed-unsubscribe-\(subscription.id)")"#),
+        ]
+        for (name, identifier) in namesAndIDs {
+            XCTAssertTrue(rowSource.contains(name), "\(name) is missing from the feed row")
+            XCTAssertTrue(rowSource.contains(identifier), "\(identifier) is missing from the feed row")
+        }
+        XCTAssertEqual(Set(namesAndIDs.map { $0.0 }).count, 4, "no two controls share a spoken name")
+        for control in ["Button { presentedSheet", "Button { beginFeedName", "Toggle(\"Show episodes\"", "Button { feedRemoval.request"] {
+            XCTAssertTrue(rowSource.contains(control), "\(control) is a separate hit target in the row")
+        }
+        XCTAssertTrue(rowSource.contains("HStack(spacing: WiltedTheme.Spacing.medium)"),
+                      "the independent controls share one measured row")
+
+        let size = CGSize(width: width + 48, height: 400)
+        let capturedRow = row.padding(24)
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
+            .background(Color.white)
+        let bitmap = try WiltedMacHeadless.render(capturedRow, size: size, scale: 2)
+        let lines = try recognizedLines(in: bitmap)
+        let recognizedTitle = lines.filter { $0.text.contains("An exceptionally") || $0.text.contains("Zucchini") }
+        XCTAssertTrue(recognizedTitle.contains { $0.text.contains("Zucchini") },
+                      "the wrapped title's suffix stays visible: \(lines.map(\.text))")
+        var firstTitleInkX: Int?
+        let background = try XCTUnwrap(bitmap.colorAt(x: 0, y: 0)?.usingColorSpace(.deviceRGB))
+        let captureMarginPixels = 24 * 2
+        for line in recognizedTitle {
+            let frame = CGRect(
+                x: line.bounds.minX * size.width - 24,
+                y: (1 - line.bounds.maxY) * size.height - 24,
+                width: line.bounds.width * size.width,
+                height: line.bounds.height * size.height)
+            XCTAssertGreaterThanOrEqual(frame.minX, -2,
+                                        "Vision's box may slightly overhang the row; pixels are checked below: \(frame)")
+            XCTAssertLessThan(frame.maxX, width - 90,
+                              "the title's visible pixels stop before the trailing control column: \(frame)")
+
+            let top = max(0, Int((1 - line.bounds.maxY) * CGFloat(bitmap.pixelsHigh)))
+            let bottom = min(bitmap.pixelsHigh, Int((1 - line.bounds.minY) * CGFloat(bitmap.pixelsHigh)))
+            for y in top..<bottom {
+                for x in 0..<captureMarginPixels {
+                    guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                    let contrast = max(abs(pixel.redComponent - background.redComponent),
+                                       abs(pixel.greenComponent - background.greenComponent),
+                                       abs(pixel.blueComponent - background.blueComponent))
+                    if contrast > 0.02 { firstTitleInkX = min(firstTitleInkX ?? x, x) }
+                }
+            }
+        }
+        XCTAssertNotNil(firstTitleInkX, "the padded title region contains its rendered glyph pixels")
+        XCTAssertGreaterThan(firstTitleInkX ?? 0, 0,
+                             "the first glyph is captured inside the padded image, not clipped at its edge")
+        let attachment = XCTAttachment(
+            data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])),
+            uniformTypeIdentifier: "public.png")
+        attachment.name = "feed-controls-largest-\(Int(width))"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     func testBothFeedSheetsShareVisibleDoneCancelAction() throws {
         let source = try WiltedMacHeadless.viewSource("WiltedMacFeedsView.swift")
         let start = try XCTUnwrap(source.range(of: ".sheet(item: $presentedSheet) {"))
@@ -214,6 +303,10 @@ final class WiltedMacFeedDetailsTests: XCTestCase {
             .frame(width: size.width, height: size.height, alignment: .topLeading)
             .background(Color.white)
         let bitmap = try WiltedMacHeadless.render(content, size: size, scale: 2)
+        return try recognizedLines(in: bitmap)
+    }
+
+    private func recognizedLines(in bitmap: NSBitmapImageRep) throws -> [RecognizedLine] {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false

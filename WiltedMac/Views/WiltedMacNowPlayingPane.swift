@@ -141,18 +141,20 @@ struct WiltedMacNowPlayingPane: View {
         HStack(spacing: WiltedTheme.Spacing.medium) {
             artwork
             VStack(alignment: .leading, spacing: WiltedTheme.Spacing.xSmall) {
-                WiltedMacPlayerEpisodeTitle(
-                    model: model, title: title, font: .title, titleLineLimit: 2,
-                    labelIdentifier: "wilted-player-item-title")
+                HStack(spacing: WiltedTheme.Spacing.medium) {
+                    WiltedMacPlayerEpisodeTitle(
+                        model: model, title: title, font: .title, titleLineLimit: 2,
+                        labelIdentifier: "wilted-player-item-title")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    share.buttonStyle(.borderless)
+                }
                 Text(detail)
                     .wiltedFont(.utility)
                     .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            // Share sits on the trailing side of the title, as in the rail player. Borderless icons
-            // leave the show and date room; at the narrowest width the date may wrap, never truncate.
-            share.buttonStyle(.borderless)
         }
     }
 
@@ -191,40 +193,26 @@ struct WiltedMacNowPlayingPane: View {
     // MARK: Transport
 
     private var transportRow: some View {
-        HStack(spacing: WiltedTheme.Spacing.xSmall) {
-            transport("backward.end.fill", label: "Previous episode", id: "wilted-player-previous") {
-                model.previousPlayback()
+        // The 420pt pane plus the largest text used to run the outer
+        // transports past both edges and the whole-episode actions past the
+        // right one. One row stays where it fits; otherwise the actions move
+        // beneath the transport buttons so every control remains reachable.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: WiltedTheme.Spacing.xSmall) {
+                transportButtons
+                completionControl
+                moreMenu
             }
-            .disabled(!model.canSelectPreviousEpisode)
-            .keyboardShortcut(.leftArrow, modifiers: [.command, .shift])
-            transport("gobackward.15", label: "Rewind 15 seconds", id: WiltedScreenCopy.playerRewindIdentifier) {
-                model.rewind()
+            .fixedSize(horizontal: true, vertical: false)
+            VStack(spacing: WiltedTheme.Spacing.small) {
+                HStack(spacing: WiltedTheme.Spacing.xSmall) { transportButtons }
+                    .fixedSize(horizontal: true, vertical: false)
+                HStack(spacing: WiltedTheme.Spacing.small) {
+                    completionControl
+                    moreMenu
+                }
+                .fixedSize(horizontal: true, vertical: false)
             }
-            .keyboardShortcut(.leftArrow, modifiers: .command)
-            transport(
-                model.isPlaying ? "pause.circle.fill" : "play.circle.fill",
-                label: model.isPlaying ? "Pause" : "Play",
-                id: WiltedScreenCopy.playerPlayPauseIdentifier,
-                size: 48
-            ) {
-                model.togglePlayback()
-            }
-            .foregroundStyle(WiltedTheme.color(.wiltedLeaf, scheme: colorScheme))
-            .onKeyPress(.space) {
-                model.togglePlayback()
-                return .handled
-            }
-            transport("goforward.30", label: "Skip forward 30 seconds", id: WiltedScreenCopy.playerForwardIdentifier) {
-                model.forward()
-            }
-            .keyboardShortcut(.rightArrow, modifiers: .command)
-            transport("forward.end.fill", label: "Next episode", id: "wilted-player-next") {
-                model.nextPlayback()
-            }
-            .disabled(!model.canSelectNextEpisode)
-            .keyboardShortcut(.rightArrow, modifiers: [.command, .shift])
-            completionControl
-            moreMenu
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("wilted-player-keyboard-transports")
@@ -237,6 +225,40 @@ struct WiltedMacNowPlayingPane: View {
                 .hidden()
                 .accessibilityHidden(true)
         }
+    }
+
+    @ViewBuilder private var transportButtons: some View {
+        transport("backward.end.fill", label: "Previous episode", id: "wilted-player-previous") {
+            model.previousPlayback()
+        }
+        .disabled(!model.canSelectPreviousEpisode)
+        .keyboardShortcut(.leftArrow, modifiers: [.command, .shift])
+        transport("gobackward.15", label: "Rewind 15 seconds", id: WiltedScreenCopy.playerRewindIdentifier) {
+            model.rewind()
+        }
+        .keyboardShortcut(.leftArrow, modifiers: .command)
+        transport(
+            model.isPlaying ? "pause.circle.fill" : "play.circle.fill",
+            label: model.isPlaying ? "Pause" : "Play",
+            id: WiltedScreenCopy.playerPlayPauseIdentifier,
+            size: 48
+        ) {
+            model.togglePlayback()
+        }
+        .foregroundStyle(WiltedTheme.color(.wiltedLeaf, scheme: colorScheme))
+        .onKeyPress(.space) {
+            model.togglePlayback()
+            return .handled
+        }
+        transport("goforward.30", label: "Skip forward 30 seconds", id: WiltedScreenCopy.playerForwardIdentifier) {
+            model.forward()
+        }
+        .keyboardShortcut(.rightArrow, modifiers: .command)
+        transport("forward.end.fill", label: "Next episode", id: "wilted-player-next") {
+            model.nextPlayback()
+        }
+        .disabled(!model.canSelectNextEpisode)
+        .keyboardShortcut(.rightArrow, modifiers: [.command, .shift])
     }
 
     private var completionControl: some View {

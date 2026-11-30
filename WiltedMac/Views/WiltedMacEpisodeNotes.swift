@@ -11,6 +11,7 @@ struct WiltedMacEpisodeNotesTitle<Content: View>: View {
     /// A title already carrying its own runs, such as a rule match highlight.
     /// Nil -- every caller that predates the rules preview -- draws `title`.
     let attributedTitle: AttributedString?
+    @Environment(\.wiltedTextScale) private var textScale
     @ViewBuilder let content: () -> Content
 
     /// A surface that knows only the identity and title a row carries, such as
@@ -55,7 +56,11 @@ struct WiltedMacEpisodeNotesTitle<Content: View>: View {
         Button { isPresented = true } label: {
             titleText
                 .wiltedFont(font)
-                .lineLimit(titleLineLimit)
+                // A reader who enlarged the app's text keeps the whole title:
+                // the row grows downward instead of clipping the words that
+                // decide whether to keep or skip the episode. System size
+                // remains the established one-, two-, or three-line geometry.
+                .lineLimit(textScale == .standard ? titleLineLimit : nil)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .wiltedTextLink()
