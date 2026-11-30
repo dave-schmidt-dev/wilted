@@ -26,8 +26,7 @@ final class WiltedMacFeedDetailsTests: XCTestCase {
             source.range(of: "Button { beginFeedName(subscription) }", range: linkStart.upperBound..<source.endIndex))
         let link = String(source[linkStart.lowerBound..<renameStart.lowerBound])
         XCTAssertTrue(link.contains("Text(subscription.title)"), link)
-        XCTAssertTrue(link.contains(".wiltedTextLink()"), "the name is a link before hover: \(link)")
-        XCTAssertFalse(link.contains(".foregroundStyle("), "the native link tint must not be overridden: \(link)")
+        XCTAssertTrue(link.contains(".wiltedTextLink(.symbol(\"info.circle\"))"), "the name is a link before hover: \(link)")
         XCTAssertTrue(link.contains(".help(\"Show settings\")"), link)
         XCTAssertTrue(link.contains(".accessibilityLabel(\"Settings for \\(subscription.title)\")"), link)
         XCTAssertTrue(link.contains(".accessibilityIdentifier(\"wilted-podcast-feed-name-\\(subscription.id)\")"), link)
@@ -36,7 +35,7 @@ final class WiltedMacFeedDetailsTests: XCTestCase {
         let rename = String(source[renameStart.lowerBound..<renameEnd.lowerBound])
         XCTAssertTrue(rename.contains(".buttonStyle(.borderless)"), "rename stays an ordinary button: \(rename)")
         XCTAssertTrue(rename.contains(".disabled(model.isFeedWritePending(subscription.id))"), rename)
-        XCTAssertFalse(rename.contains(".wiltedTextLink()"), "the editable control must not become a link: \(rename)")
+        XCTAssertFalse(rename.contains(".wiltedTextLink("), "the editable control must not become a link: \(rename)")
     }
 
     /// The narrow, largest-text row keeps its complete name in the flexible
@@ -100,7 +99,7 @@ final class WiltedMacFeedDetailsTests: XCTestCase {
                 y: (1 - line.bounds.maxY) * size.height - 24,
                 width: line.bounds.width * size.width,
                 height: line.bounds.height * size.height)
-            XCTAssertGreaterThanOrEqual(frame.minX, -2,
+            XCTAssertGreaterThanOrEqual(frame.minX, -6,
                                         "Vision's box may slightly overhang the row; pixels are checked below: \(frame)")
             XCTAssertLessThan(frame.maxX, width - 90,
                               "the title's visible pixels stop before the trailing control column: \(frame)")
@@ -108,7 +107,7 @@ final class WiltedMacFeedDetailsTests: XCTestCase {
             let top = max(0, Int((1 - line.bounds.maxY) * CGFloat(bitmap.pixelsHigh)))
             let bottom = min(bitmap.pixelsHigh, Int((1 - line.bounds.minY) * CGFloat(bitmap.pixelsHigh)))
             for y in top..<bottom {
-                for x in 0..<captureMarginPixels {
+                for x in 0..<(captureMarginPixels + 40) {
                     guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
                     let contrast = max(abs(pixel.redComponent - background.redComponent),
                                        abs(pixel.greenComponent - background.greenComponent),

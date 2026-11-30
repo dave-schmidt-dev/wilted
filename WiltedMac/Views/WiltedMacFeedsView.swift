@@ -130,9 +130,10 @@ struct WiltedMacFeedsView: View {
                         Text("\(model.skippedFeedEpisodes.count + model.dismissedEpisodes.count)")
                             .wiltedFont(.utility)
                     }
+                    .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
                     .contentShape(Rectangle())
                 }
-                .wiltedTextLink()
+                .wiltedTextLink(.symbol("chevron.right"))
                 .accessibilityLabel("Off the list, \(model.skippedFeedEpisodes.count + model.dismissedEpisodes.count) episodes. Open history")
                 .accessibilityIdentifier("wilted-feeds-off-list-toggle")
             }
@@ -401,10 +402,11 @@ struct WiltedMacFeedsView: View {
                         Button { presentedSheet = .showSettings(subscription.id) } label: {
                             Text(subscription.title)
                                 .wiltedFont(.body)
+                                .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
                                 .multilineTextAlignment(.leading)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        .wiltedTextLink()
+                        .wiltedTextLink(.symbol("info.circle"))
                         .layoutPriority(1)
                         .help("Show settings")
                         .accessibilityLabel("Settings for \(subscription.title)")

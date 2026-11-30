@@ -42,18 +42,17 @@ final class WiltedVisualSystemTests: XCTestCase {
                        "these symbols draw as nothing at runtime: \(missing.joined(separator: ", "))")
     }
 
-    func testTextLinksPairTheNativeLinkStyleWithAStaticUnderline() throws {
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent()
-        let theme = try String(
-            contentsOf: root.appendingPathComponent("Shared/WiltedTheme.swift"), encoding: .utf8)
-        let start = try XCTUnwrap(theme.range(of: "func wiltedTextLink() -> some View"))
-        let end = try XCTUnwrap(theme.range(of: "\n    }", range: start.upperBound..<theme.endIndex))
-        let helper = String(theme[start.lowerBound..<end.lowerBound])
-        XCTAssertTrue(helper.contains(".buttonStyle(.link)"), helper)
-        XCTAssertTrue(helper.contains(".underline()"), "the cue must hold before hover: \(helper)")
-        XCTAssertTrue(helper.contains(".multilineTextAlignment(.leading)"),
-                      "a wrapped link must not center its lines: \(helper)")
+    /// Owner decision 2026-11-30: no web-style underline. A text action shows a
+    /// leaf cue at rest and a soft leaf highlight under the pointer.
+    @MainActor func testTextLinksUseALeafCueAndHoverHighlightWithoutUnderline() throws {
+        let style = try WiltedMacHeadless.viewSource("WiltedMacTextLinkStyle.swift")
+        XCTAssertFalse(style.contains(".underline"), style)
+        XCTAssertFalse(style.contains(".buttonStyle(.link)"), style)
+        XCTAssertTrue(style.contains("Image(systemName: name)"), "a symbol cue holds before hover")
+        XCTAssertTrue(style.contains(".onHover { isHovering = $0 }"), style)
+        XCTAssertTrue(style.contains("pointerStyle(.link)"), style)
+        XCTAssertTrue(style.contains(".multilineTextAlignment(.leading)"),
+                      "a wrapped link must not center its lines")
     }
 
     func testPodcastOperationMessageReservesEqualShortAndWrappingRows() {

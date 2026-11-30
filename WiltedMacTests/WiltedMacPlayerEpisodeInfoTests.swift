@@ -42,7 +42,7 @@ final class WiltedMacPlayerEpisodeInfoTests: XCTestCase {
         XCTAssertTrue(title.contains(".accessibilityIdentifier(labelIdentifier)"))
         XCTAssertTrue(title.contains("wilted-player-show-notes-\\(episode.id)"))
         XCTAssertTrue(title.contains("source: model.episodeInfoSource(id: episode.id, showTitle: episode.feedTitle)"))
-        XCTAssertTrue(title.contains(".wiltedTextLink()"), "the playing title uses the shared text-link treatment")
+        XCTAssertTrue(title.contains(".wiltedTextLink(.symbol(\"info.circle\"))"), "the playing title uses the shared text-link treatment")
         XCTAssertFalse(title.contains(".buttonStyle(.plain)"))
         XCTAssertFalse(title.contains(".underline(isHovering)"),
                        "the title's cue holds at rest rather than only under the pointer")

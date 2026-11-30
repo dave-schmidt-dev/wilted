@@ -68,8 +68,11 @@ for package in WiltedKit Producer CloudSync Playback; do
   cp "$repo_root/$package/Package.swift" "$root/$package/Package.swift"
   cp -R "$repo_root/$package/Sources" "$repo_root/$package/Tests" "$root/$package/"
 done
-mkdir -p "$root/Producer/Runtime/src/wilted"
-cp "$repo_root/Producer/Runtime/src/wilted/article_voice.py" "$root/Producer/Runtime/src/wilted/"
+# The app's "Stage bundled worker sources" build phase reads these.
+mkdir -p "$root/Producer/Runtime" "$root/scripts"
+cp -R "$repo_root/Producer/Workers" "$root/Producer/"
+cp -R "$repo_root/Producer/Runtime/src" "$root/Producer/Runtime/"
+cp "$repo_root/scripts/stage-worker-sources.sh" "$root/scripts/stage-worker-sources.sh"
 
 xcodegen generate --spec "$root/project.yml" --project "$root" --project-root "$root" >/dev/null
 

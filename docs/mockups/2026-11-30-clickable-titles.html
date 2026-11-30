@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Wilted: clickable title styles</title>
+<style>
+  :root {
+    --page: #0D110F; --card: #151B17; --primary: #ECF2ED; --secondary: #92A398;
+    --leaf: #7FD48C; --steel: #26332C; --link: #3B8EEA;
+  }
+  .light {
+    --page: #F4F7F3; --card: #FFFFFF; --primary: #141815; --secondary: #4F5D54;
+    --leaf: #4D6B22; --steel: #C3D2C7; --link: #0A64D6;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; background: #08090A; color: #ECF2ED;
+         font: 13px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  p.lede { color: #92A398; margin: 0 0 20px; max-width: 900px; }
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(420px, 1fr)); gap: 20px; }
+  .option { border: 1px solid #26332C; border-radius: 10px; overflow: hidden; }
+  .option header { padding: 10px 14px; background: #151B17; }
+  .option header b { font-size: 14px; }
+  .option header span { display: block; color: #92A398; margin-top: 3px; }
+  .panes { display: grid; grid-template-columns: 1fr 1fr; }
+  .pane { background: var(--page); padding: 10px; }
+  .row { display: flex; gap: 8px; align-items: flex-start; padding: 8px 4px;
+         border-bottom: 1px solid var(--steel); color: var(--secondary); }
+  .num { font: 500 12px ui-monospace, "SF Mono", monospace; width: 18px; padding-top: 3px; }
+  .art { width: 40px; height: 40px; border-radius: 6px; flex: none; }
+  .meta { flex: 1; min-width: 0; }
+  .line { font: 500 12px ui-monospace, "SF Mono", monospace; white-space: nowrap;
+          overflow: hidden; text-overflow: ellipsis; }
+  .title { font-size: 13px; color: var(--primary); cursor: pointer; display: inline;
+           text-align: left; border-radius: 4px; }
+  .note { font-size: 11px; color: var(--secondary); margin-top: 6px; font-style: italic; }
+
+  /* Current: system link blue + underline */
+  .cur .title { color: var(--link); text-decoration: underline; }
+
+  /* A: quiet title, hover pill, trailing notes glyph that is always shown */
+  .a .title { padding: 1px 4px; margin-left: -4px; }
+  .a .title::after { content: " \24D8"; color: var(--leaf); font-size: 12px; }
+  .a .title:hover { background: color-mix(in srgb, var(--leaf) 16%, transparent); }
+
+  /* B: leaf-colored title, underline only on hover */
+  .b .title { color: var(--leaf); font-weight: 500; }
+  .b .title:hover { text-decoration: underline; text-underline-offset: 2px; }
+
+  /* C: primary title, dotted leaf underline always, solid on hover */
+  .c .title { text-decoration: underline dotted var(--leaf); text-underline-offset: 3px;
+              text-decoration-thickness: 1.5px; }
+  .c .title:hover { text-decoration-style: solid; color: var(--leaf); }
+</style>
+</head>
+<body>
+<h1>Clickable episode titles: pick one</h1>
+<p class="lede">Each option shows dark and light at the app's real palette. Hover a title to see its hover state.
+Clicking a title opens show notes. Whatever you pick replaces the shared link style, so feed names,
+the playing title, and the duplicate-notice actions change too.</p>
+
+<div class="grid" id="grid"></div>
+
+<script>
+const rows = [
+  ["01", "#1f4fa0", "Fear and Humiliation at Nvidia, and Why Google Bought Spirit Airlines Data", "The Headlines - 15m 24s", "Saved 36 sec: 26 sec of ads, 10 sec of silence"],
+  ["02", "#1fa64a", "Anthropic CEO recommits to pacing AI development", "TechCrunch Daily Crunch - 7m 04s", "Saved 3 min 4 sec: 3 min 3 sec of ads"],
+  ["03", "#6a4a2a", "Why You Should Try Gemini Neon (Even if You Love Fable)", "The AI Daily Brief - 26m 44s", "Saved 2 min 55 sec: 2 min 46 sec of ads"],
+];
+const options = [
+  ["cur", "Current: system link", "Blue and underlined, centered lines fixed. The style you rejected."],
+  ["a", "1. Quiet title + notes icon (recommended)", "Title stays in normal text color. A small leaf-green info icon after it shows there is something to open. Hover adds a soft green highlight and pointer cursor. Closest to Music and Podcasts on Mac."],
+  ["b", "2. Leaf-green title", "Title uses the app's green instead of system blue. No underline until hover. Clearly clickable, but every row turns green."],
+  ["c", "3. Dotted green underline", "Title stays in normal text color with a thin dotted green underline. Solid underline on hover. Subtle cue, still reads as a link."],
+];
+const pane = (theme) => `<div class="pane ${theme}">` + rows.map(r => `
+  <div class="row"><div class="num">${r[0]}</div><div class="art" style="background:${r[1]}"></div>
+  <div class="meta"><div class="title">${r[2]}</div>
+  <div class="line">${r[3]}</div><div class="line">11/20/2026</div><div class="line">${r[4]}</div></div></div>`).join("") + `</div>`;
+document.getElementById("grid").innerHTML = options.map(([cls, name, desc]) => `
+  <section class="option ${cls}"><header><b>${name}</b><span>${desc}</span></header>
+  <div class="panes">${pane("")}${pane("light")}</div></section>`).join("");
+</script>
+</body>
+</html>

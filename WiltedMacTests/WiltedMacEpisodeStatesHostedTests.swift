@@ -87,7 +87,8 @@ final class WiltedMacEpisodeStatesHostedTests: XCTestCase {
         let other = try titleFacts(WiltedMacEpisodeNotesTitle(
             episode: value, prefix: "wilted-feeds", isPresented: .constant(false)) { EmptyView() },
             name: "feeds-title-short")
-        XCTAssertEqual(larder.lines, ["Hosted episode"])
+        // OCR may read the trailing info symbol as a stray letter.
+        XCTAssertTrue(larder.lines.first?.hasPrefix("Hosted episode") == true, "\(larder.lines)")
         XCTAssertEqual(larder.lines.count, 1)
         XCTAssertEqual(larder.height, other.height, accuracy: 0.5, "short titles retain their natural one-line height")
     }
@@ -120,7 +121,7 @@ final class WiltedMacEpisodeStatesHostedTests: XCTestCase {
         let source = try WiltedMacHeadless.viewSource("WiltedMacEpisodeNotes.swift")
         XCTAssertTrue(source.contains(".accessibilityLabel(\"Show notes for \\(title)\")"))
         XCTAssertTrue(source.contains(".accessibilityIdentifier(\"\\(prefix)-show-notes-\\(id)\")"))
-        XCTAssertTrue(source.contains(".wiltedTextLink()"), "every row title shares the text-link treatment")
+        XCTAssertTrue(source.contains(".wiltedTextLink(.symbol(\"info.circle\"))"), "every row title shares the text-link treatment")
         XCTAssertFalse(source.contains(".buttonStyle(.plain)"))
         XCTAssertFalse(source.contains(".underline(isHovering)"),
                        "the cue holds at rest rather than only under the pointer")

@@ -360,10 +360,8 @@ final class WiltedHigherContrastTests: XCTestCase {
             let source = try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
             XCTAssertFalse(source.contains("focusEffectDisabled"), "\(path) must keep native focus")
         }
-        let theme = try String(
-            contentsOf: root.appendingPathComponent("Shared/WiltedTheme.swift"), encoding: .utf8)
-        XCTAssertTrue(theme.contains(".buttonStyle(.link)"))
-        XCTAssertTrue(theme.contains(".underline()"))
+        let link = try WiltedMacHeadless.viewSource("WiltedMacTextLinkStyle.swift")
+        XCTAssertTrue(link.contains("pointerStyle(.link)"))
     }
 
     func testTheWatchKeepsTheOriginalTokens() throws {

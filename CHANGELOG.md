@@ -9,9 +9,9 @@ All notable changes to this project are documented in this file.
 - Mac Settings now lists local tools and models under Library & Sync → Tools & Models. Wilted can download its pinned transcription model or verify and copy an existing shared-cache copy; removing Wilted’s verified copy leaves shared models untouched. Refreshing the page restores the current installation status after a cancelled download or a failed removal.
 - The Mac app now carries its podcast preparation scripts. A compatible Python environment, speech service, and media tools are still required for local transcription and audio processing.
 
-### Fixed
+### Changed
 
-- Wrapped episode titles and other link-style text on Mac stay left-aligned instead of centering their lines.
+- Clickable titles and names on Mac drop the blue underlined link look. Episode titles and feed names keep their normal color with a small green info icon, short inline actions are green, and every one shows a soft green highlight and a pointing-hand cursor on hover. Wrapped titles stay left-aligned.
 
 ## [0.10.4] - 2026-11-30
 

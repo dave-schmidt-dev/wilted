@@ -609,21 +609,6 @@ public enum WiltedReadingFontRegistry {
 }
 #endif
 
-#if canImport(AppKit)
-public extension View {
-    /// Marks a text action with the native link color and a persistent underline.
-    /// A wrapped label keeps leading alignment: a macOS button centers its
-    /// label's lines by default, which set wrapped titles apart from the
-    /// left-aligned text beneath them.
-    func wiltedTextLink() -> some View {
-        self
-            .buttonStyle(.link)
-            .underline()
-            .multilineTextAlignment(.leading)
-    }
-}
-#endif
-
 extension Color {
     /// Creates an opaque sRGB color from a six-digit RGB value.
     public init(hex: UInt32) {

@@ -383,6 +383,8 @@ for package in WiltedKit Producer CloudSync Playback; do
 done
 mkdir -p "$capture_repo/Producer/Runtime/src/wilted"
 printf '%s\n' '"""Recorder fixture module."""' >"$capture_repo/Producer/Runtime/src/wilted/article_voice.py"
+mkdir -p "$capture_repo/Producer/Workers"
+printf 'fixture\n' >"$capture_repo/scripts/stage-worker-sources.sh"
 cat >"$capture_bin/xcodegen" <<'XCODEGEN'
 #!/usr/bin/env bash
 set -euo pipefail
