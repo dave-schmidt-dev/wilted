@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from unittest.mock import patch
 
@@ -23,7 +24,8 @@ from wilted.transcribe import (
 pytestmark = pytest.mark.usefixtures("execution_capability")
 
 @pytest.fixture(autouse=True)
-def cached_weights():
+def cached_weights(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
     with patch(
         "huggingface_hub.hf_hub_download", side_effect=lambda repo, filename, **kwargs: "/fixture/bf16/" + filename
     ) as fetch:
@@ -128,7 +130,39 @@ class TestDaemonModelResolution:
                 for file in ("config.json", "model.safetensors")
             ]
             for call in cached_weights.call_args_list:
-                assert call.kwargs == {"revision": "5668bb2ddf29647ad38cecda5f09371a306381e5", "token": False}
+                assert call.kwargs == {
+                    "revision": "5668bb2ddf29647ad38cecda5f09371a306381e5", "token": False, "local_files_only": True,
+                }
+
+    def test_settings_download_is_used_for_both_precisions(self, tmp_path, cached_weights):
+        folder = (tmp_path / "Library/Application Support/Wilted/Models/parakeet-tdt-0.6b-v3-bf16"
+                  / "5668bb2ddf29647ad38cecda5f09371a306381e5")
+        folder.mkdir(parents=True)
+        for filename, size in (("config.json", 244_093), ("model.safetensors", 1_254_184_375)):
+            with (folder / filename).open("wb") as file:
+                file.truncate(size)
+        assert _daemon_model(PARAKEET_TDT_0_6B_V3_MODEL) == "/fixture/bf16"
+        cached_weights.reset_mock()
+        (folder / "wilted-manifest.json").write_text(json.dumps({
+            "schemaVersion": 1, "bundleIdentifier": "com.zerodelta.wilted.mac",
+            "assetID": "parakeet-transcription", "revision": folder.name, "installedAt": 1,
+            "files": [{"name": "config.json", "byteCount": 244_093,
+                       "sha256": "f320f1292511f34ec47f513755fe20fd01dbfc09a925d42730e66059a6e1ef4c"},
+                      {"name": "model.safetensors", "byteCount": 1_254_184_375,
+                       "sha256": "77f8ac63bc6df3cf31cff8c6a1ea045c8c964de5ccee257fd54152cd9eaa091b"}],
+        }))
+        assert _daemon_model(PARAKEET_TDT_0_6B_V3_MODEL) == str(folder)
+        assert _daemon_model(PARAKEET_TDT_0_6B_V3_INT8_MODEL) == str(folder) + "#linear-int8-g64"
+        cached_weights.assert_not_called()
+        (folder / "config.json").unlink()
+        assert _daemon_model(PARAKEET_TDT_0_6B_V3_MODEL) == "/fixture/bf16"
+
+    def test_absent_snapshot_reports_settings_action(self, cached_weights):
+        from huggingface_hub.errors import LocalEntryNotFoundError
+
+        cached_weights.side_effect = LocalEntryNotFoundError("absent")
+        with pytest.raises(TranscriptionError, match="Tools & Models"):
+            _daemon_model(PARAKEET_TDT_0_6B_V3_MODEL)
 
     def test_eight_bit_uses_the_same_pinned_snapshot_with_the_daemon_suffix(self, cached_weights):
         assert _daemon_model(PARAKEET_TDT_0_6B_V3_INT8_MODEL) == "/fixture/bf16#linear-int8-g64"
@@ -137,7 +171,9 @@ class TestDaemonModelResolution:
             for file in ("config.json", "model.safetensors")
         ]
         for call in cached_weights.call_args_list:
-            assert call.kwargs == {"revision": "5668bb2ddf29647ad38cecda5f09371a306381e5", "token": False}
+            assert call.kwargs == {
+                "revision": "5668bb2ddf29647ad38cecda5f09371a306381e5", "token": False, "local_files_only": True,
+            }
 
     def test_sixteen_bit_never_carries_the_eight_bit_suffix(self, cached_weights):
         for name in (PARAKEET_TDT_0_6B_V3_MODEL, PARAKEET_TDT_0_6B_V3_WEIGHTS):

@@ -22,7 +22,7 @@ enum WiltedMacSettingsTab: String, CaseIterable, Identifiable {
         case .listening: [.general, .preparing]
         case .feedsAndReports: [.newEpisodes, .reports]
         case .adsAndProviders: [.ads, .providers]
-        case .libraryAndSync: [.devices, .about]
+        case .libraryAndSync: [.devices, .about, .toolsAndModels]
         }
     }
 
@@ -40,13 +40,15 @@ enum WiltedMacSettingsTab: String, CaseIterable, Identifiable {
 }
 
 enum WiltedMacSettingsSection: String, CaseIterable, Identifiable {
-    case general, newEpisodes = "new-episodes", preparing, ads, providers, reports, devices, about
+    case general, newEpisodes = "new-episodes", preparing, ads, providers, reports, devices, about,
+         toolsAndModels = "tools-and-models"
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .newEpisodes: "New episodes"
+        case .toolsAndModels: "Tools & Models"
         default: rawValue.capitalized
         }
     }
@@ -135,6 +137,8 @@ extension WiltedMacSettingsView {
             syncCard
         case .about:
             WiltedMacLifetimeStatisticsCard(model: model)
+        case .toolsAndModels:
+            WiltedMacToolsModelsView(model: model, assetsOverride: managedAssetsOverride)
         }
     }
 }

@@ -23,6 +23,8 @@ private struct WiltedMacSettingsSectionPositionKey: PreferenceKey {
 /// live in Settings.
 struct WiltedMacSettingsView: View {
     let model: WiltedMacModel
+    /// Test seam for the real asset inventory, pointed at temporary fixture paths.
+    let managedAssetsOverride: WiltedManagedAssets?
     /// The one provider Settings reads; the model owns it (see `WiltedMacBulletinHub`).
     let location: WiltedLocationProvider
     @Environment(\.colorScheme) private var colorScheme
@@ -36,9 +38,11 @@ struct WiltedMacSettingsView: View {
     init(
         model: WiltedMacModel,
         location: WiltedLocationProvider? = nil,
-        policyBoard: WiltedMacFeedPolicyBoard? = nil
+        policyBoard: WiltedMacFeedPolicyBoard? = nil,
+        managedAssets: WiltedManagedAssets? = nil
     ) {
         self.model = model
+        managedAssetsOverride = managedAssets
         self.location = location ?? model.bulletinHub.location
         _feedPolicyBoard = State(initialValue: policyBoard ?? WiltedMacFeedPolicyBoard(model: model))
         let savedAnchor = model.scrollAnchor(for: .settings).wrappedValue
@@ -141,7 +145,7 @@ struct WiltedMacSettingsView: View {
             .accessibilityIdentifier("wilted-settings-section-\(section.rawValue)")
             .padding(.bottom, WiltedTheme.Spacing.xLarge)
             // A short final section still needs enough scroll range to put its heading at the top.
-            .frame(minHeight: section == .about ? viewportHeight : nil,
+            .frame(minHeight: section == .toolsAndModels ? viewportHeight : nil,
                    alignment: .topLeading)
             .background {
                 GeometryReader { proxy in
@@ -383,6 +387,12 @@ struct WiltedMacSettingsView: View {
                 .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("wilted-automation-transcription-precision-explanation")
+            Button("Manage transcription model…") {
+                model.settingsSection = .toolsAndModels
+            }
+            .help("Open Tools & Models to download or remove Wilted's transcription model.")
+            .accessibilityHint("Opens Tools & Models in Library & Sync")
+            .accessibilityIdentifier("wilted-automation-manage-transcription-model")
         }
     }
 

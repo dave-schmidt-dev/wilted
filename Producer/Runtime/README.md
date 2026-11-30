@@ -40,7 +40,11 @@ records keep the two precisions apart. The suffix is the daemon's load command,
 not a second weight repository or a disk-size claim. An explicit alternate
 model (test or recovery) is requested unchanged, and there is no float32
 fallback when the BF16 weights are unavailable. The daemon's captured load
-provenance therefore names the BF16 repository and its pinned snapshot (`5668bb2ddf29647ad38cecda5f09371a306381e5`).
+provenance records the local files used for pinned revision `5668bb2ddf29647ad38cecda5f09371a306381e5`.
+The worker first looks in the revision directory under
+`~/Library/Application Support/Wilted/Models/parakeet-tdt-0.6b-v3-bf16/`,
+then checks the existing Hugging Face cache offline. When both are absent, Settings → Library & Sync →
+Tools & Models handles the download. Both precision settings use one copy on disk.
 
 The daemon loads Kokoro-82M-bf16 with the default voice `af_heart`. Its
 interpreter is `~/.venvs/speech/bin/python`. To check the deployed MLX-Audio

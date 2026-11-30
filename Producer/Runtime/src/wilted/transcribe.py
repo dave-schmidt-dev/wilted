@@ -6,8 +6,10 @@ request to the daemon's resident parakeet model over its persistent GPU worker.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -103,14 +105,70 @@ def _daemon_model(model_name: str) -> str:
     ):
         return model_name
 
-    from huggingface_hub import hf_hub_download
-
-    for filename in ("config.json", "model.safetensors"):
-        path = hf_hub_download(PARAKEET_TDT_0_6B_V3_WEIGHTS, filename, revision=_BF16_REVISION, token=False)
-    directory = str(Path(path).parent)
+    directory = _pinned_snapshot()
     if model_name == PARAKEET_TDT_0_6B_V3_INT8_MODEL:
-        return directory + _DAEMON_INT8_SUFFIX
-    return directory
+        return str(directory) + _DAEMON_INT8_SUFFIX
+    return str(directory)
+
+
+def _pinned_snapshot() -> Path:
+    """Prefer the verified Settings install, then check the existing shared cache offline."""
+    from huggingface_hub import hf_hub_download
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    support = Path.home() / "Library" / "Application Support"
+    directory = support / "Wilted" / "Models" / "parakeet-tdt-0.6b-v3-bf16" / _BF16_REVISION
+    files = {
+        "config.json": (244_093, "f320f1292511f34ec47f513755fe20fd01dbfc09a925d42730e66059a6e1ef4c"),
+        "model.safetensors": (1_254_184_375, "77f8ac63bc6df3cf31cff8c6a1ea045c8c964de5ccee257fd54152cd9eaa091b"),
+    }
+    if _managed_snapshot_ready(directory, support, files):
+        return directory
+
+    try:
+        for name in files:
+            path = hf_hub_download(
+                PARAKEET_TDT_0_6B_V3_WEIGHTS, name, revision=_BF16_REVISION, token=False, local_files_only=True
+            )
+    except LocalEntryNotFoundError as exc:
+        detail = "Download the transcription model in Settings → Library & Sync → Tools & Models."
+        raise TranscriptionError(detail) from exc
+    return Path(path).parent
+
+
+def _managed_snapshot_ready(directory: Path, support: Path, files: dict[str, tuple[int, str]]) -> bool:
+    """Recognize the completed Settings install. The downloader hashes the weights before publication."""
+    receipt = directory / "wilted-manifest.json"
+    try:
+        if directory.resolve() != support.resolve() / directory.relative_to(support):
+            return False
+        stamp = receipt.lstat()
+        if not stat.S_ISREG(stamp.st_mode) or stamp.st_size > 8192:
+            return False
+        manifest = json.loads(receipt.read_bytes())
+        if not isinstance(manifest, dict) or (
+            manifest.get("schemaVersion") != 1
+            or manifest.get("bundleIdentifier") != "com.zerodelta.wilted.mac"
+            or manifest.get("assetID") != "parakeet-transcription"
+            or manifest.get("revision") != _BF16_REVISION
+            or manifest.get("installedAt") is None
+            or not isinstance(manifest.get("files"), list)
+        ):
+            return False
+        entries = manifest["files"]
+        if len(entries) != len(files) or not all(isinstance(item, dict) for item in entries):
+            return False
+        if any(files.get(item.get("name")) != (item.get("byteCount"), item.get("sha256")) for item in entries):
+            return False
+        if {entry.get("name") for entry in entries} != set(files):
+            return False
+        for name, (size, _) in files.items():
+            info = (directory / name).lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size != size:
+                return False
+    except (OSError, ValueError, TypeError, RuntimeError):
+        return False
+    return True
 
 
 # Wall-clock ceiling for one STT transcription run. Matches speech-stack's

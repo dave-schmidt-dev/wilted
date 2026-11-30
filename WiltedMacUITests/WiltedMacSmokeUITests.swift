@@ -286,7 +286,8 @@ extension WiltedMacJourneyUITests {
             ("listening", [("general", "wilted-text-scale"), ("preparing", "wilted-automation-processing-policy")]),
             ("feeds-reports", [("new-episodes", "wilted-automation-status"), ("reports", "wilted-reports-controls")]),
             ("ads-providers", [("ads", "wilted-automation-remove-ads"), ("providers", "wilted-providers-page")]),
-            ("library-sync", [("devices", "wilted-sync-controls"), ("about", "wilted-lifetime-statistics")])
+            ("library-sync", [("devices", "wilted-sync-controls"), ("about", "wilted-lifetime-statistics"),
+                              ("tools-and-models", "wilted-managed-assets")])
         ] {
             let selector = element(app, "wilted-settings-tab-\(tab)")
             XCTAssertTrue(selector.waitForExistence(timeout: 5), tab)

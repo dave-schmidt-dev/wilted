@@ -73,6 +73,7 @@ class SettingsInventory(unittest.TestCase):
         declarations["WiltedMacProviderRow"] = providers_page.split("private struct WiltedMacProviderRow")[1]
         declarations["WiltedMacAdFindingModelSection"] = source("WiltedMacAdFindingModelSection")
         declarations["WiltedMacGlobalFeedDefaultsControls"] = source("WiltedMacGlobalFeedDefaultsControls").split("struct WiltedMacGlobalFeedDefaultsControls")[1]
+        declarations["WiltedMacToolsModelsView"] = source("WiltedMacToolsModelsView")
 
         shared = ROOT.parent / "Shared"
         publication = (shared / "WiltedAccountRecoveryNotice.swift").read_text()
@@ -109,11 +110,12 @@ class SettingsInventory(unittest.TestCase):
             "listening": ["general", "preparing"],
             "feedsAndReports": ["newEpisodes", "reports"],
             "adsAndProviders": ["ads", "providers"],
-            "libraryAndSync": ["devices", "about"],
+            "libraryAndSync": ["devices", "about", "toolsAndModels"],
         })
         flattened = [section for group in sections.values() for section in group]
         self.assertEqual(flattened, [
             "general", "preparing", "newEpisodes", "reports", "ads", "providers", "devices", "about",
+            "toolsAndModels",
         ])
         self.assertEqual(len(flattened), len(set(flattened)))
 
@@ -266,6 +268,7 @@ INVENTORY = {
         'wilted-automation-transcript-explanation',
         'wilted-automation-transcription-precision',
         'wilted-automation-transcription-precision-explanation',
+        'wilted-automation-manage-transcription-model',
     ],
     "ads": [
         'wilted-automation-remove-ads-explanation',
@@ -445,6 +448,21 @@ INVENTORY = {
 
         'wilted-lifetime-statistics',
         'wilted-statistics-help',
+    ],
+    "toolsAndModels": [
+        'wilted-managed-assets',
+        'wilted-managed-assets-purpose',
+        'wilted-managed-asset-\\(row.id)',
+        'wilted-managed-asset-title-\\(row.id)',
+        'wilted-managed-asset-detail-\\(row.id)',
+        'wilted-managed-asset-status-\\(row.id)',
+        'wilted-managed-asset-size-\\(row.id)',
+        'wilted-managed-asset-progress-\\(row.id)',
+        'wilted-managed-asset-download-\\(row.id)',
+        'wilted-managed-asset-cancel-\\(row.id)',
+        'wilted-managed-asset-remove-\\(row.id)',
+        'wilted-managed-asset-confirm-remove-\\(row.id)',
+        'wilted-managed-asset-cancel-remove-\\(row.id)',
     ],
 }
 

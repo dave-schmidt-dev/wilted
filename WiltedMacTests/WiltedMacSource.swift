@@ -48,6 +48,7 @@ enum WiltedMacSource {
         "Views/WiltedMacAdFindingModelSection.swift",
         "Views/WiltedMacProvidersSettingsView.swift",
         "Views/WiltedMacLibrarySyncCard.swift",
+        "Views/WiltedMacToolsModelsView.swift",
     ]
 
     /// The model layer: `WiltedMac/Models` and `WiltedMac/ViewModel`.

@@ -70,7 +70,8 @@ final class WiltedMacSettingsSectionTests: XCTestCase {
         XCTAssertEqual(first.settingsSection, .general)
         XCTAssertEqual(first.settingsTab, .listening)
         XCTAssertEqual(WiltedMacSettingsSection.allCases.map(\.title),
-                       ["General", "New episodes", "Preparing", "Ads", "Providers", "Reports", "Devices", "About"])
+                       ["General", "New episodes", "Preparing", "Ads", "Providers", "Reports", "Devices", "About",
+                        "Tools & Models"])
         let legacy: [String: WiltedMacSettingsSection] = [
             "appearance": .general, "statistics": .about, "automation": .newEpisodes,
             "ad-finding": .ads, "ad-feedback": .ads, "reports": .reports, "sync": .devices
@@ -108,7 +109,7 @@ final class WiltedMacSettingsSectionTests: XCTestCase {
         XCTAssertEqual(tabs[0].sections, [.general, .preparing])
         XCTAssertEqual(tabs[1].sections, [.newEpisodes, .reports])
         XCTAssertEqual(tabs[2].sections, [.ads, .providers])
-        XCTAssertEqual(tabs[3].sections, [.devices, .about])
+        XCTAssertEqual(tabs[3].sections, [.devices, .about, .toolsAndModels])
     }
 
     func testLegacyAndSectionAnchorsSelectTheirContainingTab() {
@@ -213,6 +214,21 @@ final class WiltedMacSettingsSectionTests: XCTestCase {
         XCTAssertEqual(model.settingsTab, .adsAndProviders)
     }
 
+    func testToolsAndModelsAnchorRestoresInTheLibraryTab() {
+        let preferences = WiltedMacTestPreferences.ephemeral()
+        let model = settingsModel(preferences: preferences)
+
+        model.settingsSection = .toolsAndModels
+        XCTAssertEqual(model.settingsTab, .libraryAndSync)
+        XCTAssertEqual(model.scrollAnchor(for: .settings).wrappedValue, "tools-and-models")
+        XCTAssertEqual(settingsModel(preferences: preferences).settingsSection, .toolsAndModels)
+
+        model.scrollAnchor(for: .settings).wrappedValue = "settings-tools-and-models"
+        let restored = settingsModel(preferences: preferences)
+        XCTAssertEqual(restored.settingsSection, .toolsAndModels)
+        XCTAssertEqual(restored.settingsTab, .libraryAndSync)
+    }
+
     func testClearedSettingsAnchorStartsAtTopWithoutSavingADefaultTab() {
         let model = settingsModel()
         XCTAssertNil(model.scrollAnchor(for: .settings).wrappedValue)
@@ -296,6 +312,8 @@ final class WiltedMacSettingsSectionTests: XCTestCase {
         try await assertHeading("Ads")
         model.settingsSection = .providers
         try await assertHeading("Providers")
+        model.settingsSection = .toolsAndModels
+        try await assertHeading("Tools & Models")
         await model.close()
     }
 
