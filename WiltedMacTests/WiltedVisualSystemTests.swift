@@ -52,6 +52,8 @@ final class WiltedVisualSystemTests: XCTestCase {
         let helper = String(theme[start.lowerBound..<end.lowerBound])
         XCTAssertTrue(helper.contains(".buttonStyle(.link)"), helper)
         XCTAssertTrue(helper.contains(".underline()"), "the cue must hold before hover: \(helper)")
+        XCTAssertTrue(helper.contains(".multilineTextAlignment(.leading)"),
+                      "a wrapped link must not center its lines: \(helper)")
     }
 
     func testPodcastOperationMessageReservesEqualShortAndWrappingRows() {
