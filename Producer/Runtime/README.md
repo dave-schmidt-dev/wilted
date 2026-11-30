@@ -44,7 +44,7 @@ provenance records the local files used for pinned revision `5668bb2ddf29647ad38
 The worker first looks in the revision directory under
 `~/Library/Application Support/Wilted/Models/parakeet-tdt-0.6b-v3-bf16/`,
 then checks the existing Hugging Face cache offline. When both are absent, Settings → Library & Sync →
-Tools & Models handles the download. Both precision settings use one copy on disk.
+Tools & Models handles the download. Both precision settings use one copy on disk. Wilted checks the SHA-256 digest of each file when installing it. On subsequent loads, it checks the installation record and file sizes. To verify the file contents again, remove the managed copy in Tools & Models and install it again.
 
 The daemon loads Kokoro-82M-bf16 with the default voice `af_heart`. Its
 interpreter is `~/.venvs/speech/bin/python`. To check the deployed MLX-Audio

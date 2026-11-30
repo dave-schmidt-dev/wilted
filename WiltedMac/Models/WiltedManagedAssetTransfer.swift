@@ -24,6 +24,12 @@ protocol WiltedManagedAssetTransferring: Sendable {
 }
 
 struct URLSessionWiltedAssetTransfer: WiltedManagedAssetTransferring {
+    private let sessionConfiguration: @Sendable () -> URLSessionConfiguration
+
+    init(sessionConfiguration: @escaping @Sendable () -> URLSessionConfiguration = { .ephemeral }) {
+        self.sessionConfiguration = sessionConfiguration
+    }
+
     func transfer(
         _ artifact: WiltedManagedAssetArtifact,
         from source: URL?,
@@ -40,10 +46,16 @@ struct URLSessionWiltedAssetTransfer: WiltedManagedAssetTransferring {
         let operation = WiltedManagedAssetRemoteDownload(
             destination: destination,
             expectedBytes: artifact.byteCount,
-            progress: progress
+            progress: progress,
+            configuration: sessionConfiguration()
         )
         try await operation.start(url: artifact.remoteURL)
-        return try await Self.hashFile(at: destination, expectedBytes: artifact.byteCount)
+        do {
+            return try await Self.hashFile(at: destination, expectedBytes: artifact.byteCount)
+        } catch {
+            _ = Darwin.unlink(destination.path)
+            throw error
+        }
     }
 
     private static func copyVerifiedInput(
@@ -105,10 +117,11 @@ struct URLSessionWiltedAssetTransfer: WiltedManagedAssetTransferring {
     }
 }
 
-private final class WiltedManagedAssetRemoteDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+final class WiltedManagedAssetRemoteDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let destination: URL
     private let expectedBytes: Int64
     private let progress: @MainActor @Sendable (Int64) -> Void
+    private let configuration: URLSessionConfiguration
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Void, Error>?
     private var session: URLSession?
@@ -116,16 +129,21 @@ private final class WiltedManagedAssetRemoteDownload: NSObject, URLSessionDownlo
     private var resultError: Error?
     private var movedFile = false
     private var cancelled = false
+    private var taskWasResumed = false
+    private var finished = false
     private var lastReportedBytes: Int64 = 0
+    private var lastDeliveredProgress: Int64 = 0
 
     init(
         destination: URL,
         expectedBytes: Int64,
-        progress: @escaping @MainActor @Sendable (Int64) -> Void
+        progress: @escaping @MainActor @Sendable (Int64) -> Void,
+        configuration: URLSessionConfiguration
     ) {
         self.destination = destination
         self.expectedBytes = expectedBytes
         self.progress = progress
+        self.configuration = configuration
     }
 
     func start(url: URL) async throws {
@@ -135,7 +153,6 @@ private final class WiltedManagedAssetRemoteDownload: NSObject, URLSessionDownlo
         request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                let configuration = URLSessionConfiguration.ephemeral
                 configuration.httpCookieStorage = nil
                 configuration.httpCookieAcceptPolicy = .never
                 configuration.urlCredentialStorage = nil
@@ -151,8 +168,14 @@ private final class WiltedManagedAssetRemoteDownload: NSObject, URLSessionDownlo
                 self.session = session
                 self.task = task
                 let wasCancelled = cancelled
+                if !wasCancelled {
+                    // Resume while holding the lock so cancellation cannot land
+                    // between the startup check and task.resume().
+                    task.resume()
+                    taskWasResumed = true
+                }
                 lock.unlock()
-                if wasCancelled { task.cancel() } else { task.resume() }
+                if wasCancelled { finish(.failure(CancellationError())) }
             }
         } onCancel: {
             self.cancel()
@@ -164,15 +187,25 @@ private final class WiltedManagedAssetRemoteDownload: NSObject, URLSessionDownlo
         willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        completionHandler(request.url?.scheme == "https" ? request : nil)
+        guard request.url?.scheme?.lowercased() == "https" else {
+            setError(WiltedManagedAssetError.http)
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
     }
 
     func cancel() {
         lock.lock()
         cancelled = true
         let task = self.task
+        let shouldFinishBeforeResume = continuation != nil && !taskWasResumed
         lock.unlock()
-        task?.cancel()
+        if shouldFinishBeforeResume {
+            finish(.failure(CancellationError()))
+        } else {
+            task?.cancel()
+        }
     }
 
     func urlSession(
@@ -182,6 +215,10 @@ private final class WiltedManagedAssetRemoteDownload: NSObject, URLSessionDownlo
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
+        lock.lock()
+        let isActive = !finished && !cancelled && resultError == nil
+        lock.unlock()
+        guard isActive else { return }
         guard totalBytesWritten <= expectedBytes else {
             setError(WiltedManagedAssetError.size)
             downloadTask.cancel()
@@ -192,9 +229,7 @@ private final class WiltedManagedAssetRemoteDownload: NSObject, URLSessionDownlo
             || totalBytesWritten == expectedBytes
         if shouldReport { lastReportedBytes = totalBytesWritten }
         lock.unlock()
-        if shouldReport {
-            Task { @MainActor in self.progress(totalBytesWritten) }
-        }
+        if shouldReport { reportProgress(totalBytesWritten) }
     }
 
     func urlSession(
@@ -202,23 +237,55 @@ private final class WiltedManagedAssetRemoteDownload: NSObject, URLSessionDownlo
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
+        lock.lock()
+        let isActive = !finished && !cancelled && resultError == nil
+        lock.unlock()
+        guard isActive else { return }
         guard let response = downloadTask.response as? HTTPURLResponse,
-              (200..<300).contains(response.statusCode),
-              downloadTask.countOfBytesReceived == expectedBytes,
-              WiltedManagedAssets.lstatType(location) == S_IFREG,
-              WiltedManagedAssets.pathHasNoSymlinkComponents(destination.deletingLastPathComponent()) else {
+              (200..<300).contains(response.statusCode) else {
             setError(WiltedManagedAssetError.http)
+            return
+        }
+        guard downloadTask.countOfBytesReceived == expectedBytes else {
+            setError(WiltedManagedAssetError.size)
+            return
+        }
+        guard WiltedManagedAssets.lstatType(location) == S_IFREG,
+              WiltedManagedAssets.pathHasNoSymlinkComponents(destination.deletingLastPathComponent()) else {
+            setError(WiltedManagedAssetError.filePublication)
             return
         }
         if Darwin.renamex_np(location.path, destination.path, UInt32(RENAME_EXCL)) != 0 {
             // URLSession may put its temporary file on a different volume.
-            guard errno == EXDEV,
-                  copyfile(location.path, destination.path, nil, copyfile_flags_t(COPYFILE_DATA | COPYFILE_EXCL | COPYFILE_NOFOLLOW)) == 0 else {
+            let renameError = errno
+            guard renameError == EXDEV else {
+                setError(WiltedManagedAssetError.filePublication)
+                return
+            }
+            guard WiltedManagedAssets.lstatType(destination) == 0 else {
+                setError(WiltedManagedAssetError.filePublication)
+                return
+            }
+            guard copyfile(
+                location.path,
+                destination.path,
+                nil,
+                copyfile_flags_t(COPYFILE_DATA | COPYFILE_EXCL | COPYFILE_NOFOLLOW)
+            ) == 0 else {
+                // COPYFILE_EXCL preserves a colliding destination. Remove a
+                // partial regular file only when this copy could have created it.
+                if errno != EEXIST, WiltedManagedAssets.lstatType(destination) == S_IFREG {
+                    _ = Darwin.unlink(destination.path)
+                }
                 setError(WiltedManagedAssetError.filePublication)
                 return
             }
         }
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
+        guard Darwin.chmod(destination.path, mode_t(0o600)) == 0 else {
+            _ = Darwin.unlink(destination.path)
+            setError(WiltedManagedAssetError.filePublication)
+            return
+        }
         lock.lock()
         movedFile = true
         lock.unlock()
@@ -226,14 +293,17 @@ private final class WiltedManagedAssetRemoteDownload: NSObject, URLSessionDownlo
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         lock.lock()
+        guard !finished else {
+            lock.unlock()
+            return
+        }
         let resultError = self.resultError ?? (cancelled ? CancellationError() : error)
         let movedFile = self.movedFile
         lock.unlock()
         if let resultError {
-            if movedFile { _ = Darwin.unlink(destination.path) }
             finish(.failure(resultError))
         } else if movedFile {
-            Task { @MainActor in self.progress(expectedBytes) }
+            reportProgress(expectedBytes)
             finish(.success(()))
         } else {
             finish(.failure(WiltedManagedAssetError.http))
@@ -242,6 +312,10 @@ private final class WiltedManagedAssetRemoteDownload: NSObject, URLSessionDownlo
 
     private func setError(_ error: Error) {
         lock.lock()
+        guard !finished else {
+            lock.unlock()
+            return
+        }
         if resultError == nil { resultError = error }
         let task = self.task
         lock.unlock()
@@ -250,14 +324,40 @@ private final class WiltedManagedAssetRemoteDownload: NSObject, URLSessionDownlo
 
     private func finish(_ result: Result<Void, Error>) {
         lock.lock()
+        guard !finished else {
+            lock.unlock()
+            return
+        }
+        finished = true
         let continuation = self.continuation
         self.continuation = nil
         let session = self.session
         self.session = nil
         self.task = nil
+        let movedFile = self.movedFile
+        self.movedFile = false
         lock.unlock()
-        session?.finishTasksAndInvalidate()
+        if case .failure = result {
+            if movedFile { _ = Darwin.unlink(destination.path) }
+            session?.invalidateAndCancel()
+        } else {
+            session?.finishTasksAndInvalidate()
+        }
         continuation?.resume(with: result)
+    }
+
+    private func reportProgress(_ bytes: Int64) {
+        Task { @MainActor in
+            let shouldDeliver = self.lock.withLock {
+                let shouldDeliver = !self.finished
+                    && !self.cancelled
+                    && self.resultError == nil
+                    && bytes > self.lastDeliveredProgress
+                if shouldDeliver { self.lastDeliveredProgress = bytes }
+                return shouldDeliver
+            }
+            if shouldDeliver { self.progress(bytes) }
+        }
     }
 }
 

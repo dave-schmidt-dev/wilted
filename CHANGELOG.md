@@ -6,7 +6,7 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
-- Mac Settings now lists local tools and models under Library & Sync → Tools & Models. Wilted can download its pinned transcription model or verify and copy an existing shared-cache copy; removing Wilted’s verified copy leaves shared models untouched.
+- Mac Settings now lists local tools and models under Library & Sync → Tools & Models. Wilted can download its pinned transcription model or verify and copy an existing shared-cache copy; removing Wilted’s verified copy leaves shared models untouched. Refreshing the page restores the current installation status after a cancelled download or a failed removal.
 
 ## [0.10.4] - 2026-11-30
 

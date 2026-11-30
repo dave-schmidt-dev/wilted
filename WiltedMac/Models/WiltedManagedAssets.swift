@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Observation
 
@@ -107,12 +108,17 @@ final class WiltedManagedAssets {
             Self.makeInventory(paths: paths, artifacts: artifacts)
         }.value
         guard generation == refreshGeneration else { return }
+        let isDownloading = downloadTask != nil
+        let notice = statusOverride
+        // A terminal notice stays visible for the refresh that follows its
+        // action. The next refresh publishes the inventory again.
+        if !isDownloading { statusOverride = nil }
         rows = Self.applyingDownloadState(
             inventory,
             artifacts: artifacts,
             downloadedBytes: downloadedBytes,
-            isDownloading: downloadTask != nil,
-            statusOverride: statusOverride
+            isDownloading: isDownloading,
+            statusOverride: notice
         )
     }
 
@@ -165,10 +171,19 @@ final class WiltedManagedAssets {
                 return
             }
             if Self.lstatType(paths.speechGPUCohortLock) != 0 {
-                locks.append(try WiltedManagedAssetLock.acquire(
-                    paths.speechGPUCohortLock,
-                    createIfMissing: false
-                ))
+                do {
+                    locks.append(try WiltedManagedAssetLock.acquire(
+                        paths.speechGPUCohortLock,
+                        createIfMissing: false
+                    ))
+                } catch WiltedManagedAssetLock.Error.inUse {
+                    throw WiltedManagedAssetLock.Error.inUse
+                } catch {
+                    statusOverride = "Wilted could not check the speech processing lock, so it kept the model. Try again."
+                    locks.removeAll()
+                    await refresh()
+                    return
+                }
             }
             try Self.removeOwnedInstallation(at: modelDirectory, expectedArtifacts: artifacts)
             statusOverride = nil
@@ -233,8 +248,14 @@ final class WiltedManagedAssets {
                             case .integrity(_), .size:
                                 cachedReceipt = nil
                             default:
-                                throw error
+                                // A source that vanished or became unreadable
+                                // between lookup and copy is safe to fetch again.
+                                guard Self.sharedCacheSourceIsUnavailable(source) else { throw error }
+                                cachedReceipt = nil
                             }
+                        } catch {
+                            guard Self.sharedCacheSourceIsUnavailable(source) else { throw error }
+                            cachedReceipt = nil
                         }
                         if let cachedReceipt {
                             receipt = cachedReceipt
@@ -275,11 +296,24 @@ final class WiltedManagedAssets {
             statusOverride = "Download cancelled. Wilted removed the incomplete files."
         } catch WiltedManagedAssetError.integrity(let filename) {
             statusOverride = "Wilted removed the incomplete download because \(filename) failed its SHA-256 check."
+        } catch WiltedManagedAssetError.unsafePath {
+            statusOverride = "Wilted kept a protected download folder for safety."
         } catch WiltedManagedAssetLock.Error.inUse {
             statusOverride = "Another Wilted window is already managing model files."
         } catch {
             statusOverride = "Download failed. Check the connection and free disk space, then try again."
         }
+    }
+
+    /// Confirms that a shared-cache file can still be opened for copying. Used
+    /// only to decide whether a failed source copy may fall back to the pinned
+    /// remote file.
+    private nonisolated static func sharedCacheSourceIsUnavailable(_ source: URL) -> Bool {
+        guard lstatType(source) == S_IFREG else { return true }
+        let descriptor = Darwin.open(fileSystemPath(source), O_RDONLY | O_NOFOLLOW)
+        guard descriptor >= 0 else { return true }
+        Darwin.close(descriptor)
+        return false
     }
 
     private func updateProgressRow(artifacts: [WiltedManagedAssetArtifact]) {

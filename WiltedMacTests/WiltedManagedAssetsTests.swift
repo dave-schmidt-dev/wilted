@@ -19,6 +19,7 @@ final class WiltedManagedAssetsTests: XCTestCase {
         let contents: [String: Data]
         let gate: TransferGate?
         let attempts: TransferAttempts
+        var beforeCopy: (@Sendable (URL?) throws -> Void)? = nil
 
         func transfer(
             _ artifact: WiltedManagedAssetArtifact,
@@ -27,6 +28,7 @@ final class WiltedManagedAssetsTests: XCTestCase {
             progress: @escaping @MainActor @Sendable (Int64) -> Void
         ) async throws -> WiltedManagedAssetTransferReceipt {
             await attempts.record(isSharedCache: source != nil)
+            try beforeCopy?(source)
             if let gate {
                 await gate.hold()
                 try Task.checkCancellation()
@@ -106,23 +108,7 @@ final class WiltedManagedAssetsTests: XCTestCase {
 
     func testVerifiedSharedCacheIsCopiedWithoutMutatingItsFiles() async throws {
         let rig = makeRig()
-        let modelRoot = rig.paths.huggingFaceHub.appending(
-            path: "models--rahulsharmavishwakarma--vesper-parakeet-tdt-0.6b-v3-mlx-bf16",
-            directoryHint: .isDirectory
-        )
-        let blobs = modelRoot.appending(path: "blobs", directoryHint: .isDirectory)
-        let snapshot = modelRoot.appending(
-            path: "snapshots/\(WiltedManagedAssets.parakeetRevision)", directoryHint: .isDirectory
-        )
-        try FileManager.default.createDirectory(at: blobs, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: snapshot, withIntermediateDirectories: true)
-        for artifact in rig.artifacts {
-            let blob = blobs.appending(path: "fixture-\(artifact.filename)")
-            try rig.contents[artifact.filename]!.write(to: blob)
-            try FileManager.default.createSymbolicLink(
-                at: snapshot.appending(path: artifact.filename), withDestinationURL: blob
-            )
-        }
+        let (blobs, snapshot) = try installSharedCache(in: rig)
 
         await rig.manager.download(WiltedManagedAssets.parakeetID)
 
@@ -137,27 +123,8 @@ final class WiltedManagedAssetsTests: XCTestCase {
 
     func testSameSizeCorruptSharedCacheFallsBackToPinnedTransfer() async throws {
         let rig = makeRig()
-        let modelRoot = rig.paths.huggingFaceHub.appending(
-            path: "models--rahulsharmavishwakarma--vesper-parakeet-tdt-0.6b-v3-mlx-bf16",
-            directoryHint: .isDirectory
-        )
-        let blobs = modelRoot.appending(path: "blobs", directoryHint: .isDirectory)
-        let snapshot = modelRoot.appending(
-            path: "snapshots/\(WiltedManagedAssets.parakeetRevision)", directoryHint: .isDirectory
-        )
-        try FileManager.default.createDirectory(at: blobs, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: snapshot, withIntermediateDirectories: true)
-        for artifact in rig.artifacts {
-            let original = rig.contents[artifact.filename]!
-            let blob = blobs.appending(path: "fixture-\(artifact.filename)")
-            let bytes = artifact.filename == "model.safetensors"
-                ? Data(repeating: 0xFF, count: original.count)
-                : original
-            try bytes.write(to: blob)
-            try FileManager.default.createSymbolicLink(
-                at: snapshot.appending(path: artifact.filename), withDestinationURL: blob
-            )
-        }
+        let corruptModel = Data(repeating: 0xFF, count: rig.contents["model.safetensors"]!.count)
+        let (blobs, _) = try installSharedCache(in: rig, overrides: ["model.safetensors": corruptModel])
 
         await rig.manager.download(WiltedManagedAssets.parakeetID)
 
@@ -169,7 +136,43 @@ final class WiltedManagedAssetsTests: XCTestCase {
             rig.contents["model.safetensors"]
         )
         let corruptCache = blobs.appending(path: "fixture-model.safetensors")
-        XCTAssertEqual(try Data(contentsOf: corruptCache), Data(repeating: 0xFF, count: rig.contents["model.safetensors"]!.count))
+        XCTAssertEqual(try Data(contentsOf: corruptCache), corruptModel)
+    }
+
+    func testSharedCacheSourceDisappearingBeforeCopyFallsBackSafely() async throws {
+        let rig = makeRig(beforeCopy: { source in
+            guard let source, source.lastPathComponent == "fixture-model.safetensors" else { return }
+            try FileManager.default.removeItem(at: source)
+        })
+        try installSharedCache(in: rig)
+
+        await rig.manager.download(WiltedManagedAssets.parakeetID)
+
+        let counts = await rig.attempts.counts()
+        XCTAssertEqual(counts.sharedCache, 2)
+        XCTAssertEqual(counts.remote, 1)
+        XCTAssertEqual(
+            try Data(contentsOf: rig.manager.modelDirectory.appending(path: "model.safetensors")),
+            rig.contents["model.safetensors"]
+        )
+        let row = try XCTUnwrap(rig.manager.rows.first { $0.id == WiltedManagedAssets.parakeetID })
+        XCTAssertEqual(row.status, "Installed for Wilted")
+    }
+
+    func testCachedCopyFailureWithReadableSourceDoesNotFallBack() async throws {
+        let rig = makeRig(beforeCopy: { source in
+            if source != nil { throw WiltedManagedAssetError.fileCreation }
+        })
+        try installSharedCache(in: rig)
+
+        await rig.manager.download(WiltedManagedAssets.parakeetID)
+
+        let counts = await rig.attempts.counts()
+        XCTAssertEqual(counts.sharedCache, 1)
+        XCTAssertEqual(counts.remote, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rig.manager.modelDirectory.path))
+        let row = try XCTUnwrap(rig.manager.rows.first { $0.id == WiltedManagedAssets.parakeetID })
+        XCTAssertTrue(row.status.contains("Download failed"), row.status)
     }
 
     func testHashMismatchDoesNotPublishOrLeavePartialFiles() async throws {
@@ -183,6 +186,12 @@ final class WiltedManagedAssetsTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: stagingDirectory(for: rig).path))
         let row = try XCTUnwrap(rig.manager.rows.first { $0.id == WiltedManagedAssets.parakeetID })
         XCTAssertTrue(row.status.contains("model.safetensors failed its SHA-256 check"), row.status)
+
+        await rig.manager.refresh()
+
+        let refreshed = try XCTUnwrap(rig.manager.rows.first { $0.id == WiltedManagedAssets.parakeetID })
+        XCTAssertEqual(refreshed.status, "Not downloaded")
+        XCTAssertTrue(refreshed.canDownload)
     }
 
     func testValidInstallManifestAllowsSafeRemovalOfIncompleteModel() async throws {
@@ -261,6 +270,34 @@ final class WiltedManagedAssetsTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: rig.manager.modelDirectory.path))
         let row = try XCTUnwrap(rig.manager.rows.first { $0.id == WiltedManagedAssets.parakeetID })
         XCTAssertTrue(row.status.contains("Wait for current speech processing"), row.status)
+
+        await rig.manager.refresh()
+
+        let refreshed = try XCTUnwrap(rig.manager.rows.first { $0.id == WiltedManagedAssets.parakeetID })
+        XCTAssertEqual(refreshed.status, "Installed for Wilted")
+        XCTAssertTrue(refreshed.canRemove)
+    }
+
+    func testUnavailableSpeechLockKeepsModelAndSaysWhy() async throws {
+        let rig = makeRig()
+        await rig.manager.download(WiltedManagedAssets.parakeetID)
+        try FileManager.default.createDirectory(
+            at: rig.paths.speechGPUCohortLock, withIntermediateDirectories: true
+        )
+
+        await rig.manager.remove(WiltedManagedAssets.parakeetID)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: rig.manager.modelDirectory.path))
+        let row = try XCTUnwrap(rig.manager.rows.first { $0.id == WiltedManagedAssets.parakeetID })
+        XCTAssertEqual(
+            row.status,
+            "Wilted could not check the speech processing lock, so it kept the model. Try again."
+        )
+
+        await rig.manager.refresh()
+
+        let refreshed = try XCTUnwrap(rig.manager.rows.first { $0.id == WiltedManagedAssets.parakeetID })
+        XCTAssertEqual(refreshed.status, "Installed for Wilted")
     }
 
     func testCancellationRemovesMarkedStagingDirectory() async throws {
@@ -284,6 +321,41 @@ final class WiltedManagedAssetsTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: stagingDirectory(for: rig).path))
         let row = try XCTUnwrap(rig.manager.rows.first { $0.id == WiltedManagedAssets.parakeetID })
         XCTAssertTrue(row.status.contains("Download cancelled"), row.status)
+
+        await rig.manager.refresh()
+
+        let refreshed = try XCTUnwrap(rig.manager.rows.first { $0.id == WiltedManagedAssets.parakeetID })
+        XCTAssertEqual(refreshed.status, "Not downloaded")
+        XCTAssertTrue(refreshed.canDownload)
+    }
+
+    func testProtectedStagingDirectoryIsKeptAndReported() async throws {
+        let rig = makeRig()
+        let stage = stagingDirectory(for: rig)
+        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
+        let foreign = stage.appending(path: "owner-data.txt")
+        let sentinel = Data("staging owner data".utf8)
+        try sentinel.write(to: foreign)
+
+        await rig.manager.download(WiltedManagedAssets.parakeetID)
+
+        XCTAssertEqual(try Data(contentsOf: foreign), sentinel)
+        let row = try XCTUnwrap(rig.manager.rows.first { $0.id == WiltedManagedAssets.parakeetID })
+        XCTAssertEqual(row.status, "Wilted kept a protected download folder for safety.")
+
+        await rig.manager.refresh()
+
+        let refreshed = try XCTUnwrap(rig.manager.rows.first { $0.id == WiltedManagedAssets.parakeetID })
+        XCTAssertEqual(refreshed.status, "Not downloaded")
+    }
+
+    func testInitialAndRefreshedRowsKeepTheSameOrder() async throws {
+        let rig = makeRig()
+
+        await rig.manager.refresh()
+
+        XCTAssertEqual(WiltedManagedAssets.initialRows.map(\.id), rig.manager.rows.map(\.id))
+        XCTAssertEqual(WiltedManagedAssets.initialRows.map(\.title), rig.manager.rows.map(\.title))
     }
 
     func testUnownedFolderIsKept() async throws {
@@ -374,7 +446,8 @@ final class WiltedManagedAssetsTests: XCTestCase {
     private func makeRig(
         fixtureContents contentsOverride: [String: Data]? = nil,
         artifacts: [WiltedManagedAssetArtifact]? = nil,
-        gate: TransferGate? = nil
+        gate: TransferGate? = nil,
+        beforeCopy: (@Sendable (URL?) throws -> Void)? = nil
     ) -> Rig {
         let contents = contentsOverride ?? Self.fixtureContents()
         var canonicalTemporaryDirectory = [CChar](repeating: 0, count: Int(PATH_MAX))
@@ -407,9 +480,33 @@ final class WiltedManagedAssetsTests: XCTestCase {
         let manager = WiltedManagedAssets(
             paths: paths,
             artifacts: artifacts,
-            transfer: FixtureTransfer(contents: contents, gate: gate, attempts: attempts)
+            transfer: FixtureTransfer(contents: contents, gate: gate, attempts: attempts, beforeCopy: beforeCopy)
         )
         return Rig(root: root, paths: paths, artifacts: artifacts, contents: contents, manager: manager, attempts: attempts)
+    }
+
+    @discardableResult
+    private func installSharedCache(
+        in rig: Rig, overrides: [String: Data] = [:]
+    ) throws -> (blobs: URL, snapshot: URL) {
+        let modelRoot = rig.paths.huggingFaceHub.appending(
+            path: "models--rahulsharmavishwakarma--vesper-parakeet-tdt-0.6b-v3-mlx-bf16",
+            directoryHint: .isDirectory
+        )
+        let blobs = modelRoot.appending(path: "blobs", directoryHint: .isDirectory)
+        let snapshot = modelRoot.appending(
+            path: "snapshots/\(WiltedManagedAssets.parakeetRevision)", directoryHint: .isDirectory
+        )
+        try FileManager.default.createDirectory(at: blobs, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: snapshot, withIntermediateDirectories: true)
+        for artifact in rig.artifacts {
+            let blob = blobs.appending(path: "fixture-\(artifact.filename)")
+            try (overrides[artifact.filename] ?? rig.contents[artifact.filename]!).write(to: blob)
+            try FileManager.default.createSymbolicLink(
+                at: snapshot.appending(path: artifact.filename), withDestinationURL: blob
+            )
+        }
+        return (blobs, snapshot)
     }
 
     private func stagingDirectory(for rig: Rig) -> URL {
