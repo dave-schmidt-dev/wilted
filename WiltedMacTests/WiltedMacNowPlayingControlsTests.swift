@@ -38,7 +38,8 @@ final class WiltedMacNowPlayingControlsTests: XCTestCase {
                     }
                     let words = { (text: String) in text.split(separator: " ").map(String.init) }
                     let title = try line { $0.contains("Quiet Machines") }
-                    let completion = try line { $0.contains("Mark completed") }
+                    // OCR sometimes drops the space in this bordered label.
+                    let completion = try line { $0.replacingOccurrences(of: " ", with: "").contains("Markcompleted") }
                     let more = try line { words($0).contains("More") }
                     let transcript = try line { $0.contains("Transcript") }
                     let speed = try line { $0.contains("Speed") }
@@ -99,7 +100,7 @@ final class WiltedMacNowPlayingControlsTests: XCTestCase {
                 let context = "\(scheme)/fault=\(fault): \(lines)"
                 XCTAssertTrue(lines.contains { $0.contains("Restart") }, context)
                 XCTAssertEqual(lines.contains { $0.contains("Recover audio") }, fault, context)
-                XCTAssertFalse(lines.contains { $0.contains("Speed") || $0.contains("Mark completed") }, context)
+                XCTAssertFalse(lines.contains { $0.contains("Speed") || $0.replacingOccurrences(of: " ", with: "").contains("Markcompleted") }, context)
                 try keep(WiltedMacHeadless.render(items, size: size),
                          name: "now-playing-more-items-\(fault ? "fault" : "rest")-\(scheme == .dark ? "dark" : "light")")
                 // Share lives in the header, not the menu; it still renders as a unit.
