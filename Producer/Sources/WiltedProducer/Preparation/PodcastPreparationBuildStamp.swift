@@ -37,6 +37,13 @@ public struct PodcastPreparationBuildStamp: Equatable, Sendable {
         return String(raw.prefix(256))
     }
 
+    /// Returns the build's recorded source revision when running bundled code.
+    public static func installedSourceCommit(info: [String: Any]? = Bundle.main.infoDictionary) -> String? {
+        guard let commit = info?["WiltedSourceCommit"] as? String else { return nil }
+        let value = commit.trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? nil : String(value.prefix(64))
+    }
+
     /// Returns the 10-hex short HEAD of the git checkout containing
     /// `directories[0]`, suffixed `-dirty` when a tracked file under any of
     /// `directories` differs from HEAD (untracked files never count). Nil when

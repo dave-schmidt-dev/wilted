@@ -130,6 +130,95 @@ extension PodcastPreparationPipelineTests {
         #expect(defaults.toolSearchPaths.contains("/opt/homebrew/bin"))
     }
 
+    @Test func pipelineSourcesPreferTheBundleAndFallbackOnlyWhenItsDirectoryIsAbsent() throws {
+        let root = try Fixture.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let resources = root.appending(path: "Resources", directoryHint: .isDirectory)
+        let package = resources.appending(path: "WiltedWorker", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
+
+        let bundled = PodcastPipelineSourceResolver.resolve(
+            resourcesURL: resources,
+            homeDirectoryURL: root
+        )
+        #expect(bundled.workerURL == package.appending(path: "Workers/wilted_pipeline.py"))
+        #expect(bundled.sourceRootURL == package.appending(path: "src", directoryHint: .isDirectory))
+        #expect(PodcastPipelineSourceResolver.bundleState(
+            workerURL: bundled.workerURL, sourceRootURL: bundled.sourceRootURL, resourcesURL: resources
+        ) == .bothBundled)
+
+        // The directory exists but is incomplete, so it must not silently mix in checkout files.
+        #expect(!FileManager.default.fileExists(atPath: bundled.workerURL.path))
+        #expect(!FileManager.default.fileExists(atPath: bundled.sourceRootURL.path))
+
+        try FileManager.default.removeItem(at: package)
+        let checkout = PodcastPipelineSourceResolver.resolve(
+            resourcesURL: resources,
+            homeDirectoryURL: root
+        )
+        #expect(checkout.workerURL == root.appending(path: "Documents/Projects/wilted/Producer/Workers/wilted_pipeline.py"))
+        #expect(checkout.sourceRootURL == root.appending(
+            path: "Documents/Projects/wilted/Producer/Runtime/src", directoryHint: .isDirectory
+        ))
+        #expect(PodcastPipelineSourceResolver.bundleState(
+            workerURL: checkout.workerURL, sourceRootURL: checkout.sourceRootURL, resourcesURL: resources
+        ) == .neitherBundled)
+    }
+
+    @Test func pipelineWorkerAndSourcesCanBeOverriddenIndependently() throws {
+        let root = try Fixture.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let resources = root.appending(path: "Resources", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(
+            at: resources.appending(path: "WiltedWorker", directoryHint: .isDirectory),
+            withIntermediateDirectories: true
+        )
+        let customWorker = root.appending(path: "custom/worker.py")
+        let customSources = root.appending(path: "custom/src", directoryHint: .isDirectory)
+
+        let workerOverride = PodcastPipelineSourceResolver.resolve(
+            resourcesURL: resources,
+            homeDirectoryURL: root,
+            workerOverride: customWorker
+        )
+        #expect(workerOverride.workerURL == customWorker)
+        #expect(workerOverride.sourceRootURL == resources.appending(path: "WiltedWorker/src", directoryHint: .isDirectory))
+        #expect(PodcastPipelineSourceResolver.bundleState(
+            workerURL: workerOverride.workerURL, sourceRootURL: workerOverride.sourceRootURL, resourcesURL: resources
+        ) == .mixed)
+
+        let sourceOverride = PodcastPipelineSourceResolver.resolve(
+            resourcesURL: resources,
+            homeDirectoryURL: root,
+            sourceRootOverride: customSources
+        )
+        #expect(sourceOverride.workerURL == resources.appending(path: "WiltedWorker/Workers/wilted_pipeline.py"))
+        #expect(sourceOverride.sourceRootURL == customSources)
+        #expect(PodcastPipelineSourceResolver.bundleState(
+            workerURL: sourceOverride.workerURL, sourceRootURL: sourceOverride.sourceRootURL, resourcesURL: resources
+        ) == .mixed)
+    }
+
+    @Test func installedSourceCommitIgnoresEmptyBuildStamp() {
+        #expect(PodcastPreparationBuildStamp.installedSourceCommit(info: ["WiltedSourceCommit": "abc1234567"]) == "abc1234567")
+        #expect(PodcastPreparationBuildStamp.installedSourceCommit(info: ["WiltedSourceCommit": "  \n"]) == nil)
+        #expect(PodcastPreparationBuildStamp.installedSourceCommit(info: [:]) == nil)
+    }
+
+    @Test func subprocessRunnerPreventsPythonBytecodeWrites() async throws {
+        let directory = try Fixture.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let worker = directory.appendingPathComponent("bytecode.sh")
+        try "#!/bin/sh\ncat >/dev/null\nprintf '{\"ok\":true,\"bytecode\":\"%s\"}' \"$PYTHONDONTWRITEBYTECODE\"\n"
+            .write(to: worker, atomically: true, encoding: .utf8)
+        let runner = SubprocessPodcastPipelineRunner(configuration: .init(
+            interpreterURL: URL(fileURLWithPath: "/bin/sh"), workerURL: worker, timeout: 30
+        ))
+        let output = try await runner.run(request: Data("{}".utf8)) { _ in }
+        let decoded = try #require(try JSONSerialization.jsonObject(with: output) as? [String: Any])
+        #expect(decoded["bytecode"] as? String == "1")
+    }
+
     @Test func subprocessRunnerNamesMissingRuntimeSourceBeforeLaunchingPython() async throws {
         let directory = try Fixture.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

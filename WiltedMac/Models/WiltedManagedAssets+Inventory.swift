@@ -1,4 +1,5 @@
 import Foundation
+import WiltedProducer
 
 extension WiltedManagedAssets {
     // MARK: - Inventory
@@ -51,16 +52,29 @@ extension WiltedManagedAssets {
         let cacheSnapshot = sharedCacheSnapshot(paths: paths)
         let runtime = paths.home.appending(path: "Documents/Projects/wilted/Producer/Runtime", directoryHint: .isDirectory)
         let python = paths.pythonOverride ?? runtime.appending(path: ".venv/bin/python")
-        let worker = paths.workerOverride
-            ?? paths.home.appending(path: "Documents/Projects/wilted/Producer/Workers/wilted_pipeline.py")
-        let sourceRoot = paths.pythonPathOverride ?? runtime.appending(path: "src", directoryHint: .isDirectory)
-        let requiredSource = sourceRoot.appending(path: "wilted/execution_capability.py")
+        let sources = PodcastPipelineSourceResolver.resolve(
+            resourcesURL: paths.resources,
+            homeDirectoryURL: paths.home,
+            workerOverride: paths.workerOverride,
+            sourceRootOverride: paths.pythonPathOverride
+        )
+        let requiredSource = sources.sourceRootURL.appending(path: "wilted/execution_capability.py")
         let pythonReady = isExecutableFile(python)
-        let workerReady = isRegularFileFollowingSymlinks(worker)
+        let workerReady = isRegularFileFollowingSymlinks(sources.workerURL)
         let sourceReady = isRegularFileFollowingSymlinks(requiredSource)
-        let pythonStatus = pythonReady && workerReady && sourceReady
-            ? "Ready in a shared installation"
-            : "Incomplete configuration"
+        let bundleState = PodcastPipelineSourceResolver.bundleState(
+            workerURL: sources.workerURL,
+            sourceRootURL: sources.sourceRootURL,
+            resourcesURL: paths.resources
+        )
+        let pythonStatus: String
+        if bundleState == .bothBundled, workerReady, sourceReady {
+            pythonStatus = pythonReady ? "Bundled worker · external Python found" : "Bundled worker · Python missing"
+        } else {
+            pythonStatus = pythonReady && workerReady && sourceReady
+                ? "Ready in a shared installation"
+                : "Incomplete configuration"
+        }
 
         let socket = paths.home.appending(path: "Documents/Projects/speech-stack/.state/speechd.sock")
         let speechServiceAvailable = isSocket(socket)

@@ -12,6 +12,7 @@ fi
 # simulator is started.
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 gate="$repo_root/scripts/test-gate.sh"
+staging="$repo_root/scripts/lib/native-gate-staging.sh"
 watch_lib="$repo_root/scripts/lib/native-gate-watch.sh"
 # shellcheck source=../scripts/lib/temp-sweep.sh
 source "$repo_root/scripts/lib/temp-sweep.sh"
@@ -90,6 +91,19 @@ assert_contains 'platform=watchOS Simulator,id=$udid' "$watch_lib"
 assert_contains 'export_watch_captures "$result_bundle"' "$watch_lib"
 assert_contains 'WiltedWatchTests' "$repo_root/scripts/lib/native-gate-staging.sh"
 assert_contains 'WiltedWatchTests' "$repo_root/project.yml"
+assert_contains 'name: Stage bundled worker sources' "$repo_root/project.yml"
+assert_contains 'scripts/stage-worker-sources.sh' "$repo_root/project.yml"
+assert_contains 'TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH' "$repo_root/project.yml"
+assert_contains 'cp -R "$repo_root/Producer/Workers" "$integration_root/Producer/"' \
+  "$repo_root/scripts/lib/native-gate-staging.sh"
+assert_contains 'cp -R "$repo_root/Producer/Runtime/src" "$integration_root/Producer/Runtime/"' \
+  "$repo_root/scripts/lib/native-gate-staging.sh"
+assert_contains 'scripts/stage-worker-sources.sh' "$repo_root/scripts/lib/native-gate-staging.sh"
+assert_contains 'stage_worker_source_inputs "$first"' "$staging"
+assert_contains 'stage_worker_source_inputs "$second"' "$staging"
+assert_contains 'cp -R "$integration_root/Producer/Workers" "$project_root/Producer/"' "$staging"
+assert_contains 'cp -R "$integration_root/Producer/Runtime/src" "$project_root/Producer/Runtime/"' "$staging"
+assert_contains 'cp "$integration_root/scripts/stage-worker-sources.sh" "$project_root/scripts/stage-worker-sources.sh"' "$staging"
 for method in testNowPlayingCapture testUpNextCapture testSpeedCapture testSleepCapture; do
   assert_contains "$method" "$repo_root/WiltedWatchTests/WatchScreenCaptureTests.swift"
 done

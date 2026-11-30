@@ -55,6 +55,11 @@ targets:
       # The pinned reading face and its licence ship inside the app bundle.
       - path: Shared/Fonts
         buildPhase: resources
+    preBuildScripts:
+      - name: Stage bundled worker sources
+        basedOnDependencyAnalysis: false
+        script: |
+          /bin/bash "$SRCROOT/scripts/stage-worker-sources.sh" "$SRCROOT" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
     dependencies:
       - package: WiltedKit
         product: WiltedDomain

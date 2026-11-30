@@ -71,16 +71,19 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
             let runtime = home.appending(path: "Documents/Projects/wilted/Producer/Runtime")
             let interpreter = environment["WILTED_PIPELINE_PYTHON"].map { URL(fileURLWithPath: $0) }
                 ?? runtime.appending(path: ".venv/bin/python")
-            let worker = environment["WILTED_PIPELINE_WORKER"].map { URL(fileURLWithPath: $0) }
-                ?? home.appending(path: "Documents/Projects/wilted/Producer/Workers/wilted_pipeline.py")
-            let sources = environment["WILTED_PIPELINE_PYTHONPATH"].map { URL(fileURLWithPath: $0) }
-                ?? runtime.appending(path: "src")
+            let sources = PodcastPipelineSourceResolver.resolve(
+                resourcesURL: Bundle.main.resourceURL,
+                homeDirectoryURL: home,
+                workerOverride: environment["WILTED_PIPELINE_WORKER"].map { URL(fileURLWithPath: $0) },
+                sourceRootOverride: environment["WILTED_PIPELINE_PYTHONPATH"].map { URL(fileURLWithPath: $0) }
+            )
             let timeout = environment["WILTED_PIPELINE_TIMEOUT_S"].flatMap(TimeInterval.init) ?? 7_200
             let toolSearchPaths = environment["WILTED_PIPELINE_TOOL_PATH"]
                 .map { $0.split(separator: ":", omittingEmptySubsequences: true).map(String.init) }
                 ?? defaultToolSearchPaths
-            return Configuration(interpreterURL: interpreter, workerURL: worker,
-                                 pythonPath: sources, timeout: timeout, toolSearchPaths: toolSearchPaths)
+            return Configuration(interpreterURL: interpreter, workerURL: sources.workerURL,
+                                 pythonPath: sources.sourceRootURL, timeout: timeout,
+                                 toolSearchPaths: toolSearchPaths)
         }
     }
 
@@ -94,9 +97,20 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
         self.configuration = configuration
     }
 
-    /// The checkout revision of the worker and runtime source this runner
-    /// executes: the app runs them from the owner's checkout, not its bundle.
+    /// The revision of the worker and runtime source this runner executes.
     public func codeRevision() async -> String? {
+        switch PodcastPipelineSourceResolver.bundleState(
+            workerURL: configuration.workerURL,
+            sourceRootURL: configuration.pythonPath,
+            resourcesURL: Bundle.main.resourceURL
+        ) {
+        case .bothBundled:
+            return PodcastPreparationBuildStamp.installedSourceCommit()
+        case .mixed:
+            return nil
+        case .neitherBundled:
+            break
+        }
         let directories = [configuration.workerURL.deletingLastPathComponent()] + [configuration.pythonPath].compactMap { $0 }
         return await PodcastPreparationBuildStamp.checkoutRevision(of: directories)
     }
@@ -158,6 +172,7 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
         var environment = ProcessInfo.processInfo.environment
         if let pythonPath = configuration.pythonPath { environment["PYTHONPATH"] = pythonPath.path }
         environment["PYTHONUNBUFFERED"] = "1"
+        environment["PYTHONDONTWRITEBYTECODE"] = "1"
         environment["PATH"] = configuration.workerPATH(inherited: environment["PATH"])
         process.environment = environment
         let lowPriority = configuration.priority.isLow()

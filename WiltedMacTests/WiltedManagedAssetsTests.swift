@@ -393,6 +393,78 @@ final class WiltedManagedAssetsTests: XCTestCase {
         XCTAssertFalse(runtime.canRemove)
     }
 
+    func testPodcastWorkerInventoryUsesBundledSourcePackage() throws {
+        let rig = makeRig()
+        let package = rig.paths.resources.appending(path: "WiltedWorker", directoryHint: .isDirectory)
+        let worker = package.appending(path: "Workers/wilted_pipeline.py")
+        let capability = package.appending(path: "src/wilted/execution_capability.py")
+        try FileManager.default.createDirectory(at: worker.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: capability.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("# worker".utf8).write(to: worker)
+        try Data("# capability".utf8).write(to: capability)
+
+        let pathsWithPython = { (python: URL) in
+            WiltedManagedAssetPaths(
+                home: rig.paths.home,
+                applicationSupport: rig.paths.applicationSupport,
+                resources: rig.paths.resources,
+                toolDirectories: rig.paths.toolDirectories,
+                huggingFaceHub: rig.paths.huggingFaceHub,
+                speechGPUCohortLock: rig.paths.speechGPUCohortLock,
+                pythonOverride: python,
+                workerOverride: nil,
+                pythonPathOverride: nil,
+                localModelsDirectoryOverride: nil
+            )
+        }
+        let paths = pathsWithPython(URL(fileURLWithPath: "/usr/bin/true"))
+        let row = try XCTUnwrap(WiltedManagedAssets.makeInventory(
+            paths: paths, artifacts: WiltedManagedAssets.pinnedArtifacts
+        ).first { $0.id == "python-worker" })
+        XCTAssertEqual(row.status, "Bundled worker · external Python found")
+
+        let pathsWithoutPython = pathsWithPython(rig.root.appending(path: "missing-python"))
+        let missingPython = try XCTUnwrap(WiltedManagedAssets.makeInventory(
+            paths: pathsWithoutPython, artifacts: WiltedManagedAssets.pinnedArtifacts
+        ).first { $0.id == "python-worker" })
+        XCTAssertEqual(missingPython.status, "Bundled worker · Python missing")
+    }
+
+    func testPartialPodcastWorkerBundleDoesNotFallBackToCheckout() throws {
+        let rig = makeRig()
+        let checkout = rig.paths.home.appending(path: "Documents/Projects/wilted/Producer", directoryHint: .isDirectory)
+        let checkoutWorker = checkout.appending(path: "Workers/wilted_pipeline.py")
+        let checkoutCapability = checkout.appending(path: "Runtime/src/wilted/execution_capability.py")
+        try FileManager.default.createDirectory(at: checkoutWorker.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: checkoutCapability.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try Data("# checkout worker".utf8).write(to: checkoutWorker)
+        try Data("# checkout capability".utf8).write(to: checkoutCapability)
+
+        let package = rig.paths.resources.appending(path: "WiltedWorker", directoryHint: .isDirectory)
+        let bundledWorker = package.appending(path: "Workers/wilted_pipeline.py")
+        try FileManager.default.createDirectory(at: bundledWorker.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("# bundled worker".utf8).write(to: bundledWorker)
+
+        let paths = WiltedManagedAssetPaths(
+            home: rig.paths.home,
+            applicationSupport: rig.paths.applicationSupport,
+            resources: rig.paths.resources,
+            toolDirectories: rig.paths.toolDirectories,
+            huggingFaceHub: rig.paths.huggingFaceHub,
+            speechGPUCohortLock: rig.paths.speechGPUCohortLock,
+            pythonOverride: URL(fileURLWithPath: "/usr/bin/true"),
+            workerOverride: nil,
+            pythonPathOverride: nil,
+            localModelsDirectoryOverride: nil
+        )
+        let row = try XCTUnwrap(WiltedManagedAssets.makeInventory(
+            paths: paths, artifacts: WiltedManagedAssets.pinnedArtifacts
+        ).first { $0.id == "python-worker" })
+        XCTAssertEqual(row.status, "Incomplete configuration")
+    }
+
     func testCrashAfterCreatingEmptyStagingDirectoryCanRetry() async throws {
         let rig = makeRig()
         let stage = stagingDirectory(for: rig)
