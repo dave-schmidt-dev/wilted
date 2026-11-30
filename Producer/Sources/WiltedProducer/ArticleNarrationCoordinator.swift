@@ -173,12 +173,17 @@ public struct ArticleNarrationConfiguration: Sendable {
         self.encoderURL = encoderURL
     }
 
-    public static func resolved(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Self {
-        let fileManager = FileManager.default
-        let encoder = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"]
-            .map { URL(fileURLWithPath: $0) }
-            .first { fileManager.isExecutableFile(atPath: $0.path) }
-            ?? URL(fileURLWithPath: "/opt/homebrew/bin/ffmpeg")
+    /// Where `resolved` points the encoder when no ffmpeg is found, so a missing
+    /// tool fails at launch with a clear path instead of running some other binary.
+    public static let missingEncoderURL = URL(fileURLWithPath: "/var/empty/wilted-ffmpeg-not-found")
+
+    public static func resolved(
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        bundleURL: URL? = Bundle.main.bundleURL
+    ) -> Self {
+        let encoder = MediaToolResolver(bundleURL: bundleURL, environment: environment)
+            .resolve(tool: "ffmpeg") ?? missingEncoderURL
         let helper = Bundle.main.url(forResource: "article_voice", withExtension: "py")
             ?? home.appending(path: "Documents/Projects/wilted/Producer/Runtime/src/wilted/article_voice.py")
         return Self(

@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import WiltedProducer
 import XCTest
 @testable import WiltedMac
 
@@ -395,13 +396,8 @@ final class WiltedManagedAssetsTests: XCTestCase {
 
     func testPodcastWorkerInventoryUsesBundledSourcePackage() throws {
         let rig = makeRig()
-        let package = rig.paths.resources.appending(path: "WiltedWorker", directoryHint: .isDirectory)
-        let worker = package.appending(path: "Workers/wilted_pipeline.py")
-        let capability = package.appending(path: "src/wilted/execution_capability.py")
-        try FileManager.default.createDirectory(at: worker.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: capability.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("# worker".utf8).write(to: worker)
-        try Data("# capability".utf8).write(to: capability)
+        try stageWorkerBundle(in: rig)
+        XCTAssertTrue(PodcastPipelineSourceResolver.missingBundleFiles(resourcesURL: rig.paths.resources).isEmpty)
 
         let pathsWithPython = { (python: URL) in
             WiltedManagedAssetPaths(
@@ -428,6 +424,57 @@ final class WiltedManagedAssetsTests: XCTestCase {
             paths: pathsWithoutPython, artifacts: WiltedManagedAssets.pinnedArtifacts
         ).first { $0.id == "python-worker" })
         XCTAssertEqual(missingPython.status, "Bundled worker · Python missing")
+    }
+
+    func testPodcastWorkerBundleMissingInventoryFileIsIncomplete() throws {
+        let rig = makeRig()
+        try stageWorkerBundle(in: rig, excluding: "Workers/wilted_worker/constants.py")
+        XCTAssertEqual(
+            PodcastPipelineSourceResolver.missingBundleFiles(resourcesURL: rig.paths.resources),
+            ["Workers/wilted_worker/constants.py"]
+        )
+        let paths = WiltedManagedAssetPaths(
+            home: rig.paths.home,
+            applicationSupport: rig.paths.applicationSupport,
+            resources: rig.paths.resources,
+            toolDirectories: rig.paths.toolDirectories,
+            huggingFaceHub: rig.paths.huggingFaceHub,
+            speechGPUCohortLock: rig.paths.speechGPUCohortLock,
+            pythonOverride: URL(fileURLWithPath: "/usr/bin/true"),
+            workerOverride: nil,
+            pythonPathOverride: nil,
+            localModelsDirectoryOverride: nil
+        )
+        let row = try XCTUnwrap(WiltedManagedAssets.makeInventory(
+            paths: paths, artifacts: WiltedManagedAssets.pinnedArtifacts
+        ).first { $0.id == "python-worker" })
+        XCTAssertEqual(row.status, "Incomplete configuration")
+    }
+
+    func testArticleNarrationRuntimeFindsFFmpegInToolDirectories() throws {
+        let rig = makeRig()
+        let fileManager = FileManager.default
+        func write(_ url: URL, executable: Bool) throws {
+            try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("# fixture".utf8).write(to: url)
+            try fileManager.setAttributes([.posixPermissions: executable ? 0o755 : 0o644], ofItemAtPath: url.path)
+        }
+        try write(rig.root.appending(path: ".venvs/speech/bin/python"), executable: true)
+        try write(rig.paths.resources.appending(path: "article_voice.py"), executable: false)
+        let worker = rig.root.appending(path: "Documents/Projects/wilted/Producer/Workers/wilted_worker")
+        for name in ["__init__.py", "gpu_admission.py", "reporting.py", "constants.py"] {
+            try write(worker.appending(path: name), executable: false)
+        }
+        func runtimeStatus() throws -> String {
+            try XCTUnwrap(WiltedManagedAssets.makeInventory(
+                paths: rig.paths, artifacts: WiltedManagedAssets.pinnedArtifacts
+            ).first { $0.id == "chatterbox-runtime" }).status
+        }
+
+        XCTAssertEqual(try runtimeStatus(), "Incomplete configuration")
+        // The fixture tool directory is not a Homebrew path, so only the shared lookup finds this.
+        try write(rig.paths.toolDirectories[0].appending(path: "ffmpeg"), executable: true)
+        XCTAssertEqual(try runtimeStatus(), "Ready in a shared installation")
     }
 
     func testPartialPodcastWorkerBundleDoesNotFallBackToCheckout() throws {
@@ -588,6 +635,18 @@ final class WiltedManagedAssetsTests: XCTestCase {
                 path: ".\(WiltedManagedAssets.parakeetDirectoryName)-\(WiltedManagedAssets.parakeetRevision).partial",
                 directoryHint: .isDirectory
             )
+    }
+
+    /// Writes the staged worker bundle layout the inventory expects, minus one optional file.
+    private func stageWorkerBundle(in rig: Rig, excluding excluded: String? = nil) throws {
+        let package = rig.paths.resources.appending(path: "WiltedWorker", directoryHint: .isDirectory)
+        for relativePath in PodcastPipelineSourceResolver.requiredBundleFiles where relativePath != excluded {
+            let url = package.appending(path: relativePath)
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true
+            )
+            try Data("# staged".utf8).write(to: url)
+        }
     }
 
     private static func fixtureContents() -> [String: Data] {

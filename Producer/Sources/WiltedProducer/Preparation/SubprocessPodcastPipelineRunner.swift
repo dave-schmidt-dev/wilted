@@ -20,6 +20,8 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
         /// shells out to ffmpeg, and an app launched from Finder inherits a
         /// PATH that has never heard of Homebrew.
         public var toolSearchPaths: [String]
+        /// Directories placed ahead of the inherited PATH, e.g. bundled Helpers.
+        public var preferredToolSearchPaths: [String]
         /// How hard the worker may compete with the rest of the Mac. Read at each launch, so the
         /// Settings switch applies to the next preparation without a relaunch.
         public var priority: WorkerPriority
@@ -36,7 +38,8 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
             pythonPath: URL? = nil,
             timeout: TimeInterval = 7_200,
             toolSearchPaths: [String] = Configuration.defaultToolSearchPaths,
-            priority: WorkerPriority = .userSetting
+            priority: WorkerPriority = .userSetting,
+            preferredToolSearchPaths: [String] = []
         ) {
             self.interpreterURL = interpreterURL
             self.workerURL = workerURL
@@ -44,19 +47,18 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
             self.timeout = timeout
             self.toolSearchPaths = toolSearchPaths
             self.priority = priority
+            self.preferredToolSearchPaths = preferredToolSearchPaths
         }
 
-        /// The PATH the worker runs with: the inherited one, then any search
-        /// path it does not already contain, in order. Every named entry is
-        /// kept; empty entries, which POSIX reads as the current directory,
-        /// are dropped on purpose for a process that shells out to ffmpeg.
-        /// Nothing at all falls back to the system default rather than an
-        /// empty string, which Python's `shutil.which` treats as no PATH.
+        /// The PATH the worker runs with: any preferred directories, then the
+        /// inherited one, then any search path it does not already contain, in order.
+        /// Every named entry is kept; empty entries, which POSIX reads as the current
+        /// directory, are dropped on purpose for a process that shells out to ffmpeg.
+        /// Nothing at all falls back to the system default rather than an empty string,
+        /// which Python's `shutil.which` treats as no PATH.
         public func workerPATH(inherited: String?) -> String {
-            var entries = (inherited ?? "").split(separator: ":", omittingEmptySubsequences: true).map(String.init)
-            for path in toolSearchPaths where !path.isEmpty && !entries.contains(path) {
-                entries.append(path)
-            }
+            let entries = MediaToolResolver.order(
+                preferred: preferredToolSearchPaths, inherited: inherited, trailing: toolSearchPaths)
             if entries.isEmpty { return "/usr/bin:/bin:/usr/sbin:/sbin" }
             return entries.joined(separator: ":")
         }
@@ -66,7 +68,10 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
         /// A three-hour episode can spend an hour in speech-to-text and ad
         /// classification, so the default timeout is generous by design: a
         /// tighter one would abandon real work rather than catch a hang.
-        public static func resolved(environment: [String: String] = ProcessInfo.processInfo.environment) -> Configuration {
+        public static func resolved(
+            environment: [String: String] = ProcessInfo.processInfo.environment,
+            bundleURL: URL? = Bundle.main.bundleURL
+        ) -> Configuration {
             let home = FileManager.default.homeDirectoryForCurrentUser
             let runtime = home.appending(path: "Documents/Projects/wilted/Producer/Runtime")
             let interpreter = environment["WILTED_PIPELINE_PYTHON"].map { URL(fileURLWithPath: $0) }
@@ -78,12 +83,11 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
                 sourceRootOverride: environment["WILTED_PIPELINE_PYTHONPATH"].map { URL(fileURLWithPath: $0) }
             )
             let timeout = environment["WILTED_PIPELINE_TIMEOUT_S"].flatMap(TimeInterval.init) ?? 7_200
-            let toolSearchPaths = environment["WILTED_PIPELINE_TOOL_PATH"]
-                .map { $0.split(separator: ":", omittingEmptySubsequences: true).map(String.init) }
-                ?? defaultToolSearchPaths
+            let resolver = MediaToolResolver(bundleURL: bundleURL, environment: environment)
             return Configuration(interpreterURL: interpreter, workerURL: sources.workerURL,
                                  pythonPath: sources.sourceRootURL, timeout: timeout,
-                                 toolSearchPaths: toolSearchPaths)
+                                 toolSearchPaths: resolver.trailingToolDirectories,
+                                 preferredToolSearchPaths: resolver.bundledToolDirectory.map { [$0.path] } ?? [])
         }
     }
 

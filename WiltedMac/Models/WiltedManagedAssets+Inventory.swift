@@ -67,9 +67,16 @@ extension WiltedManagedAssets {
             sourceRootURL: sources.sourceRootURL,
             resourcesURL: paths.resources
         )
+        let bundleComplete = PodcastPipelineSourceResolver.missingBundleFiles(
+            resourcesURL: paths.resources
+        ).isEmpty
         let pythonStatus: String
-        if bundleState == .bothBundled, workerReady, sourceReady {
-            pythonStatus = pythonReady ? "Bundled worker · external Python found" : "Bundled worker · Python missing"
+        if bundleState == .bothBundled {
+            if workerReady, sourceReady, bundleComplete {
+                pythonStatus = pythonReady ? "Bundled worker · external Python found" : "Bundled worker · Python missing"
+            } else {
+                pythonStatus = "Incomplete configuration"
+            }
         } else {
             pythonStatus = pythonReady && workerReady && sourceReady
                 ? "Ready in a shared installation"
@@ -126,15 +133,12 @@ extension WiltedManagedAssets {
         ]
         let narrationWorker = paths.home.appending(path: "Documents/Projects/wilted/Producer/Workers/wilted_worker")
         let narrationWorkerFiles = ["__init__.py", "gpu_admission.py", "reporting.py", "constants.py"]
-        let narrationEncoder = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"]
-            .map { URL(fileURLWithPath: $0) }
-            .first(where: { isExecutableFile($0) })
         let narrationRuntimeReady = isExecutableFile(narrationPython)
             && narrationHelpers.contains(where: { isRegularFileFollowingSymlinks($0) })
             && narrationWorkerFiles.allSatisfy {
                 isRegularFileFollowingSymlinks(narrationWorker.appending(path: $0))
             }
-            && narrationEncoder != nil
+            && ffmpeg != nil
         let narrationRuntimeRow = Row(
             id: "chatterbox-runtime", title: "Article narration runtime",
             detail: "Chatterbox Python, Wilted voice worker, and FFmpeg",

@@ -28,6 +28,33 @@ for source_root in "$REPO/Producer/Workers" "$REPO/Producer/Runtime/src"; do
   esac
 done
 [ ! -L "$DEST_ARG" ] || die "destination is a symlink: $DEST_ARG"
+
+# Resolve the nearest existing ancestor of the destination so a symlinked
+# parent cannot smuggle mkdir -p into a source tree.
+resolve_destination() {
+  local path=$1 suffix=''
+  while [ "$path" != / ] && [ "${path%/}" != "$path" ]; do
+    path=${path%/}
+  done
+  while [ ! -e "$path" ] && [ ! -L "$path" ]; do
+    case "$path" in
+      */*) suffix="${path##*/}/$suffix"; path=${path%/*} ;;
+      *) return 1 ;;
+    esac
+  done
+  # Not-yet-existing components must be plain names, never dot segments.
+  case "/$suffix" in
+    */./*|*/../*) return 1 ;;
+  esac
+  RESOLVED_DEST=$(cd "$path" && pwd -P) || return 1
+  [ -z "$suffix" ] || RESOLVED_DEST=$RESOLVED_DEST/${suffix%/}
+}
+resolve_destination "$DEST_REQUEST" || die "cannot resolve destination: $DEST_ARG"
+for source_root in "$REPO/Producer/Workers" "$REPO/Producer/Runtime/src"; do
+  case "$RESOLVED_DEST" in
+    "$source_root"|"$source_root"/*) die 'destination resolves inside a source tree' ;;
+  esac
+done
 mkdir -p "$DEST_ARG"
 DEST=$(cd "$DEST_ARG" && pwd -P)
 [ "$DEST" != / ] || die 'refusing to stage into /'
@@ -86,6 +113,70 @@ for source_root in "$REPO/Producer/Workers" "$REPO/Producer/Runtime/src"; do
   esac
 done
 
+# Map the inventory onto the staged tree layout so an unmarked pre-existing
+# WiltedWorker can be recognised (or rejected) without touching it.
+map_output_rel() {
+  case "$1" in
+    Producer/Workers/wilted_pipeline.py) MAPPED_REL=Workers/wilted_pipeline.py ;;
+    Producer/Workers/wilted_worker/*) MAPPED_REL=Workers/${1#Producer/Workers/} ;;
+    Producer/Runtime/src/wilted/*) MAPPED_REL=src/${1#Producer/Runtime/src/} ;;
+    *) return 1 ;;
+  esac
+}
+
+STAGED_RELS=()
+STAGED_DIRS=()
+add_staged_dir() {
+  local dir=$1 known
+  for known in ${STAGED_DIRS[@]+"${STAGED_DIRS[@]}"}; do
+    [ "$known" = "$dir" ] && return 0
+  done
+  STAGED_DIRS+=("$dir")
+}
+for rel in "${worker_sources[@]}"; do
+  map_output_rel "$rel" || continue
+  STAGED_RELS+=("$MAPPED_REL")
+  parent=${MAPPED_REL%/*}
+  while [ -n "$parent" ]; do
+    add_staged_dir "$parent"
+    case "$parent" in */*) parent=${parent%/*} ;; *) parent='' ;; esac
+  done
+done
+
+# Build products staged before the ownership marker exists have no marker; a
+# tree whose files are all staged inventory paths is a prior staging, and
+# anything else must be left alone.
+is_staged_rel() {
+  local known
+  for known in ${STAGED_RELS[@]+"${STAGED_RELS[@]}"}; do
+    [ "$known" = "$1" ] && return 0
+  done
+  return 1
+}
+
+is_staged_dir() {
+  local known
+  for known in ${STAGED_DIRS[@]+"${STAGED_DIRS[@]}"}; do
+    [ "$known" = "$1" ] && return 0
+  done
+  return 1
+}
+
+unmarked_tree_is_prior_staging() {
+  local dir=$1 entry rel
+  while IFS= read -r -d '' entry; do
+    rel=${entry#"$dir"/}
+    if is_staged_dir "$rel"; then
+      [ -d "$entry" ] && [ ! -L "$entry" ] || return 1
+    elif is_staged_rel "$rel"; then
+      [ -f "$entry" ] && [ ! -L "$entry" ] || return 1
+    else
+      return 1
+    fi
+  done < <(find "$dir" -mindepth 1 -print0)
+  return 0
+}
+
 BUILD_DIR=$(mktemp -d "$DEST/.wilted-worker-build.XXXXXX") || die 'cannot create staging workspace'
 BACKUP_DIR=''
 BACKUP_STAGE=''
@@ -141,12 +232,19 @@ done
 [ -f "$BUILD_DIR/WiltedWorker/src/wilted/__init__.py" ] || die 'tracked inventory omits runtime package'
 [ -f "$BUILD_DIR/WiltedWorker/src/wilted/execution_capability.py" ] || die 'tracked inventory omits execution capability module'
 
+# Ownership marker: a WiltedWorker tree without it is only replaced when it
+# matches a prior staging (see unmarked_tree_is_prior_staging).
+printf 'wilted-worker-staged\n' > "$BUILD_DIR/WiltedWorker/.wilted-staged"
+
 # Bundle resources must remain readable to other local macOS accounts.
 find "$BUILD_DIR/WiltedWorker" -type d -exec chmod 755 {} \;
 find "$BUILD_DIR/WiltedWorker" -type f -exec chmod 644 {} \;
 
 if [ -e "$STAGE_DIR" ]; then
   [ -d "$STAGE_DIR" ] || die "staging output is not a directory: $STAGE_DIR"
+  if [ ! -f "$STAGE_DIR/.wilted-staged" ] || [ -L "$STAGE_DIR/.wilted-staged" ]; then
+    unmarked_tree_is_prior_staging "$STAGE_DIR" || die "refusing to replace unmanaged staging output: $STAGE_DIR"
+  fi
   BACKUP_DIR=$(mktemp -d "$DEST/.wilted-worker-old.XXXXXX") || die 'cannot preserve prior staging output'
   BACKUP_STAGE=$BACKUP_DIR/WiltedWorker
   mv "$STAGE_DIR" "$BACKUP_STAGE" || die 'cannot preserve prior staging output'

@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import Observation
+import WiltedProducer
 
 /// Inventories tools and model files that Wilted can use, and manages its own
 /// pinned Parakeet copy under Application Support.
@@ -38,13 +39,10 @@ final class WiltedManagedAssets {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let environment = ProcessInfo.processInfo.environment
         let inheritedToolPaths = environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
-        let toolPaths = (inheritedToolPaths + ":" + (environment["WILTED_PIPELINE_TOOL_PATH"]
-            ?? "/opt/homebrew/bin:/usr/local/bin"))
-            .split(separator: ":", omittingEmptySubsequences: true)
-            .reduce(into: [String]()) { paths, path in
-                if !paths.contains(String(path)) { paths.append(String(path)) }
-            }
-            .map { URL(fileURLWithPath: String($0), isDirectory: true) }
+        // One order with the worker: bundled Helpers, inherited PATH, then override or Homebrew.
+        let toolPaths = MediaToolResolver(bundleURL: Bundle.main.bundleURL, environment: environment)
+            .toolDirectories(inheritedPATH: inheritedToolPaths)
+            .map { URL(fileURLWithPath: $0, isDirectory: true) }
         let xdgCache = environment["XDG_CACHE_HOME"]
             .map { URL(fileURLWithPath: $0, isDirectory: true) }
             ?? home.appending(path: ".cache", directoryHint: .isDirectory)

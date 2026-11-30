@@ -19,6 +19,53 @@ public enum PodcastPipelineSourceResolver {
         case neitherBundled
     }
 
+    /// Relative paths under `WiltedWorker` that a complete staged bundle
+    /// contains; mirrors the staging script's `worker_sources` inventory.
+    public static let requiredBundleFiles: [String] = [
+        "Workers/wilted_pipeline.py",
+        "Workers/wilted_worker/__init__.py",
+        "Workers/wilted_worker/constants.py",
+        "Workers/wilted_worker/cue_timing.py",
+        "Workers/wilted_worker/cut_support.py",
+        "Workers/wilted_worker/glossary.py",
+        "Workers/wilted_worker/gpu_admission.py",
+        "Workers/wilted_worker/labelled_outcome.py",
+        "Workers/wilted_worker/labeller_cues.py",
+        "Workers/wilted_worker/loudness.py",
+        "Workers/wilted_worker/microgap_reconcile.py",
+        "Workers/wilted_worker/microgap_refill.py",
+        "Workers/wilted_worker/render_graph.py",
+        "Workers/wilted_worker/reporting.py",
+        "Workers/wilted_worker/silence_trim.py",
+        "Workers/wilted_worker/stt_refill.py",
+        "Workers/wilted_worker/transcript_sources.py",
+        "Workers/wilted_worker/transcript_summary.py",
+        "src/wilted/__init__.py",
+        "src/wilted/ads.py",
+        "src/wilted/article_voice.py",
+        "src/wilted/execution_capability.py",
+        "src/wilted/gguf_repair.py",
+        "src/wilted/gguf_summary.py",
+        "src/wilted/llm.py",
+        "src/wilted/transcribe.py",
+    ]
+
+    /// Returns the required bundle files that are absent from `resourcesURL`'s
+    /// `WiltedWorker` tree. A nil resources URL has no bundle to check.
+    public static func missingBundleFiles(
+        resourcesURL: URL?,
+        fileManager: FileManager = .default
+    ) -> [String] {
+        guard let resourcesURL else { return [] }
+        let bundleRoot = resourcesURL.appending(path: "WiltedWorker", directoryHint: .isDirectory)
+        return requiredBundleFiles.filter { relativePath in
+            let url = bundleRoot.appending(path: relativePath)
+            var isDirectory = ObjCBool(false)
+            let exists = fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory)
+            return !exists || isDirectory.boolValue
+        }
+    }
+
     /// Resolves worker and source paths independently so either can be overridden.
     /// An existing `WiltedWorker` directory is authoritative even when incomplete.
     public static func resolve(

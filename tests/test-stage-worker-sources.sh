@@ -60,7 +60,9 @@ verify_tree() {
     copied=$((copied + 1))
   done < "$EXPECTED"
   actual=$(find "$destination/WiltedWorker" -type f | wc -l | tr -d '[:space:]')
-  [ "$copied" -gt 0 ] && [ "$actual" -eq "$copied" ] && \
+  [ "$copied" -gt 0 ] && [ "$actual" -eq $((copied + 1)) ] && \
+    [ -f "$destination/WiltedWorker/.wilted-staged" ] && \
+    [ ! -L "$destination/WiltedWorker/.wilted-staged" ] && \
     [ "$(mode "$destination/WiltedWorker")" = 755 ] && \
     [ "$(mode "$destination/WiltedWorker/Workers/wilted_worker")" = 755 ] && \
     [ "$(mode "$destination/WiltedWorker/Workers/wilted_pipeline.py")" = 644 ]
@@ -155,6 +157,83 @@ else
 fi
 rm "$WORKER_DIR"
 mv "$WORKER_DIR.saved" "$WORKER_DIR"
+
+# The Swift inventory must list exactly what the script stages into the bundle.
+SCRIPT_RELS=$WORK/script-inventory
+SWIFT_RELS=$WORK/swift-inventory
+: > "$SCRIPT_RELS"
+while IFS= read -r rel; do
+  [ -n "$rel" ] || continue
+  map_output "$rel" || continue
+  printf '%s\n' "$OUTPUT_REL" >> "$SCRIPT_RELS"
+done < <(sed -n '/^worker_sources=(/,/^)/p' "$STAGER" \
+  | sed -e 's/^[[:space:]]*//' -e '/^#/d' -e '/^$/d' \
+        -e '/^worker_sources=(/d' -e 's/)$//')
+sed -n '/static let requiredBundleFiles/,/^[[:space:]]*]/p' \
+  "$REPO/Producer/Sources/WiltedProducer/Preparation/PodcastPipelineSourceResolver.swift" \
+  | sed -n 's/^[[:space:]]*"\([^"]*\)",[[:space:]]*$/\1/p' > "$SWIFT_RELS"
+if [ -s "$SWIFT_RELS" ] && cmp -s <(sort "$SWIFT_RELS") <(sort "$SCRIPT_RELS"); then
+  ok 'Swift required bundle inventory matches the staging script inventory'
+else
+  bad 'Swift required bundle inventory matches the staging script inventory'
+fi
+
+# A destination that reaches a source tree through a symlinked parent must be
+# rejected before mkdir -p can create anything there.
+LINK_PARENT=$WORK/link-to-workers
+ln -s "$FIXTURE/Producer/Workers" "$LINK_PARENT"
+if ! run_stage "$FIXTURE" "$LINK_PARENT/resources" && \
+   [ ! -e "$LINK_PARENT/resources" ] && \
+   [ ! -e "$FIXTURE/Producer/Workers/resources" ] && \
+   [ ! -e "$FIXTURE/Producer/Workers/WiltedWorker" ]; then
+  ok 'symlinked parent into the source tree creates no directory'
+else
+  bad 'symlinked parent into the source tree creates no directory'
+fi
+
+# Dot segments in not-yet-existing components could re-enter the symlink.
+if ! run_stage "$FIXTURE" "$WORK/not-yet/../link-to-workers/resources" && \
+   [ ! -e "$FIXTURE/Producer/Workers/resources" ] && [ ! -e "$WORK/not-yet" ]; then
+  ok 'dot segments through a missing parent creates no directory'
+else
+  bad 'dot segments through a missing parent creates no directory'
+fi
+
+# Migration: a pre-marker staging holds only inventory files and is replaced.
+PRIOR_DEST=$WORK/prior-resources
+mkdir -p "$PRIOR_DEST/WiltedWorker/Workers/wilted_worker" "$PRIOR_DEST/WiltedWorker/src/wilted"
+cp "$FIXTURE/Producer/Workers/wilted_pipeline.py" "$PRIOR_DEST/WiltedWorker/Workers/wilted_pipeline.py"
+cp "$FIXTURE/Producer/Workers/wilted_worker/constants.py" "$PRIOR_DEST/WiltedWorker/Workers/wilted_worker/constants.py"
+cp "$FIXTURE/Producer/Runtime/src/wilted/execution_capability.py" "$PRIOR_DEST/WiltedWorker/src/wilted/execution_capability.py"
+if run_stage "$FIXTURE" "$PRIOR_DEST" && verify_tree "$FIXTURE" "$PRIOR_DEST"; then
+  ok 'unmarked prior staging with only inventory files is migrated'
+else
+  bad 'unmarked prior staging with only inventory files is migrated'
+fi
+
+# Migration: an unmarked tree with any other content is left untouched.
+UNMARKED_DEST=$WORK/unmarked-resources
+mkdir -p "$UNMARKED_DEST/WiltedWorker/Workers"
+printf 'keep\n' > "$UNMARKED_DEST/WiltedWorker/Workers/notes.txt"
+if ! run_stage "$FIXTURE" "$UNMARKED_DEST" && \
+   [ -f "$UNMARKED_DEST/WiltedWorker/Workers/notes.txt" ] && \
+   [ ! -e "$UNMARKED_DEST/WiltedWorker/.wilted-staged" ] && \
+   [ -z "$(find "$UNMARKED_DEST" -maxdepth 1 -name '.wilted-worker-build.*' -print)" ] && \
+   [ -z "$(find "$UNMARKED_DEST" -maxdepth 1 -name '.wilted-worker-old.*' -print)" ]; then
+  ok 'unmarked WiltedWorker with foreign content is left unchanged'
+else
+  bad 'unmarked WiltedWorker with foreign content is left unchanged'
+fi
+
+# An inventory path that exists but is not a regular file is also foreign content.
+PIPE_DEST=$WORK/pipe-resources
+mkdir -p "$PIPE_DEST/WiltedWorker/Workers/wilted_worker"
+mkfifo "$PIPE_DEST/WiltedWorker/Workers/wilted_worker/constants.py"
+if ! run_stage "$FIXTURE" "$PIPE_DEST" && [ -p "$PIPE_DEST/WiltedWorker/Workers/wilted_worker/constants.py" ]; then
+  ok 'unmarked WiltedWorker with a non-regular inventory path is left unchanged'
+else
+  bad 'unmarked WiltedWorker with a non-regular inventory path is left unchanged'
+fi
 
 if [ "$FAIL" -eq 0 ]; then
   printf 'passed %d focused staging checks\n' "$PASS"
