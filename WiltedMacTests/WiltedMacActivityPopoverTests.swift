@@ -32,7 +32,8 @@ final class WiltedMacActivityPopoverTests: XCTestCase {
         let summary = model.activitySummary
         let labels = Set(summary.groups.flatMap { [$0.title] + $0.rows.map(\.label) } + ["Activity"])
         let values = lines.filter { !labels.contains($0) }.joined(separator: " ")
-        XCTAssertTrue(values.contains("iCloud storage is full"), "values=\(values) lines=\(lines)")
+        XCTAssertTrue(summary.groups.flatMap(\.rows).contains { $0.value.contains("iCloud storage is full") })
+        XCTAssertTrue(values.localizedCaseInsensitiveContains("iCloud storage is full"), "values=\(values) lines=\(lines)")
         XCTAssertTrue(values.contains("Paused until"), "values=\(values) lines=\(lines)")
         await model.close()
     }
