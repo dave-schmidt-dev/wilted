@@ -404,6 +404,12 @@ case "$FAKE_XCODE_MODE" in
   delay|timeout) sleep 60 & child=$!; echo "$child" >"$FAKE_CHILD_MARKER"; wait "$child" ;;
 esac
 scratch_root="$(dirname "$WILTED_TEST_TMPDIR")"
+# The Mac build's worker staging phase needs these inputs in the scratch project.
+project_root="$scratch_root/record-root"
+[[ "$FAKE_CAPTURE_KIND" != walkthrough ]] || project_root="$scratch_root/capture-root"
+for input in scripts/stage-worker-sources.sh Producer/Workers Producer/Runtime/src; do
+  [[ -e "$project_root/$input" ]] || { echo "missing worker staging input: $input" >&2; exit 41; }
+done
 if [[ "$FAKE_CAPTURE_KIND" == walkthrough ]]; then
   capture_dir="$(python3 - "$scratch_root/capture-root/Wilted.xcodeproj/xcshareddata/xcschemes/WiltedMac.xcscheme" <<'PY'
 import sys, xml.etree.ElementTree as ET
