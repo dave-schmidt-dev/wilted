@@ -112,7 +112,9 @@ final class WiltedMacPlaybackRestoreTests: XCTestCase {
         // Render Now Playing pane and Compact Player to verify title and controls
         let pane = WiltedMacNowPlayingPane(model: model, state: .constant(WiltedMacPaneState()))
         let paneLines = try WiltedMacHeadless.recognizedText(pane, size: CGSize(width: 450, height: 400)).joined(separator: " ").split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-        XCTAssertTrue(paneLines.contains(expectedTitle), "Now Playing pane displays restored episode: \(paneLines)")
+        let paneTitleText = paneLines.replacingOccurrences(of: "• Share summary", with: " ")
+            .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        XCTAssertTrue(paneTitleText.contains(expectedTitle), "Now Playing pane displays restored episode: \(paneLines)")
 
         let rail = WiltedMacCompactPlayer(model: model, presentation: .constant(nil), focusRequest: nil)
         let railLines = try WiltedMacHeadless.recognizedText(rail, size: CGSize(width: 800, height: 100)).joined(separator: " ").split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")

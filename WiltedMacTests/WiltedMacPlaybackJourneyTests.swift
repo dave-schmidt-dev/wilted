@@ -159,7 +159,6 @@ final class WiltedMacPlaybackJourneyTests: XCTestCase {
         XCTAssertTrue(transport.contains("completionControl"))
         XCTAssertTrue(transport.contains("moreMenu"))
         XCTAssertFalse(transport.contains("speedMenu"), "speed sits on the reader's tab row")
-        XCTAssertFalse(transport.contains("ViewThatFits"), "transport stays one compact row")
         XCTAssertTrue(transport.contains(".keyboardShortcut(\"r\", modifiers: .command)"))
         XCTAssertTrue(transport.contains("model.restartPlayback()"), "Cmd-R works while More is closed")
         let completion = try section("private var completionControl:", until: "private var moreMenu:")

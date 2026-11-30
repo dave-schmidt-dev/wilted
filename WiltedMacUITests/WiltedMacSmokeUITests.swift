@@ -192,6 +192,10 @@ extension WiltedMacJourneyUITests {
             NSPredicate(format: "identifier BEGINSWITH 'wilted-podcast-feed-name-'")
         ).firstMatch
         XCTAssertTrue(feedName.waitForExistence(timeout: 5))
+        let feedID = String(feedName.identifier.dropFirst("wilted-podcast-feed-name-".count))
+        let settingsPrefix = "Settings for "
+        XCTAssertTrue(feedName.label.hasPrefix(settingsPrefix), feedName.label)
+        let feedTitle = String(feedName.label.dropFirst(settingsPrefix.count))
         feedName.click()
         let showSettingsPage = app.descendants(matching: .any).matching(
             NSPredicate(format: "identifier BEGINSWITH 'wilted-show-settings-page-'")
@@ -214,14 +218,10 @@ extension WiltedMacJourneyUITests {
         XCTAssertTrue(detailsDone.waitForExistence(timeout: 5))
         detailsDone.click()
         XCTAssertTrue(sourceFacts.waitForNonExistence(timeout: 5))
-        let rename = app.buttons.matching(
-            NSPredicate(format: "identifier BEGINSWITH 'wilted-podcast-feed-rename-'")
-        ).firstMatch
+        let rename = app.buttons["wilted-podcast-feed-rename-\(feedID)"]
         XCTAssertTrue(rename.waitForExistence(timeout: 5))
         rename.click()
-        let nameEditor = app.textFields.matching(
-            NSPredicate(format: "identifier BEGINSWITH 'wilted-podcast-feed-name-editor-'")
-        ).firstMatch
+        let nameEditor = app.textFields["wilted-podcast-feed-name-editor-\(feedID)"]
         XCTAssertTrue(nameEditor.waitForExistence(timeout: 5), "the pencil opens rename")
         nameEditor.click()
         nameEditor.typeKey("a", modifierFlags: .command)
@@ -231,14 +231,32 @@ extension WiltedMacJourneyUITests {
         XCTAssertTrue(nameEditor.waitForNonExistence(timeout: 5), "Escape cancels rename")
         XCTAssertTrue(feedName.exists)
 
-        let toggle = app.descendants(matching: .any).matching(
-            NSPredicate(format: "identifier BEGINSWITH 'wilted-podcast-feed-enabled-'")
-        ).firstMatch
+        let toggle = app.descendants(matching: .any)["wilted-podcast-feed-enabled-\(feedID)"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
-        let unsubscribe = app.descendants(matching: .any).matching(
-            NSPredicate(format: "identifier BEGINSWITH 'wilted-podcast-feed-unsubscribe-'")
-        ).firstMatch
+        let unsubscribe = app.descendants(matching: .any)["wilted-podcast-feed-unsubscribe-\(feedID)"]
         XCTAssertTrue(unsubscribe.waitForExistence(timeout: 5))
+
+        let feedControls: [(id: String, label: String, element: XCUIElement)] = [
+            ("wilted-podcast-feed-name-\(feedID)", "Settings for \(feedTitle)", feedName),
+            ("wilted-podcast-feed-rename-\(feedID)", "Rename \(feedTitle)", rename),
+            ("wilted-podcast-feed-enabled-\(feedID)", "Show episodes from \(feedTitle)", toggle),
+            ("wilted-podcast-feed-unsubscribe-\(feedID)", "Unsubscribe from \(feedTitle)", unsubscribe),
+        ]
+        let windowFrame = app.windows.firstMatch.frame
+        for control in feedControls {
+            XCTAssertEqual(control.element.identifier, control.id)
+            XCTAssertEqual(control.element.label, control.label, "the spoken name belongs to this feed control")
+            XCTAssertTrue(control.element.isHittable, "\(control.label) has a hittable frame")
+            XCTAssertGreaterThan(control.element.frame.width, 0, "\(control.label) has nonzero width")
+            XCTAssertGreaterThan(control.element.frame.height, 0, "\(control.label) has nonzero height")
+            XCTAssertTrue(windowFrame.contains(control.element.frame), "\(control.label) stays inside the window")
+        }
+        for index in feedControls.indices {
+            for other in feedControls.dropFirst(index + 1) {
+                XCTAssertFalse(feedControls[index].element.frame.intersects(other.element.frame),
+                               "\(feedControls[index].label) and \(other.label) keep separate hit targets")
+            }
+        }
 
         // Drive unsubscribe rather than merely proving the button is drawn: it
         // is the destructive path, and "the control exists" is not evidence it

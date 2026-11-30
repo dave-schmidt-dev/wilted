@@ -16,6 +16,51 @@ final class WiltediOSMVPFlowUITests: XCTestCase {
         assertNoLiveTransport(in: app)
     }
 
+    /// A genuine simulator swipe enters SwiftUI's interacting phase and hands the transcript to
+    /// the reader. The switch is the only way playback may take the list back.
+    func testTranscriptSwipePausesFollowUntilTheSwitchResumesIt() throws {
+        let app = launchLibraryRoot(.transcriptFollow)
+        let play = app.buttons["wilted-library-play-\(Self.firstEpisode)"]
+        XCTAssertTrue(play.waitForExistence(timeout: 10))
+        play.tap()
+        XCTAssertTrue(waitForLabel("Pause", on: app.buttons["wilted-player-mini-toggle"], timeout: 10))
+
+        let expand = app.buttons["wilted-player-expand"]
+        XCTAssertTrue(expand.waitForExistence(timeout: 5))
+        expand.tap()
+        let follow = app.switches["wilted-library-transcript-follow"]
+        XCTAssertTrue(follow.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(follow.value as? String, "1")
+
+        let transcript = app.scrollViews["wilted-library-transcript-scroll"]
+        XCTAssertTrue(transcript.waitForExistence(timeout: 5), app.debugDescription)
+        let viewport = transcript.frame
+        let visibleBefore = visibleTranscriptCueIndices(in: app, viewport: viewport)
+        let currentCue = try XCTUnwrap(currentTranscriptCueIndex(in: app), app.debugDescription)
+        XCTAssertTrue(visibleBefore.contains(currentCue),
+                      "the current cue is fully visible before scrolling; cues \(visibleBefore), viewport \(viewport)")
+
+        transcript.swipeUp()
+
+        XCTAssertTrue(waitForValue("0", on: follow), "a real scroll gesture suspends following")
+        let visibleAfterSwipe = visibleTranscriptCueIndices(in: app, viewport: transcript.frame)
+        let newlyVisibleLaterCues = visibleAfterSwipe.filter {
+            $0 > currentCue && !visibleBefore.contains($0)
+        }
+        XCTAssertFalse(newlyVisibleLaterCues.isEmpty,
+                       "the swipe reveals a new later cue; before \(visibleBefore), after \(visibleAfterSwipe), "
+                           + "viewport \(transcript.frame)")
+        XCTAssertTrue(follow.isHittable, "the resume switch stays visible above the list")
+
+        follow.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertTrue(waitForValue("1", on: follow), "the switch explicitly resumes following")
+        let visibleAfterResume = visibleTranscriptCueIndices(in: app, viewport: transcript.frame)
+        XCTAssertTrue(visibleAfterResume.contains(currentCue),
+                      "resuming restores the current cue; expected \(currentCue), "
+                          + "visible \(visibleAfterResume), viewport \(transcript.frame)")
+        assertNoLiveTransport(in: app)
+    }
+
     /// The story remains readable in the idle Larder when headline speech is turned off.
     func testLibraryRootShowsHeadlineCardAndReadLinkWhileSpeechIsOff() {
         let app = launchLibraryRoot(.headlines)
@@ -419,6 +464,7 @@ final class WiltediOSMVPFlowUITests: XCTestCase {
     }
 
     private static let firstEpisode = "fixture-episode-1"
+    private static let transcriptCuePrefix = "wilted-library-transcript-cue-"
     /// `LibraryUITestFixture.startDelay` (3 s) less a margin for the two processes' clocks.
     private static let delayedStartHold: TimeInterval = 2.5
     /// How soon after the tap the pending label is still certainly showing inside the 3 s hold.
@@ -428,6 +474,7 @@ final class WiltediOSMVPFlowUITests: XCTestCase {
 
     private enum RootScenario: String {
         case normal
+        case transcriptFollow = "transcript-follow"
         case headlines
         case spokenHeadlines = "spoken-headlines"
         case delayedStart = "delayed-start"
@@ -492,6 +539,42 @@ final class WiltediOSMVPFlowUITests: XCTestCase {
         for _ in 0..<6 where !status.exists { app.swipeUp() }
         XCTAssertTrue(status.waitForExistence(timeout: 5), app.debugDescription)
         return status
+    }
+
+    /// Returns cue indices whose hittable accessibility frames are mostly inside the list viewport.
+    private func visibleTranscriptCueIndices(in app: XCUIApplication, viewport: CGRect) -> Set<Int> {
+        let cues = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", Self.transcriptCuePrefix))
+        guard viewport.width > 0, viewport.height > 0 else { return [] }
+        var visible = Set<Int>()
+        for offset in 0..<cues.count {
+            let cue = cues.element(boundBy: offset)
+            let frame = cue.frame
+            guard cue.isHittable, frame.width > 0, frame.height > 0 else { continue }
+            let intersection = frame.intersection(viewport)
+            guard !intersection.isNull else { continue }
+            let coveredArea = intersection.width * intersection.height
+            let cueArea = frame.width * frame.height
+            guard coveredArea / cueArea >= 0.8,
+                  let index = transcriptCueIndex(cue) else { continue }
+            visible.insert(index)
+        }
+        return visible
+    }
+
+    private func currentTranscriptCueIndex(in app: XCUIApplication) -> Int? {
+        let cues = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", Self.transcriptCuePrefix))
+        for offset in 0..<cues.count {
+            let cue = cues.element(boundBy: offset)
+            if cue.value as? String == "Current" { return transcriptCueIndex(cue) }
+        }
+        return nil
+    }
+
+    private func transcriptCueIndex(_ cue: XCUIElement) -> Int? {
+        guard cue.identifier.hasPrefix(Self.transcriptCuePrefix) else { return nil }
+        return Int(cue.identifier.dropFirst(Self.transcriptCuePrefix.count))
     }
 
     private func waitForPrefix(_ prefix: String, on element: XCUIElement) -> Bool {

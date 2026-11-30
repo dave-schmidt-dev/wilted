@@ -202,6 +202,111 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
         }
     }
 
+    /// The inbox row's title is the decision's context, so at an enlarged text
+    /// size it may grow downward but Keep and Skip must stay on screen.
+    func testFeedsRowAtTheLargestTextWrapsItsWholeTitleAndKeepsBothAnswers() async throws {
+        XCTAssertTrue(WiltedReadingFontRegistry.registerBundledFont())
+        let model = WiltedMacModel(
+            arguments: [], stateDirectoryOverride: wiltedTemporaryDirectory("feeds-largest-row"),
+            preferences: WiltedMacTestPreferences.ephemeral())
+        let title = "An exceptionally long episode title that must wrap at the largest text size and end with Zucchini"
+        let episode = WiltedMacEpisode(
+            id: "largest-feeds-row", title: title, feedTitle: "Garden Radio", summary: "",
+            artworkURL: nil, releasedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            durationSeconds: 3723, playbackSeconds: 0, downloadState: .completed,
+            preparationState: .prepared(summary: "Ready"))
+        let width = WiltedMacShellLayout.windowMinimumWidth(scale: .largest)
+            - WiltedMacShellLayout.railWidth - WiltedMacLarderLayout.dividerWidth
+            - 2 * WiltedTheme.Spacing.section
+        XCTAssertEqual(width, 743, "the minimum window leaves this much reading width at the largest size")
+
+        for font in WiltedTheme.ReadingFont.allCases {
+            model.setReadingFont(font)
+            let row = WiltedMacFeedsEpisodeRow(
+                model: model, episode: episode, isSelected: false, setSelected: { _ in }
+            )
+            .environment(\.wiltedTextScale, .largest)
+            .environment(\.wiltedReadingFont, font)
+            let lines = try WiltedMacHeadless.recognizedLines(
+                row, size: CGSize(width: width + 48, height: 500), readEnglish: true)
+            let text = lines.map(\.text).joined(separator: " ")
+            XCTAssertTrue(text.contains("Zucchini"), "the whole title wraps for \(font): \(text)")
+            XCTAssertTrue(text.contains("Keep"), "Keep stays on screen for \(font): \(text)")
+            XCTAssertTrue(text.contains("Skip"), "Skip stays on screen for \(font): \(text)")
+            let bitmap = try WiltedMacHeadless.render(
+                row, size: CGSize(width: width, height: 220), scale: 2)
+            let attachment = XCTAttachment(
+                data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])),
+                uniformTypeIdentifier: "public.png")
+            attachment.name = "feeds-row-largest-\(font)-\(Int(width))"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        await model.close()
+    }
+
+    /// The standard Larder geometry is the established three lines. At the
+    /// largest text size the same long title uses the height it needs, and the
+    /// row's Play control is still painted inside the row.
+    func testLarderRowAtTheLargestTextWrapsItsTitleWhileStandardStaysThreeLines() async throws {
+        XCTAssertTrue(WiltedReadingFontRegistry.registerBundledFont())
+        let model = WiltedMacModel(
+            arguments: [], stateDirectoryOverride: wiltedTemporaryDirectory("larder-largest-row"),
+            preferences: WiltedMacTestPreferences.ephemeral())
+        let title = "An exceptionally long episode title that must wrap at the largest text size and end with Zucchini"
+        let episode = WiltedMacEpisode(
+            id: "largest-larder-row", title: title, feedTitle: "Garden Radio", summary: "",
+            artworkURL: nil, releasedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            durationSeconds: 3723, playbackSeconds: 0, downloadState: .completed,
+            preparationState: .prepared(summary: "Ready"))
+        let width = WiltedMacShellLayout.windowMinimumWidth(scale: .largest)
+            - WiltedMacShellLayout.railWidth - WiltedMacLarderLayout.dividerWidth
+            - 2 * WiltedTheme.Spacing.section
+        for font in WiltedTheme.ReadingFont.allCases {
+            model.setReadingFont(font)
+            let row = WiltedMacLarderView(model: model, paneMode: .side)
+                .larderRow(episode, position: 1, count: 1, showsGroupName: false)
+            let standardRow = row.environment(\.wiltedTextScale, .standard)
+                .environment(\.wiltedReadingFont, font)
+            let standardLines = try WiltedMacHeadless.recognizedLines(
+                standardRow, size: CGSize(width: width + 48, height: 300), readEnglish: true)
+            let standardText = standardLines.map(\.text).joined(separator: " ")
+            XCTAssertEqual(Self.baselineCount(standardLines), 3,
+                           "standard keeps title, show facts and date on three lines for \(font): \(standardText)")
+            XCTAssertFalse(standardText.contains("Zucchini"), "the standard one-line title still clips its suffix")
+
+            let largeRow = row.environment(\.wiltedTextScale, .largest)
+                .environment(\.wiltedReadingFont, font)
+            let largeLines = try WiltedMacHeadless.recognizedLines(
+                largeRow, size: CGSize(width: width + 48, height: 500), readEnglish: true)
+            let largeText = largeLines.map(\.text).joined(separator: " ")
+            XCTAssertTrue(largeText.contains("Zucchini"), "the whole title wraps for \(font): \(largeText)")
+            XCTAssertTrue(largeText.contains("1h 02m"), "the source duration stays visible: \(largeText)")
+            // The glyph detector measures the actual 1x symbol in pixels, so its expected
+            // Play-triangle dimensions and rightmost-row region stay in the same coordinate space.
+            let bitmap = try WiltedMacHeadless.render(largeRow, size: CGSize(width: width, height: 260))
+            let centers = renderedPlayIconCenters(in: bitmap)
+            XCTAssertEqual(centers.count, 1, "the Play control is painted for \(font): \(centers)")
+            if let play = centers.first {
+                XCTAssertGreaterThanOrEqual(play.x, 0)
+                XCTAssertLessThanOrEqual(play.x, CGFloat(width), "Play remains inside the row")
+            }
+            let attachment = XCTAttachment(
+                data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])),
+                uniformTypeIdentifier: "public.png")
+            attachment.name = "larder-row-largest-\(font)-\(Int(width))"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        await model.close()
+    }
+
+    private static func baselineCount(_ lines: [(text: String, top: CGFloat)]) -> Int {
+        lines.reduce(into: [CGFloat]()) { baselines, line in
+            if !baselines.contains(where: { abs($0 - line.top) < 0.025 }) { baselines.append(line.top) }
+        }.count
+    }
+
     func testLarderActionFramesAreEqualAcrossDownloadPreparingAndPlayableStates() throws {
         let model = WiltedMacModel(arguments: [], stateDirectoryOverride: wiltedTemporaryDirectory("action-frames"),
                                    preferences: WiltedMacTestPreferences.ephemeral())
@@ -508,5 +613,74 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
         XCTAssertLessThan(header.lowerBound, rows.lowerBound,
                           "Share sits in the always-visible header row, not in a row that can wrap away")
         XCTAssertNotNil(linked.currentPlaybackShareURL)
+    }
+
+    /// The side pane is the narrowest playback surface: 420 points whatever
+    /// the window. At the largest text and with either reading face, the
+    /// whole-episode controls and reader row stay visible.
+    func testTheNarrowestNowPlayingPaneKeepsActionsInsideAtLargestTextInBothFonts() async throws {
+        XCTAssertTrue(WiltedReadingFontRegistry.registerBundledFont())
+        let model = playingModel(link: page)
+        model.setTextScale(.largest)
+        let width = WiltedMacLarderLayout.paneWidth.lowerBound
+        let size = CGSize(width: width, height: 900)
+        for font in WiltedTheme.ReadingFont.allCases {
+            model.setReadingFont(font)
+            let pane = WiltedMacNowPlayingPane(model: model, state: .constant(WiltedMacPaneState()))
+                .environment(\.wiltedTextScale, .largest)
+                .environment(\.wiltedReadingFont, font)
+                .frame(width: size.width, height: size.height)
+            let bitmap = try WiltedMacHeadless.render(pane, size: size, scale: 2)
+            let lines = try recognizedPlayerFrames(in: bitmap, size: size)
+            let visibleText = lines.map(\.text).joined(separator: " ")
+            let completion = try XCTUnwrap(lines.first { $0.text.contains("Mark completed") }, visibleText)
+            let more = try XCTUnwrap(lines.first { $0.text == "More" || $0.text.contains("More") }, visibleText)
+            let transcript = try XCTUnwrap(lines.first { $0.text.contains("Transcript") }, visibleText)
+            let notes = try XCTUnwrap(lines.first { $0.text == "Notes" || $0.text.contains("Notes") }, visibleText)
+            let speed = try XCTUnwrap(lines.first { $0.text.contains("Speed") }, visibleText)
+            for (label, frame) in [
+                ("Mark completed", completion.frame), ("More", more.frame), ("Transcript", transcript.frame),
+                ("Notes", notes.frame), ("Speed", speed.frame),
+            ] {
+                XCTAssertGreaterThanOrEqual(frame.minX, 0, "\(label) starts inside the pane for \(font): \(frame)")
+                XCTAssertLessThanOrEqual(frame.maxX, width, "\(label) ends inside the pane for \(font): \(frame)")
+                XCTAssertGreaterThanOrEqual(frame.minY, 0, "\(label) stays on screen for \(font): \(frame)")
+                XCTAssertLessThanOrEqual(frame.maxY, size.height, "\(label) stays on screen for \(font): \(frame)")
+            }
+            XCTAssertLessThan(abs(completion.frame.midY - more.frame.midY), 6,
+                              "Mark completed and More share the fitted action row for \(font): \(visibleText)")
+            XCTAssertGreaterThan(more.frame.minX, completion.frame.maxX,
+                                 "More has a separate visible slot after completion for \(font): \(visibleText)")
+            XCTAssertLessThan(abs(transcript.frame.midY - notes.frame.midY), 6,
+                              "both reading tabs stay on one row for \(font): \(visibleText)")
+            XCTAssertLessThan(abs(transcript.frame.midY - speed.frame.midY), 6,
+                              "Speed stays at the end of the reading row for \(font): \(visibleText)")
+            XCTAssertTrue(visibleText.contains("More"), "More remains visible for \(font): \(visibleText)")
+
+            let attachment = XCTAttachment(
+                data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])),
+                uniformTypeIdentifier: "public.png")
+            attachment.name = "now-playing-pane-largest-\(font)-\(Int(width))"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        await model.close()
+    }
+
+    private func recognizedPlayerFrames(
+        in bitmap: NSBitmapImageRep, size: CGSize
+    ) throws -> [(text: String, frame: CGRect)] {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = ["en-US"]
+        request.usesLanguageCorrection = false
+        request.minimumTextHeight = 0.004
+        try VNImageRequestHandler(cgImage: try XCTUnwrap(bitmap.cgImage)).perform([request])
+        return (request.results ?? []).compactMap { observation in
+            guard let text = observation.topCandidates(1).first?.string else { return nil }
+            let box = observation.boundingBox
+            return (text, CGRect(x: box.minX * size.width, y: (1 - box.maxY) * size.height,
+                                 width: box.width * size.width, height: box.height * size.height))
+        }
     }
 }

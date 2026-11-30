@@ -36,6 +36,8 @@ enum LibraryUITestScenario: String, Sendable {
     case heldAccount = "held-account"
     /// Stable catalog fixtures for the iOS 27 App Intents system runner.
     case siri
+    /// A long cached transcript for exercising real simulator scrolling.
+    case transcriptFollow = "transcript-follow"
 }
 
 extension LibraryUITestScenario {
@@ -388,6 +390,21 @@ enum LibraryUITestFixture {
                     }
                     _ = try await cache.adopt(verifiedFile: file, for: offer, admission: admission)
                     admittedOffers.append(offer)
+                }
+                if scenario == .transcriptFollow {
+                    let entryID = try ItemID(rawValue: LibraryUITestFixture.episodeIDs[0])
+                    let revisionID = try RevisionID(rawValue: "rev-1")
+                    let transcript = try LibraryTranscript(
+                        entryID: entryID,
+                        revisionID: revisionID,
+                        cues: (0..<32).map { index in
+                            let start = Double(index * 5)
+                            return LibraryTranscriptCue(
+                                start: start,
+                                end: start + 4,
+                                text: "Transcript cue \(index). This line stays readable while you scroll.")
+                        })
+                    await cache.storeTranscript(transcript)
                 }
                 let installed = await LibraryReconciler(transport: phone, store: mirror).synchronize()
                 if case let .failure(error) = installed { throw error }

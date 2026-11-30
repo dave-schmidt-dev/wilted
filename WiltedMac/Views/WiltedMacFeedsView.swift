@@ -374,7 +374,10 @@ struct WiltedMacFeedsView: View {
     /// `Spacer` around a truncating `Text` column made `NSHostingView` layout
     /// stop converging, which hung the pixel-snapshot render indefinitely
     /// rather than failing.
-    private func feedRow(_ subscription: WiltedMacSubscription) -> some View {
+    ///
+    /// Internal rather than private so the rendered large-text check can host
+    /// the shipping row itself instead of a test-only copy of it.
+    func feedRow(_ subscription: WiltedMacSubscription) -> some View {
         HStack(spacing: WiltedTheme.Spacing.medium) {
             VStack(alignment: .leading, spacing: WiltedTheme.Spacing.xSmall) {
                 if let draft = feedRenameInteraction.drafts[subscription.id] {
@@ -394,12 +397,15 @@ struct WiltedMacFeedsView: View {
                         Text(error).wiltedFont(.utility).foregroundStyle(.red)
                     }
                 } else {
-                    HStack(spacing: WiltedTheme.Spacing.xSmall) {
+                    HStack(spacing: WiltedTheme.Spacing.small) {
                         Button { presentedSheet = .showSettings(subscription.id) } label: {
                             Text(subscription.title)
                                 .wiltedFont(.body)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         .wiltedTextLink()
+                        .layoutPriority(1)
                         .help("Show settings")
                         .accessibilityLabel("Settings for \(subscription.title)")
                         .accessibilityIdentifier("wilted-podcast-feed-name-\(subscription.id)")
@@ -407,8 +413,10 @@ struct WiltedMacFeedsView: View {
                             Image(systemName: "pencil")
                                 .accessibilityHidden(true)
                                 .frame(minWidth: 24, minHeight: 24)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.borderless)
+                        .fixedSize()
                         .help("Rename feed")
                         .disabled(model.isFeedWritePending(subscription.id))
                         .accessibilityLabel("Rename \(subscription.title)")

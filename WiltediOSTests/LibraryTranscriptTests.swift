@@ -1,5 +1,8 @@
 import CryptoKit
+import Combine
 import Foundation
+import SwiftUI
+import UIKit
 import WiltedDomain
 import WiltedLibrary
 import XCTest
@@ -16,6 +19,7 @@ final class LibraryTranscriptTests: XCTestCase {
     private var defaults: UserDefaults!
 
     override func setUp() async throws {
+        await HostedAccessibility.prepare()
         defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)
         scratch = FileManager.default.temporaryDirectory.appendingPathComponent("library-transcript-\(UUID().uuidString)")
@@ -83,18 +87,199 @@ final class LibraryTranscriptTests: XCTestCase {
         }
     }
 
-    func testAutoScrollPausesWhileDraggingAndForAFewSecondsAfter() {
-        let now = Date(timeIntervalSince1970: 1_000)
-        XCTAssertTrue(LibraryTranscriptFollow.shouldAutoScroll(isDragging: false, lastTouch: nil, now: now))
-        XCTAssertFalse(LibraryTranscriptFollow.shouldAutoScroll(isDragging: true, lastTouch: nil, now: now))
-        XCTAssertFalse(LibraryTranscriptFollow.shouldAutoScroll(isDragging: false, lastTouch: now.addingTimeInterval(-1), now: now))
-        XCTAssertTrue(LibraryTranscriptFollow.shouldAutoScroll(isDragging: false, lastTouch: now.addingTimeInterval(-4), now: now))
+    func testDragPausesFollowingUntilTheReaderTakesItOver() {
+        var follow = LibraryTranscriptFollowState()
+        XCTAssertTrue(follow.shouldAutoScroll, "following starts on")
+
+        follow.readerTookOver()
+        XCTAssertFalse(follow.shouldAutoScroll, "a finger on the list stops playback moving it")
+        XCTAssertFalse(follow.isFollowing, "lifting the finger does not hand the list back")
+
+        follow.setFollowing(true)
+        XCTAssertTrue(follow.shouldAutoScroll, "the Follow playback switch is the way back")
+    }
+
+    func testVoiceOverFocusKeepsTheReadersPlaceUntilExplicitResume() {
+        var follow = LibraryTranscriptFollowState()
+
+        follow.accessibilityFocusChanged(to: 4, currentCue: 2)
+        XCTAssertFalse(follow.isFollowing, "moving VoiceOver focus to a line takes the list over")
+        XCTAssertFalse(follow.shouldAutoScroll)
+
+        follow.accessibilityFocusChanged(to: nil, currentCue: 2)
+        XCTAssertFalse(follow.isFollowing, "leaving the list does not restart following")
+
+        follow.setFollowing(true)
+        XCTAssertTrue(follow.shouldAutoScroll)
+    }
+
+    func testRestoredFocusOnCurrentCueKeepsFollowUntilPlaybackMovesPastIt() {
+        var follow = LibraryTranscriptFollowState()
+
+        follow.accessibilityFocusChanged(to: 4, currentCue: 4)
+        XCTAssertTrue(follow.isFollowing, "restoring focus to the current line does not take over")
+
+        follow.playbackAdvanced(to: 5, focusedCue: 4)
+        XCTAssertFalse(follow.isFollowing, "the next cue cannot move VoiceOver off its reading line")
+    }
+
+    func testChangingEpisodeResumesFollowing() {
+        var follow = LibraryTranscriptFollowState()
+        follow.readerTookOver()
+        XCTAssertFalse(follow.isFollowing)
+
+        follow.reset()
+        XCTAssertTrue(follow.isFollowing, "a new episode starts by following its own line")
+    }
+
+    func testReduceMotionRemovesTheScrollAnimationWithoutStoppingTheScroll() {
+        XCTAssertFalse(
+            LibraryTranscriptFollow.shouldAnimateAutoScroll(reduceMotion: true),
+            "the list still moves to the new line, without the travel")
+        XCTAssertTrue(LibraryTranscriptFollow.shouldAnimateAutoScroll(reduceMotion: false))
     }
 
     func testTappingACueSeeksOnlyWhenThatEpisodeIsPlaying() {
         let cue = LibraryTranscriptCue(start: 42, end: 45, text: "x")
         XCTAssertEqual(LibraryTranscriptFollow.seekTarget(for: cue, isPlayingItem: true), 42)
         XCTAssertNil(LibraryTranscriptFollow.seekTarget(for: cue, isPlayingItem: false))
+    }
+
+    // MARK: follow control
+
+    func testOnlyAPlayingTimedTranscriptOffersFollowPlayback() throws {
+        let playing = HostedView(LibraryTranscriptView(
+            transcript: try timed("a"), position: 1, onSeek: { _ in }, height: 400))
+        let toggle = try XCTUnwrap(playing.element("wilted-library-transcript-follow"))
+        XCTAssertEqual(toggle.label, "Follow playback", "the switch is labelled in plain words")
+        XCTAssertNotNil(toggle.value, "the native switch reports whether it is on")
+
+        let notPlaying = HostedView(LibraryTranscriptView(transcript: try timed("a"), height: 400))
+        XCTAssertNil(notPlaying.element("wilted-library-transcript-follow"),
+                     "nothing is playing, so there is nothing to follow")
+
+        let prose = try LibraryTranscript(
+            entryID: id("a"), revisionID: revision("rev-a"), plainText: "Hello there.")
+        let prosePlaying = HostedView(LibraryTranscriptView(
+            transcript: prose, position: 1, onSeek: { _ in }, height: 400))
+        XCTAssertNil(prosePlaying.element("wilted-library-transcript-follow"),
+                     "prose has no cue list to follow")
+    }
+
+    func testInitialCurrentCueIsFullyVisibleAtNormalRowHeight() throws {
+        let hosted = HostedView(LibraryTranscriptView(
+            transcript: try timed("a", starts: (0..<20).map { Double($0 * 5) }),
+            position: 20, onSeek: { _ in }, height: 220),
+            size: CGSize(width: 390, height: 360))
+        let scrollView = try XCTUnwrap(findTranscriptScrollView(in: hosted.window))
+        let viewport = scrollView.convert(scrollView.bounds, to: nil)
+        let currentCue = try XCTUnwrap(hosted.element("wilted-library-transcript-cue-4"))
+        let followValue = hosted.element("wilted-library-transcript-follow")?.value ?? "missing"
+        attach(hosted.window, name: "iphone-transcript-cue4-follow-on-entry")
+
+        XCTAssertTrue(
+            viewport.contains(currentCue.frame),
+            "on entry, the current cue must not be clipped: viewport \(viewport), cue \(currentCue.frame), "
+                + "offset \(scrollView.contentOffset), Follow playback \(followValue)")
+        XCTAssertGreaterThan(
+            scrollView.contentOffset.y, 0,
+            "initial follow must actually scroll to cue 4; offset \(scrollView.contentOffset), "
+                + "cue \(currentCue.frame), viewport \(viewport), Follow playback \(followValue)")
+    }
+
+    func testMountedEntryChangeResetsFollowAndRevealsNewCurrentCue() throws {
+        let playback = TranscriptPlaybackHarness(
+            transcript: try timed("a", starts: (0..<20).map { Double($0 * 5) }), position: 70)
+        let hosted = HostedView(
+            LiveTranscriptFollowHost(playback: playback, height: 220),
+            size: CGSize(width: 390, height: 360))
+        let scrollView = try XCTUnwrap(findTranscriptScrollView(in: hosted.window))
+        let follow = try XCTUnwrap(hosted.element("wilted-library-transcript-follow"))
+        XCTAssertTrue(follow.activate())
+        hosted.settle()
+        XCTAssertEqual(hosted.element("wilted-library-transcript-follow")?.value, "0")
+
+        playback.transcript = try timed("b", starts: (0..<20).map { Double($0 * 5) })
+        playback.position = 20
+        hosted.settle()
+
+        let newCue = try XCTUnwrap(hosted.element("wilted-library-transcript-cue-4"))
+        let viewport = scrollView.convert(scrollView.bounds, to: nil)
+        XCTAssertEqual(hosted.element("wilted-library-transcript-follow")?.value, "1",
+                       "a mounted new entry starts following again")
+        XCTAssertTrue(viewport.contains(newCue.frame),
+                      "the new entry's current cue is visible: offset \(scrollView.contentOffset), cue \(newCue.frame), viewport \(viewport)")
+        XCTAssertLessThan(scrollView.contentOffset.y, 700,
+                          "the new entry scrolls from the old cue 14 position: \(scrollView.contentOffset)")
+    }
+
+    func testExplicitOffPersistsAfterSeekingAndOnResumesRenderedFollowing() throws {
+        let transcript = try timed("a", starts: (0..<20).map { Double($0 * 5) })
+        let playback = TranscriptPlaybackHarness(transcript: transcript, position: 70)
+        let hosted = HostedView(
+            LiveTranscriptFollowHost(playback: playback, height: 220),
+            size: CGSize(width: 390, height: 360))
+        let scrollView = try XCTUnwrap(findTranscriptScrollView(in: hosted.window))
+        let followingOffset = scrollView.contentOffset.y
+        XCTAssertGreaterThan(followingOffset, 100,
+                             "on entry, following must reveal a cue well below the initial viewport")
+        let visibleBounds = scrollView.convert(scrollView.bounds, to: nil)
+        let beforeSeekRow = try XCTUnwrap(hosted.element("wilted-library-transcript-cue-14"))
+        XCTAssertTrue(
+            visibleBounds.contains(CGPoint(x: beforeSeekRow.frame.midX, y: beforeSeekRow.frame.midY)),
+            "the current cue must be in the visible viewport after initial following")
+
+        let on = try XCTUnwrap(hosted.element("wilted-library-transcript-follow")?.value)
+
+        XCTAssertTrue(try XCTUnwrap(hosted.element("wilted-library-transcript-follow")).activate())
+        hosted.settle()
+        let off = try XCTUnwrap(hosted.element("wilted-library-transcript-follow")?.value)
+        XCTAssertNotEqual(off, on, "the switch takes the list out of playback's hands")
+
+        XCTAssertTrue(try XCTUnwrap(hosted.element("wilted-library-transcript-cue-15")).activate())
+        hosted.settle()
+        XCTAssertEqual(playback.sought, [75], "cue seeking still works while following is off")
+        XCTAssertEqual(hosted.element("wilted-library-transcript-follow")?.value, off,
+                       "a seek must not override the reader's explicit Off choice")
+        XCTAssertEqual(playback.position, 75)
+
+        let readerOffset = scrollView.contentOffset.y
+        playback.position = 0
+        hosted.settle()
+        XCTAssertEqual(hosted.element("wilted-library-transcript-follow")?.value, off)
+        XCTAssertEqual(scrollView.contentOffset.y, readerOffset, accuracy: 3,
+                       "playback leaves the reader's scroll offset alone while Off")
+
+        XCTAssertTrue(try XCTUnwrap(hosted.element("wilted-library-transcript-follow")).activate())
+        hosted.settle()
+        XCTAssertEqual(hosted.element("wilted-library-transcript-follow")?.value, on,
+                       "the Follow playback switch explicitly resumes following")
+        let followedRow = try XCTUnwrap(hosted.element("wilted-library-transcript-cue-0"))
+        let updatedBounds = scrollView.convert(scrollView.bounds, to: nil)
+        XCTAssertTrue(updatedBounds.contains(CGPoint(x: followedRow.frame.midX, y: followedRow.frame.midY)),
+                       "resuming puts the current playback line in the rendered viewport")
+        XCTAssertLessThan(scrollView.contentOffset.y, readerOffset - 100,
+                          "resuming must scroll back to the distant current cue")
+    }
+
+    private func findTranscriptScrollView(in view: UIView) -> UIScrollView? {
+        if let scrollView = view as? UIScrollView, scrollView.contentSize.height > scrollView.bounds.height {
+            return scrollView
+        }
+        for child in view.subviews {
+            if let scrollView = findTranscriptScrollView(in: child) { return scrollView }
+        }
+        return nil
+    }
+
+    private func attach(_ window: UIWindow, name: String) {
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { context in
+            window.layer.render(in: context.cgContext)
+        }
+        let attachment = XCTAttachment(image: image)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     // MARK: cache
@@ -256,4 +441,34 @@ private final class TranscriptTestClock: @unchecked Sendable {
     private var current = Date(timeIntervalSince1970: 1_800_000_000)
     var now: Date { lock.withLock { current } }
     func advance(_ seconds: TimeInterval) { lock.withLock { current = current.addingTimeInterval(seconds) } }
+}
+
+@MainActor
+private final class TranscriptPlaybackHarness: ObservableObject {
+    @Published var transcript: LibraryTranscript
+    @Published var position: Double
+    private(set) var sought: [Double] = []
+
+    init(transcript: LibraryTranscript, position: Double) {
+        self.transcript = transcript
+        self.position = position
+    }
+
+    func seek(_ position: Double) {
+        sought.append(position)
+        self.position = position
+    }
+}
+
+private struct LiveTranscriptFollowHost: View {
+    @ObservedObject var playback: TranscriptPlaybackHarness
+    let height: CGFloat
+
+    var body: some View {
+        LibraryTranscriptView(
+            transcript: playback.transcript,
+            position: playback.position,
+            onSeek: playback.seek,
+            height: height)
+    }
 }

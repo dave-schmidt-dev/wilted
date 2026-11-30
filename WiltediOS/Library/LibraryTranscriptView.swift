@@ -3,9 +3,11 @@ import WiltedDomain
 import WiltedLibrary
 
 /// The transcript for one episode. Timed transcripts are a cue list: while `position` is given
-/// (the episode is the playing item) the current cue is bold with a leading marker and the list
-/// follows it, and tapping a cue calls `onSeek`. Without a position it is a plain cue list.
-/// A plain-text transcript is prose. The current cue is never shown by color alone.
+/// (the episode is the playing item) the current cue is bold with a leading marker, the list
+/// follows it while the reader allows that, and tapping a cue calls `onSeek`. The Follow playback
+/// switch hands the list back and forth: dragging or moving VoiceOver focus to a line takes it
+/// over, and only the switch resumes following. Without a position it is a plain
+/// cue list. A plain-text transcript is prose. The current cue is never shown by color alone.
 struct LibraryTranscriptView: View {
     let transcript: LibraryTranscript
     /// Seconds into the audio when this entry is the playing item; nil otherwise.
@@ -16,12 +18,34 @@ struct LibraryTranscriptView: View {
     var height: CGFloat?
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var isDragging = false
-    @State private var lastTouch: Date?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var follow = LibraryTranscriptFollowState()
+    @State private var scrollPosition = ScrollPosition(idType: Int.self)
+    @State private var initialPlacementEntryID: ItemID?
+    @AccessibilityFocusState private var focusedCue: Int?
+
+    private struct ScrollLayout: Equatable {
+        let entryID: ItemID
+        let containerHeight: CGFloat
+        let contentHeight: CGFloat
+
+        var hasViewportAndContent: Bool { containerHeight > 0 && contentHeight > containerHeight }
+    }
+
+    init(
+        transcript: LibraryTranscript, position: Double? = nil,
+        onSeek: ((Double) -> Void)? = nil, height: CGFloat? = nil
+    ) {
+        self.transcript = transcript
+        self.position = position
+        self.onSeek = onSeek
+        self.height = height
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
             if transcript.isTimed {
+                if position != nil { followControl }
                 cueList
             } else if let text = transcript.plainText {
                 prose(text)
@@ -36,42 +60,86 @@ struct LibraryTranscriptView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("wilted-library-transcript")
+        .onChange(of: transcript.entryID) { _, _ in
+            follow.reset()
+            focusedCue = nil
+            initialPlacementEntryID = nil
+            if let current {
+                reveal(current)
+                initialPlacementEntryID = transcript.entryID
+            }
+        }
     }
 
     private var current: Int? { LibraryTranscriptFollow.currentIndex(in: transcript.cues, at: position) }
 
     private var cueList: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
-                    ForEach(Array(transcript.cues.enumerated()), id: \.offset) { index, cue in
-                        cueRow(index: index, cue: cue, isCurrent: index == current)
-                            .id(index)
-                    }
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
+                ForEach(Array(transcript.cues.enumerated()), id: \.offset) { index, cue in
+                    cueRow(index: index, cue: cue, isCurrent: index == current)
+                        .id(index)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxHeight: height)
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 8)
-                    .onChanged { _ in
-                        isDragging = true
-                        lastTouch = Date()
-                    }
-                    .onEnded { _ in
-                        isDragging = false
-                        lastTouch = Date()
-                    })
-            .onChange(of: current) { _, index in
-                guard let index,
-                      LibraryTranscriptFollow.shouldAutoScroll(isDragging: isDragging, lastTouch: lastTouch, now: Date())
-                else { return }
-                withAnimation { proxy.scrollTo(index, anchor: .center) }
-            }
-            .onAppear {
-                if let current { proxy.scrollTo(current, anchor: .center) }
-            }
+            .scrollTargetLayout()
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .frame(maxHeight: height)
+        .scrollPosition($scrollPosition)
+        .accessibilityIdentifier("wilted-library-transcript-scroll")
+        .onScrollGeometryChange(
+            for: ScrollLayout.self,
+            of: { geometry in
+                ScrollLayout(
+                    entryID: transcript.entryID,
+                    containerHeight: geometry.containerSize.height,
+                    contentHeight: geometry.contentSize.height)
+            },
+            action: { _, layout in
+                guard layout.hasViewportAndContent, initialPlacementEntryID != layout.entryID else { return }
+                initialPlacementEntryID = layout.entryID
+                guard follow.shouldAutoScroll, let current else { return }
+                reveal(current)
+            })
+        .onScrollPhaseChange { _, phase in
+            guard phase == .interacting else { return }
+            follow.readerTookOver()
+        }
+        .onChange(of: current) { _, index in
+            follow.playbackAdvanced(to: index, focusedCue: focusedCue)
+            guard let index, follow.shouldAutoScroll else { return }
+            reveal(index)
+        }
+        .onChange(of: follow.isFollowing) { _, isFollowing in
+            guard isFollowing, let current else { return }
+            reveal(current)
+        }
+        .onChange(of: focusedCue) { _, index in
+            follow.accessibilityFocusChanged(to: index, currentCue: current)
+        }
+    }
+
+    /// Keeps one scroll-position binding in charge of initial layout, playback, and user drags.
+    private func reveal(_ index: Int) {
+        guard LibraryTranscriptFollow.shouldAnimateAutoScroll(reduceMotion: reduceMotion) else {
+            scrollPosition.scrollTo(id: index, anchor: .center)
+            return
+        }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            scrollPosition.scrollTo(id: index, anchor: .center)
+        }
+    }
+
+    /// The switch that hands the list back to playback after the reader has taken it over.
+    private var followControl: some View {
+        Toggle("Follow playback", isOn: Binding(
+            get: { follow.isFollowing },
+            set: { follow.setFollowing($0) }))
+            .wiltedFont(.utility)
+            .frame(minHeight: WiltedTheme.Spacing.minimumTouchTarget, alignment: .leading)
+            .accessibilityLabel("Follow playback")
+            .accessibilityHint("Keeps the current line in view as playback advances")
+            .accessibilityIdentifier("wilted-library-transcript-follow")
     }
 
     @ViewBuilder
@@ -107,13 +175,16 @@ struct LibraryTranscriptView: View {
         .accessibilityValue(isCurrent ? "Current" : "")
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
         .accessibilityIdentifier("wilted-library-transcript-cue-\(index)")
-        if let target = LibraryTranscriptFollow.seekTarget(for: cue, isPlayingItem: onSeek != nil), let onSeek {
-            Button { onSeek(target) } label: { row.contentShape(Rectangle()) }
-                .buttonStyle(.plain)
-                .accessibilityHint("Plays from here")
-        } else {
-            row
+        Group {
+            if let target = LibraryTranscriptFollow.seekTarget(for: cue, isPlayingItem: onSeek != nil), let onSeek {
+                Button { onSeek(target) } label: { row.contentShape(Rectangle()) }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Plays from here")
+            } else {
+                row
+            }
         }
+        .accessibilityFocused($focusedCue, equals: index)
     }
 
     @ViewBuilder

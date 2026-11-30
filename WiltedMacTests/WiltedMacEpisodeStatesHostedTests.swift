@@ -32,6 +32,20 @@ final class WiltedMacEpisodeStatesHostedTests: XCTestCase {
         try WiltedMacHeadless.recognizedText(view, size: size).joined(separator: "\n")
     }
 
+    private func capturedText<V: View>(_ view: V, size: CGSize) throws -> (text: String, bitmap: NSBitmapImageRep) {
+        let content = view.padding(24)
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
+            .background(Color.white)
+        let bitmap = try WiltedMacHeadless.render(content, size: size, scale: 2)
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.minimumTextHeight = 0.004
+        try VNImageRequestHandler(cgImage: try XCTUnwrap(bitmap.cgImage)).perform([request])
+        let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+            .joined(separator: "\n")
+        return (text, bitmap)
+    }
+
     /// Measure the actual button's natural height and read only its drawn title pixels.
     private func titleFacts<V: View>(_ view: V, name: String, width: CGFloat = 180) throws
         -> (height: CGFloat, lines: [String]) {
@@ -144,7 +158,14 @@ final class WiltedMacEpisodeStatesHostedTests: XCTestCase {
         ]
         for (name, view, size) in surfaces {
             // The side pane shares its header with Share, so at its narrowest the subtitle may wrap (never truncate).
-            let shown = try text(view, size: size).replacingOccurrences(of: "\n", with: " ")
+            let captured = try capturedText(view, size: size)
+            let attachment = XCTAttachment(
+                data: try XCTUnwrap(captured.bitmap.representation(using: .png, properties: [:])),
+                uniformTypeIdentifier: "public.png")
+            attachment.name = "player-publication-date-\(name)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            let shown = captured.text.replacingOccurrences(of: "\n", with: " ")
             XCTAssertTrue(shown.contains("Publication date unknown"), "\(name) player states the missing date: \(shown)")
             XCTAssertFalse(shown.contains(intake), "\(name) player must not show the intake date")
         }
