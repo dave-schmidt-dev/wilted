@@ -51,6 +51,7 @@ final class WiltedManagedAssetTransferTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
     }
 
+    @MainActor
     func testURLSessionDownloadPublishesVerifiedResponse() async throws {
         let body = Data("local model bytes".utf8)
         let url = remoteURL()
@@ -59,10 +60,12 @@ final class WiltedManagedAssetTransferTests: XCTestCase {
         defer { WiltedAssetURLProtocolRegistry.remove(for: url) }
 
         let destination = temporaryDestination()
+        var lastProgress: Int64?
         let receipt = try await fixtureTransfer().transfer(
             artifact(url: url, byteCount: Int64(body.count)), from: nil, to: destination
-        ) { _ in }
+        ) { lastProgress = $0 }
 
+        XCTAssertEqual(lastProgress, Int64(body.count))
         XCTAssertEqual(receipt.byteCount, Int64(body.count))
         XCTAssertEqual(receipt.sha256, sha256(body))
         XCTAssertEqual(try Data(contentsOf: destination), body)

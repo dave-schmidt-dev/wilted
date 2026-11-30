@@ -51,7 +51,10 @@ struct URLSessionWiltedAssetTransfer: WiltedManagedAssetTransferring {
         )
         try await operation.start(url: artifact.remoteURL)
         do {
-            return try await Self.hashFile(at: destination, expectedBytes: artifact.byteCount)
+            let receipt = try await Self.hashFile(at: destination, expectedBytes: artifact.byteCount)
+            try Task.checkCancellation()
+            await progress(receipt.byteCount)
+            return receipt
         } catch {
             _ = Darwin.unlink(destination.path)
             throw error
@@ -303,7 +306,6 @@ final class WiltedManagedAssetRemoteDownload: NSObject, URLSessionDownloadDelega
         if let resultError {
             finish(.failure(resultError))
         } else if movedFile {
-            reportProgress(expectedBytes)
             finish(.success(()))
         } else {
             finish(.failure(WiltedManagedAssetError.http))
