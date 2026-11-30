@@ -179,8 +179,14 @@ final class LibraryJournalTests: XCTestCase {
         let playHandled = relaunched.player.handleRemote(.play)
         XCTAssertTrue(playHandled)
 
-        // Wait for remote resume of b to complete and start
-        for _ in 0..<100 where relaunched.player.item?.entryID != id("b") {
+        // The player starts b before the remote-resume task records its outcome.
+        // Wait for both boundaries so the journal assertion cannot race that final line.
+        let resumeOutcome = ["remote-resume command=play", "result=resumed", "item=\(tag("b"))"]
+        for _ in 0..<100 {
+            let didRecordOutcome = try journalLines().contains { line in
+                resumeOutcome.allSatisfy { line.contains($0) }
+            }
+            if relaunched.player.item?.entryID == id("b"), didRecordOutcome { break }
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertEqual(relaunched.player.item?.entryID, id("b"))
