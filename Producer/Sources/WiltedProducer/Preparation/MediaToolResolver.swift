@@ -48,14 +48,19 @@ public struct MediaToolResolver {
                    inherited: inheritedPATH, trailing: trailingToolDirectories)
     }
 
-    /// `preferred`, then `inherited`, then `trailing`, each path once at its
-    /// first position, so a preferred directory also found later in the
-    /// inherited PATH still comes first.
+    /// `preferred`, then `inherited`, then `trailing`. Preferred and trailing
+    /// directories appear once; the inherited PATH keeps its own order and any
+    /// repeats, minus entries already placed first by `preferred`, so a caller's
+    /// PATH is never rewritten beyond the additions.
     public static func order(preferred: [String], inherited: String?, trailing: [String]) -> [String] {
-        let inheritedEntries = (inherited ?? "").split(separator: ":", omittingEmptySubsequences: true).map(String.init)
-        return (preferred + inheritedEntries + trailing).reduce(into: [String]()) { paths, path in
+        var paths = preferred.reduce(into: [String]()) { paths, path in
             if !path.isEmpty && !paths.contains(path) { paths.append(path) }
         }
+        let placedFirst = Set(paths)
+        paths += (inherited ?? "").split(separator: ":", omittingEmptySubsequences: true)
+            .map(String.init).filter { !placedFirst.contains($0) }
+        for path in trailing where !path.isEmpty && !paths.contains(path) { paths.append(path) }
+        return paths
     }
 
     /// The first executable named tool in `toolDirectories`, using this process's PATH.

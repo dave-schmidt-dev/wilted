@@ -74,6 +74,13 @@ final class MediaToolResolverTests: XCTestCase {
         XCTAssertNil(resolver.resolve(tool: "ffdump"))
     }
 
+    func testInheritedPATHKeepsItsOrderAndRepeats() {
+        // The pre-push hook's PATH repeats entries; the worker must still see it verbatim.
+        XCTAssertEqual(
+            MediaToolResolver.order(preferred: ["/H", "/H"], inherited: "/a:/b:/a:/H:/b", trailing: ["/b", "/t", "/t"]),
+            ["/H", "/a", "/b", "/a", "/b", "/t"])
+    }
+
     func testMissingHelpersLeavesTodaysOrderUnchanged() throws {
         let bundle = directory.appendingPathComponent("NoHelpers.app", isDirectory: true)
         try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)

@@ -2,6 +2,12 @@
 # Focused checks for the app resource staging script.
 set -u
 
+if [[ "${WILTED_BOUNDED_ENTRY:-0}" != "1" ]]; then
+  repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  source "$repo_root/scripts/lib/test-runner.sh"
+  wilted_reexec_bounded "${BASH_SOURCE[0]}" "$@"
+fi
+
 TEST_DIR=$(cd "$(dirname "$0")" && pwd -P)
 REPO=$(cd "$TEST_DIR/.." && pwd -P)
 STAGER=$REPO/scripts/stage-worker-sources.sh
