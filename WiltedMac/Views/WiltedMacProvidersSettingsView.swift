@@ -24,38 +24,40 @@ struct WiltedMacProvidersSettingsView: View {
 
     var body: some View {
         let rows = providers.rows
-        VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
-            HStack {
-                Text("Command-line tools (use your subscription)")
+        WiltedSettingsCard(title: "Ad finding services") {
+            VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
+                HStack {
+                    Text("Command-line tools (use your subscription)")
+                        .wiltedFont(.utility)
+                        .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                        .accessibilityIdentifier("wilted-providers-heading-cli")
+                    Spacer()
+                    Button("Check all") {
+                        Task { await providers.checkAll() }
+                    }
+                    .disabled(providers.isCheckingAny)
+                    .accessibilityIdentifier("wilted-providers-check-all")
+                    WiltedMacHelpButton(content: help, identifier: "wilted-providers-help")
+                }
+
+                ForEach(rows.filter { !$0.provider.requiresSavedKey }) { row in
+                    WiltedMacProviderRow(
+                        providers: providers, row: row,
+                        lastEpisodeReply: appModel.providerEpisodeReplies[row.provider]
+                    )
+                }
+
+                Text("Keys")
                     .wiltedFont(.utility)
                     .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                    .accessibilityIdentifier("wilted-providers-heading-cli")
-                Spacer()
-                Button("Check all") {
-                    Task { await providers.checkAll() }
+                    .accessibilityIdentifier("wilted-providers-heading-keys")
+
+                ForEach(rows.filter { $0.provider.requiresSavedKey }) { row in
+                    WiltedMacProviderRow(
+                        providers: providers, row: row,
+                        lastEpisodeReply: appModel.providerEpisodeReplies[row.provider]
+                    )
                 }
-                .disabled(providers.isCheckingAny)
-                .accessibilityIdentifier("wilted-providers-check-all")
-                WiltedMacHelpButton(content: help, identifier: "wilted-providers-help")
-            }
-
-            ForEach(rows.filter { !$0.provider.requiresSavedKey }) { row in
-                WiltedMacProviderRow(
-                    providers: providers, row: row,
-                    lastEpisodeReply: appModel.providerEpisodeReplies[row.provider]
-                )
-            }
-
-            Text("Keys")
-                .wiltedFont(.utility)
-                .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                .accessibilityIdentifier("wilted-providers-heading-keys")
-
-            ForEach(rows.filter { $0.provider.requiresSavedKey }) { row in
-                WiltedMacProviderRow(
-                    providers: providers, row: row,
-                    lastEpisodeReply: appModel.providerEpisodeReplies[row.provider]
-                )
             }
         }
         .accessibilityElement(children: .contain)
@@ -113,11 +115,20 @@ private struct WiltedMacProviderRow: View {
                             .accessibilityIdentifier("wilted-providers-last-check-\(row.provider.rawValue)")
                     }
                 }
-                Button("Check") {
-                    Task { await providers.check(row.provider) }
+                if !row.provider.requiresSavedKey || row.hasSavedKey {
+                    Button("Check") {
+                        Task { await providers.check(row.provider) }
+                    }
+                    .disabled(row.status == "Checking...")
+                    .accessibilityIdentifier("wilted-providers-check-\(row.provider.rawValue)")
                 }
-                .disabled(row.status == "Checking...")
-                .accessibilityIdentifier("wilted-providers-check-\(row.provider.rawValue)")
+            }
+            if row.isChosen, let warning = providers.selectedProviderWarning {
+                Text(warning)
+                    .wiltedFont(.utility)
+                    .foregroundStyle(WiltedTheme.color(.degraded, scheme: colorScheme))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("wilted-provider-selected-warning")
             }
             if let lastEpisodeReply {
                 Text("Last episode result: \(lastEpisodeReply.detail)")

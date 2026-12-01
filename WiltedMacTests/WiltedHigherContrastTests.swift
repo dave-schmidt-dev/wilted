@@ -347,7 +347,8 @@ final class WiltedHigherContrastTests: XCTestCase {
             contentsOf: root.appendingPathComponent("WiltedMac/Views/WiltedMacSettingsView.swift"),
             encoding: .utf8)
         XCTAssertTrue(settings.contains("\"wilted-contrast\""))
-        XCTAssertTrue(settings.contains("\"wilted-contrast-notice\""))
+        XCTAssertTrue(settings.contains("\"wilted-appearance-help\""))
+        XCTAssertTrue(settings.contains("System contrast follows your Mac's Increase Contrast setting"))
         XCTAssertTrue(settings.contains("model.setContrast"))
     }
 

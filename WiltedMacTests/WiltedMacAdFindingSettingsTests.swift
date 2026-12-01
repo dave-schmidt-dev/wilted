@@ -200,7 +200,7 @@ final class WiltedMacAdFindingSettingsTests: XCTestCase {
         XCTAssertTrue(cardText.contains("Find ads with the online labeller"), cardText)
         XCTAssertFalse(cardText.contains("Ad finding model"), "model controls belong to the selected provider row: \(cardText)")
         XCTAssertFalse(cardText.contains("Set up providers"), "the obsolete provider link is removed: \(cardText)")
-        XCTAssertTrue(cardText.contains("Requests today"), cardText)
+        XCTAssertFalse(cardText.contains("Requests today"), cardText)
         XCTAssertFalse(cardText.contains("fixture-key"), "the key is never rendered: \(cardText)")
         XCTAssertFalse(cardText.contains("ZX9Q7"), cardText)
         XCTAssertFalse(cardText.contains("Key saved"), "Key saved is no longer on Ads page: \(cardText)")
@@ -286,6 +286,10 @@ final class WiltedMacAdFindingSettingsTests: XCTestCase {
             [refusedPodcast.id, "outside-library"],
             forKey: AdLabellerPreferences.keyPrefix + "localOnlyFeedIDs"
         )
+        appModel.providers.setProvider(.openAIKey)
+        appModel.providers.saveKey("invented-for-the-test", for: .openAIKey)
+        appModel.providers.setModel("gpt-4o")
+        appModel.adFinding.setOnlineFinding(true)
         let board = WiltedMacFeedPolicyBoard(model: appModel)
         let text = try WiltedMacHeadless.recognizedText(
             WiltedMacAdFindingSettingsView(model: appModel, board: board),
@@ -314,8 +318,22 @@ final class WiltedMacAdFindingSettingsTests: XCTestCase {
         }
         XCTAssertTrue(reachedAds, "the hosted Settings page must scroll to its selected section")
         let text = try WiltedMacHeadless.recognizedText(in: mounted.view).joined(separator: " ")
-        XCTAssertTrue(text.contains("0 of 0 podcasts selected for ad finding"), text)
-        XCTAssertTrue(text.contains("All shows"), text)
+        XCTAssertFalse(text.contains("podcasts selected for ad finding"), text)
+        XCTAssertFalse(text.contains("All shows"), text)
+        XCTAssertFalse(text.contains("Requests today"), text)
+        model.providers.setProvider(.openAIKey)
+        model.providers.saveKey("invented-for-the-test", for: .openAIKey)
+        model.providers.setModel("gpt-4o")
+        model.adFinding.setOnlineFinding(true)
+        model.adFinding.confirm()
+        let onText = try WiltedMacHeadless.recognizedText(
+            WiltedMacAdFindingSettingsView(model: model, board: WiltedMacFeedPolicyBoard(model: model)),
+            size: CGSize(width: 900, height: 1_200)
+        ).joined(separator: " ")
+        XCTAssertTrue(onText.contains("0 of 0 podcasts selected for ad finding"), onText)
+        // OCR can read the l in "All" as 1.
+        XCTAssertTrue(onText.contains("shows"), onText)
+        XCTAssertTrue(onText.contains("Requests today"), onText)
     }
 
     func testHeadlessRenderAdsAndProvidersPagesAndAdsHasNoKeyField() async throws {
@@ -323,6 +341,11 @@ final class WiltedMacAdFindingSettingsTests: XCTestCase {
             self, ["--wilted-ui-fixture-ready", "--wilted-ui-fixture-podcasts"], suffix: "headless-pages"
         )
         addTeardownBlock { await appModel.close() }
+        appModel.providers.setProvider(.openAIKey)
+        appModel.providers.saveKey("invented-for-the-test", for: .openAIKey)
+        appModel.providers.setModel("gpt-4o")
+        appModel.adFinding.setOnlineFinding(true)
+        appModel.adFinding.confirm()
         let board = WiltedMacFeedPolicyBoard(model: appModel)
         let labeller = AdLabellerPreferences(preferences: appModel.preferences)
         let pauseTime = Date(timeIntervalSince1970: 1_700_000_000)
@@ -360,12 +383,16 @@ final class WiltedMacAdFindingSettingsTests: XCTestCase {
             size: CGSize(width: 700, height: 700)
         )
         let providersText = lines.map(\.text).joined(separator: " ")
+        XCTAssertTrue(providersText.contains("Ad finding services"), providersText)
         XCTAssertTrue(providersText.contains("Command-line tools (use your subscription)"), providersText)
         XCTAssertTrue(providersText.contains("Keys"), providersText)
         XCTAssertTrue(providersText.contains("Ad finding model"), providersText)
         XCTAssertTrue(providersText.contains("Ready"), providersText)
+        XCTAssertTrue(providersText.contains("Not checked"), providersText)
+        XCTAssertTrue(providersText.contains("No key"), providersText)
         XCTAssertTrue(providersText.localizedCaseInsensitiveContains("Last provider check: Passed"), providersText)
         XCTAssertTrue(providersText.contains("Last episode result: Found 2 ad breaks. 1 label could not be used."), providersText)
+        let keylessProviders: Set<String> = ["OpenCode Go", "OpenRouter", "Anthropic"]
         for provider in ["OpenCode", "Claude Code", "Codex", "OpenCode Go", "OpenRouter", "OpenAI", "Anthropic"] {
             // The row draws "OpenAI", but in the system font a capital I and a lowercase l are the
             // same glyph and Vision (no language correction) reads it as "OpenAl".
@@ -373,7 +400,11 @@ final class WiltedMacAdFindingSettingsTests: XCTestCase {
             let name = try XCTUnwrap(lines.first { line in spellings.contains { line.text.localizedCaseInsensitiveContains($0) } }, provider)
             // The selection symbol can raise Vision’s bounding box above the text baseline.
             let check = lines.first { $0.text.contains("Check") && abs($0.top - name.top) * 700 < 15 }
-            XCTAssertNotNil(check, "Missing Check beside \(provider) at \(name.top): \(lines)")
+            if keylessProviders.contains(provider) {
+                XCTAssertNil(check, "Keyless \(provider) must not show Check at \(name.top): \(lines)")
+            } else {
+                XCTAssertNotNil(check, "Missing Check beside \(provider) at \(name.top): \(lines)")
+            }
         }
         XCTAssertTrue(providersText.contains("Thinking level"), providersText)
         XCTAssertTrue(providersText.contains("gpt-4o") || providersText.contains("gpt-40"), providersText)
@@ -383,6 +414,14 @@ final class WiltedMacAdFindingSettingsTests: XCTestCase {
         XCTAssertFalse(providersText.contains(fixtureKey))
         XCTAssertFalse(providersText.contains("Kind"), providersText)
         XCTAssertFalse(providersText.contains("Command-line tool "), providersText)
+
+        appModel.providers.setProvider(.anthropicKey)
+        let warningLines = try WiltedMacHeadless.recognizedLines(
+            WiltedMacProvidersSettingsView(model: appModel),
+            size: CGSize(width: 700, height: 700)
+        )
+        let warningText = warningLines.map(\.text).joined(separator: " ")
+        XCTAssertTrue(warningText.contains("Ad finding can't use this provider: No key."), warningText)
     }
 
     // MARK: Helpers

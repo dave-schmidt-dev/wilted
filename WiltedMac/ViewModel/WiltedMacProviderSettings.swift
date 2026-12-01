@@ -470,10 +470,18 @@ public final class WiltedMacProviderSettings {
             line += summary.readiness == "Ready"
                 ? " · Last provider check passed"
                 : " · Last provider check: \(lastCheckResult)"
-        } else if summary.readiness == "Readiness unknown" {
+        } else if summary.readiness == "Not checked" {
             line += " · Check it in Providers"
         }
         return line + "."
+    }
+
+    public var selectedProviderWarning: String? {
+        _ = revision
+        let summary = statusSummary(for: provider, episodeEvidence: latestEpisodeEvidence(provider))
+        // Only a provider known not to work: unchecked is not a failure, and nothing is sent while ad finding is off.
+        guard labeller.isEnabled, summary.readiness == "Not ready" || summary.readiness == "No key" else { return nil }
+        return "Ad finding can't use this provider: \(summary.setupDetail ?? summary.lastCheckResult ?? summary.readiness)."
     }
 
     private func statusSummary(
@@ -505,17 +513,15 @@ public final class WiltedMacProviderSettings {
             return StatusSummary(readiness: "Checking...", lastCheckResult: nil, setupDetail: nil)
         }
         guard keyStore.isReady(provider: targetProvider) else {
-            let hasValidModel = AdLabellerModelCatalog.isValid(
-                provider: targetProvider,
-                model: labeller.modelID(for: targetProvider),
-                level: labeller.level(for: targetProvider)
-            )
-            let detail = hasValidModel ? "No key saved" : "Choose a valid model and thinking level"
-            return StatusSummary(readiness: "Not ready", lastCheckResult: nil, setupDetail: detail)
+            let valid = AdLabellerModelCatalog.isValid(
+                provider: targetProvider, model: labeller.modelID(for: targetProvider), level: labeller.level(for: targetProvider))
+            return valid
+                ? StatusSummary(readiness: "No key", lastCheckResult: nil, setupDetail: nil)
+                : StatusSummary(readiness: "Not ready", lastCheckResult: nil, setupDetail: "Choose a valid model and thinking level")
         }
         if targetProvider.requiresSavedKey {
             guard case .key(let status)? = readinessStatuses[targetProvider] else {
-                return StatusSummary(readiness: "Readiness unknown", lastCheckResult: nil, setupDetail: nil)
+                return StatusSummary(readiness: "Not checked", lastCheckResult: nil, setupDetail: nil)
             }
             switch status {
             case .ready:
@@ -533,11 +539,11 @@ public final class WiltedMacProviderSettings {
             case .unusableAnswer:
                 return StatusSummary(readiness: "Not ready", lastCheckResult: "No usable response", setupDetail: nil)
             case .noKeySet:
-                return StatusSummary(readiness: "Readiness unknown", lastCheckResult: nil, setupDetail: nil)
+                return StatusSummary(readiness: "Not checked", lastCheckResult: nil, setupDetail: nil)
             }
         }
         guard case .commandLine(let checkStatus)? = readinessStatuses[targetProvider] else {
-            return StatusSummary(readiness: "Readiness unknown", lastCheckResult: nil, setupDetail: nil)
+            return StatusSummary(readiness: "Not checked", lastCheckResult: nil, setupDetail: nil)
         }
         switch checkStatus {
         case .notFound:
@@ -660,19 +666,12 @@ public final class WiltedMacProviderSettings {
 extension WiltedMacModel {
     func makeProviderSettings() -> WiltedMacProviderSettings {
         WiltedMacProviderSettings(
-            preferences: preferences,
-            keyStore: adLabellerKeyStore,
+            preferences: preferences, keyStore: adLabellerKeyStore,
             check: (fixtureMode || Self.hostsTests)
-                ? { @Sendable provider in
-                    provider == .openCodeCLI ? .ready : .notFound
-                }
+                ? { @Sendable provider in provider == .openCodeCLI ? .ready : .notFound }
                 : { await LabellerCommandLineCheck.check(provider: $0) },
-            makeKeySender: (fixtureMode || Self.hostsTests)
-                ? { @Sendable _, _ in WiltedMacFixtureProviderCheckSender() }
-                : nil,
-            latestEpisodeEvidence: { [weak self] provider in
-                self?.providerEpisodeReplies[provider]?.readinessEvidence
-            }
+            makeKeySender: (fixtureMode || Self.hostsTests) ? { @Sendable _, _ in WiltedMacFixtureProviderCheckSender() } : nil,
+            latestEpisodeEvidence: { [weak self] provider in self?.providerEpisodeReplies[provider]?.readinessEvidence }
         )
     }
 }

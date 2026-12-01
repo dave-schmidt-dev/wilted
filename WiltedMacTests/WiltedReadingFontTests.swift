@@ -196,7 +196,8 @@ final class WiltedReadingFontTests: XCTestCase {
             .joined(separator: " ")
         XCTAssertTrue(text.localizedCaseInsensitiveContains("Reading font"), text)
         XCTAssertTrue(text.localizedCaseInsensitiveContains("Dyslexic"), text)
-        XCTAssertTrue(text.localizedCaseInsensitiveContains("SIL Open Font License"), text)
+        // The licence notice lives in the Appearance help popup.
+        XCTAssertTrue(WiltedMacSettingsView(model: model).appearanceHelp.text.contains("SIL Open Font License"))
         let bitmap = try WiltedMacHeadless.render(card, size: CGSize(width: 800, height: 420))
         attach(bitmap, name: "mac-reading-font-settings-800-openDyslexic")
         await model.close()
@@ -226,7 +227,8 @@ final class WiltedReadingFontTests: XCTestCase {
         let settings = try String(
             contentsOf: root.appendingPathComponent("WiltedMac/Views/WiltedMacSettingsView.swift"), encoding: .utf8)
         XCTAssertTrue(settings.contains("\"wilted-reading-font\""))
-        XCTAssertTrue(settings.contains("\"wilted-reading-font-notice\""))
+        XCTAssertTrue(settings.contains("\"wilted-appearance-help\""))
+        XCTAssertTrue(settings.contains("OpenDyslexic by Abbie Gonzalez"))
     }
 
     // MARK: - Rendering helpers

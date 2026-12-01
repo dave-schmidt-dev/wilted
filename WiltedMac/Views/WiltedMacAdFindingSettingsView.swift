@@ -55,63 +55,65 @@ struct WiltedMacAdFindingSettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("wilted-ad-finding-switch-message")
                 }
-                Divider()
-                Button {
-                    presentedDestination = .allShows
-                } label: {
-                    VStack(alignment: .leading, spacing: WiltedTheme.Spacing.xSmall) {
-                        Text("\(allowedPodcastShowCount) of \(podcastSubscriptions.count) podcasts selected for ad finding")
-                            .wiltedFont(.utility)
-                            .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                            .lineLimit(nil)
-                            .fixedSize(horizontal: false, vertical: true)
-                        HStack(spacing: WiltedTheme.Spacing.xSmall) {
-                            Text("All shows")
+                if model.isOnlineFindingOn {
+                    Divider()
+                    Button {
+                        presentedDestination = .allShows
+                    } label: {
+                        VStack(alignment: .leading, spacing: WiltedTheme.Spacing.xSmall) {
+                            Text("\(allowedPodcastShowCount) of \(podcastSubscriptions.count) podcasts selected for ad finding")
                                 .wiltedFont(.utility)
-                                .foregroundStyle(WiltedTheme.color(.wiltedLeaf, scheme: colorScheme))
-                            Image(systemName: "chevron.right")
                                 .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                                .accessibilityHidden(true)
+                                .lineLimit(nil)
+                                .fixedSize(horizontal: false, vertical: true)
+                            HStack(spacing: WiltedTheme.Spacing.xSmall) {
+                                Text("All shows")
+                                    .wiltedFont(.utility)
+                                    .foregroundStyle(WiltedTheme.color(.wiltedLeaf, scheme: colorScheme))
+                                Image(systemName: "chevron.right")
+                                    .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                                    .accessibilityHidden(true)
+                            }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(allowedPodcastShowCount) of \(podcastSubscriptions.count) podcasts selected for ad finding. All shows")
-                .accessibilityIdentifier("wilted-ad-finding-consent-summary")
-                if let paused = model.providerPausedSentence {
-                    VStack(alignment: .leading, spacing: WiltedTheme.Spacing.xSmall) {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text("Provider")
-                                .wiltedFont(.body)
-                                .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
-                            Spacer(minLength: WiltedTheme.Spacing.small)
-                            Button("Retry") {
-                                let selectedProvider = appModel.providers.provider
-                                Task {
-                                    await model.retryProviderPause {
-                                        let succeeded = await appModel.providers.check(selectedProvider)
-                                        return succeeded && appModel.providers.provider == selectedProvider
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(allowedPodcastShowCount) of \(podcastSubscriptions.count) podcasts selected for ad finding. All shows")
+                    .accessibilityIdentifier("wilted-ad-finding-consent-summary")
+                    if let paused = model.providerPausedSentence {
+                        VStack(alignment: .leading, spacing: WiltedTheme.Spacing.xSmall) {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text("Provider")
+                                    .wiltedFont(.body)
+                                    .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
+                                Spacer(minLength: WiltedTheme.Spacing.small)
+                                Button("Retry") {
+                                    let selectedProvider = appModel.providers.provider
+                                    Task {
+                                        await model.retryProviderPause {
+                                            let succeeded = await appModel.providers.check(selectedProvider)
+                                            return succeeded && appModel.providers.provider == selectedProvider
+                                        }
                                     }
                                 }
+                                .disabled(appModel.providers.isChecking(appModel.providers.provider))
+                                .accessibilityIdentifier("wilted-ad-finding-provider-retry")
                             }
-                            .disabled(appModel.providers.isChecking(appModel.providers.provider))
-                            .accessibilityIdentifier("wilted-ad-finding-provider-retry")
+                            Text(paused)
+                                .wiltedFont(.utility)
+                                .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("wilted-ad-finding-provider-paused")
                         }
-                        Text(paused)
-                            .wiltedFont(.utility)
-                            .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("wilted-ad-finding-provider-paused")
                     }
+                    Divider()
+                    WiltedSettingsRow(
+                        "Requests today",
+                        value: "\(model.requestsToday) of \(model.dailyCap)",
+                        identifier: "wilted-ad-finding-requests"
+                    )
                 }
-                Divider()
-                WiltedSettingsRow(
-                    "Requests today",
-                    value: "\(model.requestsToday) of \(model.dailyCap)",
-                    identifier: "wilted-ad-finding-requests"
-                )
             }
         }
         .overlay(alignment: .topTrailing) {

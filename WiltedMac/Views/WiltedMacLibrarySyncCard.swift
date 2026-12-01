@@ -41,11 +41,6 @@ struct WiltedMacLibrarySyncCard: View {
             ))
             .wiltedFont(.utility)
             .accessibilityIdentifier("wilted-sync-direct-downloads-toggle")
-            Text("Lets linked phones download prepared audio from this Mac on your local network; iCloud remains the fallback.")
-                .wiltedFont(.utility)
-                .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("wilted-sync-direct-downloads-explanation")
             // Only directory-announced devices receive a live link status in this list.
             ForEach(WiltedMacLibrarySyncStatus.deviceRows(activity.devices)) { row in
                 deviceDownloadsRow(row)
@@ -55,21 +50,11 @@ struct WiltedMacLibrarySyncCard: View {
                 ForEach(unidentifiedRequests) { row in
                     deviceDownloadsRow(row)
                 }
-                Text("These requests have no matching device announcement, so their device types and link statuses cannot be confirmed.")
-                    .wiltedFont(.utility)
-                    .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("wilted-sync-unidentified-request-explanation")
             }
             let earlierActivityRows = WiltedMacLibrarySyncStatus.earlierSyncActivityRows(activity.devices)
             if !earlierActivityRows.isEmpty {
                 Divider()
                 DisclosureGroup(isExpanded: $showsEarlierSyncActivity) {
-                    Text("These records have no device announcement. Any name shown is a local label; device type and current link status are unavailable.")
-                        .wiltedFont(.utility)
-                        .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("wilted-sync-earlier-activity-explanation")
                     ForEach(earlierActivityRows) { row in
                         deviceDownloadsRow(row)
                     }
@@ -82,11 +67,6 @@ struct WiltedMacLibrarySyncCard: View {
             }
             // The iCloud request counts are support detail: they live in the Activity window's
             // Requests row, not here.
-            Text(WiltedMacLibrarySyncStatus.scopeNote)
-                .wiltedFont(.utility)
-                .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("wilted-sync-scope-note")
             HStack(spacing: WiltedTheme.Spacing.small) {
                 Button("Sync now") { model.syncLibraryNow() }
                     .disabled(!status.canSyncNow)
@@ -108,6 +88,18 @@ struct WiltedMacLibrarySyncCard: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("wilted-sync-controls")
+        .overlay(alignment: .topTrailing) {
+            WiltedMacHelpButton(content: help, identifier: "wilted-sync-help")
+                .padding(WiltedTheme.Spacing.medium)
+        }
+    }
+
+    var help: WiltedMacHelpContent {
+        WiltedMacHelpContent(title: WiltedScreenCopy.sync, text:
+            "\(WiltedMacLibrarySyncStatus.scopeNote) "
+            + "Direct downloads from this Mac lets linked phones download prepared audio on your local network; iCloud remains the fallback. "
+            + "Unidentified requests have no matching device announcement, so their device types and link statuses cannot be confirmed. "
+            + "Earlier sync activity records also lack a device announcement; any name shown is a local label, and device type and current link status are unavailable.")
     }
 
     @ViewBuilder

@@ -3,7 +3,7 @@ import XCTest
 import WiltedProducer
 @testable import WiltedMac
 
-private final class MockCheckBox: @unchecked Sendable {
+final class ProviderSettingsMockCheckBox: @unchecked Sendable {
     private let lock = NSLock()
     private var _invocations: [AdLabellerProvider] = []
     private var _statusToReturn: [AdLabellerProvider: LabellerCommandLineStatus] = [:]
@@ -37,7 +37,7 @@ private final class MockCheckBox: @unchecked Sendable {
     }
 }
 
-private final class MockKeyCheckSender: LabellerSending, @unchecked Sendable {
+final class MockKeyCheckSender: LabellerSending, @unchecked Sendable {
     private let lock = NSLock()
     private var _requests: [LabellerRequest] = []
     private var _failure: LabellerFailure?
@@ -69,7 +69,7 @@ private final class MockKeyCheckSender: LabellerSending, @unchecked Sendable {
     }
 }
 
-private final class MockKeySenderFactory: @unchecked Sendable {
+final class MockKeySenderFactory: @unchecked Sendable {
     static let providers: [AdLabellerProvider] = [
         .opencodeGoKey, .openRouterKey, .openAIKey, .anthropicKey,
     ]
@@ -98,15 +98,15 @@ private final class MockKeySenderFactory: @unchecked Sendable {
 
 @MainActor
 final class WiltedMacProviderSettingsTests: XCTestCase {
-    private var mockKeySenders = MockKeySenderFactory()
+    var mockKeySenders = MockKeySenderFactory()
 
-    private func makeSettings(
+    func makeSettings(
         initialKeys: [AdLabellerProvider: String] = [:]
-    ) -> (settings: WiltedMacProviderSettings, preferences: UserDefaults, keyStore: ActiveProviderKeyStore, mockCheck: MockCheckBox) {
+    ) -> (settings: WiltedMacProviderSettings, preferences: UserDefaults, keyStore: ActiveProviderKeyStore, mockCheck: ProviderSettingsMockCheckBox) {
         let preferences = WiltedMacTestPreferences.ephemeral()
         let labellerPrefs = AdLabellerPreferences(preferences: preferences)
         let keyStore = ActiveProviderKeyStore.inMemory(preferences: labellerPrefs, initialKeys: initialKeys)
-        let mockCheck = MockCheckBox()
+        let mockCheck = ProviderSettingsMockCheckBox()
         let mockKeySenders = MockKeySenderFactory()
         self.mockKeySenders = mockKeySenders
         let settings = WiltedMacProviderSettings(
@@ -166,7 +166,7 @@ final class WiltedMacProviderSettingsTests: XCTestCase {
         XCTAssertEqual(mockCheck.invocationCount, 1, "Restoring readiness must not call the provider again.")
 
         reopened.setModel("deepseek-v4-pro")
-        XCTAssertEqual(reopened.rows.first(where: { $0.id == .openCodeCLI })?.status, "Readiness unknown")
+        XCTAssertEqual(reopened.rows.first(where: { $0.id == .openCodeCLI })?.status, "Not checked")
         XCTAssertNil(preferences.data(forKey: "wilted.providerReadiness.v1.openCodeCLI"))
     }
 
@@ -192,7 +192,7 @@ final class WiltedMacProviderSettingsTests: XCTestCase {
         XCTAssertEqual(reopened.rows.first(where: { $0.id == .openAIKey })?.status, "Ready")
 
         reopened.saveKey("another-test-only-fake-key", for: .openAIKey)
-        XCTAssertEqual(reopened.rows.first(where: { $0.id == .openAIKey })?.status, "Readiness unknown")
+        XCTAssertEqual(reopened.rows.first(where: { $0.id == .openAIKey })?.status, "Not checked")
         XCTAssertNil(preferences.data(forKey: "wilted.providerReadiness.v1.openAIKey"))
     }
 
@@ -209,7 +209,7 @@ final class WiltedMacProviderSettingsTests: XCTestCase {
             occurredAt: occurredAt,
             succeeded: true
         )
-        let mockCheck = MockCheckBox()
+        let mockCheck = ProviderSettingsMockCheckBox()
         let settings = WiltedMacProviderSettings(
             preferences: preferences,
             keyStore: keyStore,
@@ -242,10 +242,10 @@ final class WiltedMacProviderSettingsTests: XCTestCase {
         olderEvidenceSettings.setModel("deepseek-v4.1-flash")
         let reopened = WiltedMacProviderSettings(preferences: preferences, keyStore: keyStore,
             latestEpisodeEvidence: { _ in olderEvidence })
-        XCTAssertEqual(reopened.rows.first { $0.id == .openCodeCLI }?.status, "Readiness unknown")
+        XCTAssertEqual(reopened.rows.first { $0.id == .openCodeCLI }?.status, "Not checked")
 
         labeller.isEnabled = false
-        XCTAssertEqual(settings.readinessLine, "Readiness unknown: OpenCode · Check it in Providers.")
+        XCTAssertEqual(settings.readinessLine, "Not checked: OpenCode · Check it in Providers.")
     }
 
     func testKeyProviderEpisodeEvidenceMustMatchSavedKeyGeneration() {
@@ -274,7 +274,7 @@ final class WiltedMacProviderSettingsTests: XCTestCase {
         XCTAssertEqual(settings.readinessLine, "Ready: OpenAI · Last episode succeeded.")
 
         settings.saveKey("test-only-replacement-key", for: .openAIKey)
-        XCTAssertEqual(settings.readinessLine, "Readiness unknown: OpenAI · Check it in Providers.")
+        XCTAssertEqual(settings.readinessLine, "Not checked: OpenAI · Check it in Providers.")
 
         evidence = WiltedMacProviderEpisodeEvidence(
             modelID: "gpt-4o",
@@ -439,25 +439,25 @@ final class WiltedMacProviderSettingsTests: XCTestCase {
         // Key provider initial states
         let openCodeGoRow = try XCTUnwrap(settings.rows.first(where: { $0.id == .opencodeGoKey }))
         XCTAssertEqual(openCodeGoRow.kind, "Key")
-        XCTAssertEqual(openCodeGoRow.status, "Not ready")
+        XCTAssertEqual(openCodeGoRow.status, "No key")
 
         let anthropicRow = try XCTUnwrap(settings.rows.first(where: { $0.id == .anthropicKey }))
         XCTAssertEqual(anthropicRow.kind, "Key")
-        XCTAssertEqual(anthropicRow.status, "Not ready")
+        XCTAssertEqual(anthropicRow.status, "No key")
 
         try? keyStore.slot(for: .anthropicKey).save("sk-ant-test")
         let anthropicReadyRow = try XCTUnwrap(settings.rows.first(where: { $0.id == .anthropicKey }))
-        XCTAssertEqual(anthropicReadyRow.status, "Readiness unknown")
+        XCTAssertEqual(anthropicReadyRow.status, "Not checked")
         XCTAssertNil(anthropicReadyRow.lastCheckResult)
 
         try? keyStore.slot(for: .opencodeGoKey).save("sk-open-test")
         let openCodeGoReadyRow = try XCTUnwrap(settings.rows.first(where: { $0.id == .opencodeGoKey }))
-        XCTAssertEqual(openCodeGoReadyRow.status, "Readiness unknown")
+        XCTAssertEqual(openCodeGoReadyRow.status, "Not checked")
 
         // Command-line provider initial state
         let cliRowInitial = try XCTUnwrap(settings.rows.first(where: { $0.id == .openCodeCLI }))
         XCTAssertEqual(cliRowInitial.kind, "Command-line tool")
-        XCTAssertEqual(cliRowInitial.status, "Readiness unknown")
+        XCTAssertEqual(cliRowInitial.status, "Not checked")
 
         // Mock check returning notFound
         mockCheck.setStatus(.notFound, for: .openCodeCLI)
@@ -565,7 +565,8 @@ final class WiltedMacProviderSettingsTests: XCTestCase {
 
         for provider in MockKeySenderFactory.providers {
             await settings.check(provider)
-            XCTAssertEqual(settings.rows.first(where: { $0.id == provider })?.status, "Not ready")
+            let expectedStatus = (provider == .openRouterKey || provider == .openAIKey) ? "Not ready" : "No key"
+            XCTAssertEqual(settings.rows.first(where: { $0.id == provider })?.status, expectedStatus)
         }
 
         XCTAssertTrue(mockKeySenders.invocations.isEmpty)
@@ -683,7 +684,7 @@ final class WiltedMacProviderSettingsTests: XCTestCase {
 
         let row = settings.rows.first(where: { $0.id == .openRouterKey })
         XCTAssertFalse(succeeded, "a stale check cannot clear a provider pause")
-        XCTAssertEqual(row?.status, "Readiness unknown")
+        XCTAssertEqual(row?.status, "Not checked")
         XCTAssertNil(row?.lastCheckResult)
     }
 
@@ -701,12 +702,12 @@ final class WiltedMacProviderSettingsTests: XCTestCase {
         try? await Task.sleep(nanoseconds: 10_000_000)
         settings.saveKey("fake-new-openai-key", for: .openAIKey)
         await staleCheck.value
-        XCTAssertEqual(settings.rows.first(where: { $0.id == .openAIKey })?.status, "Readiness unknown")
+        XCTAssertEqual(settings.rows.first(where: { $0.id == .openAIKey })?.status, "Not checked")
         XCTAssertNil(settings.rows.first(where: { $0.id == .openAIKey })?.lastCheckResult)
 
         settings.removeKey(for: .openAIKey)
         XCTAssertFalse(keyStore.savedKeyPresent(for: .openAIKey))
-        XCTAssertEqual(settings.rows.first(where: { $0.id == .openAIKey })?.status, "Not ready")
+        XCTAssertEqual(settings.rows.first(where: { $0.id == .openAIKey })?.status, "No key")
     }
 
     func testCheckAllCoversThreeToolsAndFourSavedKeyProviders() async {
@@ -743,16 +744,16 @@ final class WiltedMacProviderSettingsTests: XCTestCase {
 
         // Priority 2: Key provider with no key
         settings.setModel("anthropic/claude-3.5-sonnet")
-        XCTAssertEqual(settings.readinessLine, "Not ready: OpenRouter · No key saved.")
+        XCTAssertEqual(settings.readinessLine, "No key: OpenRouter.")
 
         try? keyStore.slot(for: .openRouterKey).save("sk-openrouter-key")
-        XCTAssertEqual(settings.readinessLine, "Readiness unknown: OpenRouter · Check it in Providers.")
+        XCTAssertEqual(settings.readinessLine, "Not checked: OpenRouter · Check it in Providers.")
 
         // Priority 3: Command-line provider not found or not signed in per last check (if checked)
         settings.setProvider(.claudeCodeCLI)
 
-        // Before check: readiness is unknown
-        XCTAssertEqual(settings.readinessLine, "Readiness unknown: Claude Code · Check it in Providers.")
+        // Before check: not checked
+        XCTAssertEqual(settings.readinessLine, "Not checked: Claude Code · Check it in Providers.")
 
         // When checked and not found
         mockCheck.setStatus(.notFound, for: .claudeCodeCLI)

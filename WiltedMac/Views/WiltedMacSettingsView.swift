@@ -28,7 +28,7 @@ struct WiltedMacSettingsView: View {
     /// The one provider Settings reads; the model owns it (see `WiltedMacBulletinHub`).
     let location: WiltedLocationProvider
     @Environment(\.colorScheme) private var colorScheme
-    @State private var choosesCustomMetadataCount = false
+    @State var choosesCustomMetadataCount = false
     /// Read by the preparation worker at each launch (see `WorkerPriority`).
     @AppStorage(WorkerPriority.userSettingKey) private var processesInBackground = true
     @State var feedPolicyBoard: WiltedMacFeedPolicyBoard
@@ -185,11 +185,6 @@ struct WiltedMacSettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("wilted-contrast")
-                Text("System follows your Mac's Increase Contrast setting. Higher uses the stronger palette in light and dark.")
-                    .wiltedFont(.utility)
-                    .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("wilted-contrast-notice")
                 Picker("Reading font", selection: Binding(
                     get: { model.readingFont },
                     set: { model.setReadingFont($0) }
@@ -200,12 +195,6 @@ struct WiltedMacSettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("wilted-reading-font")
-                Text("OpenDyslexic by Abbie Gonzalez is bundled under the SIL Open Font License. "
-                    + "It applies to transcripts and Notebook reading text.")
-                    .wiltedFont(.utility)
-                    .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("wilted-reading-font-notice")
                 Toggle("Show counts in the sidebar", isOn: Binding(
                     get: { model.showsSidebarCounts },
                     set: { model.showsSidebarCounts = $0 }
@@ -225,20 +214,24 @@ struct WiltedMacSettingsView: View {
         WiltedMacHelpContent(title: "Appearance", text: "Applies to every screen. Icons and artwork grow with the text. "
             + "System contrast follows your Mac's Increase Contrast setting; Higher uses the stronger palette in light and dark. "
             + "The reading font changes transcript prose, cue text, and Notebook excerpts and notes. "
+            + "OpenDyslexic by Abbie Gonzalez is bundled under the SIL Open Font License. "
             + "Sidebar counts number the episodes ready to play beside Larder and the episodes still to decide beside Feeds.")
     }
 
     var automationHelp: WiltedMacHelpContent {
-        WiltedMacHelpContent(title: "Larder automation", text:
-            "An episode joins Larder when it finishes preparing. Episodes already played, already queued, or now playing are left alone. "
-            + "Both overrides stay on until you turn them off, and each takes the same step the matching Larder group action takes. Downloads cost disk and bandwidth; preparing spends the machine's speech and detection models.")
+        WiltedMacHelpContent(title: "Feed checks", text:
+            "Refresh feeds: Manual waits for Refresh. On launch checks when Wilted opens; while-open schedules repeat only while it stays open. "
+            + "Episodes to list when adding a feed fetches titles and notes only; audio follows your download settings. "
+            + "Larder: an episode joins Larder when it finishes preparing. Episodes already played, already queued, or now playing are left alone. "
+            + "Both overrides stay on until you turn them off, and each takes the same step the matching Larder group action takes. Downloads cost disk and bandwidth; preparing spends the machine's speech and detection models. "
+            + "Feed defaults: Same as default follows these values. Change a show on its Show settings page.")
     }
 
     /// Automation follows the path an admitted episode actually takes. The
     /// quiet rules make that sequence scannable without introducing another
     /// settings surface or a decorative treatment competing with the cards.
     var automationCard: some View {
-        WiltedSettingsCard(title: "Automation") {
+        WiltedSettingsCard(title: "Feed checks") {
             VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
                 WiltedSettingsRow(
                     "Status",
@@ -264,11 +257,6 @@ struct WiltedMacSettingsView: View {
                     }
                 }
                 .accessibilityIdentifier("wilted-automation-refresh-policy")
-                Text("Manual waits for Refresh. On launch checks when Wilted opens; while-open schedules repeat only while it stays open.")
-                    .wiltedFont(.utility)
-                    .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("wilted-automation-refresh-policy-explanation")
 
                 Picker("Episodes to list when adding a feed", selection: initialMetadataPreset) {
                     Text("5").tag(5)
@@ -281,17 +269,10 @@ struct WiltedMacSettingsView: View {
                         .frame(width: 120)
                         .accessibilityIdentifier("wilted-automation-initial-metadata-custom")
                 }
-                Text("Titles and notes only; audio follows your download settings.")
-                    .wiltedFont(.utility)
-                    .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
 
                 Divider()
 
-                HStack {
-                    automationSectionTitle("Larder")
-                    WiltedMacHelpButton(content: automationHelp, identifier: "wilted-automation-larder-overrides-explanation")
-                    Spacer()
-                }
+                automationSectionTitle("Larder")
                 Toggle("Add prepared episodes to Larder", isOn: autoAddPreparedToLarderBinding)
                     .accessibilityIdentifier("wilted-automation-auto-add-to-larder")
                 Toggle("Download everything in Larder", isOn: downloadEverythingBinding)
@@ -302,15 +283,24 @@ struct WiltedMacSettingsView: View {
 
                 automationSectionTitle("Feed defaults")
                 WiltedMacGlobalFeedDefaultsControls(model: model)
-                Text("Same as default follows these values. Change a show on its Show settings page.")
-                    .wiltedFont(.utility)
-                    .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("wilted-automation-feed-defaults-explanation")
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("wilted-automation-controls")
+        .overlay(alignment: .topTrailing) {
+            WiltedMacHelpButton(content: automationHelp, identifier: "wilted-automation-help")
+                .padding(WiltedTheme.Spacing.medium)
+        }
+    }
+
+    var processingHelp: WiltedMacHelpContent {
+        WiltedMacHelpContent(title: "Processing", text:
+            "Prepare episodes: Immediately starts downloaded episodes as they arrive. Manual waits for Prepare; Off-peak waits for the local-time window. "
+            + "Prepare in the background gives preparation a low priority so it doesn't slow down the rest of your Mac; playback is unaffected and applies from the next preparation. "
+            + "Level voices brings quiet and loud voices closer together, adds preparation time for new episodes, and lets you choose a different setting for each show. "
+            + "Transcript source: Best available prefers a feed transcript and uses local speech-to-text if needed or for ad checks. "
+            + "Always transcribe makes a local transcript timed to each episode's audio. "
+            + "No local speech-to-text uses feed transcripts only; episodes needing an ad check cannot finish without local speech-to-text.")
     }
 
     var preparingCard: some View {
@@ -324,11 +314,6 @@ struct WiltedMacSettingsView: View {
                     .tag(WiltedAutomationProcessingPolicy.offPeak(defaultOffPeakWindow).settingsControlLabel)
             }
             .accessibilityIdentifier("wilted-automation-processing-policy")
-            Text("Immediately starts downloaded episodes as they arrive. Manual waits for Prepare; Off-peak waits for the local-time window below.")
-                .wiltedFont(.utility)
-                .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("wilted-automation-processing-policy-explanation")
 
             if isOffPeakProcessing {
                 DatePicker("Start", selection: offPeakStartBinding, displayedComponents: .hourAndMinute)
@@ -344,17 +329,9 @@ struct WiltedMacSettingsView: View {
 
             Toggle("Prepare in the background", isOn: $processesInBackground)
                 .accessibilityIdentifier("wilted-processing-low-priority")
-            Text("Gives preparation a low priority so it doesn't slow down the rest of your Mac. Playback is unaffected. Applies from the next preparation.")
-                .wiltedFont(.utility)
-                .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                .fixedSize(horizontal: false, vertical: true)
 
             Toggle("Level voices", isOn: levelVoicesBinding)
                 .accessibilityIdentifier("wilted-automation-level-voices")
-            Text("Brings quiet and loud voices closer together. Adds preparation time for new episodes. You can choose a different setting for each show.")
-                .wiltedFont(.utility)
-                .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                .fixedSize(horizontal: false, vertical: true)
 
             Divider()
 
@@ -369,11 +346,13 @@ struct WiltedMacSettingsView: View {
                 }
             }
             .accessibilityIdentifier("wilted-automation-transcript-policy")
-            Text(model.automationSettings.transcriptPolicyExplanation)
-                .wiltedFont(.utility)
-                .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("wilted-automation-transcript-explanation")
+            if model.automationSettings.transcriptPolicy == .noLocalSTT && model.automationSettings.removeAds {
+                Text(model.automationSettings.transcriptPolicyExplanation)
+                    .wiltedFont(.utility)
+                    .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("wilted-automation-transcript-explanation")
+            }
 
             Picker("Transcription precision", selection: transcriptionPrecisionBinding) {
                 ForEach(WiltedAutomationTranscriptionPrecision.allCases, id: \.self) { precision in
@@ -394,13 +373,24 @@ struct WiltedMacSettingsView: View {
             .accessibilityHint("Opens Tools & Models in Library & Sync")
             .accessibilityIdentifier("wilted-automation-manage-transcription-model")
         }
+        .overlay(alignment: .topTrailing) {
+            WiltedMacHelpButton(content: processingHelp, identifier: "wilted-processing-help")
+                .padding(WiltedTheme.Spacing.medium)
+        }
+    }
+
+    var adRemovalHelp: WiltedMacHelpContent {
+        WiltedMacHelpContent(title: "Ad removal", text:
+            "Remove ads applies to newly prepared episodes for shows selected for ad finding. "
+            + "Chime where an ad was removed plays a short, quiet tone at each spot an advertisement was cut. "
+            + "It takes effect immediately; nothing is re-prepared.")
     }
 
     var adRemovalCard: some View {
-        WiltedSettingsCard(title: "Automation") {
+        WiltedSettingsCard(title: "Ad removal") {
             Toggle("Remove ads", isOn: removeAdsBinding)
                 .accessibilityIdentifier("wilted-automation-remove-ads")
-            Text("Applies to newly prepared episodes when this show is selected for ad finding.")
+            Text("Applies to shows selected for ad finding.")
                 .wiltedFont(.utility)
                 .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
                 .fixedSize(horizontal: false, vertical: true)
@@ -411,183 +401,16 @@ struct WiltedMacSettingsView: View {
                 .accessibilityIdentifier("wilted-automation-ad-marker")
                 .help("Plays a short, quiet tone at each spot an advertisement was cut. Takes effect immediately; nothing is re-prepared.")
         }
+        .overlay(alignment: .topTrailing) {
+            WiltedMacHelpButton(content: adRemovalHelp, identifier: "wilted-ad-removal-help")
+                .padding(WiltedTheme.Spacing.medium)
+        }
     }
 
-    private func automationSectionTitle(_ title: String) -> some View {
+    func automationSectionTitle(_ title: String) -> some View {
         Text(title)
             .wiltedFont(.utility)
             .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-    }
-
-    private var refreshPolicyBinding: Binding<String> {
-        Binding(
-            get: { model.automationSettings.refreshPolicy.settingsControlLabel },
-            set: { label in
-                guard let policy = WiltedAutomationRefreshPolicy.fromSettingsControlLabel(label) else { return }
-                replaceAutomationSettings(refreshPolicy: policy)
-            }
-        )
-    }
-
-    private var initialMetadataPreset: Binding<Int> {
-        Binding(
-            get: {
-                let count = initialMetadataCountBinding.wrappedValue
-                return choosesCustomMetadataCount || ![5, 10].contains(count) ? 0 : count
-            },
-            set: { preset in
-                choosesCustomMetadataCount = preset == 0
-                if preset != 0 { initialMetadataCountBinding.wrappedValue = preset }
-            }
-        )
-    }
-
-    private var initialMetadataCountBinding: Binding<Int> {
-        Binding(
-            get: { model.automationSettings.initialEpisodeMetadataCount },
-            set: { value in
-                guard WiltedAutomationSettings.validInitialEpisodeMetadataCount(value) != nil else { return }
-                replaceAutomationSettings(initialEpisodeMetadataCount: value)
-            }
-        )
-    }
-
-    private var downloadPolicyBinding: Binding<String> {
-        Binding(
-            get: { model.automationSettings.downloadPolicy.settingsControlLabel },
-            set: { label in
-                guard let policy = WiltedAutomationDownloadPolicy.fromSettingsControlLabel(label) else { return }
-                replaceAutomationSettings(downloadPolicy: policy)
-            }
-        )
-    }
-
-    private var processingPolicyBinding: Binding<String> {
-        Binding(
-            get: { model.automationSettings.processingPolicy.settingsControlLabel },
-            set: { label in
-                guard let policy = WiltedAutomationProcessingPolicy.fromSettingsControlLabel(
-                    label, window: selectedOffPeakWindow
-                ) else { return }
-                replaceAutomationSettings(processingPolicy: policy)
-            }
-        )
-    }
-
-    private var transcriptPolicyBinding: Binding<String> {
-        Binding(
-            get: { model.automationSettings.transcriptPolicy.settingsControlLabel },
-            set: { label in
-                guard let policy = WiltedAutomationTranscriptPolicy.fromSettingsControlLabel(label) else { return }
-                replaceAutomationSettings(transcriptPolicy: policy)
-            }
-        )
-    }
-
-    private var transcriptionPrecisionBinding: Binding<WiltedAutomationTranscriptionPrecision> {
-        Binding(
-            get: { model.automationSettings.transcriptionPrecision },
-            set: { replaceAutomationSettings(transcriptionPrecision: $0) }
-        )
-    }
-
-    private var removeAdsBinding: Binding<Bool> {
-        Binding(get: { model.automationSettings.removeAds }, set: { replaceAutomationSettings(removeAds: $0) })
-    }
-
-    private var levelVoicesBinding: Binding<Bool> {
-        Binding(get: { model.automationSettings.levelVoices },
-                set: { replaceAutomationSettings(levelVoices: $0) })
-    }
-
-    private var autoAddPreparedToLarderBinding: Binding<Bool> {
-        Binding(get: { model.automationSettings.autoAddPreparedToLarder },
-                set: { replaceAutomationSettings(autoAddPreparedToLarder: $0) })
-    }
-
-    private var downloadEverythingBinding: Binding<Bool> {
-        Binding(get: { model.automationSettings.downloadEverythingOnLarder },
-                set: { replaceAutomationSettings(downloadEverythingOnLarder: $0) })
-    }
-
-    private var prepareEverythingBinding: Binding<Bool> {
-        Binding(get: { model.automationSettings.prepareEverythingDownloaded },
-                set: { replaceAutomationSettings(prepareEverythingDownloaded: $0) })
-    }
-
-    private var defaultOffPeakWindow: WiltedAutomationOffPeakWindow {
-        let start = WiltedAutomationLocalTime(hour: 22, minute: 0)!
-        let end = WiltedAutomationLocalTime(hour: 6, minute: 0)!
-        return WiltedAutomationOffPeakWindow(start: start, end: end)!
-    }
-
-    private var selectedOffPeakWindow: WiltedAutomationOffPeakWindow {
-        if case let .offPeak(window) = model.automationSettings.processingPolicy { return window }
-        return defaultOffPeakWindow
-    }
-
-    private var isOffPeakProcessing: Bool {
-        if case .offPeak = model.automationSettings.processingPolicy { return true }
-        return false
-    }
-
-    private var offPeakStartBinding: Binding<Date> {
-        localTimeBinding(\.start)
-    }
-
-    private var offPeakEndBinding: Binding<Date> {
-        localTimeBinding(\.end)
-    }
-
-    private func localTimeBinding(_ keyPath: KeyPath<WiltedAutomationOffPeakWindow, WiltedAutomationLocalTime>) -> Binding<Date> {
-        Binding(
-            get: {
-                let time = selectedOffPeakWindow[keyPath: keyPath]
-                return Calendar.current.date(from: DateComponents(hour: time.hour, minute: time.minute)) ?? .now
-            },
-            set: { date in
-                let components = Calendar.current.dateComponents([.hour, .minute], from: date)
-                guard let hour = components.hour, let minute = components.minute,
-                      let replacement = WiltedAutomationLocalTime(hour: hour, minute: minute) else { return }
-                let window = selectedOffPeakWindow
-                let start = keyPath == \.start ? replacement : window.start
-                let end = keyPath == \.end ? replacement : window.end
-                guard let updatedWindow = WiltedAutomationOffPeakWindow(start: start, end: end) else { return }
-                replaceAutomationSettings(processingPolicy: .offPeak(updatedWindow))
-            }
-        )
-    }
-
-    private func replaceAutomationSettings(
-        refreshPolicy: WiltedAutomationRefreshPolicy? = nil,
-        downloadPolicy: WiltedAutomationDownloadPolicy? = nil,
-        processingPolicy: WiltedAutomationProcessingPolicy? = nil,
-        transcriptPolicy: WiltedAutomationTranscriptPolicy? = nil,
-        transcriptionPrecision: WiltedAutomationTranscriptionPrecision? = nil,
-        removeAds: Bool? = nil,
-        levelVoices: Bool? = nil,
-        autoAddPreparedToLarder: Bool? = nil,
-        downloadEverythingOnLarder: Bool? = nil,
-        prepareEverythingDownloaded: Bool? = nil,
-        initialEpisodeMetadataCount: Int? = nil
-    ) {
-        model.updateAutomationSettings { settings in
-            WiltedAutomationSettings(
-                refreshPolicy: refreshPolicy ?? settings.refreshPolicy,
-                downloadPolicy: downloadPolicy ?? settings.downloadPolicy,
-                processingPolicy: processingPolicy ?? settings.processingPolicy,
-                transcriptPolicy: transcriptPolicy ?? settings.transcriptPolicy,
-                transcriptionPrecision: transcriptionPrecision ?? settings.transcriptionPrecision,
-                removeAds: removeAds ?? settings.removeAds,
-                levelVoices: levelVoices ?? settings.levelVoices,
-                autoAddPreparedToLarder: autoAddPreparedToLarder ?? settings.autoAddPreparedToLarder,
-                downloadEverythingOnLarder: downloadEverythingOnLarder ?? settings.downloadEverythingOnLarder,
-                prepareEverythingDownloaded: prepareEverythingDownloaded ?? settings.prepareEverythingDownloaded,
-                initialEpisodeMetadataCount: initialEpisodeMetadataCount ?? settings.initialEpisodeMetadataCount,
-                autoKeepNewEpisodes: settings.autoKeepNewEpisodes,
-                keptLimitPerFeed: settings.keptLimitPerFeed
-            ).carryingReports(of: settings)
-        }
     }
 
     /// The library publisher's card, or its not-running state when no engine is selected.

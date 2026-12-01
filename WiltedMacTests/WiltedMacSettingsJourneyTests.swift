@@ -50,19 +50,27 @@ final class WiltedMacSettingsJourneyTests: XCTestCase {
         try retainCopyEvidence(WiltedMacHeadless.snapshot(of: mounted.view), name: "settings-inline-light")
         let automation = try await visibleSettingsText(
             .newEpisodes, model: model, view: mounted.view, window: mounted.window)
-        XCTAssertTrue(automation.contains("Automation"), automation)
-        XCTAssertTrue(automation.contains("Manual waits for Refresh"), automation)
+        XCTAssertTrue(automation.contains("Feed checks"), automation)
+        XCTAssertFalse(automation.contains("Manual waits for Refresh"), automation)
         for paragraph in ["Refresh adds metadata only", "Both overrides stay on", "An episode joins Larder"] {
             XCTAssertFalse(automation.contains(paragraph), automation)
         }
         let preparing = try WiltedMacHeadless.recognizedText(
             view.preparingCard, size: CGSize(width: 1_000, height: 1_000)).joined(separator: " ")
-        XCTAssertTrue(preparing.contains("Immediately starts downloaded episodes"), preparing)
+        XCTAssertFalse(preparing.contains("Immediately starts downloaded episodes"), preparing)
         let statistics = WiltedMacLifetimeStatisticsCard(model: model)
+        let syncCard = WiltedMacLibrarySyncCard(model: model)
         let stats = try await visibleSettingsText(
             .about, model: model, view: mounted.view, window: mounted.window)
         XCTAssertTrue(stats.contains("counted from"), "actual tracking date remains visible: \(stats)")
-        for (name, help, marker) in [("appearance", view.appearanceHelp, "Applies"), ("automation", view.automationHelp, "override"), ("statistics", statistics.statisticsHelp, "measured")] {
+        for (name, help, marker) in [
+            ("appearance", view.appearanceHelp, "Applies"),
+            ("automation", view.automationHelp, "Manual waits for Refresh"),
+            ("processing", view.processingHelp, "Immediately starts downloaded episodes"),
+            ("adRemoval", view.adRemovalHelp, "Remove ads"),
+            ("sync", syncCard.help, WiltedMacLibrarySyncStatus.scopeNote),
+            ("statistics", statistics.statisticsHelp, "measured"),
+        ] {
             let size = CGSize(width: 400, height: 420)
             let text = try WiltedMacHeadless.recognizedText(help, size: size).joined(separator: " ")
             XCTAssertTrue(text.localizedCaseInsensitiveContains(marker), text)
@@ -114,7 +122,7 @@ final class WiltedMacSettingsJourneyTests: XCTestCase {
         // The card's identifiers: the legacy actions live only in the legacy card.
         let library = try XCTUnwrap(settings.range(of: "struct WiltedMacLibrarySyncCard"))
         let libraryCard = String(settings[library.lowerBound...])
-        for identifier in ["wilted-sync-scope-note", "wilted-sync-now", "wilted-sync-review-account", "wilted-sync-last-send"] {
+        for identifier in ["wilted-sync-help", "wilted-sync-now", "wilted-sync-review-account", "wilted-sync-last-send"] {
             XCTAssertTrue(libraryCard.contains(identifier), identifier)
         }
         for identifier in ["wilted-sync-refresh", "wilted-sync-use-current-account", "wilted-sync-producer-identity"] {
@@ -147,8 +155,8 @@ final class WiltedMacSettingsJourneyTests: XCTestCase {
         defer { withExtendedLifetime(mounted.window) {} }
         let automationText = try await visibleSettingsText(
             .newEpisodes, model: model, view: mounted.view, window: mounted.window)
-        XCTAssertTrue(automationText.contains("Automation"), automationText)
-        XCTAssertTrue(automationText.contains("Manual waits for Refresh"), automationText)
+        XCTAssertTrue(automationText.contains("Feed checks"), automationText)
+        XCTAssertFalse(automationText.contains("Manual waits for Refresh"), automationText)
 
         let settings = try WiltedMacHeadless.viewSource("WiltedMacSettingsView.swift")
         for identifier in [

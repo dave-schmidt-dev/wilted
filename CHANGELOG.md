@@ -11,6 +11,7 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 
+- Mac Settings is easier to scan. Long explanations moved into each card's info button. The two "Automation" cards are now "Feed checks" and "Ad removal". Ad finding counts appear only while ad finding is on. Ad finding services now read "Not checked" or "No key" instead of "Readiness unknown", hide Check until a key is saved, and warn when the chosen service can't be used.
 - Mac Settings > Reports now shows four open cards (Bulletins, Weather, Headlines, Morning report) instead of hiding most settings in one collapsed group. Longer explanations moved to the help button.
 - The morning report's weather no longer reads wind speeds, directions or gusts; a windy period just says “Breezy” or “Windy.” Its stories now come from the last 12 hours instead of the last hour, put stories that several of your news sources carry first, and are read one at a time (“First… Next… Finally…”) with their sources named.
 - Clickable titles and names on Mac drop the blue underlined link look. Episode titles and feed names keep their normal color with a small green info icon, short inline actions are green, and every one shows a soft green highlight and a pointing-hand cursor on hover. Wrapped titles stay left-aligned.
