@@ -17,6 +17,7 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Mark completed now works on a morning report or audiobook row in the Mac Larder. Before, it did nothing for those rows.
 - Morning reports now save a transcript, so you can read along or search them.
 - A new morning report now appears at the top of the Mac Larder right away, even when the Larder is sorted by age or title. Before, a sorted Larder could push it to the bottom or hide it until the next refresh.
 

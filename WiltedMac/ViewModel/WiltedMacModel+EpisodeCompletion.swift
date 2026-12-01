@@ -19,9 +19,43 @@ extension WiltedMacModel {
     /// Remove and Mark completed both record the owner's finish, retaining media.
     func skipEpisode(_ episode: WiltedMacEpisode, requireStarted: Bool = false) {
 #if canImport(WiltedProducer)
+        // Audiobook volumes and morning reports are not podcast episodes, so the podcast
+        // completion below would pass over them without a word.
+        if episode.isAudiobook {
+            finishAudiobookRow(episode)
+            return
+        }
         finishEpisodes([episode])
 #endif
     }
+
+#if canImport(WiltedProducer)
+    /// Mark completed on an audiobook or report row: records it as played, takes it off the
+    /// Larder, and says so. The loaded item finishes through the player's own path.
+    func finishAudiobookRow(_ episode: WiltedMacEpisode) {
+        guard let playback, let id = try? ItemID(rawValue: episode.id) else {
+            podcastOperationMessage = "\(episode.title) could not be marked completed."
+            return
+        }
+        if hasCurrentPlayback, currentPodcastEpisodeID == episode.id {
+            markCurrentPlaybackCompleted()
+            return
+        }
+        podcastOperationMessage = "Saving \(episode.title) as completed…"
+        trackSubscriptionWrite { [weak self] in
+            guard let self else { return }
+            do {
+                try await playback.markStoredItemCompleted(id)
+                try await playback.removePodcastQueueEpisode(id)
+                await self.refreshPodcastQueueState()
+                await self.reloadLibraryRows()
+                self.podcastOperationMessage = "Finished \(episode.title)."
+            } catch {
+                self.podcastOperationMessage = "\(episode.title) could not be marked completed."
+            }
+        }
+    }
+#endif
 
 #if canImport(WiltedProducer)
     func finishEpisodes(_ requested: [WiltedMacEpisode], at: Timestamp? = nil) {
