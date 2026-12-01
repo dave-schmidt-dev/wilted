@@ -9,12 +9,13 @@ extension WiltedVisualSystemTests {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         // Settings keeps the saved default. The per-subscribe "Episodes listed" picker lived in the
         // Feeds popover, which the Add sheet replaced in B6.2 Task 3.1, so only Settings is pinned.
-        let source = try String(
-            contentsOf: root.appendingPathComponent("WiltedMac/Views/WiltedMacSettingsView.swift"), encoding: .utf8)
+        let source = try ["WiltedMacSettingsView.swift", "WiltedMacSettingsView+Bindings.swift"].map {
+            try String(contentsOf: root.appendingPathComponent("WiltedMac/Views/\($0)"), encoding: .utf8)
+        }.joined(separator: "\n")
         XCTAssertTrue(source.contains("Picker(\"Episodes to list when adding a feed\""))
         XCTAssertTrue(source.contains("Text(\"Custom\").tag(0)"))
         XCTAssertTrue(source.contains("if initialMetadataPreset.wrappedValue == 0"))
-        XCTAssertTrue(source.contains("Titles and notes only; audio follows your download settings."))
+        XCTAssertTrue(source.contains("titles and notes only; audio follows your download settings."))
         XCTAssertTrue(source.contains("validInitialEpisodeMetadataCount(value)"))
         XCTAssertNil(WiltedAutomationSettings.validInitialEpisodeMetadataCount(0))
         XCTAssertNil(WiltedAutomationSettings.validInitialEpisodeMetadataCount(101))
@@ -58,7 +59,10 @@ extension WiltedVisualSystemTests {
         XCTAssertTrue(card.contains("if model.automationStatus.isCancellable"))
         XCTAssertTrue(card.contains("wilted-automation-status"))
         XCTAssertTrue(card.contains("wilted-automation-stop"))
-        XCTAssertTrue(card.contains("model.updateAutomationSettings"))
+        let bindings = try String(
+            contentsOf: root.appendingPathComponent("WiltedMac/Views/WiltedMacSettingsView+Bindings.swift"), encoding: .utf8)
+        XCTAssertTrue(bindings.contains("model.updateAutomationSettings"))
+        XCTAssertFalse(bindings.contains("UserDefaults"), "Settings must reuse the model's validated persistence")
         XCTAssertFalse(card.contains("UserDefaults"), "Settings must reuse the model's validated persistence")
     }
 

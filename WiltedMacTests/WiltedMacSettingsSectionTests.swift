@@ -291,7 +291,12 @@ final class WiltedMacSettingsSectionTests: XCTestCase {
             func reading(_ text: String) -> (text: String, top: CGFloat)? {
                 lines.first { $0.text.trimmingCharacters(in: .whitespaces).caseInsensitiveCompare(text) == .orderedSame }
             }
-                guard let heading = reading(title), let tab = reading(model.settingsTab.title) else { return false }
+                // Vision can misread the tab's first letter ("Listening" as ".istening").
+                let tabTail = String(model.settingsTab.title.dropFirst())
+                let tab = reading(model.settingsTab.title) ?? lines.first {
+                    $0.text.trimmingCharacters(in: .whitespaces).hasSuffix(tabTail)
+                }
+                guard let heading = reading(title), let tab else { return false }
             let gap = (heading.top - tab.top) * size.height
                 return gap > 0 && gap < 50
             }
