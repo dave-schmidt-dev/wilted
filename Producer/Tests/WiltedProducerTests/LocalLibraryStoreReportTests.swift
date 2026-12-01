@@ -72,6 +72,25 @@ struct LocalLibraryStoreReportTests {
         #expect(try await store.podcastQueueState().episodeIDs == [second.itemID, other])
     }
 
+    @Test func aReportFinishedThroughItsPlaybackRecordIsNotRetired() async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let store = fixture.store
+        let first = try makeSave(fixture, script: "one", day: "October 9", createdAt: Date(timeIntervalSince1970: 1_000))
+        #expect(try await store.saveMorningReport(first) == .saved(retired: []))
+        // Reports finish through a completed playback record only; they never get a listening record.
+        let duration = first.revision.durationSeconds
+        try await store.save(playback: PlaybackState(
+            itemID: first.itemID, revisionID: first.revision.revisionID, sessionID: "session",
+            sequence: 1, positionSeconds: duration, durationSeconds: duration, completed: true,
+            intent: .progress, deviceID: "mac", updatedAt: Timestamp(Date(timeIntervalSince1970: 1_500))))
+
+        let second = try makeSave(fixture, script: "two", day: "October 10", createdAt: Date(timeIntervalSince1970: 2_000))
+        #expect(try await store.saveMorningReport(second) == .saved(retired: []))
+        let books = try await store.audiobooks()
+        #expect(books.first { $0.itemID == first.itemID }?.isRemoved == false)
+    }
+
     @Test func aSavedReportStoresItsTranscriptForTheSameRevision() async throws {
         let fixture = try fixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }

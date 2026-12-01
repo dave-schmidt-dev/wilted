@@ -70,8 +70,12 @@ extension LocalLibraryStore {
         } else {
             context.insert(LocalLibrarySchemaV3Models.RevisionRecord(report.revision, mediaURL: report.mediaURL))
         }
-        let completed = Set(try context.fetch(FetchDescriptor<LocalLibrarySchemaV10Models.PodcastListeningRecord>())
+        // A report finishes through its playback record (played to the end or Mark completed);
+        // only podcast episodes also get a listening record, so check both.
+        var completed = Set(try context.fetch(FetchDescriptor<LocalLibrarySchemaV10Models.PodcastListeningRecord>())
             .filter { $0.completedAt != nil }.map(\.id))
+        completed.formUnion(try context.fetch(FetchDescriptor<LocalLibrarySchemaV21Models.PlaybackRecord>())
+            .filter(\.completed).map(\.itemID))
         let previous = books.filter {
             $0.sourceFormat == Self.reportSourceFormat && !$0.isRemoved && !completed.contains($0.id)
         }
