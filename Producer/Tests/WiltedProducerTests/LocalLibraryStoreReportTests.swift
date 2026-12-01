@@ -23,7 +23,9 @@ struct LocalLibraryStoreReportTests {
     }
 
     /// Writes a real report file and builds its save for `script` on `day`.
-    private func makeSave(_ fixture: Fixture, script: String, day: String, createdAt: Date) throws -> MorningReportSave {
+    private func makeSave(
+        _ fixture: Fixture, script: String, day: String, createdAt: Date, transcriptText: String? = nil
+    ) throws -> MorningReportSave {
         let itemID = try LocalLibraryStore.reportItemID(script: script, day: day)
         let media = fixture.store.mediaDirectory
         try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
@@ -37,7 +39,9 @@ struct LocalLibraryStoreReportTests {
                 audioFormatCanonicalJSON: "{\"container\":\"m4a\"}"),
             durationSeconds: duration, byteCount: Int64(try Data(contentsOf: url).count), contentHash: "sha256:\(hash)",
             mediaType: AudioAssembler.mediaType, createdAt: Timestamp(createdAt), schemaVersion: 1)
-        return MorningReportSave(itemID: itemID, revision: revision, mediaURL: url, title: "Morning report, \(day)", createdAt: createdAt)
+        return MorningReportSave(
+            itemID: itemID, revision: revision, mediaURL: url, title: "Morning report, \(day)",
+            createdAt: createdAt, transcriptText: transcriptText)
     }
 
     @Test func aNewReportRetiresThePreviousUnplayedOneAndSitsFirstInTheQueue() async throws {
@@ -60,8 +64,41 @@ struct LocalLibraryStoreReportTests {
         #expect(books.first { $0.itemID == second.itemID }?.isRemoved == false)
         #expect(books.allSatisfy { $0.sourceFormat == LocalLibraryStore.reportSourceFormat })
         // Saving the same report again changes nothing.
-        #expect(try await store.saveMorningReport(second) == .alreadyExists)
+        let duplicateWithTranscript = try makeSave(
+            fixture, script: "two", day: "October 10", createdAt: Date(timeIntervalSince1970: 2_000),
+            transcriptText: "must not be written")
+        #expect(try await store.saveMorningReport(duplicateWithTranscript) == .alreadyExists)
+        #expect(try await store.latestTranscript(for: second.itemID) == nil)
         #expect(try await store.podcastQueueState().episodeIDs == [second.itemID, other])
+    }
+
+    @Test func aSavedReportStoresItsTranscriptForTheSameRevision() async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let save = try makeSave(
+            fixture, script: "spoken report", day: "October 11",
+            createdAt: Date(timeIntervalSince1970: 3_000), transcriptText: "spoken report")
+
+        #expect(try await fixture.store.saveMorningReport(save) == .saved(retired: []))
+        let transcript = try await fixture.store.latestTranscript(for: save.itemID)
+        #expect(transcript?.availability == .available)
+        #expect(transcript?.text == "spoken report")
+        #expect(transcript?.revisionID == save.revision.revisionID)
+    }
+
+    @Test func anOversizedReportTranscriptStoresAvailabilityWithoutText() async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let save = try makeSave(
+            fixture, script: "large report", day: "October 12",
+            createdAt: Date(timeIntervalSince1970: 4_000),
+            transcriptText: String(repeating: "x", count: Transcript.maximumTextUTF8Bytes + 1))
+
+        #expect(try await fixture.store.saveMorningReport(save) == .saved(retired: []))
+        let transcript = try await fixture.store.latestTranscript(for: save.itemID)
+        #expect(transcript?.availability == .oversized)
+        #expect(transcript?.text == nil)
+        #expect(transcript?.revisionID == save.revision.revisionID)
     }
 
     @Test func aSavedReportFileLoadsWithAVURLAsset() async throws {

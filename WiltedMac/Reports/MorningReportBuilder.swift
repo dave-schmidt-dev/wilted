@@ -12,10 +12,16 @@ struct MorningReportForecastPeriod: Equatable, Sendable {
     let text: String
 }
 
-/// Recent stories from headline feeds, newest first.
+/// One story carried by one or more headline feeds.
+struct MorningReportStory: Equatable, Sendable {
+    let title: String
+    let sourceTitles: [String]
+}
+
+/// Recent stories from headline feeds, ranked by source count and recency.
 struct MorningReportHeadlines: Equatable, Sendable {
     var hasNewsFeeds: Bool
-    var titles: [String]
+    var titles: [MorningReportStory]
 }
 
 /// What one build did.
@@ -53,7 +59,7 @@ struct MorningReportBuilder: Sendable {
     static let maximumHeadlines = 5
     static let maximumAttempts = 3
     /// Headlines older than this before the build are left out.
-    static let headlineWindow: TimeInterval = 3600
+    static let headlineWindow: TimeInterval = 12 * 3600
     /// Spoken pace used only to estimate length before synthesizing (about 156 words a minute).
     static let wordsPerSecond = 2.6
     /// Conservative speech rate in characters, so text with few or no spaces still estimates long.
@@ -108,7 +114,7 @@ struct MorningReportBuilder: Sendable {
 
     /// The text to speak. Pure, so length rules are testable without audio.
     static func script(
-        date: Date, calendar: Calendar, forecast: [MorningReportForecastPeriod]?, headlines: [String],
+        date: Date, calendar: Calendar, forecast: [MorningReportForecastPeriod]?, headlines: [MorningReportStory],
         hasNewsFeeds: Bool, weatherMissing: String = "the forecast is not available"
     ) -> String {
         let forecast = forecast.map { periods in
@@ -117,7 +123,11 @@ struct MorningReportBuilder: Sendable {
                     name: String($0.name.prefix(maximumPeriodNameCharacters)), text: String($0.text.prefix(maximumPeriodTextCharacters)))
             }
         }
-        let headlines = headlines.map { String($0.prefix(maximumTitleCharacters)) }
+        let headlines = headlines.map {
+            MorningReportStory(
+                title: String($0.title.prefix(maximumTitleCharacters)),
+                sourceTitles: $0.sourceTitles.prefix(2).map { String($0.prefix(maximumTitleCharacters)) })
+        }
         var parts = ["Good morning. Here is your report for \(dayText(date, calendar: calendar))."]
         if let forecast, !forecast.isEmpty {
             parts.append("The weather. " + forecast.map { "\($0.name): \($0.text)" }.joined(separator: " "))
@@ -129,7 +139,15 @@ struct MorningReportBuilder: Sendable {
         } else if headlines.isEmpty {
             parts.append("There are no new headlines.")
         } else {
-            parts.append("The headlines. " + headlines.map { $0.hasSuffix(".") ? $0 : $0 + "." }.joined(separator: " "))
+            let stories = headlines.enumerated().map { index, story -> String in
+                let title = story.title.hasSuffix(".") ? story.title : story.title + "."
+                guard headlines.count > 1 else { return title }
+                let lead = if index == 0 { "First" } else if index == headlines.count - 1 { "Finally" } else { "Next" }
+                let sources = story.sourceTitles
+                let sourceSentence = sources.isEmpty ? "" : " From \(sources.joined(separator: " and "))."
+                return "\(lead), \(title)\(sourceSentence)"
+            }
+            parts.append("The top stories. " + stories.joined(separator: " "))
         }
         return String(parts.joined(separator: " ").prefix(maximumScriptCharacters))
     }
@@ -296,7 +314,8 @@ struct MorningReportBuilder: Sendable {
         let title = Self.title(for: now, calendar: calendar)
         report(0.92, "Adding to the library")
         let outcome = try await store.saveMorningReport(MorningReportSave(
-            itemID: itemID, revision: revision, mediaURL: destination, title: title, createdAt: createdAt))
+            itemID: itemID, revision: revision, mediaURL: destination, title: title, createdAt: createdAt,
+            transcriptText: text))
         // A concurrent build saved this ID first: the deferred cleanup deletes the file just written.
         guard case .saved(let retired) = outcome else {
             return .skipped(reason: "Today's report was already built; it stays.")
@@ -315,17 +334,73 @@ struct MorningReportBuilder: Sendable {
         topics: HeadlineTopicFilter
     ) async throws -> MorningReportHeadlines {
         let supply = try await NewsHeadlineCandidateReader.read(in: store, using: client, topics: topics)
-        let fresh = supply.candidates.compactMap { candidate -> (publishedAt: Date, title: String)? in
+        let stories = selectStories(from: supply.candidates, since: cutoff, through: now, topics: topics)
+        return MorningReportHeadlines(hasNewsFeeds: !supply.feeds.isEmpty, titles: stories)
+    }
+
+    static func selectStories(
+        from candidates: [NewsHeadlineCandidate], since cutoff: Date, through now: Date,
+        topics: HeadlineTopicFilter
+    ) -> [MorningReportStory] {
+        let fresh = candidates.compactMap { candidate -> (candidate: NewsHeadlineCandidate, publishedAt: Date)? in
             guard let publishedAt = candidate.publishedAt,
                   publishedAt >= cutoff, publishedAt <= now,
                   !topics.skips(title: candidate.title, link: candidate.link, categories: candidate.categories) else {
                 return nil
             }
-            return (publishedAt, candidate.title)
+            return (candidate, publishedAt)
         }
-        return MorningReportHeadlines(
-            hasNewsFeeds: !supply.feeds.isEmpty,
-            titles: fresh.sorted { $0.publishedAt > $1.publishedAt }.map(\.title))
+        let ordered = fresh.enumerated().sorted {
+            $0.element.publishedAt == $1.element.publishedAt
+                ? $0.offset < $1.offset
+                : $0.element.publishedAt > $1.element.publishedAt
+        }.map(\.element)
+        var groups: [HeadlineStoryGroup] = []
+        for (index, item) in ordered.enumerated() {
+            let candidate = item.candidate
+            let feedTitle = candidate.feedTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            let feedID = candidate.feedID?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let feedKey = feedID.flatMap { $0.isEmpty ? nil : "id:\($0)" } ?? "title:\(feedTitle)"
+            let sourceTitle = feedTitle.isEmpty ? nil : feedTitle
+            let matchingGroup = groups.firstIndex {
+                $0.memberTitles.contains { HeadlineStoryMemory.isSameStory($0, candidate.title) }
+            }
+            if let matchingGroup {
+                if item.publishedAt > groups[matchingGroup].publishedAt {
+                    groups[matchingGroup].publishedAt = item.publishedAt
+                    groups[matchingGroup].title = candidate.title
+                }
+                groups[matchingGroup].memberTitles.append(candidate.title)
+                if !groups[matchingGroup].feedKeys.contains(feedKey) {
+                    groups[matchingGroup].feedKeys.append(feedKey)
+                    if let sourceTitle, !groups[matchingGroup].sourceTitles.contains(sourceTitle) {
+                        groups[matchingGroup].sourceTitles.append(sourceTitle)
+                    }
+                }
+            } else {
+                groups.append(HeadlineStoryGroup(
+                    title: candidate.title, publishedAt: item.publishedAt, firstSeen: index,
+                    memberTitles: [candidate.title], feedKeys: [feedKey],
+                    sourceTitles: sourceTitle.map { [$0] } ?? []))
+            }
+        }
+        let stories = groups.sorted {
+            if $0.feedKeys.count != $1.feedKeys.count { return $0.feedKeys.count > $1.feedKeys.count }
+            if $0.publishedAt != $1.publishedAt { return $0.publishedAt > $1.publishedAt }
+            return $0.firstSeen < $1.firstSeen
+        }.prefix(maximumHeadlines).map {
+            MorningReportStory(title: $0.title, sourceTitles: Array($0.sourceTitles.prefix(2)))
+        }
+        return Array(stories)
+    }
+
+    private struct HeadlineStoryGroup {
+        var title: String
+        var publishedAt: Date
+        let firstSeen: Int
+        var memberTitles: [String]
+        var feedKeys: [String]
+        var sourceTitles: [String]
     }
 
 }

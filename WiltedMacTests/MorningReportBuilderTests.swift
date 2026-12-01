@@ -47,7 +47,9 @@ final class MorningReportBuilderTests: XCTestCase {
 
     private func headlines(_ count: Int, words: Int = 4) -> MorningReportHeadlines {
         MorningReportHeadlines(hasNewsFeeds: true, titles: (1...count).map { index in
-            (["Headline\(index)"] + Array(repeating: "word", count: max(0, words - 1))).joined(separator: " ")
+            MorningReportStory(
+                title: (["Headline\(index)"] + Array(repeating: "word", count: max(0, words - 1))).joined(separator: " "),
+                sourceTitles: [])
         })
     }
 
@@ -69,6 +71,14 @@ final class MorningReportBuilderTests: XCTestCase {
 
     private func headlineCount(_ text: String) -> Int { text.components(separatedBy: "Headline").count - 1 }
 
+    private func candidate(
+        _ title: String, feed: String, feedID: String? = nil, publishedAt: Date?
+    ) -> NewsHeadlineCandidate {
+        NewsHeadlineCandidate(
+            id: "\(feed)-\(title)", feedTitle: feed, feedID: feedID,
+            title: title, publishedAt: publishedAt)
+    }
+
     private func assertPlain(_ reason: String) {
         XCTAssertFalse(reason.contains("Error Domain"), reason)
         XCTAssertFalse(reason.contains("SECRET-TOKEN"), reason)
@@ -88,6 +98,82 @@ final class MorningReportBuilderTests: XCTestCase {
         XCTAssertEqual(calls.all.count, 1)
     }
 
+    func testStoriesCarriedByMoreFeedsOutrankNewerSingleFeedStories() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let candidates = [
+            candidate("Officials approve major harbor redevelopment plan", feed: "Alpha", publishedAt: now.addingTimeInterval(-600)),
+            candidate("Officials approve major harbor redevelopment plans", feed: "Beta", publishedAt: now.addingTimeInterval(-900)),
+            candidate("Officials approve major harbor redevelopment project", feed: "Gamma", publishedAt: now.addingTimeInterval(-1_200)),
+            candidate("City council announces surprise transit expansion", feed: "Delta", publishedAt: now.addingTimeInterval(-30)),
+        ]
+
+        let stories = MorningReportBuilder.selectStories(
+            from: candidates, since: now.addingTimeInterval(-MorningReportBuilder.headlineWindow),
+            through: now, topics: HeadlineTopicFilter())
+
+        XCTAssertEqual(stories.map(\.title), [
+            "Officials approve major harbor redevelopment plan",
+            "City council announces surprise transit expansion",
+        ])
+        XCTAssertEqual(stories.first?.sourceTitles, ["Alpha", "Beta"])
+    }
+
+    func testSimilarTitlesFromDifferentFeedsBecomeOneStoryUsingTheNewestTitle() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let stories = MorningReportBuilder.selectStories(
+            from: [
+                candidate("Officials approve major harbor redevelopment plan", feed: "Morning News", publishedAt: now.addingTimeInterval(-60)),
+                candidate("Officials approve major harbor redevelopment plans", feed: "City Journal", publishedAt: now),
+            ],
+            since: now.addingTimeInterval(-MorningReportBuilder.headlineWindow), through: now,
+            topics: HeadlineTopicFilter())
+
+        XCTAssertEqual(stories, [
+            MorningReportStory(
+                title: "Officials approve major harbor redevelopment plans",
+                sourceTitles: ["City Journal", "Morning News"])
+        ])
+    }
+
+    func testItemsOlderThanTwelveHoursAreExcluded() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertEqual(MorningReportBuilder.headlineWindow, 12 * 3600)
+
+        let stories = MorningReportBuilder.selectStories(
+            from: [
+                candidate("Twelve hour boundary story", feed: "On time", publishedAt: now.addingTimeInterval(-12 * 3600)),
+                candidate("Overnight story from yesterday morning", feed: "Too old", publishedAt: now.addingTimeInterval(-12 * 3600 - 1)),
+            ],
+            since: now.addingTimeInterval(-MorningReportBuilder.headlineWindow), through: now,
+            topics: HeadlineTopicFilter())
+
+        XCTAssertEqual(stories.map(\.title), ["Twelve hour boundary story"])
+    }
+
+    func testScriptUsesTopStoryWordingForOneAndThreeStories() {
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        let one = MorningReportBuilder.script(
+            date: date, calendar: Calendar(identifier: .gregorian), forecast: nil,
+            headlines: [MorningReportStory(title: "A single important story", sourceTitles: ["Daily News"])],
+            hasNewsFeeds: true)
+        XCTAssertTrue(one.contains("The top stories. A single important story."), one)
+        XCTAssertFalse(one.contains("First,"), one)
+        XCTAssertFalse(one.contains("From Daily News"), one)
+
+        let three = MorningReportBuilder.script(
+            date: date, calendar: Calendar(identifier: .gregorian), forecast: nil,
+            headlines: [
+                MorningReportStory(title: "Markets rally worldwide", sourceTitles: ["Alpha", "Beta"]),
+                MorningReportStory(title: "Scientists discover a new species", sourceTitles: ["Gamma"]),
+                MorningReportStory(title: "Coastal cities prepare for storms", sourceTitles: ["Delta"]),
+            ],
+            hasNewsFeeds: true)
+        XCTAssertTrue(three.contains(
+            "The top stories. First, Markets rally worldwide. From Alpha and Beta. "
+                + "Next, Scientists discover a new species. From Gamma. "
+                + "Finally, Coastal cities prepare for storms. From Delta."), three)
+    }
+
     func testSelectedVoiceRendersAndIdentifiesTheSavedReport() async throws {
         let (store, _) = try makeStore()
         let selectedVoices = VoiceCalls()
@@ -103,7 +189,7 @@ final class MorningReportBuilderTests: XCTestCase {
                     voiceRevision: ArticleNarrationCoordinator.shortTextVoiceRevision(for: voiceID))
             },
             coordinates: { (35.0, -80.0) }, forecast: { _, _ in periods },
-            headlines: { _, _ in MorningReportHeadlines(hasNewsFeeds: true, titles: ["A headline"])
+            headlines: { _, _ in MorningReportHeadlines(hasNewsFeeds: true, titles: [MorningReportStory(title: "A headline", sourceTitles: [])])
             }, calendar: Calendar(identifier: .gregorian))
 
         let outcome = await builder.build(now: Date(timeIntervalSince1970: 1_800_000_000))
@@ -127,7 +213,7 @@ final class MorningReportBuilderTests: XCTestCase {
                     voiceRevision: ArticleNarrationCoordinator.shortTextVoiceRevision(for: voiceID))
             },
             coordinates: { (35.0, -80.0) }, forecast: { _, _ in periods },
-            headlines: { _, _ in MorningReportHeadlines(hasNewsFeeds: true, titles: ["A headline"]) },
+            headlines: { _, _ in MorningReportHeadlines(hasNewsFeeds: true, titles: [MorningReportStory(title: "A headline", sourceTitles: [])]) },
             calendar: Calendar(identifier: .gregorian))
         let secondOutcome = await secondBuilder.build(now: Date(timeIntervalSince1970: 1_800_000_000))
         guard case let .published(secondItemID, _, _, _, _) = secondOutcome else {
@@ -146,6 +232,9 @@ final class MorningReportBuilderTests: XCTestCase {
         XCTAssertEqual(calls.all.count, 2)
         XCTAssertEqual(headlineCount(calls.all[0]), 5)
         XCTAssertEqual(headlineCount(calls.all[1]), 4)
+        XCTAssertTrue(calls.all[0].contains("Headline5"))
+        XCTAssertFalse(calls.all[1].contains("Headline5"))
+        XCTAssertTrue(calls.all[1].contains("Headline4"))
         XCTAssertEqual(count, 4)
         XCTAssertLessThanOrEqual(duration, 300)
     }
@@ -202,7 +291,7 @@ final class MorningReportBuilderTests: XCTestCase {
         let builder = MorningReportBuilder(
             store: store, voiceID: .caseyKasem, renderVoice: voiceRenderer(calls),
             coordinates: { (35.0, -80.0) }, forecast: { _, _ in [MorningReportForecastPeriod(name: "Today", text: huge)] },
-            headlines: { _, _ in MorningReportHeadlines(hasNewsFeeds: true, titles: [huge]) }, calendar: Calendar(identifier: .gregorian))
+            headlines: { _, _ in MorningReportHeadlines(hasNewsFeeds: true, titles: [MorningReportStory(title: huge, sourceTitles: [])]) }, calendar: Calendar(identifier: .gregorian))
         _ = await builder.build(now: Date(timeIntervalSince1970: 1_800_000_000))
         XCTAssertFalse(calls.all.isEmpty)
         for text in calls.all { XCTAssertLessThanOrEqual(text.count, MorningReportBuilder.maximumScriptCharacters) }
@@ -249,7 +338,8 @@ final class MorningReportBuilderTests: XCTestCase {
         func racing() -> MorningReportBuilder {
             MorningReportBuilder(
                 store: store, voiceID: .caseyKasem, renderVoice: voiceRenderer(Calls()),
-                coordinates: { (35.0, -80.0) }, forecast: { _, _ in periods }, headlines: { _, _ in MorningReportHeadlines(hasNewsFeeds: true, titles: ["Headline1 a b c"]) },
+                coordinates: { (35.0, -80.0) }, forecast: { _, _ in periods },
+                headlines: { _, _ in MorningReportHeadlines(hasNewsFeeds: true, titles: [MorningReportStory(title: "Headline1 a b c", sourceTitles: [])]) },
                 calendar: Calendar(identifier: .gregorian), afterPrecheck: { await barrier.arrive() })
         }
         let a = racing(), b = racing()
@@ -317,7 +407,7 @@ final class MorningReportBuilderTests: XCTestCase {
             + "<item><guid>fresh</guid><title>Fresh story</title><link>https://headlines.example.test/fresh</link>"
             + "<pubDate>Tue, 06 Jan 2026 12:30:00 GMT</pubDate></item>"
             + "<item><guid>old</guid><title>Old story</title><link>https://headlines.example.test/old</link>"
-            + "<pubDate>Tue, 06 Jan 2026 10:00:00 GMT</pubDate></item>"
+            + "<pubDate>Mon, 05 Jan 2026 10:00:00 GMT</pubDate></item>"
             + "<item><guid>future</guid><title>Future story</title><link>https://headlines.example.test/future</link>"
             + "<pubDate>Tue, 06 Jan 2026 13:30:00 GMT</pubDate></item>"
             + "<item><guid>sports</guid><title>Premier League final</title><link>https://headlines.example.test/sports</link>"

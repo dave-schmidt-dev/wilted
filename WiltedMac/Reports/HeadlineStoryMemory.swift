@@ -121,6 +121,15 @@ struct HeadlineStoryMemory: Equatable, Sendable {
         })
     }
 
+    static func isSameStory(_ a: String, _ b: String) -> Bool {
+        let aWords = keyWords(in: a)
+        let bWords = keyWords(in: b)
+        let shared = aWords.intersection(bWords).count
+        let smaller = min(aWords.count, bWords.count)
+        return shared >= Self.minimumSharedWords
+            && Double(shared) >= Self.minimumSharedFraction * Double(smaller)
+    }
+
     static func hasUpdateMarker(_ title: String) -> Bool {
         tokens(in: title).contains { updateMarkers.contains($0) }
     }

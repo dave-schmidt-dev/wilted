@@ -14,10 +14,15 @@ public struct MorningReportSave: Sendable {
     public let mediaURL: URL
     public let title: String
     public let createdAt: Date
+    public let transcriptText: String?
 
-    public init(itemID: ItemID, revision: AudioRevision, mediaURL: URL, title: String, createdAt: Date) {
+    public init(
+        itemID: ItemID, revision: AudioRevision, mediaURL: URL, title: String, createdAt: Date,
+        transcriptText: String? = nil
+    ) {
         self.itemID = itemID; self.revision = revision; self.mediaURL = mediaURL
         self.title = title; self.createdAt = createdAt
+        self.transcriptText = transcriptText
     }
 }
 
@@ -85,6 +90,21 @@ extension LocalLibraryStore {
         context.insert(LocalLibrarySchemaV6Models.PodcastQueueRecord(
             try PodcastQueueEntry(episodeID: report.itemID, position: 0, addedAt: Timestamp(report.createdAt))
         ))
+        if let text = report.transcriptText {
+            let transcript: Transcript
+            if text.utf8.count > Transcript.maximumTextUTF8Bytes {
+                transcript = try Transcript(
+                    itemID: report.itemID, revisionID: report.revision.revisionID,
+                    availability: .oversized, updatedAt: report.revision.createdAt
+                )
+            } else {
+                transcript = try Transcript(
+                    itemID: report.itemID, revisionID: report.revision.revisionID,
+                    availability: .available, text: text, updatedAt: report.revision.createdAt
+                )
+            }
+            try upsert(transcript, in: context)
+        }
         try context.save()
         return .saved(retired: retired.compactMap { try? ItemID(rawValue: $0) }.sorted { $0.rawValue < $1.rawValue })
     }

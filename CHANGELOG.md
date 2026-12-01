@@ -11,11 +11,13 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 
+- The morning report's weather no longer reads wind speeds, directions or gusts; a windy period just says “Breezy” or “Windy.” Its stories now come from the last 12 hours instead of the last hour, put stories that several of your news sources carry first, and are read one at a time (“First… Next… Finally…”) with their sources named.
 - Clickable titles and names on Mac drop the blue underlined link look. Episode titles and feed names keep their normal color with a small green info icon, short inline actions are green, and every one shows a soft green highlight and a pointing-hand cursor on hover. Wrapped titles stay left-aligned.
 - Wilted looks for FFmpeg and FFprobe in the app first, then on the system path, then in Homebrew, and uses that same order for podcast preparation, article narration, and Tools & Models. Article narration no longer falls back to a Homebrew copy when FFmpeg is missing, and Tools & Models now reports a bundled worker as incomplete when any of its files is missing.
 
 ### Fixed
 
+- Morning reports now save a transcript, so you can read along or search them.
 - A new morning report now appears at the top of the Mac Larder right away, even when the Larder is sorted by age or title. Before, a sorted Larder could push it to the bottom or hide it until the next refresh.
 
 ### Security

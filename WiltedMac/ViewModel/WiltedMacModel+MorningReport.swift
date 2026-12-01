@@ -158,7 +158,9 @@ final class WiltedMorningReportController {
     /// Today's periods: through the first night period (all of them when there is none).
     nonisolated static func todaysPeriods(_ periods: [NWSForecastPeriod]) -> [MorningReportForecastPeriod] {
         let end = periods.firstIndex { !$0.isDaytime }.map { $0 + 1 } ?? periods.count
-        return periods.prefix(end).map { MorningReportForecastPeriod(name: $0.name, text: $0.detailedForecast) }
+        return periods.prefix(end).map {
+            MorningReportForecastPeriod(name: $0.name, text: MorningReportForecastText.spokenForecast($0))
+        }
     }
 }
 
