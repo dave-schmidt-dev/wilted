@@ -93,6 +93,8 @@ public enum InterruptionEffect: Equatable, Sendable {
 /// currently pending bulletins into one batch. Later arrivals wait for a later seam. Expired
 /// bulletins are discarded, and restore/resume require the original checkpoint to remain current.
 public struct InterruptionReducer: Sendable {
+    /// The most headlines read at one ad break.
+    public static let maximumHeadlinesPerBreak = 3
     public private(set) var state: InterruptionState = .idle
     /// Not yet spoken, ordered by severity (highest first) then issue time.
     public private(set) var pending: [Bulletin] = []
@@ -150,8 +152,18 @@ public struct InterruptionReducer: Sendable {
     private mutating func beginBatch(_ snapshot: PlaybackSnapshot) -> [InterruptionEffect] {
         prune(snapshot.now)
         guard snapshot.isPlaying, case .idle = state, !pending.isEmpty else { return [] }
-        batch = pending
-        pending.removeAll(keepingCapacity: true)
+        // Alerts are always read; headlines past the per-break cap wait for a later break.
+        var headlines = 0
+        var waiting: [Bulletin] = []
+        batch.removeAll(keepingCapacity: true)
+        for bulletin in pending {
+            if bulletin.kind == .headline {
+                guard headlines < Self.maximumHeadlinesPerBreak else { waiting.append(bulletin); continue }
+                headlines += 1
+            }
+            batch.append(bulletin)
+        }
+        pending = waiting
         return speak(batch.removeFirst(), snapshot)
     }
 

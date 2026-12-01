@@ -371,4 +371,22 @@ final class BulletinHeadlineTopicTests: XCTestCase {
                        ["Sport", "Football"])
         XCTAssertEqual(try ArticleFeedParser.parse(Data(atom.utf8), feedURL: feedURL).items.first?.categories, ["Sport"])
     }
+
+    @MainActor func testARenamedFeedIsAnnouncedByItsNewName() async throws {
+        let store = try makeStore("renamed-feed-announcement")
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let feed = try ArticleFeed(
+            canonicalURL: URL(string: "https://headlines.example.test/renamed.xml")!,
+            title: "Publisher Original Title", createdAt: Timestamp(now))
+        try await store.save(articleFeed: feed)
+        try await store.save(isNews: true, feedID: feed.itemID)
+        try await store.save(subscription: PodcastSubscription(feedID: feed.itemID, subscribedAt: Timestamp(now)))
+        try await store.setSubscriptionDisplayName(feedID: feed.itemID, displayName: "My Paper")
+        let xml = "<rss version=\"2.0\"><channel><title>Publisher Original Title</title>"
+            + "<item><guid>one</guid><title>Bridge opens</title><link>https://headlines.example.test/one</link></item></channel></rss>"
+        let client = PodcastFeedClient(loader: FixedBodyLoader(body: Data(xml.utf8)))
+
+        let supply = try await NewsHeadlineCandidateReader.read(in: store, using: client)
+        XCTAssertEqual(supply.candidates.map(\.feedTitle), ["My Paper"])
+    }
 }

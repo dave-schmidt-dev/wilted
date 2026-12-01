@@ -11,6 +11,7 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 
+- An ad break reads at most three headlines. Any others wait for later breaks. Weather alerts are always read.
 - Mac Settings is easier to scan. Long explanations moved into each card's info button. The two "Automation" cards are now "Feed checks" and "Ad removal". Ad finding counts appear only while ad finding is on. Ad finding services now read "Not checked" or "No key" instead of "Readiness unknown", hide Check until a key is saved, and warn when the chosen service can't be used.
 - Mac Settings > Reports now shows four open cards (Bulletins, Weather, Headlines, Morning report) instead of hiding most settings in one collapsed group. Longer explanations moved to the help button.
 - The morning report's weather no longer reads wind speeds, directions or gusts; a windy period just says “Breezy” or “Windy.” Its stories now come from the last 12 hours instead of the last hour, put stories that several of your news sources carry first, and are read one at a time (“First… Next… Finally…”) with their sources named.
@@ -19,6 +20,7 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Headline announcements use the name you gave a feed instead of the publisher's original title.
 - A morning report you finished is no longer marked removed when the next report is built.
 - Mark completed now works on a morning report or audiobook row in the Mac Larder. Before, it did nothing for those rows.
 - Morning reports now save a transcript, so you can read along or search them.

@@ -274,4 +274,28 @@ final class InterruptionReducerTests: XCTestCase {
         XCTAssertEqual(reducer.handle(.speechFinished(try snap(2))), [.speak(replacement, try snap().checkpoint)])
         XCTAssertEqual(reducer.handle(.speechFinished(try snap(3))), [.restore(try snap().checkpoint), .resume])
     }
+
+    func testABreakReadsAtMostThreeHeadlinesAndEveryAlert() throws {
+        var reducer = InterruptionReducer()
+        let headlines = try (1...5).map { try bulletin("h\($0)", issued: Double($0)) }
+        let alert = try bulletin("a1", .alert, severity: .severe)
+        for item in headlines + [alert] { _ = reducer.handle(.bulletinArrived(item, try snap())) }
+
+        var spoken: [String] = []
+        var effects = reducer.handle(.adBreakReached(try snap(10)))
+        while case let .speak(item, _)? = effects.first {
+            spoken.append(item.id)
+            effects = reducer.handle(.speechFinished(try snap(11)))
+        }
+        XCTAssertEqual(spoken, ["a1", "h1", "h2", "h3"])
+        XCTAssertEqual(reducer.pending.map(\.id), ["h4", "h5"], "the rest wait for the next break")
+
+        spoken = []
+        effects = reducer.handle(.adBreakReached(try snap(20)))
+        while case let .speak(item, _)? = effects.first {
+            spoken.append(item.id)
+            effects = reducer.handle(.speechFinished(try snap(21)))
+        }
+        XCTAssertEqual(spoken, ["h4", "h5"])
+    }
 }
