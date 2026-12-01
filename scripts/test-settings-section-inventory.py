@@ -356,6 +356,7 @@ INVENTORY = {
         'wilted-reports-interruptions',
         'wilted-reports-readiness',
         'wilted-reports-add-news-feed',
+        'wilted-reports-readiness-add-news-feed',
         'wilted-reports-headline-sources-loading',
         'wilted-reports-headline-sources-retry',
         'wilted-reports-headline-source-active-\\(subscription.id)',

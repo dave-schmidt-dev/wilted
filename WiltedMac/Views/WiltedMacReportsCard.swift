@@ -131,7 +131,10 @@ struct WiltedMacReportsCard: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             switch line {
-            case .news, .ready, .checkingNews, .chooseSources:
+            case .news:
+                Button("Add headline feed") { showsHeadlineSources = true }
+                    .accessibilityIdentifier("wilted-reports-readiness-add-news-feed")
+            case .ready, .checkingNews, .chooseSources:
                 EmptyView()
             case .weather, .locationDenied:
                 Button("Set location") { focusLocationFields() }
