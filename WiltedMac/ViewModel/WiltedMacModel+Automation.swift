@@ -457,7 +457,11 @@ extension WiltedMacModel {
             refreshActivity: .init(
                 begin: { [weak self] in await self?.beginAutomaticFeedRefresh() ?? false },
                 end: { [weak self] in await self?.endAutomaticFeedRefresh() }
-            )
+            ),
+            sleep: { [weak self] seconds in
+                guard let self else { return }
+                try await self.prepareAgainRetrySleep(seconds)
+            }
         )
         automation = coordinator
         return coordinator

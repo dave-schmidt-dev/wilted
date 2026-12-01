@@ -130,6 +130,8 @@ extension WiltedMacModelTests {
             podcastMediaValidatorFactory: { StubPodcastMediaValidator(duration: 12) },
             preferences: WiltedMacTestPreferences.ephemeral()
         )
+        var waits: [TimeInterval] = []
+        model.prepareAgainRetrySleep = { waits.append($0) }
         model.startStoreBootstrap()
         await model.waitForStoreBootstrap()
         XCTAssertEqual(model.startupState, .ready)
@@ -137,6 +139,8 @@ extension WiltedMacModelTests {
         // schedule; by the time this returns the download's ticket write
         // already happened inside the same task `withRetries` awaited.
         await model.waitForAutomation()
+        XCTAssertEqual(counter.count, WiltedAutomationCoordinator.maximumRetries + 1)
+        XCTAssertEqual(waits, [2, 4, 8])
 
         let prepEpisode = WiltedMacEpisode(
             id: prepEpisodeID.rawValue, title: "Failing preparation", feedTitle: "Ticket failure feed",

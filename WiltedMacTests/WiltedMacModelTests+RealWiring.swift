@@ -220,10 +220,11 @@ extension WiltedMacModelTests {
     /// must propagate out of `startClaimedDownload` through the automation
     /// adapter's `startDownload` closure and into `WiltedAutomationCoordinator`'s
     /// `drain`/`withRetries`, which is the only thing standing between a single
-    /// failed transfer and automation silently treating it as done. The
-    /// coordinator has no injectable clock at the model level, so this proves
-    /// the real bounded-backoff schedule (2s, 4s, 8s) actually elapses --
-    /// `maximumRetries + 1` attempts total for a retryable failure.
+    /// failed transfer and automation silently treating it as done. The model
+    /// forwards `prepareAgainRetrySleep` into the coordinator's `sleep`
+    /// parameter, so this records the bounded-backoff schedule (2s, 4s, 8s)
+    /// without waiting in real time -- `maximumRetries + 1` attempts total for
+    /// a retryable failure.
     func testAutomationAdapterPropagatesADownloadFailureThroughBoundedRetries() async throws {
         let directory = temporaryDirectory("automation-retry-propagation")
         let feedURL = try XCTUnwrap(URL(string: "https://feeds.example.test/retry.xml"))
@@ -262,6 +263,8 @@ extension WiltedMacModelTests {
             podcastMediaValidatorFactory: { StubPodcastMediaValidator(duration: 12) },
             preferences: WiltedMacTestPreferences.ephemeral()
         )
+        var waits: [TimeInterval] = []
+        model.prepareAgainRetrySleep = { waits.append($0) }
 
         model.startStoreBootstrap()
         await model.waitForStoreBootstrap()
@@ -273,6 +276,7 @@ extension WiltedMacModelTests {
 
         XCTAssertEqual(counter.count, WiltedAutomationCoordinator.maximumRetries + 1,
                        "one initial attempt plus every bounded retry, not silently one and done")
+        XCTAssertEqual(waits, [2, 4, 8])
 
         let store = try LocalLibraryStore(url: directory.appendingPathComponent("library.sqlite"))
         let download = try await store.download(for: episodeID)
