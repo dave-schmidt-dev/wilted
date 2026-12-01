@@ -68,6 +68,9 @@ class SettingsInventory(unittest.TestCase):
                      "WiltedMacHeadlineSourceSheet", "WiltedMacAdFeedbackCard",
                      "WiltedMacLifetimeStatisticsCard"):
             declarations[name] = source(name)
+        # The Reports card is split across extension files; read them as one declaration.
+        declarations["WiltedMacReportsCard"] = "".join(
+            path.read_text() for path in sorted(ROOT.rglob("WiltedMacReportsCard*.swift")))
         providers_page = source("WiltedMacProvidersSettingsView")
         declarations["WiltedMacProvidersSettingsView"] = providers_page.split("private struct WiltedMacProviderRow")[0]
         declarations["WiltedMacProviderRow"] = providers_page.split("private struct WiltedMacProviderRow")[1]
@@ -349,11 +352,7 @@ INVENTORY = {
         'wilted-reports-interruptions-summary',
         'wilted-reports-weather-explanation',
         'wilted-reports-headlines-explanation',
-        'wilted-reports-daily-explanation',
-        'wilted-reports-contact-explanation',
-        'wilted-reports-reading-voice-explanation',
         'wilted-reports-location-explanation',
-        'wilted-reports-topic-filter-explanation',
         'wilted-reports-interruptions',
         'wilted-reports-readiness',
         'wilted-reports-add-news-feed',
@@ -382,15 +381,12 @@ INVENTORY = {
         'wilted-reports-skip-words',
         'wilted-reports-skipped-count',
         'wilted-reports-headline-ticker',
-        'wilted-reports-headline-ticker-explanation',
         'wilted-reports-headline-toast-duration',
-        'wilted-reports-headline-toast-duration-explanation',
         'wilted-reports-bulletin-status',
         'wilted-reports-daily',
         'wilted-reports-time',
         'wilted-reports-morning-report-voice',
         'wilted-reports-nws-contact',
-        'wilted-reports-details',
         'wilted-reports-controls',
         'wilted-reports-help',
         'wilted-reports-location-status',

@@ -232,7 +232,7 @@ final class WiltedMacBulletinHubTests: XCTestCase {
         XCTAssertEqual(rig.hub.lastSpokenWeatherAlert, spokenAlert,
                        "Reports can reopen the original after speech completes")
         let reports = WiltedMacReportsCard(
-            model: rig.model, location: rig.hub.location, startsExpanded: true)
+            model: rig.model, location: rig.hub.location)
         let reportText = try WiltedMacHeadless.recognizedText(
             reports, size: CGSize(width: 1_000, height: 1_400)).joined(separator: " ")
         XCTAssertTrue(reportText.contains("Last weather alert"), reportText)

@@ -20,7 +20,7 @@ final class WiltedMacReportsDisclosureLatencyTests: XCTestCase {
         model.headlineCatalogState.refresh(at: now)
         let history = WiltedMacHeadlineHistoryDisclosure(model: model, isExpanded: .constant(true), chooseReadingVoice: {})
         try checkFirstFrame("Recent stories", view: history)
-        let settings = WiltedMacReportsCard(model: model, location: model.bulletinHub.location, startsExpanded: true)
+        let settings = WiltedMacReportsCard(model: model, location: model.bulletinHub.location)
         try checkFirstFrame("Report settings", view: settings)
     }
 

@@ -221,14 +221,14 @@ extension WiltedPixelSnapshotTests {
                 manager: PixelFakeLocationManager(), wifi: PixelFakeWiFi(),
                 typedCoordinates: model.automationSettings.typedCoordinates)
             let content = WiltedMacReportsCard(
-                model: model, location: location, startsExpanded: true, readinessOverride: readiness)
+                model: model, location: location, readinessOverride: readiness)
                 .padding(WiltedTheme.Spacing.large)
                 .environment(\.wiltedTextScale, model.textScale)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .background(WiltedTheme.color(.page, scheme: appearance == .dark ? .dark : .light))
             let image = render(
                 content, variant: .init(appearance: appearance, dynamicType: .standard, reduceMotion: false),
-                size: CGSize(width: 760, height: 560))
+                size: CGSize(width: 760, height: 1_200))
             let bitmap = try XCTUnwrap(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
             XCTAssertGreaterThan(distinctColorCount(in: bitmap), 8, "the Reports section drew")
             assertSnapshot(
@@ -282,7 +282,7 @@ extension WiltedPixelSnapshotTests {
                         .page, scheme: appearance == .dark ? .dark : .light))
                 let image = render(
                     content, variant: .init(appearance: appearance, dynamicType: .standard, reduceMotion: false),
-                    size: CGSize(width: 760, height: 560))
+                    size: CGSize(width: 760, height: 1_200))
                 let bitmap = try XCTUnwrap(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
                 XCTAssertGreaterThan(distinctColorCount(in: bitmap), 8, "the Reports readiness state drew")
                 assertSnapshot(

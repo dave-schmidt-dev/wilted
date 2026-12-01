@@ -345,16 +345,16 @@ final class WiltedMacHeadlineCardTests: XCTestCase {
         }
 
         let card = WiltedMacReportsCard(
-            model: model, location: model.bulletinHub.location, startsExpanded: true)
+            model: model, location: model.bulletinHub.location)
         let rendered = try WiltedMacHeadless.recognizedText(
-            card, size: CGSize(width: 900, height: 1_000)).joined(separator: " ")
+            card, size: CGSize(width: 900, height: 1_500)).joined(separator: " ")
 
         XCTAssertTrue(rendered.contains("Recent stories"), rendered)
         XCTAssertTrue(rendered.contains("Weather alerts"), rendered)
         XCTAssertTrue(rendered.contains("Read headlines aloud"), rendered)
         XCTAssertTrue(rendered.contains("Headline voice"), rendered)
-        XCTAssertTrue(rendered.contains("Weather voice"), rendered)
-        XCTAssertTrue(rendered.contains("Morning report voice"), rendered)
+        // The weather and morning report cards name their picker just "Voice" under the card title.
+        XCTAssertEqual(rendered.components(separatedBy: "Voice ").count - 1, 2, rendered)
         XCTAssertTrue(rendered.contains("Story voice"), rendered)
         XCTAssertTrue(rendered.contains("Choose a voice for stories you queue"), rendered)
         XCTAssertFalse(model.automationSettings.alertsEnabled)

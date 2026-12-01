@@ -77,32 +77,48 @@ final class WiltedMacReportsCardTests: XCTestCase {
         let model = await WiltedMacHeadless.model(self, ["--wilted-ui-fixture-ready"])
         addTeardownBlock { await model.close() }
         let card = WiltedMacReportsCard(
-            model: model, location: model.bulletinHub.location, startsExpanded: true)
+            model: model, location: model.bulletinHub.location)
         let rendered = try WiltedMacHeadless.recognizedText(
-            card, size: CGSize(width: 1_000, height: 1_200)).joined(separator: " ")
+            card, size: CGSize(width: 1_000, height: 1_500)).joined(separator: " ")
 
         XCTAssertFalse(model.headlineTickerEnabled, "the ticker starts off until enabled")
-        XCTAssertTrue(WiltedMacReportsCard.dailyReportSummary.contains("Larder > All"))
+        for label in [
+            "Bulletins",
+            "Weather",
+            "Headlines",
+            "Morning report",
+            "Build one each day",
+            "Headline alert",
+            "15 seconds",
+            "Scrolling news ticker",
+            "Weather service contact",
+            // Settings that used to sit in a collapsed group now show without expanding anything.
+            "Latitude",
+            "Report time",
+            "Skip sports headlines"
+        ] {
+            XCTAssertTrue(rendered.localizedCaseInsensitiveContains(label), "Missing \(label) in: \(rendered)")
+        }
+
+        let helpText = WiltedMacReportsCard.help.text
+        XCTAssertTrue(helpText.contains("Larder > All"))
         for detail in [
             "local National Weather Service forecast",
-            "up to five titles from followed headline feeds",
-            "published in the last hour",
+            "up to five stories from the last 12 hours",
+            "ranked by how many followed feeds carry each",
             "headline filters",
             "two hours",
             "Build now runs it immediately",
             "a forecast or a working headline feed",
             "does not disable weather alerts",
-            "Sets the voice for stories you choose with Listen next",
-            "Headline, weather and morning report voices are set separately",
-            "Headline alert",
-            "15 seconds",
-            "Point to one to keep it open",
-            "Scrolling news ticker",
+            "Story voice reads stories you choose with Listen next",
+            "the other voices are set per card",
+            "point to one to keep it open",
             "spoken bulletins are off",
-            "Hover to pause",
+            "hover to pause",
             "right-click to add to Larder or Notebook"
         ] {
-            XCTAssertTrue(rendered.localizedCaseInsensitiveContains(detail), "Missing \(detail) in: \(rendered)")
+            XCTAssertTrue(helpText.localizedCaseInsensitiveContains(detail), "Missing \(detail) in help: \(helpText)")
         }
     }
 

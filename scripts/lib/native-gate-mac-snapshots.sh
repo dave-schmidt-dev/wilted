@@ -271,7 +271,7 @@ validate_pixel_snapshot_baselines() {
       testSidebarPlaylistsSectionPixelBaselines.mac-shell-sidebar-playlists-*.png) expected_size='202 x 180' ;;
       testManualPlaylistPixelBaselines.mac-shell-playlist-manual-*.png) expected_size='760 x 420' ;;
       testPlaylistRuleEditorPixelBaselines.mac-shell-playlist-rules-*.png) expected_size='520 x 620' ;;
-      testReportsSettingsPixelBaselines.mac-shell-settings-reports-*.png) expected_size='760 x 560' ;;
+      testReportsSettingsPixelBaselines.mac-shell-settings-reports-*.png) expected_size='760 x 1200' ;;
       testProvidersSettingsPixels.mac-shell-settings-providers-*.png) expected_size='760 x 700' ;;
       testDirectDownloadsDeviceMenuPixels.mac-shell-direct-downloads-device-menu-*.png) expected_size='360 x 210' ;;
       testDeviceRemovalConfirmationPixels.mac-shell-device-removal-confirmation-*.png) expected_size='520 x 260' ;;
