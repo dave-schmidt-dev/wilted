@@ -535,4 +535,68 @@ assert_contains 'native.error' "$log"
 assert_absent 'native.leg.start' "$log"
 [[ ! -e "$make_marker" ]] || { printf '%s\n' 'assertion failed: a quote in TEST ran a shell command' >&2; exit 1; }
 
+# XcodeGen generates once when running only as a dependency, and twice + diffs
+# when xcodegen-reproducible is selected or no leg filter is active.
+run_xcodegen_mode_case() {
+  local label="$1" expected_count="$2" expected_line="$3" unexpected_line="$4"
+  shift 4
+  local case_root="$tmp_dir/xcodegen-mode-$label"
+  local case_tmp="$case_root/work"
+  local case_integration="$case_root/integration-root"
+  local calls_log="$case_root/xcodegen-calls.log"
+  local output_log="$case_root/output.log"
+  mkdir -p "$case_tmp" "$case_integration/Producer/Workers" "$case_integration/Producer/Runtime/src" "$case_integration/scripts"
+  printf 'name: Wilted\n' >"$case_integration/project.yml"
+  printf 'worker\n' >"$case_integration/Producer/Workers/worker.py"
+  printf 'runtime\n' >"$case_integration/Producer/Runtime/src/runtime.py"
+  printf '#!/usr/bin/env bash\n' >"$case_integration/scripts/stage-worker-sources.sh"
+  env "$@" bash -c '
+    set -Eeuo pipefail
+    repo_root="$1"; tmp_root="$2"; integration_root="$3"; calls_log="$4"
+    source "$repo_root/scripts/lib/native-gate-staging.sh"
+    source "$repo_root/scripts/lib/native-gate-legs.sh"
+    for f in "${wilted_gate_xcodegen_inputs[@]}"; do
+      mkdir -p "$integration_root/$(dirname "$f")"
+      printf "stub\n" >"$integration_root/$f"
+    done
+    fail() { printf "FAIL: %s\n" "$1" >&2; exit 1; }
+    require_tool() { :; }
+    run_bounded_native_command() {
+      local out="" arg prev=""
+      for arg in "$@"; do
+        if [[ "$prev" == "--project" ]]; then out="$arg"; fi
+        prev="$arg"
+      done
+      printf "%s\n" "$out" >>"$calls_log"
+      mkdir -p "$out/Wilted.xcodeproj"
+      printf "pbxproj\n" >"$out/Wilted.xcodeproj/project.pbxproj"
+    }
+    leg_xcodegen_reproducible
+    printf "native_project=%s\n" "$native_project"
+  ' _ "$repo_root" "$case_tmp" "$case_integration" "$calls_log" >"$output_log" 2>&1 || {
+    cat "$output_log" >&2; exit 1
+  }
+  [[ "$(wc -l <"$calls_log" | tr -d ' ')" == "$expected_count" ]] || {
+    printf 'assertion failed[%s]: expected %s xcodegen calls, got:\n' "$label" "$expected_count" >&2
+    cat "$calls_log" >&2; exit 1
+  }
+  assert_contains "$expected_line" "$output_log"
+  assert_absent "$unexpected_line" "$output_log"
+  assert_contains "native_project=$case_tmp/generated-first/Wilted.xcodeproj" "$output_log"
+  if [[ "$expected_count" == 1 ]]; then
+    [[ ! -e "$case_tmp/generated-second" ]] || {
+      printf 'assertion failed[%s]: unexpected generated-second directory\n' "$label" >&2; exit 1
+    }
+  else
+    [[ -d "$case_tmp/generated-second/Wilted.xcodeproj" ]] || {
+      printf 'assertion failed[%s]: missing generated-second project\n' "$label" >&2; exit 1
+    }
+  fi
+}
+
+run_xcodegen_mode_case dep-only 1 'native.xcodegen.generated project=Wilted.xcodeproj' 'native.xcodegen.reproducible' WILTED_GATE_LEGS=macos-unit-tests
+run_xcodegen_mode_case explicit 2 'native.xcodegen.reproducible project=Wilted.xcodeproj' 'native.xcodegen.generated' WILTED_GATE_LEGS=xcodegen-reproducible
+run_xcodegen_mode_case combined 2 'native.xcodegen.reproducible project=Wilted.xcodeproj' 'native.xcodegen.generated' WILTED_GATE_LEGS=macos-unit-tests,xcodegen-reproducible
+run_xcodegen_mode_case unfiltered 2 'native.xcodegen.reproducible project=Wilted.xcodeproj' 'native.xcodegen.generated' -u WILTED_GATE_LEGS
+
 printf '%s\n' 'native gate leg filter test passed'

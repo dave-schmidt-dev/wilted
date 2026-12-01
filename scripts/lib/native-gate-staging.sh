@@ -55,35 +55,55 @@ stage_worker_source_inputs() {
   cp "$integration_root/scripts/stage-worker-sources.sh" "$project_root/scripts/stage-worker-sources.sh"
 }
 
+stage_generated_project_inputs() {
+  local project_root="$1" project_file
+  # XcodeGen resolves plist and entitlement paths relative to the generated
+  # project, while the disposable project lives under tmp_root. Keep every
+  # referenced signing input in the generated project so xcodebuild never
+  # reads or writes the checkout.
+  for project_file in "${wilted_gate_xcodegen_inputs[@]}"; do
+    mkdir -p "$project_root/$(dirname "$project_file")"
+    cp "$integration_root/$project_file" "$project_root/$project_file"
+  done
+  stage_worker_source_inputs "$project_root"
+}
+
 leg_xcodegen_reproducible() {
   [[ -f "$integration_root/project.yml" ]] || fail "missing integration XcodeGen source"
   require_tool xcodegen
 
+  local check_reproducibility=1
+  if declare -F wilted_gate_xcodegen_reproducibility_requested >/dev/null &&
+    ! wilted_gate_xcodegen_reproducibility_requested; then
+    check_reproducibility=0
+  fi
+
   local first="$tmp_root/generated-first"
-  local second="$tmp_root/generated-second"
-  mkdir -p "$first" "$second"
+  mkdir -p "$first"
   run_bounded_native_command xcodegen generate --spec "$integration_root/project.yml" --project "$first" --project-root "$integration_root"
-  run_bounded_native_command xcodegen generate --spec "$integration_root/project.yml" --project "$second" --project-root "$integration_root"
+  stage_generated_project_inputs "$first"
 
-  # XcodeGen resolves plist and entitlement paths relative to the generated
-  # project, while the disposable project lives under tmp_root. Keep every
-  # referenced signing input in both generated projects so xcodebuild never
-  # reads or writes the checkout.
-  local project_file
-  for project_file in "${wilted_gate_xcodegen_inputs[@]}"; do
-    mkdir -p "$first/$(dirname "$project_file")" "$second/$(dirname "$project_file")"
-    cp "$integration_root/$project_file" "$first/$project_file"
-    cp "$integration_root/$project_file" "$second/$project_file"
-  done
-  stage_worker_source_inputs "$first"
-  stage_worker_source_inputs "$second"
-
-  local first_project second_project
+  local first_project
   first_project="$(generated_project_path "$first")"
-  second_project="$(generated_project_path "$second")"
-  [[ -n "$first_project" && -n "$second_project" ]] || fail 'XcodeGen produced no .xcodeproj'
-  diff -ru "$first_project" "$second_project"
+  [[ -n "$first_project" ]] || fail 'XcodeGen produced no .xcodeproj'
+
+  if [[ "$check_reproducibility" -eq 1 ]]; then
+    local second="$tmp_root/generated-second"
+    mkdir -p "$second"
+    run_bounded_native_command xcodegen generate --spec "$integration_root/project.yml" --project "$second" --project-root "$integration_root"
+    stage_generated_project_inputs "$second"
+
+    local second_project
+    second_project="$(generated_project_path "$second")"
+    [[ -n "$second_project" ]] || fail 'XcodeGen produced no .xcodeproj'
+    diff -ru "$first_project" "$second_project"
+    # shellcheck disable=SC2034 # read by the later xcodebuild legs
+    native_project="$first_project"
+    printf 'native.xcodegen.reproducible project=%s\n' "$(basename "$first_project")"
+    return 0
+  fi
+
   # shellcheck disable=SC2034 # read by the later xcodebuild legs
   native_project="$first_project"
-  printf 'native.xcodegen.reproducible project=%s\n' "$(basename "$first_project")"
+  printf 'native.xcodegen.generated project=%s\n' "$(basename "$first_project")"
 }

@@ -53,6 +53,12 @@ wilted_gate_leg_selected() {
   return 1
 }
 
+# True when full reproducibility (generate twice + diff) should run:
+# either no leg filter is active, or xcodegen-reproducible is explicitly named.
+wilted_gate_xcodegen_reproducibility_requested() {
+  [[ -z "${WILTED_GATE_LEGS+x}" || ",$WILTED_GATE_LEGS," == *",xcodegen-reproducible,"* ]]
+}
+
 # Launches independent legs concurrently; relies on the gate's `leg_names`,
 # `leg_reports` and `leg_fns` arrays and its `run_leg`.
 wilted_gate_run_legs() {
