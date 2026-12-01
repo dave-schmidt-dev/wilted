@@ -158,84 +158,109 @@ for truncation in "trap 'cleanup_initialization; exit 129' HUP|during initializa
   assert_contains "native.error stopped ${truncation##*|}" "$tmp_dir/truncated-${truncation##*|}/output.log"
 done
 
+# Opted in: the leg actually runs, the summary claims no deferral, and a prior
+# failure bundle for a leg that now passes is cleared. One run observes all of it.
 success_log="$tmp_dir/success.log"
-success_status="$(run_case success "$success_log" bash "$gate")"
+success_diagnostics="$tmp_dir/success-diagnostics"
+mkdir -p "$success_diagnostics/macos-ui-tests.xcresult"
+printf '%s\n' stale >"$success_diagnostics/macos-ui-tests.xcresult/stale"
+success_status="$(run_case success "$success_log" \
+  env WILTED_MAC_UI=1 WILTED_MAC_UI_FAILURE_DIAGNOSTICS_DIR="$success_diagnostics" bash "$gate")"
 [[ "$success_status" -eq 0 ]] || { cat "$success_log" >&2; exit 1; }
 assert_contains 'native.passed count=10' "$success_log"
 assert_contains 'native.tests label=ios27-appintents-tests reported=5' "$success_log"
 for package_leg in wiltedkit-tests cloudsync-tests playback-tests wiltedproducer-tests; do
   assert_contains "native.tests label=$package_leg reported=3 evidence=xctest" "$success_log"
 done
+assert_contains 'native.leg.start name=macos-ui-tests' "$success_log"
+assert_contains 'native.leg.complete name=macos-ui-tests status=0' "$success_log"
+if grep -Fq 'native.leg.deferred' "$success_log"; then
+  printf '%s\n' 'assertion failed: opted-in run still deferred the macOS UI leg' >&2
+  cat "$success_log" >&2
+  exit 1
+fi
+[[ ! -e "$success_diagnostics/macos-ui-tests.xcresult" ]] || {
+  printf '%s\n' 'assertion failed: successful Mac UI run retained failure evidence' >&2
+  exit 1
+}
 
-forced_log="$tmp_dir/forced.log"
-forced_status="$(run_case forced "$forced_log" env NATIVE_FORCE_FAIL_LEG=macos-unit-tests bash "$gate")"
-[[ "$forced_status" -ne 0 ]] || { cat "$forced_log" >&2; exit 1; }
-assert_contains 'native.failed count=1' "$forced_log"
-assert_contains 'forced_self_test_failure' "$forced_log"
+# Forced failures, zero-test results and the other fail-closed switches are
+# independent per leg, so one gate run observes several at once. A switch takes
+# one leg each (the fail and zero switches hold a single leg name), the verdict
+# must count exactly the forced legs, and every leg's own evidence is asserted
+# by name.
+run_failing_case() {
+  local label="$1" failed_count="$2"
+  shift 2
+  failing_log="$tmp_dir/$label.log"
+  failing_diagnostics="$tmp_dir/diagnostics/$label"
+  local failing_status
+  failing_status="$(run_case "$label" "$failing_log" env "$@" bash "$gate")"
+  [[ "$failing_status" -ne 0 ]] || { cat "$failing_log" >&2; exit 1; }
+  assert_contains "native.failed count=$failed_count" "$failing_log"
+}
+assert_leg_forced_failure() {
+  assert_contains "native.leg.complete name=$1 status=1" "$failing_log"
+  assert_contains 'forced_self_test_failure' "$failing_log"
+}
+assert_result_bundle_zero() {
+  assert_contains "native.zero-tests label=$1 reported=0 result_bundle=" "$failing_log"
+}
+assert_xctest_zero() {
+  assert_contains "native.zero-tests label=$1 reported=0 xctest=" "$failing_log"
+}
 
-zero_log="$tmp_dir/zero.log"
-zero_status="$(run_case zero "$zero_log" env NATIVE_FORCE_ZERO_TEST_LEG=ios-unit-tests bash "$gate")"
-[[ "$zero_status" -ne 0 ]] || { cat "$zero_log" >&2; exit 1; }
-assert_contains 'native.zero-tests label=ios-unit-tests' "$zero_log"
-assert_contains 'result_bundle=' "$zero_log"
-assert_contains 'native.failed count=1' "$zero_log"
+# iOS unit zero tests, a forced macOS unit failure, and the missing MVP journey.
+run_failing_case unit-zero-and-mvp-missing 3 NATIVE_FORCE_ZERO_TEST_LEG=ios-unit-tests \
+  NATIVE_FORCE_FAIL_LEG=macos-unit-tests NATIVE_FORCE_MISSING_IOS_MVP_JOURNEY=1
+assert_result_bundle_zero ios-unit-tests
+assert_leg_forced_failure macos-unit-tests
+assert_contains 'native.insufficient-tests label=ios-pixel-snapshot-tests reported=26 expected_minimum=27' "$failing_log"
 
-appintents_zero_log="$tmp_dir/appintents-zero.log"
-appintents_zero_status="$(run_case appintents-zero "$appintents_zero_log" \
-  env NATIVE_FORCE_ZERO_TEST_LEG=ios27-appintents-tests bash "$gate")"
-[[ "$appintents_zero_status" -ne 0 ]] || { cat "$appintents_zero_log" >&2; exit 1; }
-assert_contains 'native.zero-tests label=ios27-appintents-tests' "$appintents_zero_log"
-assert_contains 'native.failed count=1' "$appintents_zero_log"
+# App Intents zero tests, a forced CloudSync failure, and a failed macOS UI result summary.
+run_failing_case appintents-zero-and-ui-summary 3 NATIVE_FORCE_ZERO_TEST_LEG=ios27-appintents-tests \
+  NATIVE_FORCE_FAIL_LEG=cloudsync-tests NATIVE_FORCE_FAILED_RESULT_SUMMARY_LEG=macos-ui-tests
+assert_result_bundle_zero ios27-appintents-tests
+assert_leg_forced_failure cloudsync-tests
+assert_contains 'native.result-summary-failed label=macos-ui-tests' "$failing_log"
+[[ -f "$failing_diagnostics/macos-ui-tests.xcresult/self-test-evidence" ]] || { cat "$failing_log" >&2; exit 1; }
 
-pixel_zero_log="$tmp_dir/pixel-zero.log"
-pixel_zero_status="$(run_case pixel-zero "$pixel_zero_log" \
-  env NATIVE_FORCE_ZERO_TEST_LEG=ios-pixel-snapshot-tests bash "$gate")"
-[[ "$pixel_zero_status" -ne 0 ]] || { cat "$pixel_zero_log" >&2; exit 1; }
-assert_contains 'native.zero-tests label=ios-pixel-snapshot-tests' "$pixel_zero_log"
-assert_contains 'native.failed count=1' "$pixel_zero_log"
+# Pixel zero tests and a forced Playback failure.
+run_failing_case pixel-zero-and-playback-failure 2 NATIVE_FORCE_ZERO_TEST_LEG=ios-pixel-snapshot-tests \
+  NATIVE_FORCE_FAIL_LEG=playback-tests
+assert_result_bundle_zero ios-pixel-snapshot-tests
+assert_leg_forced_failure playback-tests
 
-mvp_missing_log="$tmp_dir/mvp-missing.log"
-mvp_missing_status="$(run_case mvp-missing "$mvp_missing_log" \
-  env NATIVE_FORCE_MISSING_IOS_MVP_JOURNEY=1 bash "$gate")"
-[[ "$mvp_missing_status" -ne 0 ]] || { cat "$mvp_missing_log" >&2; exit 1; }
-assert_contains 'native.insufficient-tests label=ios-pixel-snapshot-tests reported=26 expected_minimum=27' "$mvp_missing_log"
-assert_contains 'native.failed count=1' "$mvp_missing_log"
+# Producer zero tests and a forced macOS UI failure. Deferral must not become a
+# way to hide a real failure: the opted-in failure fails the gate and keeps its result bundle.
+run_failing_case producer-zero-and-ui-failure 2 NATIVE_FORCE_ZERO_TEST_LEG=wiltedproducer-tests \
+  NATIVE_FORCE_FAIL_LEG=macos-ui-tests
+assert_xctest_zero wiltedproducer-tests
+assert_leg_forced_failure macos-ui-tests
+assert_contains 'native.ui-leg.failure-bundle leg=macos-ui-tests path=' "$failing_log"
+[[ -f "$failing_diagnostics/macos-ui-tests.xcresult/self-test-evidence" ]] || {
+  printf '%s\n' 'assertion failed: failed Mac UI run did not retain its result bundle' >&2
+  exit 1
+}
+assert_contains 'self_test_macos_ui_failure_evidence' \
+  "$failing_diagnostics/macos-ui-tests.xcresult/self-test-evidence"
 
-package_zero_log="$tmp_dir/package-zero.log"
-package_zero_status="$(run_case package-zero "$package_zero_log" env NATIVE_FORCE_ZERO_TEST_LEG=wiltedproducer-tests bash "$gate")"
-[[ "$package_zero_status" -ne 0 ]] || { cat "$package_zero_log" >&2; exit 1; }
-assert_contains 'native.zero-tests label=wiltedproducer-tests' "$package_zero_log"
-assert_contains 'xctest=' "$package_zero_log"
+# CloudSync zero tests and a forced Producer failure.
+run_failing_case cloudsync-zero-and-producer-failure 2 NATIVE_FORCE_ZERO_TEST_LEG=cloudsync-tests \
+  NATIVE_FORCE_FAIL_LEG=wiltedproducer-tests
+assert_xctest_zero cloudsync-tests
+assert_leg_forced_failure wiltedproducer-tests
 
-cloudsync_zero_log="$tmp_dir/cloudsync-zero.log"
-cloudsync_zero_status="$(run_case cloudsync-zero "$cloudsync_zero_log" env NATIVE_FORCE_ZERO_TEST_LEG=cloudsync-tests bash "$gate")"
-[[ "$cloudsync_zero_status" -ne 0 ]] || { cat "$cloudsync_zero_log" >&2; exit 1; }
-assert_contains 'native.zero-tests label=cloudsync-tests' "$cloudsync_zero_log"
-assert_contains 'xctest=' "$cloudsync_zero_log"
+run_failing_case playback-zero 1 NATIVE_FORCE_ZERO_TEST_LEG=playback-tests
+assert_xctest_zero playback-tests
 
-cloudsync_failure_log="$tmp_dir/cloudsync-failure.log"
-cloudsync_failure_status="$(run_case cloudsync-failure "$cloudsync_failure_log" env NATIVE_FORCE_FAIL_LEG=cloudsync-tests bash "$gate")"
-[[ "$cloudsync_failure_status" -ne 0 ]] || { cat "$cloudsync_failure_log" >&2; exit 1; }
-assert_contains 'native.failed count=1' "$cloudsync_failure_log"
-assert_contains 'forced_self_test_failure' "$cloudsync_failure_log"
-
-playback_zero_log="$tmp_dir/playback-zero.log"
-playback_zero_status="$(run_case playback-zero "$playback_zero_log" env NATIVE_FORCE_ZERO_TEST_LEG=playback-tests bash "$gate")"
-[[ "$playback_zero_status" -ne 0 ]] || { cat "$playback_zero_log" >&2; exit 1; }
-assert_contains 'native.zero-tests label=playback-tests' "$playback_zero_log"
-assert_contains 'xctest=' "$playback_zero_log"
-
-playback_failure_log="$tmp_dir/playback-failure.log"
-playback_failure_status="$(run_case playback-failure "$playback_failure_log" env NATIVE_FORCE_FAIL_LEG=playback-tests bash "$gate")"
-[[ "$playback_failure_status" -ne 0 ]] || { cat "$playback_failure_log" >&2; exit 1; }
-assert_contains 'native.failed count=1' "$playback_failure_log"
-assert_contains 'forced_self_test_failure' "$playback_failure_log"
-
-producer_failure_log="$tmp_dir/producer-failure.log"
-producer_failure_status="$(run_case producer-failure "$producer_failure_log" env NATIVE_FORCE_FAIL_LEG=wiltedproducer-tests bash "$gate")"
-[[ "$producer_failure_status" -ne 0 ]] || { cat "$producer_failure_log" >&2; exit 1; }
-assert_contains 'native.failed count=1' "$producer_failure_log"
-assert_contains 'forced_self_test_failure' "$producer_failure_log"
+# A zero-test result is a failed UI leg even when xcodebuild itself exited 0,
+# and its result bundle is equally necessary for diagnosis.
+run_failing_case mac-ui-zero 1 NATIVE_FORCE_ZERO_TEST_LEG=macos-ui-tests
+assert_result_bundle_zero macos-ui-tests
+assert_contains 'native.ui-leg.failure-bundle leg=macos-ui-tests path=' "$failing_log"
+assert_contains 'self_test_macos_ui_zero_test_evidence' \
+  "$failing_diagnostics/macos-ui-tests.xcresult/self-test-evidence"
 
 for snapshot_failure in missing zero malformed; do
   snapshot_log="$tmp_dir/snapshot-$snapshot_failure.log"
@@ -293,62 +318,6 @@ fi
   printf '%s\n' 'assertion failed: deferred Mac UI run retained failure evidence' >&2
   exit 1
 }
-
-# Opted in: the leg actually runs and the summary claims no deferral.
-mac_ui_optin_log="$tmp_dir/mac-ui-optin.log"
-mac_ui_optin_diagnostics="$tmp_dir/mac-ui-optin-diagnostics"
-mkdir -p "$mac_ui_optin_diagnostics/macos-ui-tests.xcresult"
-printf '%s\n' stale >"$mac_ui_optin_diagnostics/macos-ui-tests.xcresult/stale"
-mac_ui_optin_status="$(run_case mac-ui-optin "$mac_ui_optin_log" \
-  env WILTED_MAC_UI=1 WILTED_MAC_UI_FAILURE_DIAGNOSTICS_DIR="$mac_ui_optin_diagnostics" bash "$gate")"
-[[ "$mac_ui_optin_status" -eq 0 ]] || { cat "$mac_ui_optin_log" >&2; exit 1; }
-assert_contains 'native.leg.start name=macos-ui-tests' "$mac_ui_optin_log"
-assert_contains 'native.leg.complete name=macos-ui-tests status=0' "$mac_ui_optin_log"
-assert_contains 'native.passed count=10' "$mac_ui_optin_log"
-if grep -Fq 'native.leg.deferred' "$mac_ui_optin_log"; then
-  printf '%s\n' 'assertion failed: opted-in run still deferred the macOS UI leg' >&2
-  cat "$mac_ui_optin_log" >&2
-  exit 1
-fi
-[[ ! -e "$mac_ui_optin_diagnostics/macos-ui-tests.xcresult" ]] || {
-  printf '%s\n' 'assertion failed: successful Mac UI run retained failure evidence' >&2
-  exit 1
-}
-
-# Deferral must not become a way to hide a real failure: an opted-in forced
-# failure still fails the gate.
-mac_ui_failure_log="$tmp_dir/mac-ui-failure.log"
-mac_ui_failure_diagnostics="$tmp_dir/mac-ui-failure-diagnostics"
-mac_ui_failure_status="$(run_case mac-ui-failure "$mac_ui_failure_log" \
-  env WILTED_MAC_UI=1 NATIVE_FORCE_FAIL_LEG=macos-ui-tests \
-  WILTED_MAC_UI_FAILURE_DIAGNOSTICS_DIR="$mac_ui_failure_diagnostics" bash "$gate")"
-[[ "$mac_ui_failure_status" -ne 0 ]] || { cat "$mac_ui_failure_log" >&2; exit 1; }
-assert_contains 'native.failed count=1' "$mac_ui_failure_log"
-assert_contains 'native.ui-leg.failure-bundle leg=macos-ui-tests path=' "$mac_ui_failure_log"
-[[ -f "$mac_ui_failure_diagnostics/macos-ui-tests.xcresult/self-test-evidence" ]] || {
-  printf '%s\n' 'assertion failed: failed Mac UI run did not retain its result bundle' >&2
-  exit 1
-}
-assert_contains 'self_test_macos_ui_failure_evidence' \
-  "$mac_ui_failure_diagnostics/macos-ui-tests.xcresult/self-test-evidence"
-
-# A zero-test result is a failed UI leg even when xcodebuild itself exited 0,
-# and its result bundle is equally necessary for diagnosis.
-mac_ui_zero_log="$tmp_dir/mac-ui-zero.log"
-mac_ui_zero_diagnostics="$tmp_dir/mac-ui-zero-diagnostics"
-mac_ui_zero_status="$(run_case mac-ui-zero "$mac_ui_zero_log" \
-  env WILTED_MAC_UI=1 NATIVE_FORCE_ZERO_TEST_LEG=macos-ui-tests \
-  WILTED_MAC_UI_FAILURE_DIAGNOSTICS_DIR="$mac_ui_zero_diagnostics" bash "$gate")"
-[[ "$mac_ui_zero_status" -ne 0 ]] || { cat "$mac_ui_zero_log" >&2; exit 1; }
-assert_contains 'native.zero-tests label=macos-ui-tests' "$mac_ui_zero_log"
-assert_contains 'native.ui-leg.failure-bundle leg=macos-ui-tests path=' "$mac_ui_zero_log"
-assert_contains 'self_test_macos_ui_zero_test_evidence' \
-  "$mac_ui_zero_diagnostics/macos-ui-tests.xcresult/self-test-evidence"
-mac_ui_summary_log="$tmp_dir/mac-ui-summary.log"; mac_ui_summary_diagnostics="$tmp_dir/mac-ui-summary-diagnostics"
-mac_ui_summary_status="$(run_case mac-ui-summary "$mac_ui_summary_log" env WILTED_MAC_UI=1 \
-  NATIVE_FORCE_FAILED_RESULT_SUMMARY_LEG=macos-ui-tests WILTED_MAC_UI_FAILURE_DIAGNOSTICS_DIR="$mac_ui_summary_diagnostics" bash "$gate")"
-[[ "$mac_ui_summary_status" -ne 0 ]] || { cat "$mac_ui_summary_log" >&2; exit 1; }; assert_contains 'native.result-summary-failed label=macos-ui-tests' "$mac_ui_summary_log"
-[[ -f "$mac_ui_summary_diagnostics/macos-ui-tests.xcresult/self-test-evidence" ]] || { cat "$mac_ui_summary_log" >&2; exit 1; }
 
 # A locked screen makes every UI journey fail its activation timeout, which
 # reads as a broken application. The leg must say so before it spends twenty

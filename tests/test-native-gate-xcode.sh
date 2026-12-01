@@ -385,7 +385,7 @@ xcode_test_leg "$2" "$repo_root" WiltediOS "platform=iOS Simulator,id=11111111-1
         with open(r0.parent/'unrelated-open.txt','w'):
             res=self.cleanup_managed(r0); self.assertEqual(res.returncode,0,res.stderr); self.assertFalse(r0.exists())
 
-    def managed_mac_leg(self, delay='0', status='0', extra_env=None):
+    def managed_mac_leg(self, delay='0', status='0', extra_env=None, budget='2'):
         parent=self.root / 'work';parent.mkdir(exist_ok=True)
         project=self.root / 'generated' / (self.project_name + '.xcodeproj')
         (project / 'xcshareddata/xcschemes').mkdir(parents=True,exist_ok=True)
@@ -403,14 +403,14 @@ source "$1/scripts/lib/native-gate-xcode.sh"
 printf 'pid=%s\\nstarted=%s\\npath=%s\\n' "$$" "$(ps -o lstart= -p "$$")" "$1" >"$1/.wilted-temp-owned"
 trap '[[ ! -e "$repo_root/work/wilted-mac-test-from-host" ]] || exit 125; echo audit >>"$FAKE_EVENTS"; exit 143' TERM
 GATE_HARNESS_PROJECT_PATH="$native_project"
-xcode_test_timeout_seconds=2
+xcode_test_timeout_seconds="${2:-2}"
 result=0
 xcode_test_leg macos-unit-tests "$repo_root" WiltedMac platform=macOS WiltedMacTests || result=$?
 [[ ! -e "$1/work/wilted-mac-test-from-host" ]] || exit 125
 echo audit >>"$FAKE_EVENTS"
 exit "$result"
 '''.replace('{project_name}', self.project_name))
-        return subprocess.Popen(['bash',str(script),str(self.root)],env=dict(self.env,FAKE_MANAGED_PARENT=str(parent),FAKE_TEST_DELAY=delay,FAKE_TEST_STATUS=status,**(extra_env or {})),text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        return subprocess.Popen(['bash',str(script),str(self.root),budget],env=dict(self.env,FAKE_MANAGED_PARENT=str(parent),FAKE_TEST_DELAY=delay,FAKE_TEST_STATUS=status,**(extra_env or {})),text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
 
     def test_mac_unit_delivers_own_embedded_frameworks_with_owner_proof(self):
         expected=self.root / 'products/Debug/Wilted.app/Contents/Frameworks'
@@ -464,7 +464,7 @@ exit "$result"
             if process.poll() is None:process.terminate();process.communicate(timeout=60)
 
     def test_managed_root_cleanup_after_bounded_timeout(self):
-        process=self.managed_mac_leg(delay='60')
+        process=self.managed_mac_leg(delay='5',budget='1')
         out,err=process.communicate(timeout=60)
         self.assertEqual(process.returncode,124,err)
         self.assertIn('terminal-owned-roots=1',out)
@@ -523,7 +523,7 @@ exit "$result"
 
     def test_persistent_reuse_ready_wait_excluded_and_shutdown(self):
         self.assertEqual(self.select(), self.select())
-        result = self.session(dict(self.env, FAKE_READY_DELAY='4', WILTED_TEST_TIMEOUT_SECONDS='3', FAKE_TEST_DELAY='.1'))
+        result = self.session(dict(self.env, FAKE_READY_DELAY='2', WILTED_TEST_TIMEOUT_SECONDS='1', FAKE_TEST_DELAY='.1'))
         self.assertEqual(result.returncode, 0, result.stderr)
         events = self.events.read_text()
         self.assertEqual(events.count('simctl create'), 1)
@@ -592,7 +592,7 @@ exit "$result"
 
     def test_initial_inventory_timeout_reports_phase_and_reaps_descendants(self):
         pids = self.root / 'inventory.pids'
-        code = 'set -o pipefail; repo_root="$1"; xcode_build_timeout_seconds=3; source "$1/tests/lib/gate-harness-stubs.sh"; GATE_HARNESS_CHECK_PATH=1; source "$repo_root/scripts/lib/native-gate-simulator.sh"; create_gate_simulator fixture'
+        code = 'set -o pipefail; repo_root="$1"; xcode_build_timeout_seconds=1; source "$1/tests/lib/gate-harness-stubs.sh"; GATE_HARNESS_CHECK_PATH=1; source "$repo_root/scripts/lib/native-gate-simulator.sh"; create_gate_simulator fixture'
         self.select()
         state = json.loads(self.state.read_text())
         state['devices'][RUNTIME].append({'udid': '99999999-9999-9999-9999-999999999999',
@@ -606,7 +606,7 @@ exit "$result"
                              env=dict(self.env, FAKE_INVENTORY_HANG='1', FAKE_INVENTORY_PIDS=str(pids)))
         self.assertEqual(result.returncode, 124, result.stderr)
         self.assertIn('phase=simulator-selection', result.stderr)
-        self.assertIn('timeout seconds=3', result.stderr)
+        self.assertIn('timeout seconds=1', result.stderr)
         self.assertEqual(result.stdout, '')
         owned = [int(pid) for pid in pids.read_text().split()]
         self.assertEqual(len(owned), 2)
@@ -664,7 +664,7 @@ exit "$result"
         self.assertNotIn('simctl shutdown', self.events.read_text())
     def test_hung_test_diagnostics_and_cleanup(self):
         self.select()
-        result=self.session(dict(self.env, WILTED_TEST_TIMEOUT_SECONDS='3', FAKE_TEST_DELAY='60'))
+        result=self.session(dict(self.env, WILTED_TEST_TIMEOUT_SECONDS='1', FAKE_TEST_DELAY='5'))
         self.assertEqual(result.returncode, 124, result.stderr)
         self.assertIn('phase=test', result.stderr)
         self.assertIn('timeout-evidence path=', result.stderr)
@@ -686,26 +686,26 @@ exit "$result"
     def test_ios_build_precedes_lane_and_test_follows_readiness(self):
         self.select()
         script=self.write_ios_leg_script()
-        result=self.invoke('bash', str(script), str(self.root), env=dict(self.env, FAKE_BUILD_DELAY='1', FAKE_TEST_DELAY='.1', FAKE_READY_DELAY='4'))
+        result=self.invoke('bash', str(script), str(self.root), '2', env=dict(self.env, FAKE_BUILD_DELAY='1', FAKE_TEST_DELAY='.1', FAKE_READY_DELAY='3'))
         self.assertEqual(result.returncode, 0, result.stderr)
         events=self.events.read_text().splitlines()
         lane=next(i for i,x in enumerate(events) if 'simctl boot' in x or 'bootstatus' in x)
         self.assertLess(events.index('build end'), lane)
         self.assertLess(next(i for i,x in enumerate(events) if 'bootstatus' in x), events.index('test start'))
         self.events.write_text('')
-        timed=self.invoke('bash',str(script),str(self.root),env=dict(self.env,FAKE_BUILD_DELAY='60',FAKE_READY_DELAY='4'))
+        timed=self.invoke('bash',str(script),str(self.root),'2','2',env=dict(self.env,FAKE_BUILD_DELAY='10',FAKE_READY_DELAY='3'))
         self.assertEqual(timed.returncode,124,timed.stderr)
         self.assertIn('phase=build',timed.stderr)
         self.assertNotIn('simctl boot',self.events.read_text())
         # A ready simulator holds the test timeout only; a hung test still cleans up the owned boot.
         self.events.write_text('')
-        hung=self.invoke('bash',str(script),str(self.root),env=dict(self.env,FAKE_TEST_DELAY='60',FAKE_READY_DELAY='1'))
+        hung=self.invoke('bash',str(script),str(self.root),'1',env=dict(self.env,FAKE_TEST_DELAY='5',FAKE_READY_DELAY='1'))
         self.assertEqual(hung.returncode,124,hung.stderr)
         self.assertIn('phase=test',hung.stderr)
         self.assertIn('simctl shutdown',self.events.read_text())
-        # A build longer than the 3 s test budget passes because the build has its own budget.
+        # A build longer than the 2 s test budget passes because the build has its own budget.
         self.events.write_text('')
-        slow=self.invoke('bash',str(script),str(self.root),env=dict(self.env,FAKE_BUILD_DELAY='5',FAKE_TEST_DELAY='.1',
+        slow=self.invoke('bash',str(script),str(self.root),'2','8',env=dict(self.env,FAKE_BUILD_DELAY='3',FAKE_TEST_DELAY='.1',
                          FAKE_READY_DELAY='1'))
         self.assertEqual(slow.returncode,0,slow.stderr)
         self.assertIn('test end',self.events.read_text().splitlines())
@@ -754,12 +754,12 @@ _gate_lib_reap_new_clones "$2" "$3" 10
         def reset():
             clones.write_text(json.dumps({'devices': {RUNTIME:[{'udid':'OWNED',
                 'name':'Clone 1 of ' + DEVICE_NAME,'state':'Shutdown','dataPath':str(clone_set / 'owned/data')}]}}))
-        for test_status, test_delay, expected in [('17','0',17), ('0','60',124), ('0','0',125)]:
+        for test_status, test_delay, expected in [('17','0',17), ('0','5',124), ('0','0',125)]:
             with self.subTest(expected=expected):
                 reset()
                 result=self.session(dict(self.env, GATE_XCTEST_DEVICE_SET=str(clone_set), FAKE_CLONE_STATE=str(clones),
                     FAKE_CLONE_FAILURE='1', FAKE_TEST_STATUS=test_status, FAKE_TEST_DELAY=test_delay,
-                    WILTED_TEST_TIMEOUT_SECONDS='3'))
+                    WILTED_TEST_TIMEOUT_SECONDS='1' if expected == 124 else '3'))
                 self.assertEqual(result.returncode, expected, result.stderr)
                 self.assertIn('cleanup.failure phase=clones status=23', result.stderr)
                 self.assertEqual(json.loads(self.state.read_text())['devices'][RUNTIME][0]['state'],'Shutdown')
@@ -784,12 +784,12 @@ _gate_lib_reap_new_clones "$2" "$3" 10
     def test_build_and_cache_wait_excluded_from_test_work(self):
         helper=str(self.root / 'scripts/build-with-cache.py')
         first=subprocess.Popen([sys.executable, helper, 'run', 'xcode', 'native-contended', '--', 'xcodebuild', 'build-for-testing'],
-                               env=dict(self.env, FAKE_BUILD_DELAY='4', WILTED_TEST_TIMEOUT_SECONDS='10'), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                               env=dict(self.env, FAKE_BUILD_DELAY='2', WILTED_TEST_TIMEOUT_SECONDS='10'), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             deadline=time.monotonic()+5
             while 'build start' not in (self.events.read_text() if self.events.exists() else '') and time.monotonic()<deadline: time.sleep(.02)
             result=self.invoke(sys.executable, helper, 'run', 'xcode', 'native-contended', '--', 'xcodebuild', 'test-without-building',
-                               env=dict(self.env, WILTED_TEST_TIMEOUT_SECONDS='3', FAKE_TEST_DELAY='.1'))
+                               env=dict(self.env, WILTED_TEST_TIMEOUT_SECONDS='1', FAKE_TEST_DELAY='.1'))
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('waiting kind=xcode', result.stderr)
             first.communicate(timeout=5); self.assertEqual(first.returncode, 0)

@@ -157,7 +157,7 @@ raise SystemExit(int(os.environ.get('FAKE_TEST_STATUS','0')) if phase=='test' el
 set -Eeuo pipefail
 repo_root="$1"; tmp_root="$repo_root"; native_project="$repo_root/generated/__PROJECT_NAME__.xcodeproj"
 build_with_cache="$repo_root/scripts/build-with-cache.py"
-xcode_test_timeout_seconds=3; WILTED_TEMP_LEG_WORK="$repo_root"; integration_root="$repo_root"
+xcode_test_timeout_seconds="${2:-3}"; WILTED_TEMP_LEG_WORK="$repo_root"; integration_root="$repo_root"
 source "$repo_root/scripts/lib/test-runner.sh"
 source "$repo_root/scripts/lib/mac-test-parent.sh"
 source "$repo_root/scripts/lib/native-gate-simulator.sh"
@@ -165,7 +165,7 @@ source "$repo_root/scripts/lib/native-gate-xcode.sh"
 source "$repo_root/tests/lib/gate-harness-stubs.sh"
 status() { printf '%s\\n' "$1" >&2; }
 GATE_HARNESS_PROJECT_PATH="$native_project"
-GATE_HARNESS_BUILD_TIMEOUT_SECONDS=10
+GATE_HARNESS_BUILD_TIMEOUT_SECONDS="${3:-10}"
 xcode_test_leg ios-unit-tests "$repo_root" WiltediOS "platform=iOS Simulator,id=11111111-1111-1111-1111-111111111111" WiltediOSTests
 '''.replace('__PROJECT_NAME__', self.project_name))
         return script
