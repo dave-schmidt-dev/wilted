@@ -58,21 +58,45 @@ final class WiltedMacLarderSortCoalescingTests: XCTestCase {
         try await store.replacePodcastQueue(try PodcastQueueState(episodeIDs: queue))
         await model.reloadLibraryRowsForTesting()
         await model.refreshPodcastQueueState()
-        // The sort reads titles and publication dates from the model's episodes.
-        for (index, guid) in ["a", "b", "c"].enumerated() {
-            model.installEpisodeForTesting(WiltedMacEpisode(
-                id: ids[index].rawValue, title: "Episode \(guid)", feedTitle: "Show", summary: "", artworkURL: nil,
-                releasedAt: Date(timeIntervalSince1970: 1_700_000_000 + Double(index) * 86_400),
-                durationSeconds: 600, playbackSeconds: 0, downloadState: .completed,
-                preparationState: .prepared(summary: "Ready")))
-        }
+        installEpisodes(model, ids: ids.map(\.rawValue))
         XCTAssertNotNil(model.playback, "the sort writes through the playback controller")
         XCTAssertEqual(model.podcastQueueIDs, queue.map(\.rawValue))
         return (model, store, ids.map(\.rawValue))
     }
 
+    /// The sort reads titles and publication dates from the model's episodes. A library reload
+    /// rebuilds those rows from the store, which holds no audio for them, so callers that reload
+    /// install them again.
+    private func installEpisodes(_ model: WiltedMacModel, ids: [String]) {
+        for (index, guid) in ["a", "b", "c"].enumerated() {
+            model.installEpisodeForTesting(WiltedMacEpisode(
+                id: ids[index], title: "Episode \(guid)", feedTitle: "Show", summary: "", artworkURL: nil,
+                releasedAt: Date(timeIntervalSince1970: 1_700_000_000 + Double(index) * 86_400),
+                durationSeconds: 600, playbackSeconds: 0, downloadState: .completed,
+                preparationState: .prepared(summary: "Ready")))
+        }
+    }
+
     private func durableQueue(_ store: LocalLibraryStore) async throws -> [String] {
         try await store.podcastQueueState().episodeIDs.map(\.rawValue)
+    }
+
+    /// Saves one report the way the builder does: a ready revision and its record, no audio file.
+    private func saveReport(
+        _ store: LocalLibraryStore, name: String, createdAt: Date
+    ) async throws -> String {
+        let itemID = try LocalLibraryStore.reportItemID(script: name, day: name)
+        let revision = try AudioRevision(
+            itemID: itemID, revisionID: try RevisionID(rawValue: "report-\(name)-revision"),
+            durationSeconds: 120, byteCount: 1_024,
+            contentHash: "sha256:" + String(repeating: "a", count: 64),
+            mediaType: AudioAssembler.mediaType, createdAt: Timestamp(createdAt), schemaVersion: 1)
+        let outcome = try await store.saveMorningReport(MorningReportSave(
+            itemID: itemID, revision: revision,
+            mediaURL: store.mediaDirectory.appendingPathComponent("\(name).m4a"),
+            title: "Morning report, \(name)", createdAt: createdAt))
+        XCTAssertEqual(outcome, .saved(retired: []), "the report is new, so it retires nothing")
+        return itemID.rawValue
     }
 
     private func waitForHeldWrite(_ gate: WriteGate) async {
@@ -152,6 +176,41 @@ final class WiltedMacLarderSortCoalescingTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(200))
         let writes = await gate.writes
         XCTAssertEqual(writes, 1, "a failed write is reported once, not retried forever")
+    }
+
+    func testTheMorningReportLeadsAnAgeDescendingSort() async throws {
+        let (model, store, ids) = try await model("report-sort-age")
+        model.larderSort = .age
+        model.larderSortDirection = .descending
+        await settle(model)
+        XCTAssertEqual(model.podcastQueueIDs, ids, "oldest first, before the report exists")
+
+        let report = try await saveReport(
+            store, name: "age", createdAt: created.date.addingTimeInterval(10 * 86_400))
+        await model.reloadLibraryRowsForTesting()
+        installEpisodes(model, ids: ids)
+        await model.refreshPodcastQueueState()
+        await settle(model)
+
+        let durable = try await durableQueue(store)
+        XCTAssertEqual(durable, [report] + ids, "the newest row still leads the oldest-first order")
+    }
+
+    func testTheMorningReportLeadsAnAlphabeticalAscendingSort() async throws {
+        let (model, store, ids) = try await model("report-sort-alphabetical")
+        model.larderSort = .alphabetical
+        model.larderSortDirection = .ascending
+        await settle(model)
+        XCTAssertEqual(model.podcastQueueIDs, ids, "titles Episode a, b, c")
+
+        let report = try await saveReport(store, name: "alphabetical", createdAt: created.date)
+        await model.reloadLibraryRowsForTesting()
+        installEpisodes(model, ids: ids)
+        await model.refreshPodcastQueueState()
+        await settle(model)
+
+        let durable = try await durableQueue(store)
+        XCTAssertEqual(durable, [report] + ids, "the report leads even though its title sorts last")
     }
 
     func testUnknownStoredSortValuesFallBackToTheDefault() {

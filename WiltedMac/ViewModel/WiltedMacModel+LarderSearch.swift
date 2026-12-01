@@ -121,15 +121,21 @@ extension WiltedMacModel {
         // the middle of it. Every other row sorts around it: the old code
         // pinned the prefix before the current row and sorted only the rows
         // after it, so entries before the current index never moved.
-        guard let currentID = currentPodcastEpisodeID,
-              let currentIndex = ids.firstIndex(of: currentID) else {
-            return ids.sorted { larderSortPrecedes($0, $1, keys: keys, by: sort) }
-        }
         var rest = ids
-        rest.remove(at: currentIndex)
-        let sorted = rest.sorted { larderSortPrecedes($0, $1, keys: keys, by: sort) }
-        var result = sorted
-        result.insert(currentID, at: min(currentIndex, result.count))
+        var current: (id: String, index: Int)?
+        if let currentID = currentPodcastEpisodeID, let currentIndex = ids.firstIndex(of: currentID) {
+            rest.remove(at: currentIndex)
+            current = (currentID, currentIndex)
+        }
+        // The morning report is built for the head of the Larder, and it is
+        // the newest row, so Age descending would bury it at the end. Reports
+        // keep the order they already hold and lead every calculated sort;
+        // Custom returns above and leaves the durable order alone.
+        let reports = rest.filter { rows[$0]?.isReport == true }
+        let sorted = rest.filter { rows[$0]?.isReport != true }
+            .sorted { larderSortPrecedes($0, $1, keys: keys, by: sort) }
+        var result = reports + sorted
+        if let current { result.insert(current.id, at: min(current.index, result.count)) }
         return result
     }
 

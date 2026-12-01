@@ -145,6 +145,10 @@ final class WiltedMorningReportController {
             logger.info("report published: \(Int(seconds)) s, \(headlines) headlines")
             state = .published(title: title, at: now)
             await model.reloadLibraryRows()
+            // The report lands at the head of the store's queue; the in-memory
+            // order re-sorts that queue, so it must be read again or the report
+            // would not appear until the next refresh.
+            await model.refreshPodcastQueueState()
         case let .skipped(reason):
             logger.notice("report not published: \(reason, privacy: .public)")
             state = .notPublished(reason: reason)
