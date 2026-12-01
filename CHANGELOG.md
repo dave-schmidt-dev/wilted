@@ -18,6 +18,10 @@ All notable changes to this project are documented in this file.
 
 - A new morning report now appears at the top of the Mac Larder right away, even when the Larder is sorted by age or title. Before, a sorted Larder could push it to the bottom or hide it until the next refresh.
 
+### Security
+
+- Updated the preparation runtime's `lxml` (6.2.1), `lxml-html-clean` (0.4.7), and `msgpack` (1.2.4) dependencies to fixed releases.
+
 ## [0.10.4] - 2026-11-30
 
 ### Added
