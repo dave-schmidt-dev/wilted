@@ -13,6 +13,7 @@ test-domain-contract test-domain-contract.sh
 test-audit-walkthrough test-audit-walkthrough.sh
 test-pipeline-worker test-pipeline-worker.sh
 test-stage-worker-sources test-stage-worker-sources.sh
+test-build-media-tools test-build-media-tools.sh
 test-preparation-runtime test-preparation-runtime.sh
 test-install-mac-app test-install-mac-app.sh
 test-install-mac-legacy test-install-mac-legacy.sh
