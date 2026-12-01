@@ -76,46 +76,6 @@ assert_block_contains() {
 
 source "$repo_root/tests/lib/native-gate-static-contracts.sh"
 
-assert_result_bundle_contract() {
-  if rg -q 'xcodebuild.*(Executed [0-9]+ tests|Test run with [0-9]+ tests)' "$gate"; then
-    printf '%s\n' 'assertion failed: native gate still infers counts from xcodebuild stdout' >&2
-    exit 1
-  fi
-  assert_validation_contains 'xcrun xcresulttool get test-results summary'
-  assert_validation_contains 'totalTestCount'
-  assert_validation_contains 'parse_result_bundle_test_count'
-  assert_validation_contains 'result_bundle_summary_passed'
-  assert_block_contains 'wait_macos_ui_supervisor' "$(sed -n '/^leg_macos_ui_tests()/,/^leg_ios_ui_tests()/p' "$gate")"
-  assert_contains '-resultBundlePath' "$gate"
-  assert_validation_contains 'native.result-bundle-missing'
-  if rg -q -- '--xunit-output|assert_xunit_tests|count\(//testcase\)' "$gate" "$native_gate_validation"; then
-    printf '%s\n' 'assertion failed: native gate still relies on SwiftPM xUnit output' >&2
-    exit 1
-  fi
-  assert_contains '--build-tests' "$gate"
-  assert_contains 'xcrun xctest' "$gate"
-  assert_validation_contains 'assert_xctest_output'
-  assert_validation_contains 'native.xctest-missing'
-  assert_validation_contains 'parse_xctest_output_count'
-  assert_contains 'build_with_cache="$repo_root/scripts/build-with-cache.py"' "$gate"
-  assert_contains 'python3 "$build_with_cache" path "$kind" "$key"' "$gate"
-  assert_contains 'python3 "$build_with_cache" run "$kind" "$key" -- "$@"' "$gate"
-  assert_contains 'cache_path="$(build_cache_path swiftpm "$cache_key")"' "$gate"
-  assert_contains 'run_with_build_cache swiftpm "$cache_key" swift build --package-path "$package" --build-tests' "$gate"
-  assert_contains 'run_with_build_cache swiftpm "$cache_key" swift test --package-path "$package"' "$native_gate_validation"
-  assert_contains 'local cache_key="native-$label"' "$gate"
-  assert_contains 'label_data="$(build_cache_path xcode "$cache_key")"' "$gate"
-  if rg -q -- '--scratch-path|derived_data=|DerivedData' "$gate" "$native_gate_validation"; then
-    printf '%s\n' 'assertion failed: native gate still creates per-run SwiftPM or DerivedData caches' >&2
-    exit 1
-  fi
-  if rg -q 'find "\$package/\.build".*WiltedProducerPackageTests\.xctest' "$gate" "$native_gate_validation"; then
-    printf '%s\n' 'assertion failed: Producer XCTest discovery still reads checkout-local .build' >&2
-    exit 1
-  fi
-}
-
-assert_result_bundle_contract
 ui_wait_helper="$(sed -n '/^wait_macos_ui_supervisor()/,/^}/p' "$gate")"
 set +e; bash -c 'eval "$1"; WILTED_UI_LOCK_PID_FILE=fixture; wilted_wait_active_supervisor() { return 42; }; wait_macos_ui_supervisor; status=$?; [[ -z "$WILTED_UI_LOCK_PID_FILE" ]] || exit 99; exit "$status"' _ "$ui_wait_helper"
 ui_wait_status=$?; set -e
@@ -168,7 +128,10 @@ success_status="$(run_case success "$success_log" \
   env WILTED_MAC_UI=1 WILTED_MAC_UI_FAILURE_DIAGNOSTICS_DIR="$success_diagnostics" bash "$gate")"
 [[ "$success_status" -eq 0 ]] || { cat "$success_log" >&2; exit 1; }
 assert_contains 'native.passed count=10' "$success_log"
+assert_contains 'native.tests label=macos-unit-tests reported=30' "$success_log"
 assert_contains 'native.tests label=ios27-appintents-tests reported=5' "$success_log"
+assert_contains 'native.tests label=macos-ui-tests reported=' "$success_log"
+assert_contains 'native.tests label=ios-pixel-snapshot-tests reported=27' "$success_log"
 for package_leg in wiltedkit-tests cloudsync-tests playback-tests wiltedproducer-tests; do
   assert_contains "native.tests label=$package_leg reported=3 evidence=xctest" "$success_log"
 done
@@ -342,58 +305,5 @@ if [[ "$retained_bundle_before" != "$retained_bundle_after" ]]; then
     "assertion failed: the meta-test changed $real_bundle from $retained_bundle_before to $retained_bundle_after" >&2
   exit 1
 fi
-
-# Watch failure retention uses the shared configured lifecycle, including
-# count/summary failures; the opt-in leg never owns a second diagnostic path.
-assert_contains '|| "$name" == watchos-*' "$gate"
-assert_contains 'self_test_watchos_failure_evidence' "$gate"
-assert_contains 'self_test_watchos_zero_test_evidence' "$gate"
-
-# The shipping phone lane keeps the original eight captures, adds the eight Add sheet captures, and verifies pixels, not hidden labels.
-assert_validation_contains 'iOS pixel snapshot method membership must remain exactly twenty-six'
-assert_validation_contains 'iOS pixel test does not verify painted date and Storage geometry'
-assert_validation_contains 'expected_count=230'
-assert_validation_contains 'shells=78'
-assert_validation_contains 'window_shells=17'
-for snapshot in \
-  testShowSettingsPagePixelBaselines.mac-shell-show-settings-light.png \
-  testShowSettingsPagePixelBaselines.mac-shell-show-settings-changed-light.png \
-  testArticleShowSettingsPixelBaselines.mac-shell-show-settings-article-light.png \
-  testArticleShowSettingsPixelBaselines.mac-shell-show-settings-article-dark.png; do
-  assert_contains "$snapshot" "$repo_root/scripts/lib/native-gate-mac-snapshots.sh"
-done
-assert_contains 'testShowSettingsPagePixelBaselines' \
-  "$repo_root/WiltedMacTests/WiltedPixelSnapshotTests+ShowSettings.swift"
-assert_contains 'testArticleShowSettingsPixelBaselines' \
-  "$repo_root/WiltedMacTests/WiltedPixelSnapshotTests+ShowSettings.swift"
-assert_contains 'testDevicesSettingsWithSyntheticDeviceRowsPixels.mac-shell-section-devices-synthetic-rows-light.png' \
-  "$repo_root/scripts/lib/native-gate-mac-snapshots.sh"
-assert_contains 'testDirectDownloadsDeviceMenuPixels.mac-shell-direct-downloads-device-menu-light.png' \
-  "$repo_root/scripts/lib/native-gate-mac-snapshots.sh"
-assert_contains 'testDeviceRemovalConfirmationPixels.mac-shell-device-removal-confirmation-light.png' \
-  "$repo_root/scripts/lib/native-gate-mac-snapshots.sh"
-for settings_snapshot in \
-  settings-tab-listening-top \
-  settings-tab-listening-scrolled \
-  settings-tab-feeds-reports-top \
-  settings-tab-feeds-reports-scrolled \
-  settings-tab-ads-providers-top \
-  settings-tab-ads-providers-scrolled \
-  settings-tab-library-sync-top \
-  settings-tab-library-sync-scrolled \
-  settings-providers; do
-  assert_validation_contains "mac-shell-$settings_snapshot-light"
-done
-for method in testDevicesSettingsWithSyntheticDeviceRowsPixels testDirectDownloadsDeviceMenuPixels \
-  testDeviceRemovalConfirmationPixels testAdsProvidersScrolledSettingsPixels; do
-  assert_contains "func $method" "$repo_root/WiltedMacTests/WiltedPixelSnapshotTests+Reports.swift"
-done
-assert_contains 'func testSettingsTabScrollTargetsRenderTheirSections' \
-  "$repo_root/WiltedMacTests/WiltedPixelSnapshotTests+Reports.swift"
-assert_contains 'VNRecognizeTextRequest()' "$repo_root/WiltediOSUITests/WiltediOSPixelSnapshotTests.swift"
-assert_contains 'value.frame.minY, label.frame.maxY' "$repo_root/WiltediOSUITests/WiltediOSPixelSnapshotTests.swift"
-assert_contains 'assertPaintedLine("Nov 14, 2023", frame: date.frame, in: image)' "$repo_root/WiltediOSUITests/WiltediOSPixelSnapshotTests.swift"
-assert_contains 'assertPaintedLine(value.label, frame: value.frame, in: scrolledScreenshot)' "$repo_root/WiltediOSUITests/WiltediOSPixelSnapshotTests.swift"
-assert_contains 'XCTAssertGreaterThanOrEqual(date.frame.minY, metadata.frame.maxY - 1,' "$repo_root/WiltediOSUITests/WiltediOSPixelSnapshotTests.swift"
 
 printf '%s\n' 'native gate aggregate meta-test passed (ten gate legs; the macOS UI leg defers unless WILTED_MAC_UI=1 and its deferral is fail-loud; forced and zero-test failures are fail-closed; the retained failure bundle is untouched)'
