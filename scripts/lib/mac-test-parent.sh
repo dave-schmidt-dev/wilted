@@ -440,7 +440,7 @@ try:
     owner_path=next((p for p in [parent,*parent.parents] if (p/'.wilted-temp-owned').exists() or (p/'.wilted-temp-owned').is_symlink()),None)
     if owner_path is None: refuse('managed cleanup has no runner owner')
     owner_path=canonical(owner_path); owner=read_owner(owner_path)
-    candidates=[]
+    candidates=[]; host_probes={}
     for root in parent.iterdir():
         if not root.name.startswith(('wilted-mac-test-','wilted-test-host-')): continue
         canonical(root)
@@ -454,14 +454,41 @@ try:
         if receipt['path']!=str(root) or receipt['owner_path']!=str(owner_path) or receipt['owner_pid']!=int(owner['pid']) or receipt['owner_started']!=owner['started']: refuse('foreign root receipt')
         identity=root.stat()
         if (identity.st_dev,identity.st_ino)!=(receipt['device'],receipt['inode']): refuse('replaced root')
-        result=probe(receipt['host_pid'],'stat')
+        host_pid=receipt['host_pid']
+        result=host_probes.get(host_pid)
+        if result is None:
+            result=probe(host_pid,'stat')
+            host_probes[host_pid]=result
         if not (result.returncode==1 and not result.stdout and not result.stderr):
             # A reaped/zombie process has no descriptors; all other live or
             # ambiguous process states, including PID reuse, fail closed.
             if result.returncode or result.stderr or not result.stdout.strip().startswith('Z'): refuse('creating host is live or uninspectable')
-        live=subprocess.run(['/usr/sbin/lsof','-t','+D',str(root)],text=True,capture_output=True)
-        if live.returncode!=1 or live.stdout or live.stderr: refuse('root still open or descriptor inspection failed')
         candidates.append((root,identity.st_dev,identity.st_ino,marker.read_bytes()))
+    if candidates:
+        # -w drops lsof's warnings about unrelated mounts it cannot stat (a
+        # Time Machine network volume); real errors still reach stderr.
+        live=subprocess.run(['/usr/sbin/lsof','-w','-Fn','+D',str(parent)],text=True,capture_output=True)
+        if live.stderr: refuse('root still open or descriptor inspection failed')
+        # lsof exits 1 both when nothing is open and when it met an unrelated
+        # mount it cannot stat, so the listing decides, not the status.
+        if live.returncode not in (0,1) or (live.returncode==0 and not live.stdout):
+            refuse('root still open or descriptor inspection failed')
+        if live.stdout:
+            candidate_roots={root for root,_,_,_ in candidates}
+            saw_name=False
+            for line in live.stdout.splitlines():
+                if not line or line[0] not in ('p','f','n') or len(line)<2:
+                    refuse('root still open or descriptor inspection failed')
+                if line[0]=='p' and not line[1:].isdigit():
+                    refuse('root still open or descriptor inspection failed')
+                if line[0]=='n':
+                    saw_name=True; raw=line[1:]
+                    if not raw.startswith('/'): refuse('root still open or descriptor inspection failed')
+                    try: reported=Path(raw).resolve()
+                    except OSError: reported=Path(os.path.normpath(raw))
+                    if any(reported==root or root in reported.parents for root in candidate_roots):
+                        refuse('root still open or descriptor inspection failed')
+            if not saw_name: refuse('root still open or descriptor inspection failed')
     # Validate every candidate before deleting any, then recheck identity and
     # marker immediately before each exact-root unlink.
     for root,device,inode,marker_bytes in candidates:

@@ -363,6 +363,28 @@ xcode_test_leg "$2" "$repo_root" WiltediOS "platform=iOS Simulator,id=11111111-1
         self.assertEqual(audit.returncode,1,audit.stdout+audit.stderr)
         self.assertIn('wilted-unrelated-leak',audit.stdout+audit.stderr)
 
+    def test_managed_root_cleanup_probes_shared_host_pid_once(self):
+        r0,host,rc=self.managed_root(); host.terminate(); host.wait(); roots=[r0]
+        for i in range(5):
+            r=r0.parent/f'wilted-mac-test-{i}'; r.mkdir(); st=r.stat(); roots.append(r)
+            (r/'.wilted-managed-test-root').write_text(json.dumps({**rc,'path':str(r),'device':st.st_dev,'inode':st.st_ino}))
+        shim=self.root/'py-shim'; shim.mkdir(); log=self.root/'ps.log'
+        (shim/'sitecustomize.py').write_text("import os,subprocess\n_r=subprocess.run\ndef _w(*a,**k):\n c=a[0] if a else k.get('args',())\n if list(c[:3])==['/bin/ps','-o','stat=']:\n  with open(os.environ['PS_LOG'],'a') as f: f.write(str(c[-1])+'\\n')\n return _r(*a,**k)\nsubprocess.run=_w\n")
+        res=self.invoke('bash','-c','source "$1/scripts/lib/mac-test-parent.sh"; wilted_mac_test_cleanup_roots "$2"','_',str(self.root),str(r0.parent),env=dict(self.env,PYTHONPATH=str(shim),PS_LOG=str(log)))
+        self.assertEqual(res.returncode,0,res.stderr); self.assertEqual(log.read_text().splitlines(),[str(host.pid)])
+        for r in roots: self.assertFalse(r.exists())
+    def test_managed_root_cleanup_refuses_all_when_one_root_has_open_file(self):
+        r0,host,rc=self.managed_root(); host.terminate(); host.wait()
+        r1=r0.parent/'wilted-mac-test-other'; r1.mkdir(); st=r1.stat()
+        (r1/'.wilted-managed-test-root').write_text(json.dumps({**rc,'path':str(r1),'device':st.st_dev,'inode':st.st_ino}))
+        with open(r1/'open.txt','w'):
+            res=self.cleanup_managed(r0); self.assertNotEqual(res.returncode,0)
+            self.assertIn('root still open or descriptor inspection failed',res.stderr); self.assertTrue(r0.exists()); self.assertTrue(r1.exists())
+    def test_managed_root_cleanup_ignores_open_file_outside_candidate_roots(self):
+        r0,host,_=self.managed_root(); host.terminate(); host.wait()
+        with open(r0.parent/'unrelated-open.txt','w'):
+            res=self.cleanup_managed(r0); self.assertEqual(res.returncode,0,res.stderr); self.assertFalse(r0.exists())
+
     def managed_mac_leg(self, delay='0', status='0', extra_env=None):
         parent=self.root / 'work';parent.mkdir(exist_ok=True)
         project=self.root / 'generated' / (self.project_name + '.xcodeproj')
