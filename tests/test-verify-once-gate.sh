@@ -61,6 +61,162 @@ if grep -n 'WILTED_MAC_UI=1' "$gate" | grep -v 'caffeinate -disu' >/dev/null; th
   fail 'WILTED_MAC_UI=1 appears outside the ui leg command'
 fi
 
+# Every scheme leg's input globs must cover its build closure from project.yml and
+# Package.swift files, plus every existing repository path named in its test sources.
+python3 - "$repo_root" <<'PY'
+import fnmatch
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+project = json.loads(
+    subprocess.check_output(
+        ["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.load_file(ARGV[0]))", str(root / "project.yml")],
+        text=True,
+    )
+)
+declared = json.loads((root / ".release/release-adapter.json").read_text())["gateLegs"]["legs"]
+top_entries = {p.name for p in root.iterdir() if not p.name.startswith(".")}
+string_re = re.compile(r'"([^"\n\\]+)"')
+pkg_dep_re = re.compile(r'\.package\s*\(\s*path\s*:\s*"([^"]+)"')
+path_context_re = re.compile(r"appendingPathComponent|sourceRoot|contentsOf|enumerator|searched|scanned|loadPlist|#filePath")
+
+def expand_globs(patterns: list[str]) -> set[str]:
+    matched: set[str] = set()
+    for pat in patterns:
+        for p in root.glob(pat):
+            if p.is_file():
+                matched.add(p.relative_to(root).as_posix())
+    return matched
+
+def package_closure(pkg_rel: str, seen: set[str]) -> set[str]:
+    pkg_dir = (root / pkg_rel).resolve()
+    rel_dir = pkg_dir.relative_to(root.resolve()).as_posix()
+    if rel_dir in seen:
+        return set()
+    seen.add(rel_dir)
+    files: set[str] = set()
+    manifest = pkg_dir / "Package.swift"
+    if manifest.is_file():
+        files.add(manifest.relative_to(root.resolve()).as_posix())
+        for m in pkg_dep_re.finditer(manifest.read_text()):
+            dep_dir = (pkg_dir / m.group(1)).resolve().relative_to(root.resolve()).as_posix()
+            files |= package_closure(dep_dir, seen)
+    sources_dir = pkg_dir / "Sources"
+    if sources_dir.is_dir():
+        for p in sources_dir.rglob("*"):
+            if p.is_file():
+                files.add(p.relative_to(root.resolve()).as_posix())
+    return files
+
+def entry_files(entry) -> set[str]:
+    path_str = entry if isinstance(entry, str) else entry["path"]
+    excludes = [] if isinstance(entry, str) else entry.get("excludes", [])
+    target = root / path_str
+    if target.is_file():
+        return {path_str}
+    if not target.is_dir():
+        return set()
+    out: set[str] = set()
+    for p in target.rglob("*"):
+        if not p.is_file():
+            continue
+        rel_in_entry = p.relative_to(target).as_posix()
+        if any(fnmatch.fnmatch(rel_in_entry, ex) or fnmatch.fnmatch(p.name, ex) for ex in excludes):
+            continue
+        out.add(p.relative_to(root).as_posix())
+    return out
+
+def staged_worker_files() -> set[str]:
+    script = root / "scripts/stage-worker-sources.sh"
+    files = {"scripts/stage-worker-sources.sh"}
+    m = re.search(r"worker_sources=\(([^)]*)\)", script.read_text(), re.S)
+    assert m, "worker_sources array not found in stage-worker-sources.sh"
+    for item in m.group(1).split():
+        if (root / item).is_file():
+            files.add(item)
+    return files
+
+leg_schemes = {
+    "macos-unit-tests": "WiltedMac",
+    "ios-unit-tests": "WiltediOS",
+    "ios27-appintents-tests": "WiltediOS27",
+    "ios-pixel-snapshot-tests": "WiltediOS",
+}
+targets = project["targets"]
+packages = project["packages"]
+
+for leg, scheme_name in leg_schemes.items():
+    scheme = project["schemes"][scheme_name]
+    matched = expand_globs(declared[leg]["inputs"])
+    queue = list(scheme.get("build", {}).get("targets", {}).keys())
+    test_targets = [t if isinstance(t, str) else t["name"] for t in scheme.get("test", {}).get("targets", [])]
+    queue.extend(test_targets)
+
+    closure: set[str] = {"project.yml"}
+    seen_targets: set[str] = set()
+    seen_pkgs: set[str] = set()
+    while queue:
+        tname = queue.pop(0)
+        if tname in seen_targets or tname not in targets:
+            continue
+        seen_targets.add(tname)
+        tdef = targets[tname]
+        for src in tdef.get("sources", []):
+            closure |= entry_files(src)
+        for phase in ("preBuildScripts", "postBuildScripts"):
+            for script in tdef.get(phase, []):
+                if "stage-worker-sources.sh" in script.get("script", ""):
+                    closure |= staged_worker_files()
+        settings = tdef.get("settings", {})
+        cfgs = [settings.get("base", {})] + list(settings.get("configs", {}).values())
+        for cfg in cfgs:
+            for key in ("INFOPLIST_FILE", "CODE_SIGN_ENTITLEMENTS"):
+                val = cfg.get(key)
+                if isinstance(val, str) and val and (root / val).is_file():
+                    closure.add(val)
+        for dep in tdef.get("dependencies", []):
+            if "target" in dep:
+                queue.append(dep["target"])
+            elif "package" in dep:
+                closure |= package_closure(packages[dep["package"]]["path"], seen_pkgs)
+
+    missing_closure = sorted(closure - matched)
+    assert not missing_closure, (leg, "missing build closure paths:", missing_closure[:10])
+
+    test_files: set[str] = set()
+    for tname in test_targets:
+        for src in targets[tname].get("sources", []):
+            test_files |= {f for f in entry_files(src) if f.endswith(".swift")}
+    missing_runtime: list[tuple[str, str]] = []
+    for tf in sorted(test_files):
+        for line in (root / tf).read_text(errors="replace").splitlines():
+            for m in string_re.finditer(line):
+                val = m.group(1)
+                first = val.split("/")[0]
+                if first not in top_entries:
+                    continue
+                if "/" in val:
+                    candidate = root / val
+                elif path_context_re.search(line):
+                    candidate = root / val
+                else:
+                    continue
+                if candidate.is_file():
+                    if val not in matched:
+                        missing_runtime.append((tf, val))
+                elif candidate.is_dir():
+                    dir_files = {p.relative_to(root).as_posix() for p in candidate.rglob("*") if p.is_file()}
+                    if not dir_files.issubset(matched):
+                        missing_runtime.append((tf, val))
+    assert not missing_runtime, (leg, "missing runtime test paths:", missing_runtime[:10])
+
+print(f"verify-once leg inputs verified: schemes={len(leg_schemes)}")
+PY
+
 if [[ ! -f "$central/release_tools/templates/gate_receipts.sh" ]]; then
   printf 'test-verify-once-gate: apple_developer sibling not found; skipped receipt checks\n' >&2
   printf 'verify-once gate contract passed (receipt checks skipped)\n'
