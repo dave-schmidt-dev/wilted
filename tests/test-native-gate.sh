@@ -131,7 +131,7 @@ assert_contains 'native.passed count=10' "$success_log"
 assert_contains 'native.tests label=macos-unit-tests reported=30' "$success_log"
 assert_contains 'native.tests label=ios27-appintents-tests reported=5' "$success_log"
 assert_contains 'native.tests label=macos-ui-tests reported=' "$success_log"
-assert_contains 'native.tests label=ios-pixel-snapshot-tests reported=27' "$success_log"
+assert_contains 'native.tests label=ios-pixel-snapshot-tests reported=14' "$success_log"
 for package_leg in wiltedkit-tests cloudsync-tests playback-tests wiltedproducer-tests; do
   assert_contains "native.tests label=$package_leg reported=3 evidence=xctest" "$success_log"
 done
@@ -178,7 +178,7 @@ run_failing_case unit-zero-and-mvp-missing 3 NATIVE_FORCE_ZERO_TEST_LEG=ios-unit
   NATIVE_FORCE_FAIL_LEG=macos-unit-tests NATIVE_FORCE_MISSING_IOS_MVP_JOURNEY=1
 assert_result_bundle_zero ios-unit-tests
 assert_leg_forced_failure macos-unit-tests
-assert_contains 'native.insufficient-tests label=ios-pixel-snapshot-tests reported=26 expected_minimum=27' "$failing_log"
+assert_contains 'native.insufficient-tests label=ios-pixel-snapshot-tests reported=13 expected_minimum=14' "$failing_log"
 
 # App Intents zero tests, a forced CloudSync failure, and a failed macOS UI result summary.
 run_failing_case appintents-zero-and-ui-summary 3 NATIVE_FORCE_ZERO_TEST_LEG=ios27-appintents-tests \

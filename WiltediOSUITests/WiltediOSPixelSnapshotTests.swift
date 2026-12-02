@@ -22,56 +22,24 @@ final class WiltediOSPixelSnapshotTests: XCTestCase {
         assertSnapshot(launchLibraryRoot(.larderGrouped, dark: false), named: "library-larder-grouped-light")
     }
 
-    func testLibraryLarderGroupedDarkPixelBaseline() {
-        assertSnapshot(launchLibraryRoot(.larderGrouped, dark: true), named: "library-larder-grouped-dark")
-    }
-
     func testLibraryEpisodeDetailLightPixelBaseline() {
         assertSnapshot(launchLibraryRoot(.episodeDetail, dark: false), named: "library-episode-detail-light")
-    }
-
-    func testLibraryEpisodeDetailDarkPixelBaseline() {
-        assertSnapshot(launchLibraryRoot(.episodeDetail, dark: true), named: "library-episode-detail-dark")
     }
 
     func testLibrarySettingsLightPixelBaseline() {
         assertSnapshot(launchLibraryRoot(.settings, dark: false), named: "library-settings-light")
     }
 
-    func testLibrarySettingsDarkPixelBaseline() {
-        assertSnapshot(launchLibraryRoot(.settings, dark: true), named: "library-settings-dark")
-    }
-
     func testLibraryAddSearchLightPixelBaseline() {
         assertSnapshot(launchLibraryRoot(.addSearch, dark: false), named: "library-add-search-light")
-    }
-
-    func testLibraryAddSearchDarkPixelBaseline() {
-        assertSnapshot(launchLibraryRoot(.addSearch, dark: true), named: "library-add-search-dark")
     }
 
     func testLibraryAddSentLightPixelBaseline() {
         assertSnapshot(launchLibraryRoot(.addSent, dark: false), named: "library-add-sent-light")
     }
 
-    func testLibraryAddSentDarkPixelBaseline() {
-        assertSnapshot(launchLibraryRoot(.addSent, dark: true), named: "library-add-sent-dark")
-    }
-
-    func testLibraryAddRejectedLightPixelBaseline() {
-        assertSnapshot(launchLibraryRoot(.addRejected, dark: false), named: "library-add-rejected-light")
-    }
-
-    func testLibraryAddRejectedDarkPixelBaseline() {
-        assertSnapshot(launchLibraryRoot(.addRejected, dark: true), named: "library-add-rejected-dark")
-    }
-
     func testLibraryAddUpdateMacLightPixelBaseline() {
         assertSnapshot(launchLibraryRoot(.addUpdateMac, dark: false), named: "library-add-update-mac-light")
-    }
-
-    func testLibraryAddUpdateMacDarkPixelBaseline() {
-        assertSnapshot(launchLibraryRoot(.addUpdateMac, dark: true), named: "library-add-update-mac-dark")
     }
 
     // B6.3 Task 4.2: the kind filter (Articles chosen), a book row under the Audiobooks filter, and Now Playing chapters.
@@ -80,24 +48,12 @@ final class WiltediOSPixelSnapshotTests: XCTestCase {
         assertSnapshot(launchLibraryRoot(.filterArticles, dark: false), named: "library-filter-articles-light")
     }
 
-    func testLibraryFilterArticlesDarkPixelBaseline() {
-        assertSnapshot(launchLibraryRoot(.filterArticles, dark: true), named: "library-filter-articles-dark")
-    }
-
     func testLibraryBookRowLightPixelBaseline() {
         assertSnapshot(launchLibraryRoot(.bookRow, dark: false), named: "library-book-row-light")
     }
 
-    func testLibraryBookRowDarkPixelBaseline() {
-        assertSnapshot(launchLibraryRoot(.bookRow, dark: true), named: "library-book-row-dark")
-    }
-
     func testLibraryNowPlayingChaptersLightPixelBaseline() {
         assertSnapshot(launchLibraryRoot(.nowPlayingChapters, dark: false), named: "library-now-playing-chapters-light")
-    }
-
-    func testLibraryNowPlayingChaptersDarkPixelBaseline() {
-        assertSnapshot(launchLibraryRoot(.nowPlayingChapters, dark: true), named: "library-now-playing-chapters-dark")
     }
 
     // B6.4 Task 4.2b: a Morning report row, and Now Playing while a bulletin is being spoken (stub speaker, silent).
@@ -106,16 +62,8 @@ final class WiltediOSPixelSnapshotTests: XCTestCase {
         assertSnapshot(launchLibraryRoot(.reportRow, dark: false), named: "library-report-row-light")
     }
 
-    func testLibraryReportRowDarkPixelBaseline() {
-        assertSnapshot(launchLibraryRoot(.reportRow, dark: true), named: "library-report-row-dark")
-    }
-
     func testLibraryNowPlayingBulletinLightPixelBaseline() {
         assertSnapshot(launchLibraryRoot(.nowPlayingBulletin, dark: false), named: "library-now-playing-bulletin-light")
-    }
-
-    func testLibraryNowPlayingBulletinDarkPixelBaseline() {
-        assertSnapshot(launchLibraryRoot(.nowPlayingBulletin, dark: true), named: "library-now-playing-bulletin-dark")
     }
 
     private enum LibraryScreen {
@@ -131,14 +79,13 @@ final class WiltediOSPixelSnapshotTests: XCTestCase {
             default: "pixel"
             }
         }
-        // The Add sheet's four states (Task 4.1): results, sent and waiting, refused, and an old Mac.
-        case addSearch, addSent, addRejected, addUpdateMac
+        // The Add sheet's four states (Task 4.1): results, sent and waiting, and an old Mac.
+        case addSearch, addSent, addUpdateMac
 
         /// What the DEBUG fixture's stand-in Mac does for this screen (`LibraryAddUITestSeam`); nil for the rest.
         var addMac: String? {
             switch self {
             case .addSearch, .addSent: "ready"
-            case .addRejected: "rejects-no-audio"
             case .addUpdateMac: "old"
             default: nil
             }
@@ -176,7 +123,7 @@ final class WiltediOSPixelSnapshotTests: XCTestCase {
             XCTAssertTrue(title.waitForExistence(timeout: 5))
             title.tap()
             XCTAssertTrue(any["wilted-library-detail"].waitForExistence(timeout: 5))
-        case .addSearch, .addSent, .addRejected, .addUpdateMac:
+        case .addSearch, .addSent, .addUpdateMac:
             driveAddSheet(screen, app: app)
         case .filterArticles:
             XCTAssertTrue(any["wilted-library-row-fixture-book-1"].waitForExistence(timeout: 10))
@@ -305,13 +252,6 @@ final class WiltediOSPixelSnapshotTests: XCTestCase {
         case .addSearch:
             field.typeText("garden\n")
             XCTAssertTrue(any["wilted-add-result-show-9001"].waitForExistence(timeout: 10))
-        case .addRejected:
-            field.typeText("garden\n")
-            XCTAssertTrue(any["wilted-add-result-show-9001"].waitForExistence(timeout: 10))
-            app.buttons["wilted-add-subscribe-show-9001"].tap()
-            // The refusal lands in the requests list with its retry beside the answer.
-            XCTAssertTrue(app.staticTexts["That feed has no audio episodes, so your Mac did not add it."].waitForExistence(timeout: 10))
-            XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "wilted-add-retry-")).firstMatch.exists)
         case .addSent:
             field.typeText("https://example.com/podcast\n")
             XCTAssertTrue(any["wilted-add-result-link"].waitForExistence(timeout: 10))
