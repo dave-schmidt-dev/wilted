@@ -176,10 +176,6 @@ extension WiltedMacModelTests {
 
     /// W-INV-025: natural completion retires the episode, and retiring
     /// reclaims its audio file and revision records; the listening facts stay.
-    func testNaturalCompletionRetiresTheEpisodeAndReclaimsItsAudioButKeepsListeningFacts() async throws {
-        try await assertNaturalCompletionWithoutReadySuccessor()
-    }
-
     func testNaturalCompletionWithNoEligibleReadyRowStopsAndLogsNone() async throws {
         try await assertNaturalCompletionWithoutReadySuccessor()
     }
