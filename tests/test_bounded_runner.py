@@ -230,10 +230,12 @@ class BoundedRunnerTests(unittest.TestCase):
         started = time.monotonic()
         result = subprocess.run(
             [PYTHON, str(RUNNER), "--timeout-seconds", "0.2", "--", "/bin/sh", "-c", "sleep 10"],
-            text=True, capture_output=True, check=False, timeout=4,
+            text=True, capture_output=True, check=False, timeout=9,
         )
         self.assertEqual(result.returncode, 124, result.stderr)
-        self.assertLess(time.monotonic() - started, 2)
+        # Far below the 10 s sleep, with room for a loaded host: 2 s failed at 2.3-2.8 s
+        # when the self-tests ran beside other work.
+        self.assertLess(time.monotonic() - started, 6)
 
     def test_short_commands_preserve_success_and_failure(self) -> None:
         success = subprocess.run(
