@@ -145,20 +145,83 @@ enum WiltedMacHeadless {
         return bitmap
     }
 
+    /// Count of distinct 8-bit RGB colours in `region` of `bitmap`, read from the raw pixel bytes in one
+    /// pass instead of converting every pixel through `colorAt`. Bitmaps whose layout is not 8-bit
+    /// chunky RGB(A) take the per-pixel device-RGB path. The raw count is never lower than the old
+    /// converted one, which could merge neighbouring 8-bit values when rounding the conversion.
     static func distinctColorCount(in bitmap: NSBitmapImageRep, region: NSRect? = nil) -> Int {
         let bounds = region ?? NSRect(x: 0, y: 0, width: bitmap.pixelsWide, height: bitmap.pixelsHigh)
+        let width = bitmap.pixelsWide
+        let rows = max(0, Int(bounds.minY))..<max(0, min(Int(bounds.maxY), bitmap.pixelsHigh))
+        let columns = max(0, Int(bounds.minX))..<max(0, min(Int(bounds.maxX), width))
         var colors = Set<UInt32>()
-        for y in Int(bounds.minY)..<min(Int(bounds.maxY), bitmap.pixelsHigh) {
-            for x in Int(bounds.minX)..<min(Int(bounds.maxX), bitmap.pixelsWide) {
-                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
-                let red = UInt32((color.redComponent * 255).rounded())
-                let green = UInt32((color.greenComponent * 255).rounded())
-                let blue = UInt32((color.blueComponent * 255).rounded())
-                colors.insert((red << 16) | (green << 8) | blue)
+        guard let pixels = rawRGBA8(of: bitmap) else {
+            for y in rows {
+                for x in columns {
+                    guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                    colors.insert(deviceKey(color))
+                }
+            }
+            return colors.count
+        }
+        for y in rows {
+            for x in columns {
+                let i = (y * width + x) * 4
+                colors.insert(UInt32(pixels[i]) << 16 | UInt32(pixels[i + 1]) << 8 | UInt32(pixels[i + 2]))
             }
         }
         return colors.count
     }
+
+    private static func deviceKey(_ color: NSColor) -> UInt32 {
+        UInt32((color.redComponent * 255).rounded()) << 16 | UInt32((color.greenComponent * 255).rounded()) << 8
+            | UInt32((color.blueComponent * 255).rounded())
+    }
+
+    /// Un-premultiplied RGBA bytes read straight from an 8-bit chunky RGB(A) bitmap in its own colour
+    /// space, with no conversion; nil for any other layout.
+    static func rawRGBA8(of bitmap: NSBitmapImageRep) -> [UInt8]? {
+        let width = bitmap.pixelsWide, height = bitmap.pixelsHigh
+        let bytes = bitmap.bitsPerPixel / 8
+        guard width > 0, height > 0, bitmap.bitsPerSample == 8, !bitmap.isPlanar,
+              bitmap.samplesPerPixel == bytes, bytes == 3 || bytes == 4, bitmap.hasAlpha == (bytes == 4),
+              bitmap.bitmapFormat.isDisjoint(with: [.alphaFirst, .floatingPointSamples, .sixteenBitBigEndian,
+                                                    .sixteenBitLittleEndian, .thirtyTwoBitBigEndian,
+                                                    .thirtyTwoBitLittleEndian]),
+              bitmap.colorSpace.colorSpaceModel == .rgb, let data = bitmap.bitmapData else { return nil }
+        var out = [UInt8](repeating: 255, count: width * height * 4)
+        let straight = bitmap.bitmapFormat.contains(.alphaNonpremultiplied)
+        for y in 0..<height {
+            let row = data + y * bitmap.bytesPerRow
+            for x in 0..<width {
+                let alpha = bytes == 4 ? Int(row[x * bytes + 3]) : 255, o = (y * width + x) * 4
+                for c in 0..<3 {
+                    let v = Int(row[x * bytes + c])
+                    out[o + c] = UInt8(straight || alpha == 255 || alpha == 0 ? v : min(255, (v * 255 + alpha / 2) / alpha))
+                }
+                out[o + 3] = UInt8(alpha)
+            }
+        }
+        return out
+    }
+
+    /// The bitmap redrawn once into 8-bit RGBA in `colorSpace`.
+    static func rgba8Pixels(of bitmap: NSBitmapImageRep, colorSpace: CGColorSpace) -> [UInt8]? {
+        let width = bitmap.pixelsWide, height = bitmap.pixelsHigh
+        guard width > 0, height > 0, let image = bitmap.cgImage else { return nil }
+        var out = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn = out.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: width * 4, space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.interpolationQuality = .none
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        return drawn ? out : nil
+    }
+
     /// The text a hosted view draws, read back from its rendered pixels with Vision, one string per
     /// recognized line. SwiftUI vends no accessibility tree to a view that no assistive technology is
     /// attached to, so a headless test cannot read identifiers; what it can read is what a person sees.

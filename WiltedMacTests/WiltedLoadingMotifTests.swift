@@ -65,17 +65,18 @@ final class WiltedLoadingMotifTests: XCTestCase {
         for size in WiltedLoadingMotifSize.allCases {
             for scheme in [ColorScheme.light, .dark] {
                 let zero = try render(size: size, scheme: scheme, elapsed: 0, reduced: false, retainEvidence: true)
+                let zeroPixels = rgba(zero)
                 for time in sampleTimes {
                     let frame = try render(size: size, scheme: scheme, elapsed: time, reduced: false,
                                            retainEvidence: time == 0.8)
                     if time == 0 || time == 1.6 {
-                        assertChannels(frame, equalTo: zero, tolerance: 2)
+                        assertChannels(frame, equalTo: zero, expectedPixels: zeroPixels, tolerance: 2)
                     } else {
-                        XCTAssertNotEqual(rgba(frame), rgba(zero), "dash travels at \(time), \(size), \(scheme)")
+                        XCTAssertNotEqual(rgba(frame), zeroPixels, "dash travels at \(time), \(size), \(scheme)")
                     }
                     let reduced = try render(size: size, scheme: scheme, elapsed: time, reduced: true,
                                              retainEvidence: time == 0)
-                    assertChannels(reduced, equalTo: zero, tolerance: 2)
+                    assertChannels(reduced, equalTo: zero, expectedPixels: zeroPixels, tolerance: 2)
                 }
             }
         }
@@ -166,22 +167,15 @@ final class WiltedLoadingMotifTests: XCTestCase {
     }
 
     private func rgba(_ bitmap: NSBitmapImageRep) -> [UInt8] {
-        var channels: [UInt8] = []
-        for y in 0..<bitmap.pixelsHigh {
-            for x in 0..<bitmap.pixelsWide {
-                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
-                channels += [color.redComponent, color.greenComponent, color.blueComponent, color.alphaComponent]
-                    .map { UInt8(clamping: Int(($0 * 255).rounded())) }
-            }
-        }
-        return channels
+        WiltedMacHeadless.rgba8Pixels(of: bitmap, colorSpace: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()) ?? []
     }
 
-    private func assertChannels(_ actual: NSBitmapImageRep, equalTo expected: NSBitmapImageRep, tolerance: Int,
+    private func assertChannels(_ actual: NSBitmapImageRep, equalTo expected: NSBitmapImageRep,
+                                expectedPixels second: [UInt8], tolerance: Int,
                                 file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertEqual(actual.pixelsWide, expected.pixelsWide, file: file, line: line)
         XCTAssertEqual(actual.pixelsHigh, expected.pixelsHigh, file: file, line: line)
-        let first = rgba(actual), second = rgba(expected)
+        let first = rgba(actual)
         XCTAssertEqual(first.count, actual.pixelsWide * actual.pixelsHigh * 4, file: file, line: line)
         XCTAssertEqual(first.count, second.count, file: file, line: line)
         let maximum = zip(first, second).map { abs(Int($0) - Int($1)) }.max() ?? 0

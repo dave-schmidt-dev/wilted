@@ -286,18 +286,7 @@ extension WiltedPixelSnapshotTests {
         in bitmap: NSBitmapImageRep,
         region: NSRect? = nil
     ) -> Int {
-        let bounds = region ?? NSRect(x: 0, y: 0, width: bitmap.pixelsWide, height: bitmap.pixelsHigh)
-        var colors = Set<UInt32>()
-        for y in Int(bounds.minY)..<min(Int(bounds.maxY), bitmap.pixelsHigh) {
-            for x in Int(bounds.minX)..<min(Int(bounds.maxX), bitmap.pixelsWide) {
-                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
-                let red = UInt32((color.redComponent * 255).rounded())
-                let green = UInt32((color.greenComponent * 255).rounded())
-                let blue = UInt32((color.blueComponent * 255).rounded())
-                colors.insert((red << 16) | (green << 8) | blue)
-            }
-        }
-        return colors.count
+        WiltedMacHeadless.distinctColorCount(in: bitmap, region: region)
     }
 
     func maximumGreen(in bitmap: NSBitmapImageRep, region: NSRect) -> CGFloat {
