@@ -285,6 +285,8 @@ extension LocalLibraryStoreTests {
             let runs = try await fixture.store.preparationRuns()
             XCTAssertEqual(runs.count, expectedRunCount)
 
+            // The timing loops only feed the printout, so they run only when asked for.
+            guard ProcessInfo.processInfo.environment["WILTED_MEASURE"] == "1" else { continue }
             // Warm both paths, then record elapsed time without a machine-specific threshold.
             _ = try await fixture.store.currentPreparationStatuses(for: [fixture.itemID])
             let statusStart = DispatchTime.now().uptimeNanoseconds
@@ -300,7 +302,7 @@ extension LocalLibraryStoreTests {
             }
             let runsSeconds = Double(DispatchTime.now().uptimeNanoseconds - runsStart) / 5_000_000_000
 
-            if ProcessInfo.processInfo.environment["WILTED_MEASURE"] == "1" {
+            do {
                 print("measure.preparationReads depth=\(depth) journalRows=\(journalRows) "
                       + "displayRuns=\(expectedRunCount) currentStatusMeanSeconds=\(String(format: "%.6f", statusSeconds)) "
                       + "preparationRunsMeanSeconds=\(String(format: "%.6f", runsSeconds))")

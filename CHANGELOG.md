@@ -8,6 +8,7 @@ All notable changes to this project are documented in this file.
 
 - Narration now uses Kokoro as its only voice provider, with 13 voices you can choose separately for headlines, weather alerts, the morning report, and queued stories. Settings groups them as American and British. The cloned announcer voices are gone, and any stored clone selection resets to Heart. Update the Mac and iPhone together, because the iPhone accepts bulletin audio only in the new voices.
 - The push gate reruns only the app test groups a change can affect: a Mac-only change skips the three iPhone groups. A full run measured 31 minutes on 2026-12-01, down from 37.6.
+- Producer tests no longer wait on real retry and termination delays.
 
 ### Fixed
 

@@ -156,7 +156,7 @@ struct PodcastPipeEOFTests {
         """.write(to: worker, atomically: true, encoding: .utf8)
         let runner = SubprocessPodcastPipelineRunner(configuration: .init(
             interpreterURL: URL(fileURLWithPath: "/usr/bin/python3"), workerURL: worker,
-            timeout: cancel ? 60 : 5
+            timeout: cancel ? 60 : 1, terminationGrace: 1
         ))
         // No stdin read: the large request proves the detached writer must
         // quiesce after owned process exit, rather than merely be cancelled.

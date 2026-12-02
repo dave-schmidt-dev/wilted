@@ -88,7 +88,7 @@ extension PodcastPreparationPipelineTests {
         try "#!/bin/sh\nexit 3\n".write(to: worker, atomically: true, encoding: .utf8)
         let runner = SubprocessPodcastPipelineRunner(configuration: .init(
             interpreterURL: URL(fileURLWithPath: "/bin/sh"), workerURL: worker, timeout: 30
-        ))
+        ), retrySleep: { _ in })
         await #expect(throws: PodcastPreparationError.self) {
             _ = try await runner.run(request: Data("{}".utf8)) { _ in }
         }
@@ -295,7 +295,7 @@ extension PodcastPreparationPipelineTests {
         """.write(to: worker, atomically: true, encoding: .utf8)
         let runner = SubprocessPodcastPipelineRunner(configuration: .init(
             interpreterURL: URL(fileURLWithPath: "/bin/sh"), workerURL: worker, timeout: 30
-        ))
+        ), retrySleep: { _ in })
         do {
             _ = try await runner.run(request: Data("{}".utf8)) { _ in }
             Issue.record("expected runner to fail with no-output")
@@ -323,7 +323,7 @@ extension PodcastPreparationPipelineTests {
         """.write(to: worker, atomically: true, encoding: .utf8)
         let runner = SubprocessPodcastPipelineRunner(configuration: .init(
             interpreterURL: URL(fileURLWithPath: "/bin/sh"), workerURL: worker, timeout: 30
-        ))
+        ), retrySleep: { _ in })
         do {
             _ = try await runner.run(request: Data("{}".utf8)) { _ in }
             Issue.record("expected runner to fail with no-output")

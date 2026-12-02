@@ -79,14 +79,17 @@ extension LocalLibraryStoreTests {
         func measure(
             _ label: String, _ body: () async throws -> Int
         ) async rethrows -> (seconds: Double, bytes: Int64, rows: Int) {
-            _ = try await body()  // warm the caches; the first call pays for page-in
+            // Repeat and warm only when printing; otherwise one timed call still feeds the ceilings.
+            let measuring = ProcessInfo.processInfo.environment["WILTED_MEASURE"] == "1"
+            let repeats = measuring ? 5 : 1
+            if measuring { _ = try await body() }  // warm the caches; the first call pays for page-in
             let beforeBytes = footprintBytes()
             let started = DispatchTime.now().uptimeNanoseconds
             var rows = 0
-            for _ in 0..<5 { rows = try await body() }
-            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) / 5e9
+            for _ in 0..<repeats { rows = try await body() }
+            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) / (Double(repeats) * 1e9)
             let delta = Int64(footprintBytes()) - Int64(beforeBytes)
-            if ProcessInfo.processInfo.environment["WILTED_MEASURE"] == "1" {
+            if measuring {
                 print("measure.\(label) seconds=\(String(format: "%.4f", elapsed)) "
                       + "residentDeltaBytes=\(delta) rows=\(rows)")
             }

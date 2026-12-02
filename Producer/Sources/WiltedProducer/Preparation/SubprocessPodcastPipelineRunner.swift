@@ -16,6 +16,8 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
         public var workerURL: URL
         public var pythonPath: URL?
         public var timeout: TimeInterval
+        /// How long a worker may take to exit after SIGTERM before it is killed.
+        public var terminationGrace: TimeInterval
         /// Directories appended to the worker's PATH when absent. The cut
         /// shells out to ffmpeg, and an app launched from Finder inherits a
         /// PATH that has never heard of Homebrew.
@@ -39,12 +41,14 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
             timeout: TimeInterval = 7_200,
             toolSearchPaths: [String] = Configuration.defaultToolSearchPaths,
             priority: WorkerPriority = .userSetting,
-            preferredToolSearchPaths: [String] = []
+            preferredToolSearchPaths: [String] = [],
+            terminationGrace: TimeInterval = 5
         ) {
             self.interpreterURL = interpreterURL
             self.workerURL = workerURL
             self.pythonPath = pythonPath
             self.timeout = timeout
+            self.terminationGrace = terminationGrace
             self.toolSearchPaths = toolSearchPaths
             self.priority = priority
             self.preferredToolSearchPaths = preferredToolSearchPaths
@@ -301,10 +305,11 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
         _ process: Process,
         exitObservation: ProcessExitObservation
     ) async throws {
+        let grace = configuration.terminationGrace
         try await Task.detached {
             let pid = process.processIdentifier
             if process.isRunning { Self.signalProcess(pid, signal: SIGTERM) }
-            let termDeadline = Date().addingTimeInterval(5)
+            let termDeadline = Date().addingTimeInterval(grace)
             while exitObservation.terminationStatus == nil && Date() < termDeadline { usleep(20_000) }
             if process.isRunning && exitObservation.terminationStatus == nil { Self.signalProcess(pid, signal: SIGKILL) }
             let killDeadline = Date().addingTimeInterval(3)
