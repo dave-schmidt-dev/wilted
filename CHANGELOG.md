@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- The push gate reruns only the app test groups a change can affect: a Mac-only change skips the three iPhone groups. A full run measured 31 minutes on 2026-12-01, down from 37.6.
+
+### Fixed
+
+- The push gate no longer fails when a Time Machine network volume is mounted, or when the installed Wilted app writes headline audio while the gate runs.
+
 ## [0.10.5] - 2026-12-01
 
 ### Added
