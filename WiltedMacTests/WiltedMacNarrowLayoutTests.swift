@@ -17,7 +17,18 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
         try await inspectMinimumLarder(assertDate: false)
     }
 
-    private func inspectMinimumLarder(assertDate: Bool) async throws {
+    /// The recognized whole-window text at the minimum width, per sidebar visibility, and the episodes' dates.
+    private struct MinimumLarderCapture {
+        let texts: [(visible: Bool, text: String)]
+        let releaseDates: [Date]
+    }
+
+    /// Both whole-minimum tests read the same screens, so the first one to run renders and recognizes them
+    /// and the other reuses the result.
+    private static var minimumLarderCapture: MinimumLarderCapture?
+
+    private func minimumLarderCapture() async throws -> MinimumLarderCapture {
+        if let cached = Self.minimumLarderCapture { return cached }
         let model = await WiltedMacHeadless.model(self, ["--wilted-ui-fixture-ready", "--wilted-ui-fixture-podcasts", "--wilted-ui-fixture-prepared"])
         model.setTextScale(.standard)
         let published = Date(timeIntervalSince1970: 1_700_000_000)
@@ -29,6 +40,7 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
         model.podcastQueueIDs = model.episodes.map(\.id); model.selectedNavigation = .larder
         let width = WiltedMacShellLayout.windowMinimumWidth(scale: .standard)
         XCTAssertEqual(width, 576)
+        var texts: [(visible: Bool, text: String)] = []
         for visible in [true, false] {
             model.isSidebarVisible = visible
             let bitmap = try WiltedMacHeadless.render(WiltedMacRootView(model: model), size: CGSize(width: width, height: 1400))
@@ -36,19 +48,28 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
             let request = VNRecognizeTextRequest(); request.recognitionLevel = .accurate
             request.usesLanguageCorrection = false; request.minimumTextHeight = 0.004
             try VNImageRequestHandler(cgImage: XCTUnwrap(bitmap.cgImage)).perform([request])
-            let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+            texts.append((visible, (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")))
+            for dark in [false, true] {
+                let capture = dark ? try WiltedMacHeadless.render(WiltedMacRootView(model: model).environment(\.colorScheme, .dark), size: CGSize(width: width, height: 1400)) : bitmap
+                let attachment = XCTAttachment(data: try XCTUnwrap(capture.representation(using: .png, properties: [:])), uniformTypeIdentifier: "public.png")
+                attachment.name = "formats-minimum-\(visible ? "automatic-rail" : "collapsed-rail")-\(dark ? "dark" : "light")"; attachment.lifetime = .keepAlways; add(attachment)
+            }
+        }
+        let result = MinimumLarderCapture(texts: texts, releaseDates: model.episodes.map(\.releasedAt))
+        Self.minimumLarderCapture = result
+        return result
+    }
+
+    private func inspectMinimumLarder(assertDate: Bool) async throws {
+        let capture = try await minimumLarderCapture()
+        for (_, text) in capture.texts {
             if assertDate {
-                for episode in model.episodes {
-                    XCTAssertEqual(text.components(separatedBy: episode.releasedAt.formatted(date: .numeric, time: .omitted)).count - 1, 1,
+                for date in capture.releaseDates {
+                    XCTAssertEqual(text.components(separatedBy: date.formatted(date: .numeric, time: .omitted)).count - 1, 1,
                                    "Each episode owns one date line; the article has a separate date: \(text)")
                 }
                 XCTAssertTrue(text.contains("1h 02m"), text)
             } else { XCTAssertTrue(text.contains("Remove all 10 from Larder"), text) }
-            for dark in [false, true] {
-                let capture = dark ? try WiltedMacHeadless.render(WiltedMacRootView(model: model).environment(\.colorScheme, .dark), size: CGSize(width: width, height: 1400)) : bitmap
-                let attachment = XCTAttachment(data: try XCTUnwrap(capture.representation(using: .png, properties: [:])), uniformTypeIdentifier: "public.png")
-                attachment.name = "formats-minimum-\(assertDate ? "date" : "actions")-\(visible ? "automatic-rail" : "collapsed-rail")-\(dark ? "dark" : "light")"; attachment.lifetime = .keepAlways; add(attachment)
-            }
         }
     }
 
@@ -87,14 +108,11 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
                     XCTAssertTrue(text.contains("1h 02m"), text)
                     XCTAssertTrue(text.contains("Remove all 4 from Larder"), text)
                     XCTAssertEqual(text.components(separatedBy: "Evening").count - 1, 3, "each one-line title remains visible: \(text)")
-                    for dark in [false, true] {
-                        let capture = dark ? try WiltedMacHeadless.render(
-                            WiltedMacRootView(model: model).environment(\.colorScheme, .dark), size: size) : bitmap
-                        let attachment = XCTAttachment(data: try XCTUnwrap(capture.representation(using: .png, properties: [:])),
-                            uniformTypeIdentifier: "public.png")
-                        attachment.name = "larder-three-lines-\(scale)-\(Int(width))-\(layout.sidebar)-\(dark ? "dark" : "light")"
-                        attachment.lifetime = .keepAlways; add(attachment)
-                    }
+                    // The dark renders only fed attachments, never an assertion, so only the light capture is kept.
+                    let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])),
+                        uniformTypeIdentifier: "public.png")
+                    attachment.name = "larder-three-lines-\(scale)-\(Int(width))-\(layout.sidebar)-light"
+                    attachment.lifetime = .keepAlways; add(attachment)
                 }
             }
         }
@@ -535,6 +553,8 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
     /// Every labelled control is drawn inside the bar at every width the bar can have. Before the fix the
     /// fixed-size scrubber row ran past the right edge, so the readout and the buttons were cut off.
     func testEveryBarControlIsDrawnInsideTheBarFromTheWindowMinimum() throws {
+        // Share's text-fallback assertions below reuse the larder renders instead of drawing them again.
+        var larderLines: [String: [(text: String, top: CGFloat)]] = [:]
         for link in [page, nil] {
             for navigation in [WiltedMacNavigation.larder, .feeds] {
                 let model = playingModel(link: link, navigation: navigation)
@@ -546,6 +566,7 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
                                    "\(available.name) reserves the rail and split divider")
                     let lines = try recognizedPlayerLines(
                         bar(model, scale: available.scale), size: CGSize(width: available.width, height: 260))
+                    if navigation == .larder { larderLines["\(link != nil)-\(available.name)"] = lines }
                     var expected = ["of 30:00", "Transcript", "Notes"]
                     if navigation != .larder { expected.append("Larder") }
                     for text in expected {
@@ -556,6 +577,25 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
                 }
             }
         }
+
+        // The text fallback keeps the normal compact Share control inside the minimum-width bar.
+        for available in barWidths {
+            let lines = try XCTUnwrap(larderLines["false-\(available.name)"])
+            let linkedLines = try XCTUnwrap(larderLines["true-\(available.name)"])
+            XCTAssertEqual(lines.map(\.text), linkedLines.map(\.text),
+                           "text sharing adds no wider warning at \(available.name)")
+            XCTAssertTrue(lines.contains { $0.text.contains("Share") },
+                          "a readable Share action remains at \(available.name): \(lines.map(\.text))")
+            XCTAssertFalse(lines.contains { $0.text.contains("Playback position") },
+                           "the scrubber's label is for assistive technology only")
+        }
+        let linked = playingModel(link: page)
+        let source = try WiltedMacHeadless.viewSource("WiltedMacPlayerContent.swift")
+        let header = try XCTUnwrap(source.range(of: "WiltedMacPlaybackShareLink(model: model)"))
+        let rows = try XCTUnwrap(source.range(of: "ViewThatFits(in: .horizontal)"))
+        XCTAssertLessThan(header.lowerBound, rows.lowerBound,
+                          "Share sits in the always-visible header row, not in a row that can wrap away")
+        XCTAssertNotNil(linked.currentPlaybackShareURL)
     }
 
     func testTheBarKeepsItsOneRowFormWhereTheWindowHasRoom() throws {
@@ -588,31 +628,6 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
         XCTAssertGreaterThan(
             try top(narrow, "Transcript", in: narrowSize), try top(narrow, "of 30:00", in: narrowSize) + 8,
             "narrow: the section buttons wrap beneath the scrubber")
-    }
-
-    /// The text fallback keeps the normal compact Share control inside the minimum-width bar.
-    func testShareStaysInsideTheBarAtTheWindowMinimum() throws {
-        let linkless = playingModel(link: nil)
-        for available in barWidths {
-            XCTAssertEqual(available.sidebar, .rail, "\(available.name) retains the rail")
-            let lines = try recognizedPlayerLines(
-                bar(linkless, scale: available.scale), size: CGSize(width: available.width, height: 260))
-            let linkedLines = try recognizedPlayerLines(
-                bar(playingModel(link: page), scale: available.scale), size: CGSize(width: available.width, height: 260))
-            XCTAssertEqual(lines.map(\.text), linkedLines.map(\.text),
-                           "text sharing adds no wider warning at \(available.name)")
-            XCTAssertTrue(lines.contains { $0.text.contains("Share") },
-                          "a readable Share action remains at \(available.name): \(lines.map(\.text))")
-            XCTAssertFalse(lines.contains { $0.text.contains("Playback position") },
-                           "the scrubber's label is for assistive technology only")
-        }
-        let linked = playingModel(link: page)
-        let source = try WiltedMacHeadless.viewSource("WiltedMacPlayerContent.swift")
-        let header = try XCTUnwrap(source.range(of: "WiltedMacPlaybackShareLink(model: model)"))
-        let rows = try XCTUnwrap(source.range(of: "ViewThatFits(in: .horizontal)"))
-        XCTAssertLessThan(header.lowerBound, rows.lowerBound,
-                          "Share sits in the always-visible header row, not in a row that can wrap away")
-        XCTAssertNotNil(linked.currentPlaybackShareURL)
     }
 
     /// The side pane is the narrowest playback surface: 420 points whatever

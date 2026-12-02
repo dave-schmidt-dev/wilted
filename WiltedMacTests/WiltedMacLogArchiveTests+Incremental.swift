@@ -68,40 +68,30 @@ extension WiltedMacLogArchiveTests {
             category: "IncrementalArchive"
         )
 
-        // 1. Log synthetic old entry
+        // 1. Log the old entry, then the new one after it, and enumerate once for both.
         logger.error("old entry \(oldMarker, privacy: .public)")
+        try await Task.sleep(for: .milliseconds(20))
+        logger.error("new entry \(newMarker, privacy: .public)")
 
         let source = WiltedMacLogArchive.currentProcessSource()
         var oldEntryDate: Date?
-
-        let oldDeadline = ContinuousClock.now.advanced(by: .seconds(15))
-        while ContinuousClock.now < oldDeadline {
+        var allEntries: [WiltedMacLogArchiveEntry] = []
+        var newEntryDate: Date?
+        let deadline = ContinuousClock.now.advanced(by: .seconds(15))
+        while ContinuousClock.now < deadline {
             let entries = (try? source(nil)) ?? []
-            if let match = entries.first(where: { WiltedMacLogLine.render($0)?.contains(oldMarker) == true }) {
-                oldEntryDate = match.date
+            let old = entries.first(where: { WiltedMacLogLine.render($0)?.contains(oldMarker) == true })
+            let new = entries.first(where: { WiltedMacLogLine.render($0)?.contains(newMarker) == true })
+            if let old, let new {
+                oldEntryDate = old.date
+                newEntryDate = new.date
+                allEntries = entries
                 break
             }
             try await Task.sleep(for: .milliseconds(100))
         }
 
         let dateOld = try XCTUnwrap(oldEntryDate, "old synthetic entry must be enumerated by production source")
-
-        // 2. Log synthetic new entry after old entry
-        try await Task.sleep(for: .milliseconds(20))
-        logger.error("new entry \(newMarker, privacy: .public)")
-
-        var allEntries: [WiltedMacLogArchiveEntry] = []
-        var newEntryDate: Date?
-        let newDeadline = ContinuousClock.now.advanced(by: .seconds(15))
-        while ContinuousClock.now < newDeadline {
-            let entries = (try? source(nil)) ?? []
-            if let match = entries.first(where: { WiltedMacLogLine.render($0)?.contains(newMarker) == true }) {
-                allEntries = entries
-                newEntryDate = match.date
-                break
-            }
-            try await Task.sleep(for: .milliseconds(100))
-        }
 
         XCTAssertTrue(allEntries.contains { WiltedMacLogLine.render($0)?.contains(oldMarker) == true })
         XCTAssertTrue(allEntries.contains { WiltedMacLogLine.render($0)?.contains(newMarker) == true })

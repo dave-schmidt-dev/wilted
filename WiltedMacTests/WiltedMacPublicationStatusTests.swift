@@ -195,6 +195,9 @@ final class WiltedMacPublicationStatusTests: XCTestCase {
         let metrics = XCTAttachment(string: "hostBounds=\(host.bounds) sidebarWidth=\(sidebarWidth) footerAvailable=\(available) font=\(font.fontName) pointSize=\(pointSize) textWidth=\(textWidth) AXFooter=\(String(describing: footer)) AXNodes=\(nodes)")
         metrics.name = "footer-measurements-\(name)"; metrics.lifetime = .keepAlways; add(metrics)
 
+        // Only the full-sidebar capture asserts on the recognized text, so the doubled render and OCR
+        // pass is skipped for the narrower widths, where nothing reads its result.
+        guard fullSidebar else { return "" }
         // Upscale only the drawing; the shipping view still receives its actual point dimensions.
         // English language correction distinguishes a low-resolution y from v without changing UI.
         let doubled = try WiltedMacHeadless.render(
