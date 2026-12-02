@@ -26,51 +26,45 @@ final class WiltedMacIconHelpTests: XCTestCase {
                        IconButtonHelpAudit.missingHelpLines(in: source).count + 1)
     }
 
-    func testCommentsStringsAndNeighborHelpCannotSatisfyAMissingTooltip() {
-        let source = #"""
-        Button {} label: { Image(systemName: "play") }
-            // .help("Play")
-            .accessibilityLabel("literal .help( is not a modifier")
-        Button {} label: { Image(systemName: "pause") }
-            .help("Pause")
-        """#
-        XCTAssertEqual(IconButtonHelpAudit.missingHelpLines(in: source), [1])
-    }
-
-    func testIconOnlyLabelsAndSharedSemanticHelpAreCovered() {
-        let source = #"""
-        Button {} label: { Label("Play", systemImage: "play") }
-            .labelStyle(.iconOnly)
-        Button(action: action) { Image(systemName: symbol) }
-            .help(busy ? pending.message : label)
-        Button {} label: { Label("Pause", systemImage: "pause").labelStyle(.iconOnly) }
-            .help("Pause")
-        Button("Download") { download() }
-        Button {} label: { Label("Visible title", systemImage: "plus") }
-        """#
-        XCTAssertEqual(IconButtonHelpAudit.missingHelpLines(in: source), [1])
-    }
-
-    func testNestedAndContainerHelpDoNotSatisfyTheButtonModifierChain() {
-        let source = #"""
-        Group {
+    /// One audit input per case; each failure names its case.
+    func testTheAuditFindsOnlyButtonsWithoutTheirOwnHelp() {
+        let cases: [(name: String, source: String, missing: [Int])] = [
+            ("CommentsStringsAndNeighborHelpCannotSatisfyAMissingTooltip", #"""
             Button {} label: { Image(systemName: "play") }
-                .overlay { Text("overlay").help("Overlay help") }
-        }.help("Container help")
-        """#
-        XCTAssertEqual(IconButtonHelpAudit.missingHelpLines(in: source), [2])
-    }
-
-    func testBalancedClosuresAndInterpolatedStringsKeepButtonsSeparate() {
-        let source = #"""
-        Button { if ready { act() } } label: {
-            Image(systemName: "play")
-                .overlay { if busy { ProgressView() } }
-        }.help("Play \(name ?? "unknown")")
-        /* outer comment /* Button {} label: { Image() } */ */
-        Button(action: act) { Image(systemName: "pause") }
-        """#
-        XCTAssertEqual(IconButtonHelpAudit.missingHelpLines(in: source), [6])
+                // .help("Play")
+                .accessibilityLabel("literal .help( is not a modifier")
+            Button {} label: { Image(systemName: "pause") }
+                .help("Pause")
+            """#, [1]),
+            ("IconOnlyLabelsAndSharedSemanticHelpAreCovered", #"""
+            Button {} label: { Label("Play", systemImage: "play") }
+                .labelStyle(.iconOnly)
+            Button(action: action) { Image(systemName: symbol) }
+                .help(busy ? pending.message : label)
+            Button {} label: { Label("Pause", systemImage: "pause").labelStyle(.iconOnly) }
+                .help("Pause")
+            Button("Download") { download() }
+            Button {} label: { Label("Visible title", systemImage: "plus") }
+            """#, [1]),
+            ("NestedAndContainerHelpDoNotSatisfyTheButtonModifierChain", #"""
+            Group {
+                Button {} label: { Image(systemName: "play") }
+                    .overlay { Text("overlay").help("Overlay help") }
+            }.help("Container help")
+            """#, [2]),
+            ("BalancedClosuresAndInterpolatedStringsKeepButtonsSeparate", #"""
+            Button { if ready { act() } } label: {
+                Image(systemName: "play")
+                    .overlay { if busy { ProgressView() } }
+            }.help("Play \(name ?? "unknown")")
+            /* outer comment /* Button {} label: { Image() } */ */
+            Button(action: act) { Image(systemName: "pause") }
+            """#, [6]),
+        ]
+        for testCase in cases {
+            XCTAssertEqual(IconButtonHelpAudit.missingHelpLines(in: testCase.source), testCase.missing,
+                           "case \(testCase.name)")
+        }
     }
 }
 
