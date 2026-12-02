@@ -20,6 +20,12 @@
 #   ui-verify   the screen-seizing macos-ui-tests leg only (app/verify-release-ui).
 #   check-ui    exits non-zero unless every ui leg has a fresh receipt for this source.
 #
+# The four Swift-package legs (package_legs) run as one background group beside the
+# hosted legs: they are serial within the group, their output is buffered under a
+# temp directory and printed when the group ends, and each still records its own
+# receipt. Everything else keeps its serial order. A failure in either group fails
+# the run after both have finished.
+#
 # A leg's argv carries no absolute or per-worktree path: it runs from the repository
 # root and the build caches are resolved by the gate itself.
 set -Eeuo pipefail
@@ -40,6 +46,9 @@ headless_legs=(
   ios27-appintents-tests
   ios-pixel-snapshot-tests
 )
+# Subset of headless_legs that never touches a simulator or a Mac test host, so it can
+# run while the hosted legs do. Each must also appear in headless_legs.
+package_legs=(wiltedkit-tests cloudsync-tests playback-tests wiltedproducer-tests)
 ui_legs=(macos-ui-tests)
 # Variables that narrow a run or fake a leg: set in the caller, they stop a receipt.
 scope_variables=(
@@ -134,11 +143,63 @@ headless_leg() {
   gate_leg "$id" "$@" -- env "WILTED_GATE_LEGS=$id" bash scripts/test-gate.sh || failed+=("$id")
 }
 
+is_package_leg() {
+  local leg
+  for leg in "${package_legs[@]}"; do [[ "$leg" == "$1" ]] && return 0; done
+  return 1
+}
+
+# Body of the background package group. The receipt layer keeps what it used in shell
+# arrays that do not cross a subshell, so the group reports through files in $group_dir.
+package_group() {
+  local id
+  failed=()
+  GATE_LEGS_USED=()
+  for id in "${package_legs[@]}"; do headless_leg "$id"; done
+  : >"$group_dir/used"
+  : >"$group_dir/failed"
+  for id in ${GATE_LEGS_USED[@]+"${GATE_LEGS_USED[@]}"}; do printf '%s\n' "$id" >>"$group_dir/used"; done
+  for id in ${failed[@]+"${failed[@]}"}; do printf '%s\n' "$id" >>"$group_dir/failed"; done
+  [[ ${#failed[@]} -eq 0 ]]
+}
+
+group_pid=""
+group_dir=""
+group_parent=""
+group_cleanup() {
+  local status=$?
+  trap - EXIT INT TERM HUP
+  if [[ -n "$group_pid" ]] && kill -0 "$group_pid" 2>/dev/null; then
+    # The group has its own process group (set -m below): stop all of it, not only the subshell.
+    kill -TERM -- "-$group_pid" 2>/dev/null || true
+    wait "$group_pid" 2>/dev/null || true
+  fi
+  group_pid=""
+  [[ -z "$group_dir" ]] || wilted_temp_remove_owned_child "$group_dir" "$group_parent" wilted-verify-once. || true
+  group_dir=""
+  return "$status"
+}
+
 if [[ "$mode" != ui-verify ]]; then
   runtime="$(ios_runtime)" || { say 'error: no usable iOS simulator runtime'; exit 1; }
   runtime27="$(ios27_runtime)" || { say 'error: iOS 27.2 runtime unavailable'; exit 1; }
   macos_version="$(sw_vers -productVersion)"
+  # shellcheck source=scripts/lib/test-temp-state.sh
+  source "$repo_root/scripts/lib/test-temp-state.sh"
+  trap 'group_cleanup' EXIT
+  trap 'group_cleanup; exit 130' INT
+  trap 'group_cleanup; exit 143' TERM
+  trap 'group_cleanup; exit 129' HUP
+  group_parent="$(cd -P "${TMPDIR:?TMPDIR must be set}" 2>/dev/null && pwd)" || { say 'error: TMPDIR is unusable'; exit 1; }
+  group_dir="$(mktemp -d "$group_parent/wilted-verify-once.XXXXXX")" || { say 'error: cannot make the package group directory'; exit 1; }
+  wilted_temp_mark_owned "$group_dir" || { say 'error: cannot mark the package group directory'; exit 1; }
+  # A job-control background job gets its own process group, so the trap can stop the whole group.
+  set -m
+  package_group >"$group_dir/output" 2>&1 </dev/null &
+  group_pid=$!
+  set +m
   for id in "${headless_legs[@]}"; do
+    is_package_leg "$id" && continue
     case "$id" in
       macos-unit-tests) headless_leg "$id" --context "macos=$macos_version" ;;
       ios-unit-tests | ios-pixel-snapshot-tests) headless_leg "$id" --context "runtime=$runtime" ;;
@@ -146,6 +207,18 @@ if [[ "$mode" != ui-verify ]]; then
       *) headless_leg "$id" ;;
     esac
   done
+  group_status=0
+  wait "$group_pid" || group_status=$?
+  group_pid=""
+  say 'package legs finished (they ran beside the hosted legs); their output follows'
+  cat "$group_dir/output"
+  say 'end of package leg output'
+  while IFS= read -r id; do [[ -z "$id" ]] || GATE_LEGS_USED+=("$id"); done <"$group_dir/used"
+  while IFS= read -r id; do [[ -z "$id" ]] || failed+=("$id"); done <"$group_dir/failed"
+  # A group that died without reporting must still fail the run.
+  if ((group_status != 0)) && [[ ! -s "$group_dir/failed" ]]; then failed+=("package-legs(status=$group_status)"); fi
+  wilted_temp_remove_owned_child "$group_dir" "$group_parent" wilted-verify-once. || true
+  group_dir=""
 fi
 
 # The ui leg is only listed by release and headless; ui-verify runs it. Keep the

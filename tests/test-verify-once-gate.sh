@@ -17,6 +17,7 @@ adapter="$repo_root/.release/release-adapter.json"
 gate="$repo_root/scripts/verify-once-gate.sh"
 
 fail() { printf 'assertion failed: %s\n' "$*" >&2; exit 1; }
+source "$repo_root/scripts/lib/test-temp-state.sh"
 
 bash -n "$gate" || fail 'verify-once-gate.sh does not parse'
 bash -n "$repo_root/app/verify-release-ui" || fail 'verify-release-ui does not parse'
@@ -46,6 +47,11 @@ assert sorted(gate_legs) == sorted(kinds), (gate_legs, sorted(kinds))
 assert sorted(headless) == sorted(l for l, k in kinds.items() if k == "headless"), headless
 assert sorted(ui) == sorted(l for l, k in kinds.items() if k == "ui"), ui
 assert ui == ["macos-ui-tests"], ui
+# The concurrent package group is a subset of the headless legs and is never a hosted leg.
+package = array(script, "package_legs")
+assert package and set(package) <= set(headless), package
+hosted = set(re.search(r"HOSTED_LEGS = \{([^}]*)\}", (root / "scripts/lib/host-state.py").read_text()).group(1).replace('"', "").replace(",", " ").split())
+assert not hosted & set(package), hosted & set(package)
 # The deferred leg in test-gate.sh is the one ui leg.
 assert 'is_deferred_leg() {\n  [[ "$1" == "macos-ui-tests"' in (root / "scripts/test-gate.sh").read_text()
 # Every variable the adapter names as narrowing a run is refused by release and ui-verify.
@@ -217,6 +223,88 @@ for leg, scheme_name in leg_schemes.items():
 print(f"verify-once leg inputs verified: schemes={len(leg_schemes)}")
 PY
 
+# The package legs run as a background group beside the hosted legs. A fixture copy of the
+# wrapper runs against stub legs and a stub receipt layer (no native leg, no real receipts).
+concurrency_fixture="$(mktemp -d "${TMPDIR:?TMPDIR must be set}/wilted-verify-once-fixture.XXXXXX")"; wilted_temp_mark_owned "$concurrency_fixture"
+trap 'rm -rf "${tmp:-}" "${concurrency_fixture:-}"' EXIT
+fx="$concurrency_fixture"
+mkdir -p "$fx/wilted/scripts" "$fx/wilted/.release" "$fx/apple_developer/release_tools/templates" "$fx/bin" "$fx/scratch"
+cp "$gate" "$fx/wilted/scripts/verify-once-gate.sh"
+ln -s "$repo_root/scripts/lib" "$fx/wilted/scripts/lib"
+cat >"$fx/wilted/scripts/select-ios-simulator.py" <<'PYSTUB'
+import sys
+sys.stdin.read()
+print("runtime-stub\tname")
+PYSTUB
+cat >"$fx/wilted/scripts/run-bounded.py" <<'PYSTUB'
+import os, sys
+os.execvp(sys.argv[sys.argv.index("--") + 1], sys.argv[sys.argv.index("--") + 1:])
+PYSTUB
+printf '%s\n' '#!/usr/bin/env bash' 'echo "{}"' >"$fx/bin/xcrun"
+chmod +x "$fx/bin/xcrun"
+# Stub receipt layer: records each passing leg and the legs the wrapper ended up using.
+cat >"$fx/apple_developer/release_tools/templates/gate_receipts.sh" <<'STUB'
+gate_legs_init() { GATE_LEGS_USED=(); GATE_LEGS_DEFERRED=(); }
+gate_leg() {
+  local id=$1; shift
+  while [ "$1" != -- ]; do shift; done; shift
+  "$@" || return $?
+  printf '%s\n' "$id" >>"$STUB_RECEIPTS"
+  GATE_LEGS_USED+=("$id=digest")
+  printf 'gate-leg %s: passed, receipt recorded\n' "$id"
+}
+gate_legs_finish() { printf '%s\n' "${GATE_LEGS_USED[@]}" | sort >"$STUB_USED"; }
+STUB
+# Stub gate: wiltedkit-tests and xcodegen-reproducible each wait for the other, so both can
+# only pass when the package group and the hosted legs really overlap.
+cat >"$fx/wilted/scripts/test-gate.sh" <<'STUB'
+#!/usr/bin/env bash
+leg="$WILTED_GATE_LEGS"
+echo "stub-leg-output $leg"
+wait_for() { for _ in $(seq 1 100); do [ -e "$1" ] && return 0; sleep 0.1; done; return 1; }
+case "$leg" in
+  wiltedkit-tests) : >"$STUB_DIR/pkg-started"; wait_for "$STUB_DIR/hosted-started" || { echo "stub: no overlap" >&2; exit 3; } ;;
+  xcodegen-reproducible) : >"$STUB_DIR/hosted-started"; wait_for "$STUB_DIR/pkg-started" || { echo "stub: no overlap" >&2; exit 3; } ;;
+esac
+[[ "$leg" != "${STUB_HANG_LEG:-}" ]] || { echo "$$" >"$STUB_DIR/hang-pid"; sleep 60; }
+[[ "$leg" != "${STUB_FAIL_LEG:-}" ]] || { echo "stub-failure $leg" >&2; exit 1; }
+STUB
+touch "$fx/wilted/.release/release-adapter.json"
+run_wrapper() {
+  rm -f "$fx"/pkg-started "$fx"/hosted-started "$fx"/receipts "$fx"/used
+  (cd "$fx/wilted" && env PATH="$fx/bin:$PATH" TMPDIR="$fx/scratch" STUB_DIR="$fx" STUB_RECEIPTS="$fx/receipts" STUB_USED="$fx/used" \
+    STUB_FAIL_LEG="${1:-}" bash scripts/verify-once-gate.sh headless) >"$fx/out" 2>&1
+}
+if run_wrapper; then :; else cat "$fx/out" >&2; fail 'the concurrent package group run failed (or the groups did not overlap)'; fi
+for leg in xcodegen-reproducible wiltedkit-tests cloudsync-tests playback-tests wiltedproducer-tests macos-unit-tests ios-unit-tests ios27-appintents-tests ios-pixel-snapshot-tests; do
+  grep -Fxq "$leg" "$fx/receipts" || fail "no receipt recorded for $leg"
+  grep -Fxq "$leg=digest" "$fx/used" || fail "$leg missing from the legs the wrapper used"
+  grep -Fq "stub-leg-output $leg" "$fx/out" || fail "no output for $leg"
+done
+[[ -z "$(ls -A "$fx/scratch")" ]] || fail "the wrapper left temp state behind: $(ls -A "$fx/scratch")"
+if run_wrapper wiltedproducer-tests; then cat "$fx/out" >&2; fail 'a failing package leg did not fail the run'; fi
+grep -Fq 'failed legs: wiltedproducer-tests' "$fx/out" || { cat "$fx/out" >&2; fail 'the failing package leg was not named'; }
+grep -Fq 'stub-failure wiltedproducer-tests' "$fx/out" || fail 'the failing package leg output was lost'
+for leg in macos-unit-tests ios-pixel-snapshot-tests cloudsync-tests; do
+  grep -Fxq "$leg" "$fx/receipts" || fail "$leg did not report after a package leg failed"
+done
+[[ -z "$(ls -A "$fx/scratch")" ]] || fail 'a failed run left temp state behind'
+if run_wrapper macos-unit-tests; then cat "$fx/out" >&2; fail 'a failing hosted leg did not fail the run'; fi
+grep -Fxq wiltedproducer-tests "$fx/receipts" || fail 'package legs did not finish after a hosted failure'
+# An interrupted run stops the package group's process group and leaves no temp state.
+rm -f "$fx/hang-pid"
+(cd "$fx/wilted" && exec env PATH="$fx/bin:$PATH" TMPDIR="$fx/scratch" STUB_DIR="$fx" STUB_RECEIPTS="$fx/receipts" STUB_USED="$fx/used" \
+  STUB_HANG_LEG=cloudsync-tests bash scripts/verify-once-gate.sh headless) >"$fx/out" 2>&1 &
+wrapper_pid=$!
+for _ in $(seq 1 100); do [[ -s "$fx/hang-pid" ]] && break; sleep 0.1; done
+[[ -s "$fx/hang-pid" ]] || { cat "$fx/out" >&2; kill "$wrapper_pid" 2>/dev/null; fail 'the hanging package leg never started'; }
+hang_pid="$(cat "$fx/hang-pid")"
+kill -TERM "$wrapper_pid"
+wait "$wrapper_pid" 2>/dev/null || true
+! kill -0 "$hang_pid" 2>/dev/null || { kill "$hang_pid" 2>/dev/null; fail 'an interrupted run left the package group running'; }
+[[ -z "$(ls -A "$fx/scratch")" ]] || fail 'an interrupted run left temp state behind'
+printf 'verify-once package group contract passed\n'
+
 if [[ ! -f "$central/release_tools/templates/gate_receipts.sh" ]]; then
   printf 'test-verify-once-gate: apple_developer sibling not found; skipped receipt checks\n' >&2
   printf 'verify-once gate contract passed (receipt checks skipped)\n'
@@ -248,7 +336,7 @@ grep -Fq 'WARNING skipped=true' <<<"$output" || fail 'check-ui override did not 
 # The failure diagnostic the local gate writes is accepted by the release runner's own validator.
 source "$repo_root/scripts/lib/test-temp-state.sh"
 tmp="$(mktemp -d "${TMPDIR:?TMPDIR must be set}/wilted-verify-once.XXXXXX")"; wilted_temp_mark_owned "$tmp"
-trap 'rm -rf "$tmp"' EXIT
+trap 'rm -rf "${tmp:-}" "${concurrency_fixture:-}"' EXIT
 printf "Test Case '-[WiltedMacTests.FooTests testBar]' failed (0.1 seconds).\n" >"$tmp/attempt.log"
 (cd "$tmp" && python3 "$repo_root/scripts/gate-diagnostic.py" --log attempt.log --output out.json --failed-legs macos-unit-tests)
 PYTHONPATH="$central" python3 - "$tmp/out.json" <<'PY'
