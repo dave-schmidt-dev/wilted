@@ -164,8 +164,8 @@ extension LibraryAppModel {
     func awaitAnswer(
         for entryID: ItemID, intentID: String, runID: UUID, context: LibraryMediaContext
     ) async throws -> LibraryMediaAnswer {
-        let timing = mediaTiming, clock = ContinuousClock()
-        let start = clock.now
+        let timing = mediaTiming
+        let start = timing.awaitNow()
         let halfway = start.advanced(by: timing.offerTimeout / 2)
         let requestedAt = now()
         let requestedSince = media[entryID]?.startedAt ?? requestedAt
@@ -180,7 +180,7 @@ extension LibraryAppModel {
             let ticking = tickState.tick != nil
             if ticking, let readAt = tickState.offersReadAt, readAt >= requestedAt,
                let offer = tickState.offers[entryID], offer.state != .available { return .offer(offer) }
-            let recheck = ticking && !rechecked && clock.now >= halfway
+            let recheck = ticking && !rechecked && timing.awaitNow() >= halfway
             if !ticking || recheck {
                 rechecked = rechecked || recheck
                 if let offer = try await readOffer(for: entryID, context: context) { return .offer(offer) }
@@ -188,7 +188,7 @@ extension LibraryAppModel {
             }
             if let status = deviceLinkState.link?.status(intentID: intentID), Self.rank(status.stage) > Self.rank(stage) {
                 stage = status.stage
-                stageSince = clock.now
+                stageSince = timing.awaitNow()
                 switch status.stage {
                 case .failed: return .failed(Self.failureText(status.detail))
                 case .answered: break // the offer follows; the row keeps what it said
@@ -196,7 +196,7 @@ extension LibraryAppModel {
                 case .sending: setMedia(.requested(since: requestedSince, stage: .sending), entryID, runID)
                 }
             }
-            let waited = clock.now - stageSince
+            let waited = timing.awaitNow() - stageSince
             switch stage {
             case nil where waited >= timing.offerTimeout: return .macNotAnswering
             case .received? where waited >= timing.queuedTimeout: return .macNotAnswering
@@ -207,7 +207,7 @@ extension LibraryAppModel {
             default: break
             }
             // Looking at the tick's findings costs nothing, so that check is quick.
-            try await Task.sleep(for: ticking ? min(timing.pollInterval, .seconds(1)) : timing.pollInterval)
+            try await timing.awaitSleep(ticking ? min(timing.pollInterval, .seconds(1)) : timing.pollInterval)
         }
     }
 

@@ -170,6 +170,10 @@ struct LibraryMediaTiming: Sendable {
     var macRecheckDelay: Duration = .seconds(SyncCadence.backoffCap)
     /// How a retry waits. Tests replace it so a retry costs no real time.
     var retrySleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    /// The clock `awaitAnswer` measures its limits on, and how it waits between looks. Tests replace both
+    /// with virtual time.
+    var awaitNow: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
+    var awaitSleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     /// Where media jobs persist; nil puts the file beside the intent outbox.
     var jobStoreURL: URL? = nil
 }

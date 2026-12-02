@@ -30,6 +30,25 @@ final class LibraryRequestProgressTests: XCTestCase {
         return timing
     }
 
+    /// Runs `awaitAnswer` on `time`: its limits and looks move only when the test advances the clock, one
+    /// 100 ms look at a time, so a long limit costs a few steps rather than real seconds.
+    private func virtual(_ timing: LibraryMediaTiming, _ time: VirtualTime) -> LibraryMediaTiming {
+        var timing = timing
+        let base = ContinuousClock.now, start = time.now
+        timing.pollInterval = .milliseconds(100)
+        timing.awaitNow = { base.advanced(by: .seconds(time.now.timeIntervalSince(start))) }
+        timing.awaitSleep = { duration in
+            let parts = duration.components
+            try await time.sleep(Double(parts.seconds) + Double(parts.attoseconds) / 1e18)
+        }
+        return timing
+    }
+
+    /// Moves virtual time a look at a time until `condition` holds (at most 10 virtual seconds).
+    private func advance(_ time: VirtualTime, until condition: () -> Bool) async {
+        for _ in 0..<100 where !condition() { await time.advance(by: 0.1) }
+    }
+
     /// Waits for the row to say it is waiting for the Mac, with the time it checks again.
     private func waitsOnTheMac(_ rig: HandshakeRig) async throws {
         try await rig.eventually("the row waits for the Mac") {
@@ -67,16 +86,19 @@ final class LibraryRequestProgressTests: XCTestCase {
     }
 
     func testAReceivedRequestKeepsWaitingPastTheSilenceLimit() async throws {
-        let rig = try await makeRig(timing(silence: .milliseconds(300)))
+        let time = VirtualTime()
+        let rig = try await makeRig(virtual(timing(silence: .milliseconds(300)), time))
         let intent = try await request(rig)
         try await rig.macReports(.received, intentID: intent, entry: entry)
-        try await rig.eventually("the row says queued") { self.stage(rig) == .queued }
+        await advance(time) { self.stage(rig) == .queued }
+        XCTAssertEqual(stage(rig), .queued, "the row says queued")
 
-        try await Task.sleep(for: .milliseconds(900)) // three times the silence limit
+        await time.advance(by: 0.9) // three times the silence limit
         XCTAssertEqual(stage(rig), .queued, "in line on the Mac is not silence")
         XCTAssertTrue(rig.model.mediaState(for: rig.id(entry)).isInFlight)
 
         try await rig.macPublishesAudio(entry)
+        await advance(time) { rig.model.mediaState(for: rig.id(self.entry)) == .onPhone }
         await rig.model.waitForMedia(entryID: rig.id(entry))
         XCTAssertEqual(rig.model.mediaState(for: rig.id(entry)), .onPhone, "and the offer still completes it")
     }
@@ -92,15 +114,18 @@ final class LibraryRequestProgressTests: XCTestCase {
     }
 
     func testASendingRequestShowsItAndKeepsWaitingPastTheSilenceLimit() async throws {
-        let rig = try await makeRig(timing(silence: .milliseconds(300)))
+        let time = VirtualTime()
+        let rig = try await makeRig(virtual(timing(silence: .milliseconds(300)), time))
         let intent = try await request(rig)
         try await rig.macReports(.sending, intentID: intent, entry: entry)
-        try await rig.eventually("the row says the Mac is sending") { self.stage(rig) == .sending }
+        await advance(time) { self.stage(rig) == .sending }
+        XCTAssertEqual(stage(rig), .sending, "the row says the Mac is sending")
 
-        try await Task.sleep(for: .milliseconds(900))
+        await time.advance(by: 0.9)
         XCTAssertEqual(stage(rig), .sending)
 
         try await rig.macPublishesAudio(entry)
+        await advance(time) { rig.model.mediaState(for: rig.id(self.entry)) == .onPhone }
         await rig.model.waitForMedia(entryID: rig.id(entry))
         XCTAssertEqual(rig.model.mediaState(for: rig.id(entry)), .onPhone)
     }
@@ -195,30 +220,34 @@ final class LibraryRequestProgressTests: XCTestCase {
     }
 
     func testOneDirectReadOfTheOffersAndTheLinkAtHalfwayThroughTheSilenceLimit() async throws {
-        let rig = try await makeRig(timing(silence: .milliseconds(800)), realClock: true)
+        let time = VirtualTime()
+        let rig = try await makeRig(virtual(timing(silence: .milliseconds(800)), time), realClock: true)
         await rig.model.sceneBecameActive()
         await rig.model.start()
         let offerReads = rig.probe.directOfferReads, linkReads = rig.probe.directLinkReads
 
         let intent = try await request(rig)
         try await rig.macReports(.received, intentID: intent, entry: entry) // no round runs: only the recheck can see it
-        try await rig.eventually("the halfway recheck finds the stage", timeout: .seconds(3)) { self.stage(rig) == .queued }
-        try await Task.sleep(for: .milliseconds(600)) // now past the 800 ms silence limit
+        await advance(time) { self.stage(rig) == .queued }
+        XCTAssertEqual(stage(rig), .queued, "the halfway recheck finds the stage")
+        await time.advance(by: 0.6) // now past the 800 ms silence limit
         XCTAssertEqual(rig.probe.directOfferReads - offerReads, 1, "one recheck of the offers")
         XCTAssertEqual(rig.probe.directLinkReads - linkReads, 1, "and of the link")
         XCTAssertEqual(stage(rig), .queued, "received outlasts the 800 ms silence limit")
     }
 
     func testAnAnsweredRequestGetsOneDirectReadOfTheOffersWhenTheRoundsMissIt() async throws {
-        let rig = try await makeRig(timing(silence: .seconds(1), answered: .milliseconds(600)), realClock: true)
+        let time = VirtualTime()
+        let rig = try await makeRig(virtual(timing(silence: .seconds(1), answered: .milliseconds(600)), time), realClock: true)
         await rig.model.sceneBecameActive()
         await rig.model.start()
 
         let intent = try await request(rig)
         try await rig.macReports(.answered, intentID: intent, entry: entry)
         // The halfway recheck (0.5 s) learns the stage; the offer shows up only after it, and no round runs.
-        try await Task.sleep(for: .milliseconds(700))
+        await time.advance(by: 0.7)
         try await rig.macPublishesAudio(entry)
+        await advance(time) { rig.model.mediaState(for: rig.id(self.entry)) == .onPhone }
         await rig.model.waitForMedia(entryID: rig.id(entry))
         XCTAssertEqual(rig.model.mediaState(for: rig.id(entry)), .onPhone, "the read when the answered limit ends finds it")
     }
