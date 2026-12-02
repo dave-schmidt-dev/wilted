@@ -3,17 +3,178 @@ import XCTest
 /// Exercises the production `LibraryRoot` over a local-only fixture.
 @MainActor
 final class WiltediOSMVPFlowUITests: XCTestCase {
-    func testLibraryRootFixtureRendersProductionRootAndPlaysWithoutLiveTransport() {
+    /// One launch of the `normal` scenario, in the order the former tests need: Settings and the Sort and Group
+    /// menus come before playback (while audio plays the UI never goes idle, and each later step waits out
+    /// XCUITest's 60 s animation timeout), then the first play, the episode actions, and the skip and hold seeks.
+    func testLibraryRootNormalScenarioJourney() throws {
         let app = launchLibraryRoot(.normal)
-        let play = app.buttons["wilted-library-play-\(Self.firstEpisode)"]
-        XCTAssertTrue(play.waitForExistence(timeout: 10))
-        play.tap()
 
-        let toggle = app.buttons["wilted-player-mini-toggle"]
-        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
-        XCTAssertTrue(waitForLabel("Pause", on: toggle))
-        XCTAssertEqual(fullPlayerStatus(in: app), "Playing")
-        assertNoLiveTransport(in: app)
+        XCTContext.runActivity(named: "Sync status names the phone fetch after the fixture fetch") { _ in
+            XCTAssertFalse(app.descendants(matching: .any)["wilted-library-throttle"].exists)
+            XCTAssertFalse(app.descendants(matching: .any)["wilted-library-error"].exists)
+            let status = settingsSyncStatus(in: app)
+            XCTAssertTrue(waitForPrefix("Fetched · ", on: status), status.label)
+            assertNoLiveTransport(in: app)
+            let settings = app.descendants(matching: .any)["wilted-library-settings"]
+            let done = settings.buttons["Done"]
+            XCTAssertTrue(done.waitForExistence(timeout: 5), "Settings closes with Done")
+            done.tap()
+            XCTAssertTrue(waitForDisappearance(of: settings), "Settings closes before the list is used again")
+        }
+
+        XCTContext.runActivity(named: "Sort and Group are display only") { _ in
+            let organize = app.buttons["wilted-library-organize"]
+            XCTAssertTrue(organize.waitForExistence(timeout: 10))
+            let note = app.descendants(matching: .any)["wilted-library-order-note"].firstMatch
+            let group = app.descendants(matching: .any)["wilted-library-group-Fixture Show"].firstMatch
+            let count = app.descendants(matching: .any)["wilted-library-count"].firstMatch
+            XCTAssertFalse(note.exists, "the default is the play order, with nothing to explain")
+
+            organize.tap()
+            app.buttons["Newest"].tap()
+            XCTAssertTrue(note.waitForExistence(timeout: 5))
+            XCTAssertTrue(note.label.contains("Sorted by Newest"), note.label)
+            XCTAssertTrue(note.label.contains("play order"), note.label)
+            organize.tap()
+            app.buttons["Play order"].tap()
+            XCTAssertTrue(waitForDisappearance(of: note))
+
+            organize.tap()
+            app.buttons["Feed"].tap()
+            XCTAssertTrue(group.waitForExistence(timeout: 5))
+            organize.tap()
+            app.buttons["No Grouping"].tap()
+            XCTAssertTrue(count.waitForExistence(timeout: 5))
+            XCTAssertFalse(group.exists)
+
+            organize.tap()
+            app.buttons["Newest"].tap()
+            organize.tap()
+            app.buttons["Feed"].tap()
+            XCTAssertTrue(group.waitForExistence(timeout: 5))
+            XCTAssertTrue(note.exists)
+
+            let play = app.buttons["wilted-library-play-\(Self.firstEpisode)"]
+            XCTAssertTrue(play.waitForExistence(timeout: 5))
+            play.tap()
+            let toggle = app.buttons["wilted-player-mini-toggle"]
+            XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+            XCTAssertTrue(waitForLabel("Pause", on: toggle))
+            assertNoLiveTransport(in: app)
+        }
+
+        XCTContext.runActivity(named: "The fixture renders the production root and plays") { _ in
+            // The Sort and Group activity already pressed Play on the first episode.
+            let toggle = app.buttons["wilted-player-mini-toggle"]
+            XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+            XCTAssertTrue(waitForLabel("Pause", on: toggle))
+            XCTAssertEqual(fullPlayerStatus(in: app), "Playing")
+            assertNoLiveTransport(in: app)
+        }
+
+        XCTContext.runActivity(named: "Episode actions keep both names and ask before acting") { _ in
+            // The full player is open and playing: pause from its own toggle, then read its status.
+            let fullToggle = app.buttons["wilted-player-toggle"]
+            XCTAssertTrue(fullToggle.waitForExistence(timeout: 5))
+            XCTAssertTrue(waitForLabel("Pause", on: fullToggle))
+            fullToggle.tap()
+            XCTAssertTrue(waitForLabel("Play", on: fullToggle))
+            XCTAssertEqual(app.staticTexts["wilted-player-status"].label, "Paused")
+
+            let menu = app.buttons["wilted-player-episode-actions"]
+            let actions = [("wilted-player-mark-completed", "Mark completed", "Mark completed?"),
+                           ("wilted-player-remove-from-larder", "Remove from Larder", "Remove from the Larder?")]
+            for (identifier, label, question) in actions {
+                XCTAssertTrue(menu.waitForExistence(timeout: 5))
+                menu.tap()
+                let choice = app.buttons[identifier]
+                XCTAssertTrue(choice.waitForExistence(timeout: 5))
+                XCTAssertEqual(choice.label, label)
+                choice.tap()
+                XCTAssertTrue(app.staticTexts[question].waitForExistence(timeout: 5))
+                XCTAssertTrue(app.buttons[label].exists)
+                // iOS 26 anchors the question to the menu button as a popover, which has no Cancel button;
+                // tapping outside it cancels the same way.
+                let cancel = app.buttons["Cancel"]
+                if cancel.waitForExistence(timeout: 2) {
+                    cancel.tap()
+                } else {
+                    app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
+                }
+                XCTAssertTrue(app.staticTexts[question].waitForNonExistence(timeout: 5), "the question closes without acting")
+            }
+            XCTAssertTrue(menu.waitForExistence(timeout: 5), "Cancelling leaves the episode available")
+            app.buttons["wilted-player-done"].tap()
+        }
+
+        try XCTContext.runActivity(named: "Tap skips and held seeking stop on release") { _ in
+            // Native presses exercise the shipping hold gesture over real prepared fixture audio. The previous
+            // activity left the episode paused with the mini-player showing.
+            let miniToggle = app.buttons["wilted-player-mini-toggle"]
+            XCTAssertTrue(miniToggle.waitForExistence(timeout: 5))
+            XCTAssertTrue(waitForLabel("Play", on: miniToggle))
+            XCTAssertEqual(fullPlayerStatus(in: app), "Paused")
+
+            let scrubber = app.descendants(matching: .any)["wilted-player-scrubber"].firstMatch
+            XCTAssertTrue(scrubber.waitForExistence(timeout: 5))
+            let initial = try holdJourneyPosition(scrubber)
+            let forward = app.buttons["wilted-player-forward"]
+            let backward = app.buttons["wilted-player-back"]
+            XCTAssertTrue(forward.isHittable)
+            XCTAssertTrue(backward.isHittable)
+            forward.tap()
+            XCTAssertEqual(try holdJourneyPosition(scrubber), initial + 30)
+            forward.tap()
+            XCTAssertEqual(try holdJourneyPosition(scrubber), initial + 60)
+            backward.tap()
+            let beforeForwardHold = try holdJourneyPosition(scrubber)
+            XCTAssertEqual(beforeForwardHold, initial + 45)
+
+            forward.press(forDuration: 1.4)
+            let afterForwardHold = try holdJourneyPosition(scrubber)
+            XCTAssertGreaterThan(afterForwardHold - beforeForwardHold, 0)
+            XCTAssertLessThan(afterForwardHold - beforeForwardHold, 15,
+                              "8x hold movement must exclude an accidental 30-second tap")
+            XCTAssertTrue(waitForLabel("Play", on: app.buttons["wilted-player-toggle"]))
+            let forwardReleased = try XCTUnwrap(scrubber.value as? String)
+            let forwardChanges = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value != %@", forwardReleased), object: scrubber)
+            forwardChanges.isInverted = true
+            XCTAssertEqual(XCTWaiter.wait(for: [forwardChanges], timeout: 1.4), .completed,
+                           "release must stop seeking while the prepared fixture remains paused")
+
+            backward.press(forDuration: 1.4)
+            let afterBackwardHold = try holdJourneyPosition(scrubber)
+            XCTAssertGreaterThan(afterForwardHold - afterBackwardHold, 0)
+            XCTAssertLessThan(afterForwardHold - afterBackwardHold, 15,
+                              "a recognized backward hold must not also perform its 15-second tap")
+            XCTAssertTrue(waitForLabel("Play", on: app.buttons["wilted-player-toggle"]))
+            let backwardReleased = try XCTUnwrap(scrubber.value as? String)
+            let backwardChanges = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value != %@", backwardReleased), object: scrubber)
+            backwardChanges.isInverted = true
+            XCTAssertEqual(XCTWaiter.wait(for: [backwardChanges], timeout: 1.4), .completed)
+
+            app.buttons["wilted-player-done"].tap()
+            let miniScrubber = app.descendants(matching: .any)["wilted-player-mini-scrubber"].firstMatch
+            XCTAssertTrue(miniScrubber.waitForExistence(timeout: 5))
+            XCTAssertEqual(try holdJourneyPosition(miniScrubber), afterBackwardHold)
+            let miniBack = app.buttons["wilted-player-mini-back"]
+            XCTAssertTrue(miniBack.isHittable)
+            miniBack.press(forDuration: 1.4)
+            let afterMiniHold = try holdJourneyPosition(miniScrubber)
+            XCTAssertGreaterThan(afterBackwardHold - afterMiniHold, 0)
+            XCTAssertLessThan(afterBackwardHold - afterMiniHold, 15)
+            XCTAssertTrue(waitForLabel("Play", on: miniToggle))
+            let miniReleased = try XCTUnwrap(miniScrubber.value as? String)
+            let miniChanges = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value != %@", miniReleased), object: miniScrubber)
+            miniChanges.isInverted = true
+            XCTAssertEqual(XCTWaiter.wait(for: [miniChanges], timeout: 1.4), .completed)
+            XCTAssertEqual(fullPlayerStatus(in: app), "Paused")
+            XCTAssertEqual(try holdJourneyPosition(scrubber), afterMiniHold)
+            assertNoLiveTransport(in: app)
+        }
     }
 
     /// A genuine simulator swipe enters SwiftUI's interacting phase and hands the transcript to
@@ -201,96 +362,6 @@ final class WiltediOSMVPFlowUITests: XCTestCase {
         assertNoLiveTransport(in: app)
     }
 
-    func testPlayerEpisodeActionsKeepBothNamesAndAskBeforeActing() {
-        let app = launchLibraryRoot(.normal)
-        let play = app.buttons["wilted-library-play-\(Self.firstEpisode)"]
-        XCTAssertTrue(play.waitForExistence(timeout: 10))
-        play.tap()
-        let toggle = app.buttons["wilted-player-mini-toggle"]
-        XCTAssertTrue(waitForLabel("Pause", on: toggle))
-        toggle.tap()
-        XCTAssertEqual(fullPlayerStatus(in: app), "Paused")
-
-        let menu = app.buttons["wilted-player-episode-actions"]
-        let actions = [("wilted-player-mark-completed", "Mark completed", "Mark completed?"),
-                       ("wilted-player-remove-from-larder", "Remove from Larder", "Remove from the Larder?")]
-        for (identifier, label, question) in actions {
-            XCTAssertTrue(menu.waitForExistence(timeout: 5))
-            menu.tap()
-            let choice = app.buttons[identifier]
-            XCTAssertTrue(choice.waitForExistence(timeout: 5))
-            XCTAssertEqual(choice.label, label)
-            choice.tap()
-            XCTAssertTrue(app.staticTexts[question].waitForExistence(timeout: 5))
-            XCTAssertTrue(app.buttons[label].exists)
-            // iOS 26 anchors the question to the menu button as a popover, which has no Cancel button;
-            // tapping outside it cancels the same way.
-            let cancel = app.buttons["Cancel"]
-            if cancel.waitForExistence(timeout: 2) {
-                cancel.tap()
-            } else {
-                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
-            }
-            XCTAssertTrue(app.staticTexts[question].waitForNonExistence(timeout: 5), "the question closes without acting")
-        }
-        XCTAssertTrue(menu.waitForExistence(timeout: 5), "Cancelling leaves the episode available")
-    }
-
-    /// Sort and Group are display only: choosing them says playback still follows the play order, groups
-    /// the list under its feed, and an episode still plays from the changed list. Every menu step comes
-    /// before the play tap: while audio plays the UI never goes idle, and each later step waits out
-    /// XCUITest's 60 s animation timeout.
-    func testLibraryRootSortAndGroupAreDisplayOnly() {
-        let app = launchLibraryRoot(.normal)
-        let organize = app.buttons["wilted-library-organize"]
-        XCTAssertTrue(organize.waitForExistence(timeout: 10))
-        let note = app.descendants(matching: .any)["wilted-library-order-note"].firstMatch
-        let group = app.descendants(matching: .any)["wilted-library-group-Fixture Show"].firstMatch
-        let count = app.descendants(matching: .any)["wilted-library-count"].firstMatch
-        XCTAssertFalse(note.exists, "the default is the play order, with nothing to explain")
-
-        organize.tap()
-        app.buttons["Newest"].tap()
-        XCTAssertTrue(note.waitForExistence(timeout: 5))
-        XCTAssertTrue(note.label.contains("Sorted by Newest"), note.label)
-        XCTAssertTrue(note.label.contains("play order"), note.label)
-        organize.tap()
-        app.buttons["Play order"].tap()
-        XCTAssertTrue(waitForDisappearance(of: note))
-
-        organize.tap()
-        app.buttons["Feed"].tap()
-        XCTAssertTrue(group.waitForExistence(timeout: 5))
-        organize.tap()
-        app.buttons["No Grouping"].tap()
-        XCTAssertTrue(count.waitForExistence(timeout: 5))
-        XCTAssertFalse(group.exists)
-
-        organize.tap()
-        app.buttons["Newest"].tap()
-        organize.tap()
-        app.buttons["Feed"].tap()
-        XCTAssertTrue(group.waitForExistence(timeout: 5))
-        XCTAssertTrue(note.exists)
-
-        let play = app.buttons["wilted-library-play-\(Self.firstEpisode)"]
-        XCTAssertTrue(play.waitForExistence(timeout: 5))
-        play.tap()
-        let toggle = app.buttons["wilted-player-mini-toggle"]
-        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
-        XCTAssertTrue(waitForLabel("Pause", on: toggle))
-        assertNoLiveTransport(in: app)
-    }
-
-    func testLibraryRootSyncStatusNamesThePhoneFetchAfterTheFixtureFetch() {
-        let app = launchLibraryRoot(.normal)
-        XCTAssertFalse(app.descendants(matching: .any)["wilted-library-throttle"].exists)
-        XCTAssertFalse(app.descendants(matching: .any)["wilted-library-error"].exists)
-        let status = settingsSyncStatus(in: app)
-        XCTAssertTrue(waitForPrefix("Fetched · ", on: status), status.label)
-        assertNoLiveTransport(in: app)
-    }
-
     /// The native cancel action keeps the real saved mirror despite an empty fixture Mac queue.
     func testLibraryRootKeepHeldPreservesSavedLibraryAndDownloads() {
         let app = launchLibraryRoot(.heldAccount)
@@ -337,79 +408,6 @@ final class WiltediOSMVPFlowUITests: XCTestCase {
         _ = settingsSyncStatus(in: app)
         XCTAssertFalse(app.buttons["wilted-use-current-account"].exists)
         assertCachedEpisodes(0, in: app)
-        assertNoLiveTransport(in: app)
-    }
-
-    /// Native presses exercise the shipping hold gesture over real prepared fixture audio.
-    func testLibraryRootTapSkipsAndHeldSeekingStopOnRelease() throws {
-        let app = launchLibraryRoot(.normal)
-        let play = app.buttons["wilted-library-play-\(Self.firstEpisode)"]
-        XCTAssertTrue(play.waitForExistence(timeout: 10))
-        play.tap()
-        let miniToggle = app.buttons["wilted-player-mini-toggle"]
-        XCTAssertTrue(waitForLabel("Pause", on: miniToggle))
-        miniToggle.tap()
-        XCTAssertTrue(waitForLabel("Play", on: miniToggle))
-        XCTAssertEqual(fullPlayerStatus(in: app), "Paused")
-
-        let scrubber = app.descendants(matching: .any)["wilted-player-scrubber"].firstMatch
-        XCTAssertTrue(scrubber.waitForExistence(timeout: 5))
-        let initial = try holdJourneyPosition(scrubber)
-        let forward = app.buttons["wilted-player-forward"]
-        let backward = app.buttons["wilted-player-back"]
-        XCTAssertTrue(forward.isHittable)
-        XCTAssertTrue(backward.isHittable)
-        forward.tap()
-        XCTAssertEqual(try holdJourneyPosition(scrubber), initial + 30)
-        forward.tap()
-        XCTAssertEqual(try holdJourneyPosition(scrubber), initial + 60)
-        backward.tap()
-        let beforeForwardHold = try holdJourneyPosition(scrubber)
-        XCTAssertEqual(beforeForwardHold, initial + 45)
-
-        forward.press(forDuration: 1.4)
-        let afterForwardHold = try holdJourneyPosition(scrubber)
-        XCTAssertGreaterThan(afterForwardHold - beforeForwardHold, 0)
-        XCTAssertLessThan(afterForwardHold - beforeForwardHold, 15,
-                          "8x hold movement must exclude an accidental 30-second tap")
-        XCTAssertTrue(waitForLabel("Play", on: app.buttons["wilted-player-toggle"]))
-        let forwardReleased = try XCTUnwrap(scrubber.value as? String)
-        let forwardChanges = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "value != %@", forwardReleased), object: scrubber)
-        forwardChanges.isInverted = true
-        XCTAssertEqual(XCTWaiter.wait(for: [forwardChanges], timeout: 1.4), .completed,
-                       "release must stop seeking while the prepared fixture remains paused")
-
-        backward.press(forDuration: 1.4)
-        let afterBackwardHold = try holdJourneyPosition(scrubber)
-        XCTAssertGreaterThan(afterForwardHold - afterBackwardHold, 0)
-        XCTAssertLessThan(afterForwardHold - afterBackwardHold, 15,
-                          "a recognized backward hold must not also perform its 15-second tap")
-        XCTAssertTrue(waitForLabel("Play", on: app.buttons["wilted-player-toggle"]))
-        let backwardReleased = try XCTUnwrap(scrubber.value as? String)
-        let backwardChanges = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "value != %@", backwardReleased), object: scrubber)
-        backwardChanges.isInverted = true
-        XCTAssertEqual(XCTWaiter.wait(for: [backwardChanges], timeout: 1.4), .completed)
-
-        app.buttons["wilted-player-done"].tap()
-        let miniScrubber = app.descendants(matching: .any)["wilted-player-mini-scrubber"].firstMatch
-        XCTAssertTrue(miniScrubber.waitForExistence(timeout: 5))
-        XCTAssertEqual(try holdJourneyPosition(miniScrubber), afterBackwardHold)
-        let miniBack = app.buttons["wilted-player-mini-back"]
-        XCTAssertTrue(miniBack.isHittable)
-        miniBack.press(forDuration: 1.4)
-        let afterMiniHold = try holdJourneyPosition(miniScrubber)
-        XCTAssertGreaterThan(afterBackwardHold - afterMiniHold, 0)
-        XCTAssertLessThan(afterBackwardHold - afterMiniHold, 15)
-        XCTAssertTrue(waitForLabel("Play", on: miniToggle))
-        let miniReleased = try XCTUnwrap(miniScrubber.value as? String)
-        let miniChanges = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "value != %@", miniReleased), object: miniScrubber)
-        miniChanges.isInverted = true
-        XCTAssertEqual(XCTWaiter.wait(for: [miniChanges], timeout: 1.4), .completed)
-        XCTAssertEqual(fullPlayerStatus(in: app), "Paused")
-        XCTAssertEqual(try holdJourneyPosition(scrubber), afterMiniHold)
         assertNoLiveTransport(in: app)
     }
 
