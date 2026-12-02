@@ -180,8 +180,16 @@ extension LibraryVoiceTargetTests {
             try await macPush(changes)
             if missingB { try await files.remove(entryID: id("b")) }
             let refresh = Task { await model.refresh() }
-            try await eventually("Mac completion removed A while B remained queued") {
-                !model.queued.contains { $0.id == self.id("a") } && model.queued.contains { $0.id == self.id("c") }
+            // The gate's 4 s timer used to release the held lookups, oldest first, before the removal
+            // could show; release them in that same order as soon as they exist instead.
+            let removalDeadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while model.queued.contains(where: { $0.id == id("a") }) || !model.queued.contains(where: { $0.id == id("c") }) {
+                await gate.releaseNext()
+                if ContinuousClock.now >= removalDeadline {
+                    XCTFail("timed out waiting for Mac completion removed A while B remained queued")
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(5))
             }
             XCTAssertNotEqual(player.item?.entryID, id("a"), "library invalidation immediately unloads completed A; an eligible successor may already be loaded")
             await gate.disarm()
