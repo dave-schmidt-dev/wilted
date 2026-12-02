@@ -228,19 +228,11 @@ final class WiltedMacLifecycleRegressionTests: XCTestCase {
         let selectedKind = try await rig.store.removalKind(for: try XCTUnwrap(rig.ids[18]))
         XCTAssertNil(selectedKind, "the selection is not retired by the old run")
         let seen = "current=\(rig.label(rig.model.currentPodcastEpisodeID))"
-        XCTExpectFailure("3.1 concern: the LibraryLoading continuation calls playEpisode after its own awaits, " +
-            "outside the playback owner's fence; passes once merged with 38dfe1a [\(seen)]", options: Self.nonStrict)
-        XCTAssertEqual(rig.model.currentPodcastEpisodeID, rig.id(18), "the newer selection is what plays")
+        XCTAssertEqual(rig.model.currentPodcastEpisodeID, rig.id(18), "the newer selection is what plays [\(seen)]")
         await rig.model.close()
     }
 
     // MARK: - Rig
-
-    private static var nonStrict: XCTExpectedFailure.Options {
-        let options = XCTExpectedFailure.Options()
-        options.isStrict = false
-        return options
-    }
 
     private func makeRig(_ name: String, middle: Middle, queued: [Int] = [19, 20, 21]) async throws -> Rig {
         let directory = wiltedTemporaryDirectory(name)
