@@ -93,12 +93,12 @@ final class WiltedMacHeadlineCatalogStoreTests: XCTestCase {
             story: a, isSaved: false, basedOnRevision: 0, commandID: "stale-unsave", at: Self.fixedNow), .staleRevision)
     }
 
-    func testPhoneSaveQueuedWhileRecentCanRestoreAnExpiredCardOnDayNine() throws {
+    func testPhoneSaveQueuedWhileRecentCanRestoreAnExpiredCardOnDayTwoButNotOnDayNine() throws {
         let store = WiltedMacHeadlineCatalogStore(fileURL: nil, now: { Self.fixedNow })
         let a = try story("a")
         _ = try store.mergeRecent([a], at: Self.fixedNow)
         let queuedSnapshot = a
-        let dayNine = Self.fixedNow.addingTimeInterval(9 * 24 * 60 * 60)
+        let dayNine = Self.fixedNow.addingTimeInterval(2 * 24 * 60 * 60)
 
         XCTAssertEqual(try store.setSaved(
             story: queuedSnapshot, isSaved: true, basedOnRevision: 0,
@@ -111,9 +111,16 @@ final class WiltedMacHeadlineCatalogStoreTests: XCTestCase {
         XCTAssertEqual(projection.saved.first?.title, a.title)
         XCTAssertEqual(projection.saved.first?.link, a.link)
         XCTAssertEqual(projection.saved.first?.savedRevision, 1)
+
+        let late = WiltedMacHeadlineCatalogStore(fileURL: nil, now: { Self.fixedNow })
+        _ = try late.mergeRecent([a], at: Self.fixedNow)
+        XCTAssertEqual(try late.setSaved(
+            story: queuedSnapshot, isSaved: true, basedOnRevision: 0, commandID: "day-nine-save",
+            at: Self.fixedNow.addingTimeInterval(9 * 24 * 60 * 60)), .rejected("unknownStory"),
+            "past the bound the Mac keeps no identity for the story")
     }
 
-    func testPersistedUnsaveRevisionRejectsAndReplaysStaleOfflineCommands() throws {
+func testPersistedUnsaveRevisionRejectsAndReplaysStaleOfflineCommands() throws {
         let directory = wiltedTemporaryDirectory("headline-catalog-expired-revision")
         let file = directory.appendingPathComponent("catalog.json")
         let store = WiltedMacHeadlineCatalogStore(fileURL: file, now: { Self.fixedNow })
@@ -163,6 +170,74 @@ final class WiltedMacHeadlineCatalogStoreTests: XCTestCase {
 
         let restarted = WiltedMacHeadlineCatalogStore(fileURL: file, now: { Self.fixedNow })
         XCTAssertEqual(try restarted.projection(at: Self.fixedNow).saved.first?.savedRevision, 4)
+    }
+
+    func testExpiredIdentityIsKeptThroughTheGraceAndDroppedPastIt() throws {
+        let store = WiltedMacHeadlineCatalogStore(fileURL: nil, now: { Self.fixedNow })
+        let a = try story("a")
+        _ = try store.mergeRecent([a], at: Self.fixedNow)
+        let expiredAt = Self.fixedNow.addingTimeInterval(LibraryHeadlineProjection.recentRetention + 60)
+        XCTAssertTrue(try store.projection(at: expiredAt).recent.isEmpty)
+        XCTAssertEqual(try store.projection(at: expiredAt).expiredIdentities.map(\.id), ["a"])
+
+        let insideGrace = Self.fixedNow.addingTimeInterval(
+            LibraryHeadlineProjection.recentRetention + WiltedMacHeadlineCatalogStore.expiredIdentityGrace - 60)
+        XCTAssertEqual(try store.projection(at: insideGrace).expiredIdentities.map(\.id), ["a"])
+        XCTAssertEqual(try store.setSaved(
+            story: a, isSaved: true, basedOnRevision: 0, commandID: "phone-save-in-grace", at: insideGrace), .applied)
+        XCTAssertEqual(try store.setSaved(
+            story: a, isSaved: false, basedOnRevision: 1, commandID: "unsave", at: insideGrace), .applied)
+
+        let b = try story("b", publishedAt: insideGrace, firstSeenAt: insideGrace, lastSeenAt: insideGrace)
+        _ = try store.mergeRecent([b], at: insideGrace)
+        let past = insideGrace.addingTimeInterval(LibraryHeadlineProjection.recentRetention + 3 * 24 * 60 * 60 + 60)
+        XCTAssertTrue(try store.projection(at: past).expiredIdentities.isEmpty, "past the bound nothing is kept")
+        XCTAssertEqual(try store.setSaved(
+            story: b, isSaved: true, basedOnRevision: 0, commandID: "late-save", at: past), .rejected("unknownStory"))
+    }
+
+    func testAStoryStillListedAfterItsWindowIsNotReAddedAsNew() throws {
+        let store = WiltedMacHeadlineCatalogStore(fileURL: nil, now: { Self.fixedNow })
+        let a = try story("a")
+        _ = try store.mergeRecent([a], at: Self.fixedNow)
+        let later = Self.fixedNow.addingTimeInterval(LibraryHeadlineProjection.recentRetention + 3_600)
+        for poll in 0..<3 {
+            let projection = try store.mergeRecent([a], at: later.addingTimeInterval(TimeInterval(poll * 900)))
+            XCTAssertTrue(projection.recent.isEmpty, "the feed still lists it, but it is not new")
+        }
+    }
+
+    func testAnOversizedStoredFileShrinksOnFirstUseAndStillLoads() throws {
+        let file = wiltedTemporaryDirectory("headline-catalog-oversized").appendingPathComponent("catalog.json")
+        let fresh = Self.fixedNow.addingTimeInterval(-LibraryHeadlineProjection.recentRetention - 3_600)
+        let stale = Self.fixedNow.addingTimeInterval(-30 * 24 * 60 * 60)
+        let identities = try (0..<1_560).map { index in
+            try LibraryHeadlineStoryIdentity(
+                id: String(format: "old-%05d", index), publisherID: "feed-1",
+                link: URL(string: "https://example.com/old-\(index)"), savedRevision: 0)
+        }
+        let anchors = Dictionary(uniqueKeysWithValues: identities.enumerated().map { index, identity in
+            (identity.id, index < 100 ? fresh : stale)
+        })
+        let publisher = try LibraryHeadlinePublisher(id: "feed-1", name: "Example News", isMuted: false, revision: 0)
+        let initial = try LibraryHeadlineProjection(
+            revision: 4, updatedAt: Self.fixedNow, recent: [], saved: [], publishers: [publisher],
+            expiredIdentities: identities)
+        let envelope: [String: Any] = [
+            "version": 1,
+            "projection": try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(initial)) as? [String: Any]),
+            "receipts": [:],
+            "expiredIdentityAnchors": try XCTUnwrap(
+                JSONSerialization.jsonObject(with: JSONEncoder().encode(anchors)) as? [String: Any])
+        ]
+        try JSONSerialization.data(withJSONObject: envelope).write(to: file)
+
+        let store = WiltedMacHeadlineCatalogStore(fileURL: file, now: { Self.fixedNow })
+        let shrunk = try store.projection(at: Self.fixedNow)
+        XCTAssertEqual(shrunk.expiredIdentities.count, 100)
+        XCTAssertEqual(shrunk.revision, 5, "a smaller catalog is a new revision, published once")
+        let restarted = WiltedMacHeadlineCatalogStore(fileURL: file, now: { Self.fixedNow })
+        XCTAssertEqual(try restarted.projection(at: Self.fixedNow).expiredIdentities.count, 100)
     }
 
     func testStoryIdentityMismatchCannotChangeSavedState() throws {

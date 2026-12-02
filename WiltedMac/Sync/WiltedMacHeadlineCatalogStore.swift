@@ -102,7 +102,7 @@ final class WiltedMacHeadlineCatalogStore {
             receipts = stored.receipts
             let storedAnchors = stored.expiredIdentityAnchors ?? [:]
             expiredIdentityAnchors = Dictionary(uniqueKeysWithValues: stored.projection.expiredIdentities.map {
-                ($0.id, storedAnchors[$0.id] ?? .distantPast)
+                ($0.id, storedAnchors[$0.id] ?? initialDate)
             })
             let storyIDs = Set((stored.sportsStoryIDs ?? []).filter { !$0.isEmpty && $0.count <= 1_024 })
             let currentStoryIDs = Set((stored.projection.recent + stored.projection.saved).map(\.id))
@@ -195,7 +195,7 @@ final class WiltedMacHeadlineCatalogStore {
             expiredAnchors[story.id] = story.recentAnchorAt
         }
 
-        Self.retainNewestExpiredIdentities(&expiredByID, anchors: &expiredAnchors)
+        Self.retainNewestExpiredIdentities(&expiredByID, anchors: &expiredAnchors, at: date)
 
         var publishersByID = Dictionary(uniqueKeysWithValues: current.publishers.map { ($0.id, $0) })
         for story in mergedByID.values {
@@ -268,7 +268,7 @@ final class WiltedMacHeadlineCatalogStore {
             }
             return false
         }
-        Self.retainNewestExpiredIdentities(&expiredByID, anchors: &expiredAnchors)
+        Self.retainNewestExpiredIdentities(&expiredByID, anchors: &expiredAnchors, at: date)
         let expired = expiredByID.values.sorted { $0.id < $1.id }
         let retainedSportsStoryIDs = sportsStoryIDs.union(observedSports)
             .intersection(Set((filteredRecent + current.saved).map(\.id)))
@@ -432,10 +432,11 @@ final class WiltedMacHeadlineCatalogStore {
             expired.append(try LibraryHeadlineStoryIdentity(
                 id: replacement.id, publisherID: replacement.publisherID, link: replacement.link,
                 savedRevision: replacement.savedRevision))
-            expiredAnchors[replacement.id] = replacement.recentAnchorAt
+            // Just unsaved: keep its revision for the grace period even when the story itself is old.
+            expiredAnchors[replacement.id] = max(replacement.recentAnchorAt, date)
         }
         var expiredByID = Dictionary(uniqueKeysWithValues: expired.map { ($0.id, $0) })
-        Self.retainNewestExpiredIdentities(&expiredByID, anchors: &expiredAnchors)
+        Self.retainNewestExpiredIdentities(&expiredByID, anchors: &expiredAnchors, at: date)
         expired = expiredByID.values.sorted { $0.id < $1.id }
         self.expiredIdentityAnchors = expiredAnchors
         try replaceProjection(
@@ -520,10 +521,19 @@ final class WiltedMacHeadlineCatalogStore {
     static let maximumExpiredIdentityCount = LibraryHeadlineProjectionPage.maximumExpiredIdentities
         * LibraryHeadlineProjectionIndex.maximumPagesPerSection
 
+    /// How long past the 24 h Recent window an expired identity is kept: enough for a phone that
+    /// still shows the story from cache, or a feed that drops and re-lists it, to act or dedupe.
+    static let expiredIdentityGrace: TimeInterval = 3 * 24 * 60 * 60
+
     private static func retainNewestExpiredIdentities(
         _ identities: inout [String: LibraryHeadlineStoryIdentity],
-        anchors: inout [String: Date]
+        anchors: inout [String: Date],
+        at date: Date
     ) {
+        // Need, not history: an identity only matters while a follower may still show or act on its
+        // story, so one whose anchor is older than the window plus the grace period is dropped.
+        let cutoff = date.addingTimeInterval(-LibraryHeadlineProjection.recentRetention - expiredIdentityGrace)
+        identities = identities.filter { (anchors[$0.key] ?? .distantPast) >= cutoff }
         guard identities.count > maximumExpiredIdentityCount else {
             anchors = anchors.filter { identities[$0.key] != nil }
             return
