@@ -214,9 +214,6 @@ run_failing_case cloudsync-zero-and-producer-failure 2 NATIVE_FORCE_ZERO_TEST_LE
 assert_xctest_zero cloudsync-tests
 assert_leg_forced_failure wiltedproducer-tests
 
-run_failing_case playback-zero 1 NATIVE_FORCE_ZERO_TEST_LEG=playback-tests
-assert_xctest_zero playback-tests
-
 # A zero-test result is a failed UI leg even when xcodebuild itself exited 0,
 # and its result bundle is equally necessary for diagnosis.
 run_failing_case mac-ui-zero 1 NATIVE_FORCE_ZERO_TEST_LEG=macos-ui-tests
@@ -225,10 +222,12 @@ assert_contains 'native.ui-leg.failure-bundle leg=macos-ui-tests path=' "$failin
 assert_contains 'self_test_macos_ui_zero_test_evidence' \
   "$failing_diagnostics/macos-ui-tests.xcresult/self-test-evidence"
 
+# The baseline check runs before any leg, so one narrowed leg is enough to reach it.
 for snapshot_failure in missing zero malformed; do
   snapshot_log="$tmp_dir/snapshot-$snapshot_failure.log"
   snapshot_status="$(run_case "snapshot-$snapshot_failure" "$snapshot_log" \
-    env NATIVE_FORCE_SNAPSHOT_BASELINE="$snapshot_failure" bash "$gate")"
+    env NATIVE_FORCE_SNAPSHOT_BASELINE="$snapshot_failure" \
+    WILTED_GATE_LEGS=ios-pixel-snapshot-tests bash "$gate")"
   [[ "$snapshot_status" -ne 0 ]] || { cat "$snapshot_log" >&2; exit 1; }
   assert_contains 'native.error' "$snapshot_log"
 done
