@@ -29,7 +29,7 @@ final class WiltedMacNarrationAvailabilityTests: XCTestCase {
 
         narration.update(
             current: [bulletin], newlyPublished: [bulletin], enabled: true,
-            selectedVoice: .caseyKasem, accountIdentity: "test-owner", isEligible: { _ in true })
+            selectedVoice: .heart, accountIdentity: "test-owner", isEligible: { _ in true })
 
         let checkStarted = await availability.waitForCheck()
         XCTAssertTrue(checkStarted)
@@ -44,7 +44,7 @@ final class WiltedMacNarrationAvailabilityTests: XCTestCase {
             narration.readyBulletins.contains(where: { $0.id == bulletin.id })
         }
         let voices = await renderedVoices.values()
-        XCTAssertEqual(voices, [.caseyKasem])
+        XCTAssertEqual(voices, [.heart])
     }
 
     func testWeatherVoiceAvailabilityCheckDoesNotBlockTheMainActor() async throws {
@@ -69,7 +69,7 @@ final class WiltedMacNarrationAvailabilityTests: XCTestCase {
             narration.shutdown()
         }
 
-        narration.update(current: [alert], enabled: true, selectedVoice: .wolfmanJack)
+        narration.update(current: [alert], enabled: true, selectedVoice: .heart)
 
         let checkStarted = await availability.waitForCheck()
         XCTAssertTrue(checkStarted)
@@ -84,7 +84,7 @@ final class WiltedMacNarrationAvailabilityTests: XCTestCase {
             narration.readyBulletins.contains(where: { $0.id == alert.id })
         }
         let voices = await renderedVoices.values()
-        XCTAssertEqual(voices, [.wolfmanJack])
+        XCTAssertEqual(voices, [.heart])
     }
 
     func testHeadlineThatExpiresDuringVoiceCheckIsDiscardedWithoutRendering() async throws {
@@ -111,7 +111,7 @@ final class WiltedMacNarrationAvailabilityTests: XCTestCase {
 
         narration.update(
             current: [bulletin], newlyPublished: [bulletin], enabled: true,
-            selectedVoice: .caseyKasem, accountIdentity: "test-owner", isEligible: { _ in true })
+            selectedVoice: .heart, accountIdentity: "test-owner", isEligible: { _ in true })
 
         let checkStarted = await availability.waitForCheck()
         XCTAssertTrue(checkStarted)
@@ -126,6 +126,93 @@ final class WiltedMacNarrationAvailabilityTests: XCTestCase {
         XCTAssertTrue(discarded)
         let voices = await renderedVoices.values()
         XCTAssertTrue(voices.isEmpty, "an expired headline must not be rendered after the voice check")
+    }
+
+    private static let voiceKeys = [
+        WiltedMacReadingVoiceSelection.preferenceKey,
+        WiltedMacReadingVoiceSelection.headlinePreferenceKey,
+        WiltedMacReadingVoiceSelection.weatherPreferenceKey,
+        WiltedMacReadingVoiceSelection.morningReportPreferenceKey,
+    ]
+
+    func testInitRewritesRetiredAndUnknownVoicesToHeartInAllFourKeys() {
+        for stored in ["casey-kasem", "wolfman-jack", "paul-harvey", "rod-serling", "not-a-voice"] {
+            let preferences = WiltedMacTestPreferences.ephemeral()
+            for key in Self.voiceKeys { preferences.set(stored, forKey: key) }
+
+            let selection = WiltedMacReadingVoiceSelection(preferences: preferences)
+
+            XCTAssertEqual(selection.selectedReadingVoiceID, "kokoro-af-heart", stored)
+            XCTAssertEqual(selection.headlineVoiceID, .heart, stored)
+            XCTAssertEqual(selection.weatherVoiceID, .heart, stored)
+            XCTAssertEqual(selection.morningReportVoiceID, .heart, stored)
+            for key in Self.voiceKeys {
+                XCTAssertEqual(preferences.string(forKey: key), "kokoro-af-heart", "\(stored) in \(key)")
+            }
+        }
+    }
+
+    func testUnsetVoicesDefaultToHeart() {
+        let selection = WiltedMacReadingVoiceSelection(preferences: WiltedMacTestPreferences.ephemeral())
+        XCTAssertEqual(selection.selectedReadingVoiceID, "kokoro-af-heart")
+        XCTAssertEqual(selection.headlineVoiceID, .heart)
+        XCTAssertEqual(selection.weatherVoiceID, .heart)
+        XCTAssertEqual(selection.morningReportVoiceID, .heart)
+    }
+
+    func testApprovedNonHeartVoiceInEachKeySurvivesRecreation() {
+        let preferences = WiltedMacTestPreferences.ephemeral()
+        let chosen: [(String, ApprovedReadingVoiceID)] = [
+            (WiltedMacReadingVoiceSelection.preferenceKey, .george),
+            (WiltedMacReadingVoiceSelection.headlinePreferenceKey, .bella),
+            (WiltedMacReadingVoiceSelection.weatherPreferenceKey, .fenrir),
+            (WiltedMacReadingVoiceSelection.morningReportPreferenceKey, .emma),
+        ]
+        for (key, voice) in chosen { preferences.set(voice.rawValue, forKey: key) }
+
+        let selection = WiltedMacReadingVoiceSelection(preferences: preferences)
+
+        XCTAssertEqual(selection.selectedReadingVoiceID, ApprovedReadingVoiceID.george.rawValue)
+        XCTAssertEqual(selection.headlineVoiceID, .bella)
+        XCTAssertEqual(selection.weatherVoiceID, .fenrir)
+        XCTAssertEqual(selection.morningReportVoiceID, .emma)
+        for (key, voice) in chosen { XCTAssertEqual(preferences.string(forKey: key), voice.rawValue) }
+    }
+
+    func testSettersStoreTheChosenVoice() {
+        let preferences = WiltedMacTestPreferences.ephemeral()
+        let selection = WiltedMacReadingVoiceSelection(preferences: preferences)
+
+        selection.select(ApprovedReadingVoiceID.puck.rawValue)
+        selection.selectHeadlineVoice(.nicole)
+        selection.selectWeatherVoice(.isabella)
+        selection.selectMorningReportVoice(.fable)
+
+        XCTAssertEqual(selection.selectedVoice, .puck)
+        XCTAssertEqual(selection.headlineVoiceID, .nicole)
+        XCTAssertEqual(selection.weatherVoiceID, .isabella)
+        XCTAssertEqual(selection.morningReportVoiceID, .fable)
+        XCTAssertEqual(preferences.string(forKey: WiltedMacReadingVoiceSelection.preferenceKey), "kokoro-am-puck")
+        XCTAssertEqual(preferences.string(forKey: WiltedMacReadingVoiceSelection.headlinePreferenceKey), "kokoro-af-nicole")
+        XCTAssertEqual(preferences.string(forKey: WiltedMacReadingVoiceSelection.weatherPreferenceKey), "kokoro-bf-isabella")
+        XCTAssertEqual(preferences.string(forKey: WiltedMacReadingVoiceSelection.morningReportPreferenceKey), "kokoro-bm-fable")
+
+        let reopened = WiltedMacReadingVoiceSelection(preferences: preferences)
+        XCTAssertEqual(reopened.selectedVoice, .puck)
+        XCTAssertEqual(reopened.morningReportVoiceID, .fable)
+    }
+
+    func testApprovedVoiceListMatchesTheThirteenKokoroVoicesGroupedByAccent() {
+        let expected = [
+            "kokoro-af-heart", "kokoro-af-bella", "kokoro-af-nicole", "kokoro-af-aoede", "kokoro-af-kore",
+            "kokoro-af-sarah", "kokoro-am-michael", "kokoro-am-fenrir", "kokoro-am-puck",
+            "kokoro-bf-emma", "kokoro-bf-isabella", "kokoro-bm-george", "kokoro-bm-fable",
+        ]
+        XCTAssertEqual(ApprovedReadingVoiceID.allCases.map(\.rawValue), expected)
+        XCTAssertEqual(ApprovedReadingVoiceID.voices(in: .american).count, 9)
+        XCTAssertEqual(ApprovedReadingVoiceID.voices(in: .british).map(\.displayName),
+                       ["Emma", "Isabella", "George", "Fable"])
+        XCTAssertEqual(ApprovedReadingVoiceID.allCases.map(\.displayName).count, Set(ApprovedReadingVoiceID.allCases.map(\.displayName)).count)
     }
 }
 

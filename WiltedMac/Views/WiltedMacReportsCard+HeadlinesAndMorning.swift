@@ -71,11 +71,7 @@ extension WiltedMacReportsCard {
             get: { model.selectedReadingVoiceID ?? "" },
             set: { model.selectReadingVoice($0.isEmpty ? nil : $0) })) {
                 Text("Choose a voice").tag("")
-                ForEach(ApprovedReadingVoiceID.allCases, id: \.rawValue) { voice in
-                    Text("\(voice.displayName) — \(model.readingVoiceAvailabilityText(for: voice))")
-                        .tag(voice.rawValue)
-                        .disabled(!model.readingVoiceIsAvailable(voice))
-                }
+                voiceOptions { $0.rawValue }
             }
             .pickerStyle(.menu)
             .accessibilityIdentifier("wilted-reports-reading-voice")

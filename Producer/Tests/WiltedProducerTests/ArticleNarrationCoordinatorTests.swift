@@ -29,19 +29,12 @@ struct ArticleNarrationCoordinatorTests {
         let root = OwnedTestTemp.root.appending(path: "article-narration-test-\(UUID())", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: root) }
         let home = root.appending(path: "home", directoryHint: .isDirectory)
-        let model = home.appending(path: "Documents/Projects/chatterbox/models/chatterbox-turbo-8bit", directoryHint: .isDirectory)
-        let references = home.appending(path: "Documents/Projects/chatterbox/reference-audio/prepared", directoryHint: .isDirectory)
         let workers = home.appending(path: "Documents/Projects/wilted/Producer/Workers", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: model, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: references, withIntermediateDirectories: true)
         let workerPackage = workers.appending(path: "wilted_worker", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: workerPackage, withIntermediateDirectories: true)
         for name in ["__init__.py", "gpu_admission.py", "reporting.py", "constants.py"] {
             try Data().write(to: workerPackage.appending(path: name))
         }
-        try Data("model".utf8).write(to: model.appending(path: "model.safetensors"))
-        try Data("{}".utf8).write(to: model.appending(path: "config.json"))
-        try Data("fixture".utf8).write(to: references.appending(path: "casey-reference.wav"))
         let python = home.appending(path: ".venvs/speech/bin/python")
         let helper = home.appending(path: "Documents/Projects/wilted/Producer/Runtime/src/wilted/article_voice.py")
         try FileManager.default.createDirectory(at: python.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -54,12 +47,11 @@ struct ArticleNarrationCoordinatorTests {
         let html = Data("<html><head><title>Story title</title></head><body><main><p>\(body)</p></main></body></html>".utf8)
         let coordinator = ArticleNarrationCoordinator(
             configuration: ArticleNarrationConfiguration(
-                pythonURL: python, helperURL: helper, modelDirectory: model, referenceDirectory: references,
-                workerDirectory: workers
+                pythonURL: python, helperURL: helper, workerDirectory: workers
             ),
             extractor: NativeArticleExtractor(loader: ArticleFixtureLoader(html: html)),
             synthesize: { textURL, outputURL, voiceID, progress in
-                guard voiceID == .caseyKasem,
+                guard voiceID == .heart,
                       try String(contentsOf: textURL, encoding: .utf8) == body else {
                     throw ArticleNarrationError.invalidRequest
                 }
@@ -76,7 +68,7 @@ struct ArticleNarrationCoordinatorTests {
         )
         let request = ArticleNarrationRequest(
             requestID: "request-1", storyID: "story-1", originalURL: URL(string: "https://news.example/story")!,
-            voiceID: .caseyKasem, voiceRevision: ArticleNarrationCoordinator.voiceRevision(for: .caseyKasem),
+            voiceID: .heart, voiceRevision: ArticleNarrationCoordinator.voiceRevision(for: .heart),
             ownerToken: "owner", generation: 0
         )
         let output = root.appending(path: "audio/story.m4a")
@@ -98,8 +90,7 @@ struct ArticleNarrationCoordinatorTests {
         let root = OwnedTestTemp.root.appending(path: "article-voice-test-\(UUID())", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: root) }
         let config = ArticleNarrationConfiguration(
-            pythonURL: root.appending(path: "python"), helperURL: root.appending(path: "helper.py"),
-            modelDirectory: root.appending(path: "model"), referenceDirectory: root.appending(path: "refs")
+            pythonURL: root.appending(path: "python"), helperURL: root.appending(path: "helper.py")
         )
         let coordinator = ArticleNarrationCoordinator(
             configuration: config,
@@ -107,7 +98,7 @@ struct ArticleNarrationCoordinatorTests {
         )
         let request = ArticleNarrationRequest(
             requestID: "request-1", storyID: "story-1", originalURL: URL(string: "https://news.example/story")!,
-            voiceID: .caseyKasem, voiceRevision: ArticleNarrationCoordinator.voiceRevision(for: .caseyKasem),
+            voiceID: .heart, voiceRevision: ArticleNarrationCoordinator.voiceRevision(for: .heart),
             ownerToken: "owner", generation: 1
         )
 
@@ -122,16 +113,9 @@ struct ArticleNarrationCoordinatorTests {
     @Test func shortTextKeepsBoundedLongInstructionsAndRejectsOverlongAudio() async throws {
         let root = OwnedTestTemp.root.appending(path: "long-short-text-test-\(UUID())", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: root) }
-        let model = root.appending(path: "model", directoryHint: .isDirectory)
-        let references = root.appending(path: "references", directoryHint: .isDirectory)
         let workers = root.appending(path: "workers", directoryHint: .isDirectory)
         let package = workers.appending(path: "wilted_worker", directoryHint: .isDirectory)
-        for directory in [model, references, package] {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        }
-        try Data("model".utf8).write(to: model.appending(path: "model.safetensors"))
-        try Data("{}".utf8).write(to: model.appending(path: "config.json"))
-        try Data("voice".utf8).write(to: references.appending(path: "casey-reference.wav"))
+        try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
         for name in ["__init__.py", "gpu_admission.py", "reporting.py", "constants.py"] {
             try Data().write(to: package.appending(path: name))
         }
@@ -145,7 +129,7 @@ struct ArticleNarrationCoordinatorTests {
         let normalizedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let coordinator = ArticleNarrationCoordinator(
             configuration: ArticleNarrationConfiguration(
-                pythonURL: python, helperURL: helper, modelDirectory: model, referenceDirectory: references,
+                pythonURL: python, helperURL: helper,
                 workerDirectory: workers, encoderURL: URL(fileURLWithPath: "/usr/bin/true")),
             extractor: NativeArticleExtractor(loader: ArticleFixtureLoader(html: Data())),
             synthesize: { textURL, outputURL, _, _ in
@@ -161,8 +145,9 @@ struct ArticleNarrationCoordinatorTests {
 
         #expect(ArticleNarrationCoordinator.maximumShortTextUTF8Bytes == Bulletin.maximumTextUTF8Bytes)
         #expect(ArticleNarrationCoordinator.maximumShortTextDuration == 900)
+        #expect(ArticleNarrationCoordinator.voiceRevision(for: .heart) == "kokoro-82m-speechd-aac96-r1:kokoro-af-heart")
         do {
-            _ = try await coordinator.synthesizeShortText(text, voiceID: .caseyKasem, outputURL: output)
+            _ = try await coordinator.synthesizeShortText(text, voiceID: .heart, outputURL: output)
             Issue.record("audio beyond the shared short-alert duration limit must not be offered")
         } catch let error as ArticleNarrationError {
             #expect(error == .invalidAudio)

@@ -93,14 +93,26 @@ struct WiltedMacReportsCard: View {
         identifier: String
     ) -> some View {
         Picker(title, selection: selection) {
-            ForEach(ApprovedReadingVoiceID.allCases, id: \.rawValue) { option in
-                Text("\(option.displayName) — \(model.readingVoiceAvailabilityText(for: option))")
-                    .tag(option)
-                    .disabled(!model.readingVoiceIsAvailable(option))
-            }
+            voiceOptions { $0 }
         }
         .pickerStyle(.menu)
         .accessibilityIdentifier(identifier)
+    }
+
+    /// Voice menu entries grouped under their accent, so 13 voices stay scannable.
+    /// `tag` maps a voice to the picker's selection value type.
+    @ViewBuilder func voiceOptions<Value: Hashable>(
+        tag: @escaping (ApprovedReadingVoiceID) -> Value
+    ) -> some View {
+        ForEach(ApprovedReadingVoiceID.Accent.allCases) { accent in
+            Section(accent.title) {
+                ForEach(ApprovedReadingVoiceID.voices(in: accent)) { voice in
+                    Text("\(voice.displayName) — \(model.readingVoiceAvailabilityText(for: voice))")
+                        .tag(tag(voice))
+                        .disabled(!model.readingVoiceIsAvailable(voice))
+                }
+            }
+        }
     }
 
     @ViewBuilder private var readinessSection: some View {
@@ -194,6 +206,7 @@ struct WiltedMacReportsCard: View {
     static let help = WiltedMacHelpContent(title: "Reports", text:
         "Bulletins: at an ad break, playback pauses, reads ready weather alerts and headlines, then resumes. Off until you turn it on. "
         + "Story voice reads stories you choose with Listen next; the other voices are set per card. "
+        + "Voices are Kokoro voices generated on this Mac; pick American or British voices for each. "
         + "Headlines about sports or matching Also skip are hidden from spoken bulletins, Recent stories and the ticker. "
         + "The ticker runs even when spoken bulletins are off; hover to pause, click for story actions, or right-click to add to Larder or Notebook. "
         + "Headline alerts fade after the set time; point to one to keep it open. "

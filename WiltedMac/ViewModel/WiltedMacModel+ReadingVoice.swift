@@ -32,28 +32,21 @@ final class WiltedMacReadingVoiceSelection {
     ) {
         self.preferences = preferences
         self.availabilityChecker = availabilityChecker
-        let legacyVoiceID = preferences.string(forKey: Self.preferenceKey)
-        selectedReadingVoiceID = legacyVoiceID
-
-        let inheritedHeadlineVoice = preferences.string(forKey: Self.headlinePreferenceKey)
-            .flatMap(ApprovedReadingVoiceID.init(rawValue:))
-        let legacyHeadlineVoice = legacyVoiceID.flatMap(ApprovedReadingVoiceID.init(rawValue:))
-        let headlineVoice = inheritedHeadlineVoice ?? legacyHeadlineVoice ?? .paulHarvey
-        headlineVoiceID = headlineVoice
-        preferences.set(headlineVoice.rawValue, forKey: Self.headlinePreferenceKey)
-
-        weatherVoiceID = Self.storedVoice(
-            forKey: Self.weatherPreferenceKey, default: .rodSerling, in: preferences)
-        morningReportVoiceID = Self.storedVoice(
-            forKey: Self.morningReportPreferenceKey, default: .caseyKasem, in: preferences)
+        // Retired clone IDs and unknown values become Heart; an unset story voice defaults to Heart
+        // so narration works out of the box.
+        selectedReadingVoiceID = Self.storedVoice(forKey: Self.preferenceKey, in: preferences).rawValue
+        headlineVoiceID = Self.storedVoice(forKey: Self.headlinePreferenceKey, in: preferences)
+        weatherVoiceID = Self.storedVoice(forKey: Self.weatherPreferenceKey, in: preferences)
+        morningReportVoiceID = Self.storedVoice(forKey: Self.morningReportPreferenceKey, in: preferences)
     }
 
-    private static func storedVoice(
-        forKey key: String, default defaultVoice: ApprovedReadingVoiceID, in preferences: UserDefaults
-    ) -> ApprovedReadingVoiceID {
-        let voice = preferences.string(forKey: key).flatMap(ApprovedReadingVoiceID.init(rawValue:)) ?? defaultVoice
-        preferences.set(voice.rawValue, forKey: key)
-        return voice
+    /// An approved stored voice is kept as is; anything else is rewritten to Heart.
+    private static func storedVoice(forKey key: String, in preferences: UserDefaults) -> ApprovedReadingVoiceID {
+        if let stored = preferences.string(forKey: key), let voice = ApprovedReadingVoiceID(rawValue: stored) {
+            return voice
+        }
+        preferences.set(ApprovedReadingVoiceID.heart.rawValue, forKey: key)
+        return .heart
     }
 
     var selectedVoice: ApprovedReadingVoiceID? {
@@ -121,8 +114,6 @@ final class WiltedMacReadingVoiceSelection {
         guard let availability = availability(for: voice) else { return "Checking voice availability…" }
         switch availability {
         case .available: return "\(voice.displayName) is ready for story narration."
-        case .missingVoice: return "The selected voice files are missing. Choose an available voice."
-        case .missingModel: return "The Chatterbox model is missing."
         case .missingRuntime: return "The local narration runtime is unavailable."
         }
     }
@@ -136,8 +127,6 @@ final class WiltedMacReadingVoiceSelection {
         guard let availability = availability(for: voice) else { return "Checking…" }
         return switch availability {
         case .available: "Ready"
-        case .missingVoice: "Voice files missing"
-        case .missingModel: "Model missing"
         case .missingRuntime: "Runtime unavailable"
         }
     }

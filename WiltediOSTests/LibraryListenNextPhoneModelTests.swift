@@ -30,7 +30,7 @@ actor ListenNextAudioFixture: LibraryStoryAudioTransport {
     func publishReadyBulletinStatus(
         for intent: LibraryIntent, at date: Date, revision: UInt64 = 1,
         includeSpokenTextDigest: Bool = true, digestOverride: String? = nil,
-        voiceID: String = "casey-kasem", voiceRevision: String? = nil
+        voiceID: String = "kokoro-af-heart", voiceRevision: String? = nil
     ) throws {
         guard case let .requestBulletinAudio(bulletinID) = intent.action else { return }
         let attributes = try FileManager.default.attributesOfItem(atPath: sourceFile.path)

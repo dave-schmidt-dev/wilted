@@ -1,11 +1,8 @@
-"""Generate private Wilted article audio with an explicitly selected local voice."""
+"""Generate private Wilted article audio with the local speech daemon."""
 
 from __future__ import annotations
 
 import argparse
-import contextlib
-import fcntl
-import io
 import json
 import os
 import shutil
@@ -18,17 +15,27 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Callable, Iterable
 
 
-_VOICE_FILES = {
-    "casey-kasem": "casey-reference.wav",
-    "wolfman-jack": "wolfman-reference.wav",
-    "paul-harvey": "paul-harvey-reference.wav",
-    "rod-serling": "rod-serling-reference.wav",
+# Wilted voice ID -> (speech daemon voice, daemon lang_code). Keep in step with the Swift
+# `ApprovedReadingVoiceID` and the iPhone bulletin allowlist (see ApprovedVoiceParityTests).
+_APPROVED_VOICES: dict[str, tuple[str, str]] = {
+    "kokoro-af-heart": ("af_heart", "a"),
+    "kokoro-af-bella": ("af_bella", "a"),
+    "kokoro-af-nicole": ("af_nicole", "a"),
+    "kokoro-af-aoede": ("af_aoede", "a"),
+    "kokoro-af-kore": ("af_kore", "a"),
+    "kokoro-af-sarah": ("af_sarah", "a"),
+    "kokoro-am-michael": ("am_michael", "a"),
+    "kokoro-am-fenrir": ("am_fenrir", "a"),
+    "kokoro-am-puck": ("am_puck", "a"),
+    "kokoro-bf-emma": ("bf_emma", "b"),
+    "kokoro-bf-isabella": ("bf_isabella", "b"),
+    "kokoro-bm-george": ("bm_george", "b"),
+    "kokoro-bm-fable": ("bm_fable", "b"),
 }
-_MODEL_RELATIVE_PATH = Path("Documents/Projects/chatterbox/models/chatterbox-turbo-8bit")
-_REFERENCES_RELATIVE_PATH = Path("Documents/Projects/chatterbox/reference-audio/prepared")
+_SAMPLE_RATE = 24_000
 _MAX_TEXT_BYTES = 2 * 1024 * 1024
 _MAX_OUTPUT_BYTES = 250 * 1024 * 1024
 _active_encoder: subprocess.Popen[bytes] | None = None
@@ -42,99 +49,54 @@ class ArticleVoiceError(Exception):
         self.code = code
 
 
-def _paths(home: Path, voice_id: str) -> tuple[Path, Path]:
-    filename = _VOICE_FILES.get(voice_id)
-    if filename is None:
+def voice_availability(voice_id: str) -> bool:
+    """Return whether the requested local narration voice is supported and wired."""
+    if voice_id not in _APPROVED_VOICES:
         raise ArticleVoiceError("unsupported_voice")
-    model = home / _MODEL_RELATIVE_PATH
-    reference_root = home / _REFERENCES_RELATIVE_PATH
-    reference = reference_root / filename
-    if not model.is_dir() or not (model / "model.safetensors").is_file() or not (model / "config.json").is_file():
-        raise ArticleVoiceError("missing_model")
     try:
-        resolved_root = reference_root.resolve(strict=True)
-        resolved_reference = reference.resolve(strict=True)
-    except OSError as error:
-        raise ArticleVoiceError("missing_voice") from error
-    if resolved_root not in resolved_reference.parents or not resolved_reference.is_file():
-        raise ArticleVoiceError("missing_voice")
-    return model, resolved_reference
-
-
-def voice_availability(home: Path, voice_id: str) -> bool:
-    """Return whether the exact local model and approved reference are present."""
-    _paths(home, voice_id)
+        from speech_stack import client  # noqa: F401
+    except ImportError as error:
+        raise ArticleVoiceError("missing_runtime") from error
     return True
 
 
-@contextlib.contextmanager
-def _gpu_admission(
-    model_path: Path,
-    lock_path: Path | None,
-    progress: Callable[[str, float | None], None],
-):
-    """Use Wilted's daemon-draining GPU gate, with a fixture-only lock seam."""
-    if lock_path is None:
-        from wilted_worker.gpu_admission import prepare_ad_model_lock
-
-        def gate_progress(_stage: str, _detail: str) -> None:
-            progress("loading", None)
-
-        with prepare_ad_model_lock(str(model_path), aligned_stt=False, progress=gate_progress):
-            yield
-        return
-
-    descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+def _stream_pcm(text: str, voice: str, lang_code: str) -> Iterable[bytes]:
+    """Stream raw 24 kHz little-endian float32 mono PCM blobs from the speech daemon."""
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
-        yield
-    finally:
-        fcntl.flock(descriptor, fcntl.LOCK_UN)
-        os.close(descriptor)
+        from speech_stack import client
+    except ImportError as error:
+        raise ArticleVoiceError("missing_runtime") from error
 
-
-def _load_model(model_path: Path) -> Any:
-    from mlx_audio.tts.utils import load_model
-
-    return load_model(model_path)
-
-
-def _quiet_segments(
-    generated: Iterable[Any], progress: Callable[[str, float | None], None]
-) -> Iterator[Any]:
-    iterator = iter(generated)
-    while True:
-        with contextlib.redirect_stdout(io.StringIO()):
-            try:
-                segment = next(iterator)
-            except StopIteration:
-                return
-        progress("synthesizing", None)
-        yield segment
+    try:
+        yield from client.tts_stream(text, voice=voice, lang_code=lang_code)
+    except ArticleVoiceError:
+        raise
+    except client.DaemonUnavailable as error:
+        raise ArticleVoiceError("missing_runtime") from error
+    except Exception as error:
+        raise ArticleVoiceError("synthesis_failed") from error
 
 
 def _write_m4a_stream(
     output_path: Path,
-    segments: Iterable[Any],
+    chunks: Iterable[bytes],
     progress: Callable[[str, float | None], None],
 ) -> tuple[int, int]:
+    """Encode a stream of 24 kHz float32le mono PCM byte blobs into AAC/M4A."""
     global _active_encoder
     import numpy as np
 
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         raise ArticleVoiceError("missing_encoder")
-    iterator = iter(segments)
+    iterator = iter(chunks)
     try:
-        first_segment = next(iterator)
+        first_chunk = next(iterator)
     except StopIteration as error:
         raise ArticleVoiceError("invalid_audio") from error
-    sample_rate = getattr(first_segment, "sample_rate", None)
-    if not isinstance(sample_rate, int) or sample_rate <= 0:
-        raise ArticleVoiceError("invalid_audio")
     process = subprocess.Popen(
         [
-            ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "f32le", "-ar", str(sample_rate),
+            ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "f32le", "-ar", str(_SAMPLE_RATE),
             "-ac", "1", "-i", "pipe:0", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart",
             "-f", "ipod", str(output_path),
         ],
@@ -147,12 +109,10 @@ def _write_m4a_stream(
     try:
         if process.stdin is None:
             raise ArticleVoiceError("missing_encoder")
-        frames += _write_segment(first_segment, process, output_path, np)
-        for segment in iterator:
-            rate = getattr(segment, "sample_rate", None)
-            if rate != sample_rate:
-                raise ArticleVoiceError("invalid_audio")
-            frames += _write_segment(segment, process, output_path, np)
+        frames += _write_chunk(first_chunk, process, output_path, np)
+        progress("synthesizing", None)
+        for chunk in iterator:
+            frames += _write_chunk(chunk, process, output_path, np)
             progress("synthesizing", None)
         process.stdin.close()
         if process.wait() != 0:
@@ -162,7 +122,7 @@ def _write_m4a_stream(
             raise ArticleVoiceError("invalid_audio")
         if size > _MAX_OUTPUT_BYTES:
             raise ArticleVoiceError("audio_too_large")
-        return sample_rate, round(frames / sample_rate * 1_000)
+        return _SAMPLE_RATE, round(frames / _SAMPLE_RATE * 1_000)
     except BaseException:
         if process.poll() is None:
             process.terminate()
@@ -174,17 +134,12 @@ def _write_m4a_stream(
             process.stdin.close()
 
 
-def _write_segment(segment: Any, process: subprocess.Popen[bytes], output_path: Path, np: Any) -> int:
+def _write_chunk(chunk: bytes, process: subprocess.Popen[bytes], output_path: Path, np: Any) -> int:
     if process.stdin is None or process.poll() is not None:
         raise ArticleVoiceError("synthesis_failed")
-    samples = getattr(segment, "audio", None)
-    if samples is None:
+    if not isinstance(chunk, (bytes, bytearray, memoryview)) or len(chunk) == 0 or len(chunk) % 4 != 0:
         raise ArticleVoiceError("invalid_audio")
-    if hasattr(samples, "tolist") and not hasattr(samples, "__array__"):
-        samples = np.asarray(samples.tolist(), dtype="<f4")
-    else:
-        samples = np.asarray(samples, dtype="<f4")
-    samples = samples.reshape(-1)
+    samples = np.frombuffer(chunk, dtype="<f4")
     if samples.size == 0 or not np.isfinite(samples).all():
         raise ArticleVoiceError("invalid_audio")
     block = np.clip(samples, -1.0, 1.0).astype("<f4", copy=False).tobytes()
@@ -205,11 +160,9 @@ def synthesize(
     voice_id: str,
     output_path: Path,
     *,
-    home: Path | None = None,
-    lock_path: Path | None = None,
-    model_loader: Callable[[Path], Any] = _load_model,
+    pcm_stream: Callable[[str, str, str], Iterable[bytes]] = _stream_pcm,
     audio_writer: Callable[
-        [Path, Iterable[Any], Callable[[str, float | None], None]], tuple[int, int]
+        [Path, Iterable[bytes], Callable[[str, float | None], None]], tuple[int, int]
     ] = _write_m4a_stream,
     normalize_loudness: bool = False,
     loudness_normalizer: Callable[[Path, Path], tuple[dict[str, float] | None, str | None]] | None = None,
@@ -219,8 +172,10 @@ def synthesize(
     normalized = " ".join(text.split())
     if not normalized or len(normalized.encode("utf-8")) > _MAX_TEXT_BYTES:
         raise ArticleVoiceError("invalid_article_text")
-    local_home = home or Path.home()
-    model_path, reference_path = _paths(local_home, voice_id)
+    approved = _APPROVED_VOICES.get(voice_id)
+    if approved is None:
+        raise ArticleVoiceError("unsupported_voice")
+    daemon_voice, lang_code = approved
     if output_path.is_symlink():
         raise ArticleVoiceError("invalid_output")
     # macOS hands callers its temporary directories through system-owned aliases.
@@ -234,48 +189,44 @@ def synthesize(
 
     temporary_path: Path | None = None
     try:
-        with _gpu_admission(model_path, lock_path, progress):
-            progress("loading", 0.05)
-            with contextlib.redirect_stdout(io.StringIO()):
-                model = model_loader(model_path)
-            progress("synthesizing", 0.1)
-            generated = model.generate(normalized, ref_audio=str(reference_path))
-            segments = _quiet_segments(generated, progress)
-            descriptor, temporary_name = tempfile.mkstemp(
-                prefix=f".{output_path.name}.", suffix=".m4a", dir=output_path.parent
+        progress("loading", 0.05)
+        progress("synthesizing", 0.1)
+        chunks = pcm_stream(normalized, daemon_voice, lang_code)
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=f".{output_path.name}.", suffix=".m4a", dir=output_path.parent
+        )
+        os.fchmod(descriptor, 0o600)
+        os.close(descriptor)
+        temporary_path = Path(temporary_name)
+        sample_rate, duration_ms = audio_writer(temporary_path, chunks, progress)
+        if normalize_loudness:
+            normalizer = loudness_normalizer or _normalize_loudness
+            descriptor, normalized_name = tempfile.mkstemp(
+                prefix=f".{output_path.name}.levelled.", suffix=".m4a", dir=output_path.parent
             )
             os.fchmod(descriptor, 0o600)
             os.close(descriptor)
-            temporary_path = Path(temporary_name)
-            sample_rate, duration_ms = audio_writer(temporary_path, segments, progress)
-            if normalize_loudness:
-                normalizer = loudness_normalizer or _normalize_loudness
-                descriptor, normalized_name = tempfile.mkstemp(
-                    prefix=f".{output_path.name}.levelled.", suffix=".m4a", dir=output_path.parent
-                )
-                os.fchmod(descriptor, 0o600)
-                os.close(descriptor)
-                normalized_path = Path(normalized_name)
-                normalized_path.unlink()
-                try:
-                    metrics, _reason = normalizer(temporary_path, normalized_path)
-                except BaseException:
-                    normalized_path.unlink(missing_ok=True)
-                    raise
-                if metrics is None or not normalized_path.is_file():
-                    normalized_path.unlink(missing_ok=True)
-                    raise ArticleVoiceError("loudness_normalization_failed")
-                os.chmod(normalized_path, 0o600)
-                temporary_path.unlink()
-                temporary_path = normalized_path
-            progress("saving", 0.95)
-            size = temporary_path.stat().st_size
-            if size <= 44 or size > _MAX_OUTPUT_BYTES:
-                raise ArticleVoiceError("invalid_audio")
-            os.replace(temporary_path, output_path)
-            temporary_path = None
-            progress("ready", 1.0)
-            return sample_rate, duration_ms
+            normalized_path = Path(normalized_name)
+            normalized_path.unlink()
+            try:
+                metrics, _reason = normalizer(temporary_path, normalized_path)
+            except BaseException:
+                normalized_path.unlink(missing_ok=True)
+                raise
+            if metrics is None or not normalized_path.is_file():
+                normalized_path.unlink(missing_ok=True)
+                raise ArticleVoiceError("loudness_normalization_failed")
+            os.chmod(normalized_path, 0o600)
+            temporary_path.unlink()
+            temporary_path = normalized_path
+        progress("saving", 0.95)
+        size = temporary_path.stat().st_size
+        if size <= 44 or size > _MAX_OUTPUT_BYTES:
+            raise ArticleVoiceError("invalid_audio")
+        os.replace(temporary_path, output_path)
+        temporary_path = None
+        progress("ready", 1.0)
+        return sample_rate, duration_ms
     except ArticleVoiceError:
         raise
     except (OSError, ValueError, RuntimeError, ImportError) as error:
@@ -320,6 +271,7 @@ def _terminate(signum: int, _frame: Any) -> None:
 
 
 def main(argv: Iterable[str] | None = None) -> int:
+    """CLI entrypoint for checking voice availability and synthesizing private M4A audio."""
     parser = argparse.ArgumentParser(prog="wilted-article-voice")
     subcommands = parser.add_subparsers(dest="command", required=True)
     availability = subcommands.add_parser("availability")
@@ -333,7 +285,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, _terminate)
     try:
         if args.command == "availability":
-            voice_availability(Path.home(), args.voice_id)
+            voice_availability(args.voice_id)
             _emit("availability", ready=True)
             return 0
         text = _read_text(args.text_file)

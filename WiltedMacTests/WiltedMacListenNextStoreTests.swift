@@ -24,7 +24,7 @@ final class WiltedMacListenNextStoreTests: XCTestCase {
     private func offer() throws -> LibraryStoryAudioOffer {
         try LibraryStoryAudioOffer(
             requestID: "request-1", storyID: "story-1", requesterDeviceID: "phone-1",
-            voiceID: "casey", voiceRevision: "voice-r1", audioRevision: RevisionID(rawValue: "audio-r1"),
+            voiceID: "kokoro-af-heart", voiceRevision: "voice-r1", audioRevision: RevisionID(rawValue: "audio-r1"),
             contentHash: "sha256:" + String(repeating: "b", count: 64), byteCount: 100,
             mediaType: "audio/mp4", durationSeconds: 2)
     }
@@ -35,9 +35,9 @@ final class WiltedMacListenNextStoreTests: XCTestCase {
         let first = WiltedMacListenNextStore(fileURL: file, now: { fixedNow })
         _ = try await first.activate(ownerToken: owner, operationGeneration: 4)
         let original = try await first.admit(
-            intent(), ownerToken: owner, operationGeneration: 4, voiceID: "casey", voiceRevision: "voice-r1")
+            intent(), ownerToken: owner, operationGeneration: 4, voiceID: "kokoro-af-heart", voiceRevision: "voice-r1")
         let duplicate = try await first.admit(
-            intent(), ownerToken: owner, operationGeneration: 4, voiceID: "casey", voiceRevision: "voice-r1")
+            intent(), ownerToken: owner, operationGeneration: 4, voiceID: "kokoro-af-heart", voiceRevision: "voice-r1")
         XCTAssertEqual(original, duplicate)
 
         let restarted = WiltedMacListenNextStore(fileURL: file, now: { fixedNow })
@@ -53,14 +53,14 @@ final class WiltedMacListenNextStoreTests: XCTestCase {
         let store = WiltedMacListenNextStore(fileURL: nil, now: { fixedNow })
         _ = try await store.activate(ownerToken: owner, operationGeneration: 1)
         _ = try await store.admit(
-            intent(), ownerToken: owner, operationGeneration: 1, voiceID: "casey", voiceRevision: "voice-r1")
+            intent(), ownerToken: owner, operationGeneration: 1, voiceID: "kokoro-af-heart", voiceRevision: "voice-r1")
         let changedAnchor = try LibraryIntent.listenNext(
             story: story(), anchorID: try ItemID(rawValue: "episode-2"), deviceID: "phone-1", createdAt: now,
             id: "request-1")
         do {
             _ = try await store.admit(
                 changedAnchor, ownerToken: owner, operationGeneration: 1,
-                voiceID: "casey", voiceRevision: "voice-r1")
+                voiceID: "kokoro-af-heart", voiceRevision: "voice-r1")
             XCTFail("The same request id was accepted with a different playback anchor.")
         } catch LibraryTransportError.ownershipViolation {}
     }
@@ -75,7 +75,7 @@ final class WiltedMacListenNextStoreTests: XCTestCase {
         XCTAssertNil(absent)
 
         let lateAdmission = try await store.admit(
-            intent(), ownerToken: owner, operationGeneration: 3, voiceID: "casey", voiceRevision: "voice-r1")
+            intent(), ownerToken: owner, operationGeneration: 3, voiceID: "kokoro-af-heart", voiceRevision: "voice-r1")
         XCTAssertEqual(lateAdmission.status, .cancelled)
         let lateReady = try await store.setStatus(
             requestID: "request-1", ownerToken: owner, operationGeneration: 3,
@@ -91,7 +91,7 @@ final class WiltedMacListenNextStoreTests: XCTestCase {
         let store = WiltedMacListenNextStore(fileURL: file, now: { fixedNow })
         _ = try await store.activate(ownerToken: owner, operationGeneration: 5)
         _ = try await store.admit(
-            intent(), ownerToken: owner, operationGeneration: 5, voiceID: "casey", voiceRevision: "voice-r1")
+            intent(), ownerToken: owner, operationGeneration: 5, voiceID: "kokoro-af-heart", voiceRevision: "voice-r1")
         let wrongOwner = try await store.setStatus(
             requestID: "request-1", ownerToken: "other-owner", operationGeneration: 5,
             status: .failed, failure: .narrationFailed)
@@ -122,7 +122,7 @@ final class WiltedMacListenNextStoreTests: XCTestCase {
         _ = try await store.activate(ownerToken: owner, operationGeneration: 2)
         _ = try await store.admit(
             intent(), ownerToken: owner, operationGeneration: 2,
-            voiceID: "casey", voiceRevision: "voice-r1")
+            voiceID: "kokoro-af-heart", voiceRevision: "voice-r1")
         let readyResult = try await store.setStatus(
             requestID: "request-1", ownerToken: owner, operationGeneration: 2,
             status: .ready, offer: offer())
@@ -145,7 +145,7 @@ final class WiltedMacListenNextStoreTests: XCTestCase {
         _ = try await store.activate(ownerToken: owner, operationGeneration: 2)
         _ = try await store.admit(
             intent(), ownerToken: owner, operationGeneration: 2,
-            voiceID: "casey", voiceRevision: "voice-r1")
+            voiceID: "kokoro-af-heart", voiceRevision: "voice-r1")
         let readyResult = try await store.setStatus(
             requestID: "request-1", ownerToken: owner, operationGeneration: 2,
             status: .ready, offer: offer())

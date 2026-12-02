@@ -250,8 +250,8 @@ final class WiltedMacActiveHeadlineCardTests: XCTestCase {
         XCTAssertEqual(
             WiltedMacRootView.narrationStatus(
                 for: .unavailable(
-                    storyID: "voice-choice", bulletinID: "headline:voice-choice", voiceID: .paulHarvey,
-                    reason: .voiceFilesMissing)),
+                    storyID: "voice-choice", bulletinID: "headline:voice-choice", voiceID: .heart,
+                    reason: .runtimeUnavailable)),
             .unavailable,
             "a missing selected voice reports unavailable audio rather than asking for a new selection")
         let now = Date(timeIntervalSince1970: 1_800_000_000)

@@ -27,7 +27,7 @@ final class WiltedMacHeadlineNarrationTests: XCTestCase {
             makeHeadlineAudioPlayer: { player })
 
         narrator.update(current: [bulletin], newlyPublished: [bulletin], enabled: true,
-                        selectedVoice: .paulHarvey, accountIdentity: nil, isEligible: { _ in true })
+                        selectedVoice: .heart, accountIdentity: nil, isEligible: { _ in true })
         for _ in 0..<100 where narrator.audioURL(for: bulletin, accountIdentity: nil) == nil {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -47,7 +47,7 @@ final class WiltedMacHeadlineNarrationTests: XCTestCase {
         let narrator = WiltedMacHeadlineNarration(
             render: { text, voiceID, outputURL in
                 XCTAssertEqual(text, bulletin.text)
-                XCTAssertEqual(voiceID, .caseyKasem)
+                XCTAssertEqual(voiceID, .heart)
                 try Data(repeating: 0x2a, count: 100).write(to: outputURL)
                 return ArticleNarrationAudio(
                     audioURL: outputURL, duration: 1,
@@ -62,7 +62,7 @@ final class WiltedMacHeadlineNarrationTests: XCTestCase {
         XCTAssertNil(narrator.audioURL(for: bulletin, accountIdentity: "owner-a"))
 
         narrator.update(current: [bulletin], newlyPublished: [], enabled: true,
-                        selectedVoice: .caseyKasem, accountIdentity: "owner-a", isEligible: { _ in true })
+                        selectedVoice: .heart, accountIdentity: "owner-a", isEligible: { _ in true })
         for _ in 0..<100 where narrator.audioURL(for: bulletin, accountIdentity: "owner-a") == nil {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -71,18 +71,54 @@ final class WiltedMacHeadlineNarrationTests: XCTestCase {
         }
         XCTAssertEqual(storyID, "story-1")
         XCTAssertEqual(bulletinID, bulletin.id)
-        XCTAssertEqual(voiceID, .caseyKasem)
-        XCTAssertEqual(revision, ArticleNarrationCoordinator.shortTextVoiceRevision(for: .caseyKasem))
+        XCTAssertEqual(voiceID, .heart)
+        XCTAssertEqual(revision, ArticleNarrationCoordinator.shortTextVoiceRevision(for: .heart))
         XCTAssertNotNil(narrator.audioURL(for: bulletin, accountIdentity: "owner-a"))
         XCTAssertNil(narrator.audioURL(for: bulletin, accountIdentity: "owner-b"))
 
         narrator.update(current: [], newlyPublished: [], enabled: true,
-                        selectedVoice: .caseyKasem, accountIdentity: "owner-a", isEligible: { _ in true })
+                        selectedVoice: .heart, accountIdentity: "owner-a", isEligible: { _ in true })
         XCTAssertNotNil(narrator.audioURL(for: bulletin, accountIdentity: "owner-a"),
                         "a channel refresh does not discard an eligible rendered bulletin")
         XCTAssertEqual(narrator.state(for: "story-1"),
-                       .ready(storyID: "story-1", bulletinID: bulletin.id, voiceID: .caseyKasem,
-                              voiceRevision: ArticleNarrationCoordinator.shortTextVoiceRevision(for: .caseyKasem)))
+                       .ready(storyID: "story-1", bulletinID: bulletin.id, voiceID: .heart,
+                              voiceRevision: ArticleNarrationCoordinator.shortTextVoiceRevision(for: .heart)))
+    }
+
+    func testNonDefaultHeadlineVoiceReachesTheRenderRequestAndReadyState() async throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let bulletin = try makeHeadline(id: "story-bella", title: "Harbor reopens", now: now)
+        let library = try await AccountingLibrary.make(in: wiltedTemporaryDirectory("non-default-headline-voice"))
+        addTeardownBlock { await library.model.close() }
+        library.model.selectHeadlineVoice(.bella)
+        XCTAssertEqual(library.model.headlineVoiceID, .bella)
+
+        let capture = WeatherRenderCapture()
+        let narrator = WiltedMacHeadlineNarration(
+            render: { text, voiceID, outputURL in
+                await capture.record(voiceID.rawValue)
+                try Data(repeating: 0x2a, count: 100).write(to: outputURL)
+                return ArticleNarrationAudio(
+                    audioURL: outputURL, duration: 1,
+                    voiceRevision: ArticleNarrationCoordinator.shortTextVoiceRevision(for: voiceID))
+            },
+            availability: { _ in .available }, now: { now })
+        defer { narrator.shutdown() }
+
+        narrator.update(current: [bulletin], newlyPublished: [bulletin], enabled: true,
+                        selectedVoice: library.model.headlineVoiceID, accountIdentity: nil, isEligible: { _ in true })
+        for _ in 0..<100 where narrator.audioURL(for: bulletin, accountIdentity: nil) == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard case let .ready(_, _, voiceID, revision) = narrator.state(for: "story-bella") else {
+            return XCTFail("the rendered headline should become ready")
+        }
+        let rendered = await capture.texts
+        XCTAssertEqual(rendered, ["kokoro-af-bella"])
+        XCTAssertEqual(voiceID, .bella)
+        XCTAssertEqual(revision, ArticleNarrationCoordinator.shortTextVoiceRevision(for: .bella))
+        XCTAssertNotEqual(revision, ArticleNarrationCoordinator.shortTextVoiceRevision(for: .heart))
+        XCTAssertTrue(revision.hasSuffix(":kokoro-af-bella"), revision)
     }
 
     func testCancelledRenderCannotClearTheNewVoiceRender() async throws {
@@ -100,12 +136,14 @@ final class WiltedMacHeadlineNarrationTests: XCTestCase {
         defer { narrator.shutdown() }
 
         narrator.update(current: [first], newlyPublished: [first], enabled: true,
-                        selectedVoice: .caseyKasem, accountIdentity: "owner-a", isEligible: { _ in true })
+                        selectedVoice: .heart, accountIdentity: "owner-a", isEligible: { _ in true })
         try await gate.waitForCount(1)
         narrator.update(current: [first, second], newlyPublished: [second], enabled: true,
-                        selectedVoice: .caseyKasem, accountIdentity: "owner-a", isEligible: { _ in true })
+                        selectedVoice: .heart, accountIdentity: "owner-a", isEligible: { _ in true })
         narrator.update(current: [first, second], newlyPublished: [], enabled: true,
-                        selectedVoice: .paulHarvey, accountIdentity: "owner-a", isEligible: { _ in true })
+                        selectedVoice: nil, accountIdentity: "owner-a", isEligible: { _ in true })
+        narrator.update(current: [first, second], newlyPublished: [], enabled: true,
+                        selectedVoice: .heart, accountIdentity: "owner-a", isEligible: { _ in true })
         try await gate.waitForCount(2)
         await gate.resumeFirst()
         try await Task.sleep(for: .milliseconds(20))
@@ -116,7 +154,7 @@ final class WiltedMacHeadlineNarrationTests: XCTestCase {
         }
         XCTAssertEqual(storyID, "story-first")
         XCTAssertEqual(bulletinID, first.id)
-        XCTAssertEqual(voiceID, .paulHarvey)
+        XCTAssertEqual(voiceID, .heart)
         await gate.resumeFirst()
         for _ in 0..<100 where narrator.audioURL(for: first, accountIdentity: "owner-a") == nil {
             try await Task.sleep(for: .milliseconds(10))
@@ -146,14 +184,14 @@ final class WiltedMacHeadlineNarrationTests: XCTestCase {
         let eligible: @MainActor (Bulletin) -> Bool = { !heardIDs.contains($0.id) }
 
         narrator.update(current: [first, second, third], newlyPublished: [first, second, third], enabled: true,
-                        selectedVoice: .caseyKasem, accountIdentity: "owner-a", isEligible: eligible)
+                        selectedVoice: .heart, accountIdentity: "owner-a", isEligible: eligible)
         for _ in 0..<100 where narrator.readyBulletins.count < 3 {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertEqual(narrator.readyBulletins.map(\.id), [first.id, second.id, third.id])
 
         narrator.update(current: [third, fourth], newlyPublished: [fourth], enabled: true,
-                        selectedVoice: .caseyKasem, accountIdentity: "owner-a", isEligible: eligible)
+                        selectedVoice: .heart, accountIdentity: "owner-a", isEligible: eligible)
         for _ in 0..<100 where narrator.readyBulletins.count < 4 {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -163,7 +201,7 @@ final class WiltedMacHeadlineNarrationTests: XCTestCase {
         narrator.didStart(first)
         heardIDs.insert(first.id)
         narrator.update(current: [first, fourth], newlyPublished: [first], enabled: true,
-                        selectedVoice: .caseyKasem, accountIdentity: "owner-a", isEligible: eligible)
+                        selectedVoice: .heart, accountIdentity: "owner-a", isEligible: eligible)
         XCTAssertNil(narrator.audioURL(for: first, accountIdentity: "owner-a"),
                      "a started headline cannot be queued again on a later refresh")
         XCTAssertEqual(narrator.readyBulletins.map(\.id), [second.id, third.id, fourth.id])
@@ -196,7 +234,7 @@ final class WiltedMacHeadlineNarrationTests: XCTestCase {
                 return try await gate.wait(voiceID: voiceID, outputURL: outputURL)
             }, availability: { _ in .available }, now: { now })
         defer { narration.shutdown() }
-        narration.update(current: [alert], enabled: true, selectedVoice: .caseyKasem)
+        narration.update(current: [alert], enabled: true, selectedVoice: .heart)
 
         XCTAssertNil(narration.audioURL(for: alert))
         try await gate.waitForCount(1)
@@ -205,7 +243,7 @@ final class WiltedMacHeadlineNarrationTests: XCTestCase {
         let audio = NarrationTestAudioPlayer()
         let speaker = WiltedMacHeadlineBulletinSpeaker(
             audioURL: { narration.audioURL(for: $0) }, audioPlayer: audio,
-            selectedVoice: { .caseyKasem })
+            selectedVoice: { .heart })
         XCTAssertFalse(speaker.speak(alert, playbackVolume: 0.4, finished: {}))
 
         await gate.resumeFirst()
@@ -235,7 +273,7 @@ final class WiltedMacHeadlineNarrationTests: XCTestCase {
             }, availability: { _ in .available }, now: { now })
         defer { narration.shutdown() }
 
-        narration.update(current: [minor, extreme], enabled: true, selectedVoice: .wolfmanJack)
+        narration.update(current: [minor, extreme], enabled: true, selectedVoice: .heart)
         for _ in 0..<100 where narration.readyBulletins.count < 2 {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -251,7 +289,7 @@ final class WiltedMacHeadlineNarrationTests: XCTestCase {
                     voiceRevision: ArticleNarrationCoordinator.shortTextVoiceRevision(for: voiceID))
             }, availability: { _ in .available }, now: { now })
         defer { invalid.shutdown() }
-        invalid.update(current: [failed], enabled: true, selectedVoice: .caseyKasem)
+        invalid.update(current: [failed], enabled: true, selectedVoice: .heart)
         try await Task.sleep(for: .milliseconds(40))
         XCTAssertNil(invalid.audioURL(for: failed), "a wrong output path is not ready for delivery")
         XCTAssertTrue(invalid.readyBulletins.isEmpty)
@@ -268,7 +306,7 @@ final class WiltedMacHeadlineNarrationTests: XCTestCase {
                     voiceRevision: ArticleNarrationCoordinator.shortTextVoiceRevision(for: voiceID))
             }, availability: { _ in .available })
         defer { narration.shutdown() }
-        narration.update(current: [alert], enabled: true, selectedVoice: .caseyKasem)
+        narration.update(current: [alert], enabled: true, selectedVoice: .heart)
 
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertNil(narration.audioURL(for: alert))
@@ -280,7 +318,7 @@ final class WiltedMacHeadlineNarrationTests: XCTestCase {
         addTeardownBlock { await library.model.close() }
         let player = NarrationTestAudioPlayer()
         let capture = WeatherRenderCapture()
-        library.model.selectReadingVoice(ApprovedReadingVoiceID.paulHarvey.rawValue)
+        library.model.selectReadingVoice(ApprovedReadingVoiceID.heart.rawValue)
         let hub = WiltedMacBulletinHub(
             model: library.model, makeHeadlineAudioPlayer: { player },
             renderShortTextNarration: { text, voiceID, _ in
@@ -297,7 +335,7 @@ final class WiltedMacHeadlineNarrationTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         let calls = await capture.texts
-        XCTAssertEqual(calls, ["\(ApprovedReadingVoiceID.paulHarvey.rawValue):\(WiltedMacBulletinHub.testBulletinText)"])
+        XCTAssertEqual(calls, ["\(ApprovedReadingVoiceID.heart.rawValue):\(WiltedMacBulletinHub.testBulletinText)"])
         XCTAssertFalse(hub.testBulletinIsActive, "an invalid local render completes and releases the Settings button")
         XCTAssertEqual(player.playCalls, 0)
     }
@@ -306,7 +344,7 @@ final class WiltedMacHeadlineNarrationTests: XCTestCase {
         let library = try await AccountingLibrary.make(in: wiltedTemporaryDirectory("missing-test-bulletin"))
         addTeardownBlock { await library.model.close() }
         let player = NarrationTestAudioPlayer()
-        library.model.selectReadingVoice(ApprovedReadingVoiceID.paulHarvey.rawValue)
+        library.model.selectReadingVoice(ApprovedReadingVoiceID.heart.rawValue)
         let hub = WiltedMacBulletinHub(
             model: library.model, makeHeadlineAudioPlayer: { player },
             renderShortTextNarration: { _, voiceID, outputURL in

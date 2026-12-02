@@ -370,30 +370,6 @@ final class WiltedManagedAssetsTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: foreign), Data("not Wilted's".utf8))
     }
 
-    func testChatterboxModelFolderDoesNotImplyItsRuntimeIsReady() async throws {
-        let rig = makeRig()
-        let modelFolder = rig.root.appending(
-            path: "Documents/Projects/chatterbox/models/chatterbox-turbo-8bit",
-            directoryHint: .isDirectory
-        )
-        let voiceFolder = rig.root.appending(
-            path: "Documents/Projects/chatterbox/reference-audio/prepared",
-            directoryHint: .isDirectory
-        )
-        try FileManager.default.createDirectory(at: modelFolder, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: voiceFolder, withIntermediateDirectories: true)
-
-        await rig.manager.refresh()
-
-        let model = try XCTUnwrap(rig.manager.rows.first { $0.id == "chatterbox-narration" })
-        let runtime = try XCTUnwrap(rig.manager.rows.first { $0.id == "chatterbox-runtime" })
-        XCTAssertEqual(model.status, "Folder found in a shared installation")
-        XCTAssertEqual(runtime.status, "Incomplete configuration")
-        XCTAssertNil(runtime.bytes)
-        XCTAssertFalse(runtime.canDownload)
-        XCTAssertFalse(runtime.canRemove)
-    }
-
     func testPodcastWorkerInventoryUsesBundledSourcePackage() throws {
         let rig = makeRig()
         try stageWorkerBundle(in: rig)
@@ -449,32 +425,6 @@ final class WiltedManagedAssetsTests: XCTestCase {
             paths: paths, artifacts: WiltedManagedAssets.pinnedArtifacts
         ).first { $0.id == "python-worker" })
         XCTAssertEqual(row.status, "Incomplete configuration")
-    }
-
-    func testArticleNarrationRuntimeFindsFFmpegInToolDirectories() throws {
-        let rig = makeRig()
-        let fileManager = FileManager.default
-        func write(_ url: URL, executable: Bool) throws {
-            try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data("# fixture".utf8).write(to: url)
-            try fileManager.setAttributes([.posixPermissions: executable ? 0o755 : 0o644], ofItemAtPath: url.path)
-        }
-        try write(rig.root.appending(path: ".venvs/speech/bin/python"), executable: true)
-        try write(rig.paths.resources.appending(path: "article_voice.py"), executable: false)
-        let worker = rig.root.appending(path: "Documents/Projects/wilted/Producer/Workers/wilted_worker")
-        for name in ["__init__.py", "gpu_admission.py", "reporting.py", "constants.py"] {
-            try write(worker.appending(path: name), executable: false)
-        }
-        func runtimeStatus() throws -> String {
-            try XCTUnwrap(WiltedManagedAssets.makeInventory(
-                paths: rig.paths, artifacts: WiltedManagedAssets.pinnedArtifacts
-            ).first { $0.id == "chatterbox-runtime" }).status
-        }
-
-        XCTAssertEqual(try runtimeStatus(), "Incomplete configuration")
-        // The fixture tool directory is not a Homebrew path, so only the shared lookup finds this.
-        try write(rig.paths.toolDirectories[0].appending(path: "ffmpeg"), executable: true)
-        XCTAssertEqual(try runtimeStatus(), "Ready in a shared installation")
     }
 
     func testPartialPodcastWorkerBundleDoesNotFallBackToCheckout() throws {

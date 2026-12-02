@@ -7,8 +7,6 @@ import WiltedProducer
 /// The local voice status for the exact story attached to a live headline bulletin.
 enum WiltedMacHeadlineNarrationState: Equatable, Sendable {
     enum UnavailableReason: Equatable, Sendable {
-        case voiceFilesMissing
-        case modelMissing
         case runtimeUnavailable
         case renderFailed
     }
@@ -289,8 +287,6 @@ final class WiltedMacHeadlineNarration {
     ) -> WiltedMacHeadlineNarrationState.UnavailableReason? {
         switch availability {
         case .available: nil
-        case .missingVoice: .voiceFilesMissing
-        case .missingModel: .modelMissing
         case .missingRuntime: .runtimeUnavailable
         }
     }

@@ -133,7 +133,7 @@ final class HeardHeadlineHistoryTests: XCTestCase {
                                       now: { clock.now }, producerFactory: { clock.producer() },
                                       makeHeadlineNarration: { self.makeNarration(now: { clock.now }) })
         model.installBulletinHubForTesting(hub)
-        model.selectReadingVoice(ApprovedReadingVoiceID.caseyKasem.rawValue)
+        model.selectReadingVoice(ApprovedReadingVoiceID.heart.rawValue)
         return hub
     }
 

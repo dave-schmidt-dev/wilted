@@ -115,7 +115,7 @@ Final verification is retained in the local midnight receipt (`.logs/leak-repair
 
 ## Scope
 
-Mac Settings has one scrolling page. The four tabs jump to their groups and highlight the group in view. In Feeds & Reports, choose voices independently for headlines, weather alerts, the morning report, and full articles. New libraries use Paul Harvey for headlines, Rod Serling for weather alerts, and Casey Kasem for the morning report. An existing headline voice carries over.
+Mac Settings has one scrolling page. The four tabs jump to their groups and highlight the group in view. In Feeds & Reports, choose a voice independently for headlines, weather alerts, the morning report, and queued stories (Listen next). All voices are Kokoro voices generated on this Mac, grouped by accent in each picker. American: Heart, Bella, Nicole, Aoede, Kore, Sarah, Michael, Fenrir, Puck. British: Emma, Isabella, George, Fable. Every function starts on Heart. A stored voice that is no longer offered resets to Heart. Update the Mac and the iPhone together, because the iPhone accepts bulletin audio only in these 13 voices.
 
 Larder is the one place kept episodes wait. The active podcast appears in Now Playing instead of a second Ready row. The durable queue retains its position for playback succession. Larder groups waiting episodes as Ready, Needs preparation, and Not downloaded, and shows a completed preparation summary only when a successful terminal journal matches the audio revision currently ready to play. A transcript by itself or a journal for an older revision is not presented as prepared. Ready-media reconciliation and export use the publication snapshot to omit unrelated transcript and preparation-history decoding while retaining exact prepared-media proof.
 

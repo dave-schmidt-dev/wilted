@@ -22,7 +22,7 @@ final class WiltedMacListenNextCardTests: XCTestCase {
 
     func testRecentListQueuesTheStoryOnItsOwnCard() async throws {
         let story = try story()
-        let model = try await makeModel(story: story, voice: .caseyKasem)
+        let model = try await makeModel(story: story, voice: .heart)
         let disclosure = WiltedMacHeadlineHistoryDisclosure(
             model: model, isExpanded: .constant(true), chooseReadingVoice: model.openReadingVoiceSettings)
         let list = disclosure.headlinesList
@@ -108,6 +108,7 @@ final class WiltedMacListenNextCardTests: XCTestCase {
     func testMissingVoiceFeedbackOpensTheReportsVoiceControls() async throws {
         let model = await WiltedMacHeadless.model(self, ["--wilted-ui-fixture-ready"])
         addTeardownBlock { await model.close() }
+        model.selectReadingVoice(nil)
         do {
             _ = try await model.listenNextRequest(story: story(), anchorID: nil)
             XCTFail("A story request without a selected voice should stop with visible guidance.")
@@ -127,7 +128,7 @@ final class WiltedMacListenNextCardTests: XCTestCase {
 
     func testListenNextButtonQueuesOnceAndUndoCancelsTheVisibleRequest() async throws {
         let story = try story()
-        let model = try await makeModel(story: story, voice: .caseyKasem)
+        let model = try await makeModel(story: story, voice: .heart)
         let player = WiltedMacPlayerHeadlineCard(
             model: model, story: story, isSpeakingHeadline: false, stopReading: {})
         let listenNextCard = player.storyCard
@@ -179,7 +180,7 @@ final class WiltedMacListenNextCardTests: XCTestCase {
         XCTAssertEqual(model.selectedNavigation, .settings)
         XCTAssertEqual(model.settingsSection, .reports)
 
-        model.selectReadingVoice(ApprovedReadingVoiceID.caseyKasem.rawValue)
+        model.selectReadingVoice(ApprovedReadingVoiceID.heart.rawValue)
         failedCard.retry()
         let requests = try await waitForRequests(model, count: 1)
         let retriedRequest = try XCTUnwrap(requests.first)
@@ -218,7 +219,8 @@ final class WiltedMacListenNextCardTests: XCTestCase {
     ) async throws -> WiltedMacModel {
         let model = await WiltedMacHeadless.model(
             self, ["--wilted-ui-fixture-ready"], suffix: "listen-next-card-\(UUID().uuidString)")
-        if let voice { model.selectReadingVoice(voice.rawValue) }
+        // A nil voice exercises the choose-a-voice state; the app itself defaults to Heart.
+        model.selectReadingVoice(voice?.rawValue)
         try model.headlineCatalogStore.mergeRecent([story], at: story.lastSeenAt)
         model.headlineCatalogState.refresh(at: story.lastSeenAt)
 
@@ -294,7 +296,7 @@ final class WiltedMacListenNextCardTests: XCTestCase {
         failure: LibraryListenNextStatus.Failure? = nil,
         id: String = "listen-next-request"
     ) throws -> LibraryListenNextRequestSnapshot {
-        let voice = ApprovedReadingVoiceID.caseyKasem
+        let voice = ApprovedReadingVoiceID.heart
         let voiceRevision = ArticleNarrationCoordinator.voiceRevision(for: voice)
         let audioOffer = status == .ready
             ? try LibraryStoryAudioOffer(

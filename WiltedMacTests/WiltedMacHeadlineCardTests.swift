@@ -29,8 +29,7 @@ final class WiltedMacHeadlineCardTests: XCTestCase {
 
             func release() {
                 let result: [ApprovedReadingVoiceID: ArticleVoiceAvailability] = [
-                    .paulHarvey: .available,
-                    .rodSerling: .missingVoice
+                    .heart: .available,
                 ]
                 releasedResult = result
                 completions.forEach { $0.resume(returning: result) }
@@ -46,12 +45,12 @@ final class WiltedMacHeadlineCardTests: XCTestCase {
         let selection = WiltedMacReadingVoiceSelection(
             preferences: WiltedMacTestPreferences.ephemeral(),
             availabilityChecker: { await counter.check() })
-        selection.select(ApprovedReadingVoiceID.paulHarvey.rawValue)
+        selection.select(ApprovedReadingVoiceID.heart.rawValue)
 
-        XCTAssertNil(selection.availability(for: .paulHarvey))
-        XCTAssertEqual(selection.availabilityText(for: .paulHarvey), "Checking…")
+        XCTAssertNil(selection.availability(for: .heart))
+        XCTAssertEqual(selection.availabilityText(for: .heart), "Checking…")
         XCTAssertEqual(selection.selectedStatus, "Checking voice availability…")
-        XCTAssertFalse(selection.isAvailable(selection.availability(for: .paulHarvey)),
+        XCTAssertFalse(selection.isAvailable(selection.availability(for: .heart)),
                        "unverified options remain disabled until the background check finishes")
         let countBeforeRefresh = await counter.currentCount()
         XCTAssertEqual(countBeforeRefresh, 0, "reading the UI state must not touch the filesystem")
@@ -70,41 +69,9 @@ final class WiltedMacHeadlineCardTests: XCTestCase {
 
         let completedCheckCount = await counter.currentCount()
         XCTAssertEqual(completedCheckCount, 1)
-        XCTAssertEqual(selection.availability(for: .paulHarvey), .available)
-        XCTAssertEqual(selection.availabilityText(for: .rodSerling), "Voice files missing")
+        XCTAssertEqual(selection.availability(for: .heart), .available)
+        XCTAssertEqual(selection.availabilityText(for: .heart), "Ready")
         XCTAssertTrue(selection.selectedStatus.contains("ready"))
-    }
-
-    func testRoleVoicesInheritTheOldSelectionOnceThenPersistIndependently() throws {
-        let preferences = WiltedMacTestPreferences.ephemeral()
-        preferences.set(ApprovedReadingVoiceID.wolfmanJack.rawValue,
-                        forKey: WiltedMacReadingVoiceSelection.preferenceKey)
-
-        let selection = WiltedMacReadingVoiceSelection(preferences: preferences)
-        XCTAssertEqual(selection.headlineVoiceID, .wolfmanJack)
-        XCTAssertEqual(selection.weatherVoiceID, .rodSerling)
-        XCTAssertEqual(selection.morningReportVoiceID, .caseyKasem)
-
-        selection.select(ApprovedReadingVoiceID.paulHarvey.rawValue)
-        selection.selectHeadlineVoice(.caseyKasem)
-        selection.selectWeatherVoice(.paulHarvey)
-        selection.selectMorningReportVoice(.wolfmanJack)
-
-        let restored = WiltedMacReadingVoiceSelection(preferences: preferences)
-        XCTAssertEqual(restored.selectedVoice, .paulHarvey)
-        XCTAssertEqual(restored.headlineVoiceID, .caseyKasem)
-        XCTAssertEqual(restored.weatherVoiceID, .paulHarvey)
-        XCTAssertEqual(restored.morningReportVoiceID, .wolfmanJack)
-    }
-
-    func testRoleVoiceDefaultsWhenThereIsNoPreviousStoryVoice() throws {
-        let preferences = WiltedMacTestPreferences.ephemeral()
-
-        let selection = WiltedMacReadingVoiceSelection(preferences: preferences)
-
-        XCTAssertEqual(selection.headlineVoiceID, .paulHarvey)
-        XCTAssertEqual(selection.weatherVoiceID, .rodSerling)
-        XCTAssertEqual(selection.morningReportVoiceID, .caseyKasem)
     }
 
     func testSpeakingHeadlineWinsOverNewerCandidateAndKeepsItsArticleLink() throws {
@@ -315,22 +282,13 @@ final class WiltedMacHeadlineCardTests: XCTestCase {
                        "example.test")
     }
 
-    func testVoiceChoiceHasNoDefaultAndPersistsTheSelectedRevision() async throws {
+    func testVoiceDefaultsToHeartAndPersistsRevision() async throws {
         let model = await WiltedMacHeadless.model(self, ["--wilted-ui-fixture-ready"])
         addTeardownBlock { await model.close() }
-        XCTAssertNil(model.selectedReadingVoiceID)
-        XCTAssertNil(model.readingVoiceRevision)
-
-        model.selectReadingVoice(ApprovedReadingVoiceID.caseyKasem.rawValue)
-
-        XCTAssertEqual(model.selectedReadingVoiceID, "casey-kasem")
-        XCTAssertEqual(model.readingVoiceRevision, ArticleNarrationCoordinator.voiceRevision(for: .caseyKasem))
-        XCTAssertEqual(model.readingVoiceSelection.selectedVoice?.displayName, "Casey Kasem")
+        XCTAssertEqual(model.selectedReadingVoiceID, "kokoro-af-heart")
+        XCTAssertEqual(model.readingVoiceRevision, ArticleNarrationCoordinator.voiceRevision(for: .heart))
+        XCTAssertEqual(model.readingVoiceSelection.selectedVoice?.displayName, "Heart")
         XCTAssertFalse(model.readingVoiceSelection.selectedStatus.isEmpty)
-
-        model.selectReadingVoice(nil)
-        XCTAssertNil(model.selectedReadingVoiceID)
-        XCTAssertNil(model.readingVoiceRevision)
     }
 
     func testHeadlineSpeechSettingStaysSeparateFromWeatherAndInterruptionSwitches() async throws {
@@ -344,6 +302,7 @@ final class WiltedMacHeadlineCardTests: XCTestCase {
             }
         }
 
+        model.selectReadingVoice(nil)
         let card = WiltedMacReportsCard(
             model: model, location: model.bulletinHub.location)
         let rendered = try WiltedMacHeadless.recognizedText(

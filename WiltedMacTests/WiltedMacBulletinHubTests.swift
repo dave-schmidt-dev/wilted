@@ -108,7 +108,7 @@ final class WiltedMacBulletinHubTests: XCTestCase {
             makeWeatherAlertNarration: { weatherNarration ?? WiltedMacWeatherAlertNarration() })
         model.installBulletinHubForTesting(hub)
         if narration != nil || weatherNarration != nil {
-            model.selectReadingVoice(ApprovedReadingVoiceID.caseyKasem.rawValue)
+            model.selectReadingVoice(ApprovedReadingVoiceID.heart.rawValue)
         }
         return Rig(library: library, model: model, hub: hub, source: source)
     }
@@ -188,8 +188,8 @@ final class WiltedMacBulletinHubTests: XCTestCase {
         defer { narration.shutdown() }
         let speaker = HubStartingSpeaker()
         let rig = try await makeRig(speaker: speaker, weatherNarration: narration)
-        rig.model.selectHeadlineVoice(.paulHarvey)
-        rig.model.selectWeatherVoice(.wolfmanJack)
+        rig.model.selectHeadlineVoice(.heart)
+        rig.model.selectWeatherVoice(.heart)
         let now = Date()
         let issuedAlert = NWSAlert(
             id: "local-weather-ready", event: "Special Marine Warning", areaDesc: "Hawk Channel",
@@ -207,7 +207,7 @@ final class WiltedMacBulletinHubTests: XCTestCase {
         let alert = try XCTUnwrap(AlertMonitor.bulletin(for: issuedAlert, now: now))
         try await gate.waitForCount(1)
         let renderVoices = await gate.voices()
-        XCTAssertEqual(renderVoices, [.wolfmanJack], "weather uses its independent voice setting")
+        XCTAssertEqual(renderVoices, [.heart], "weather uses its independent voice setting")
         XCTAssertTrue(speaker.bulletins.isEmpty, "the player cannot receive an unprepared weather alert")
         XCTAssertNil(rig.model.speakingBulletin)
 
@@ -321,7 +321,7 @@ final class WiltedMacBulletinHubTests: XCTestCase {
             availability: { _ in .available }, now: { now })
         defer { narrator.shutdown() }
         let rig = try await makeRig(speaker: speaker, narration: narrator)
-        rig.model.selectHeadlineVoice(.wolfmanJack)
+        rig.model.selectHeadlineVoice(.heart)
         set(rig.model, interruptions: true)
         rig.model.updateAutomationSettings { settings in
             settings.updatingReports { $0.headlinesEnabled = true }
@@ -359,7 +359,7 @@ final class WiltedMacBulletinHubTests: XCTestCase {
             narrator.readyBulletins.contains(where: { $0.id == legacy.id })
         }
         let voiceCalls = await renderedVoices.values()
-        XCTAssertEqual(voiceCalls, [.wolfmanJack], "headlines use their own voice setting")
+        XCTAssertEqual(voiceCalls, [.heart], "headlines use their own voice setting")
         XCTAssertTrue(speaker.texts.isEmpty, "a ready headline waits for an ad-break snapshot")
         XCTAssertTrue(rig.model.playback?.adBreakReached() == true)
         await WiltedMacHeadless.eventually("the eligible story is spoken and featured") {

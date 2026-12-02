@@ -4,11 +4,20 @@ import OSLog
 import WiltedLibrary
 
 private let bulletinAudioLog = Logger(subsystem: "com.zerodelta.wilted", category: "BulletinAudio")
-private enum LibraryApprovedBulletinVoiceID: String, CaseIterable {
-    case caseyKasem = "casey-kasem"
-    case wolfmanJack = "wolfman-jack"
-    case paulHarvey = "paul-harvey"
-    case rodSerling = "rod-serling"
+enum LibraryApprovedBulletinVoiceID: String, CaseIterable {
+    case heart = "kokoro-af-heart"
+    case bella = "kokoro-af-bella"
+    case nicole = "kokoro-af-nicole"
+    case aoede = "kokoro-af-aoede"
+    case kore = "kokoro-af-kore"
+    case sarah = "kokoro-af-sarah"
+    case michael = "kokoro-am-michael"
+    case fenrir = "kokoro-am-fenrir"
+    case puck = "kokoro-am-puck"
+    case emma = "kokoro-bf-emma"
+    case isabella = "kokoro-bf-isabella"
+    case george = "kokoro-bm-george"
+    case fable = "kokoro-bm-fable"
 }
 
 enum LibraryBulletinAudioIssue: String, Codable {

@@ -55,14 +55,14 @@ final class WiltedMacBulletinAudioCoordinatorTests: XCTestCase {
         XCTAssertEqual(intentOutcomes.first?.intentID, intent.id)
         XCTAssertEqual(intentOutcomes.first?.disposition, .applied)
         XCTAssertEqual(rendered.text, story.text)
-        XCTAssertEqual(rendered.voice, ApprovedReadingVoiceID.caseyKasem)
+        XCTAssertEqual(rendered.voice, ApprovedReadingVoiceID.heart)
         XCTAssertEqual(recording.statusHistory.map(\.phase), [.preparing, .ready])
         XCTAssertEqual(ready.requestID, intent.id)
         XCTAssertEqual(ready.storyID, story.id)
         XCTAssertEqual(ready.requesterDeviceID, phoneID)
-        XCTAssertEqual(ready.voiceID, ApprovedReadingVoiceID.caseyKasem.rawValue)
+        XCTAssertEqual(ready.voiceID, ApprovedReadingVoiceID.heart.rawValue)
         XCTAssertEqual(ready.voiceRevision,
-                       ArticleNarrationCoordinator.shortTextVoiceRevision(for: .caseyKasem))
+                       ArticleNarrationCoordinator.shortTextVoiceRevision(for: .heart))
         XCTAssertEqual(offer.requestID, intent.id)
         XCTAssertEqual(offer.storyID, story.id)
         XCTAssertEqual(offer.requesterDeviceID, phoneID)
@@ -86,7 +86,7 @@ final class WiltedMacBulletinAudioCoordinatorTests: XCTestCase {
             activeBulletin: { id in id == expired.id ? expired : (id == active.id ? active : nil) },
             readyAudioURL: { _, _ in nil },
             render: { _, _, _ in
-                await recorder.record(text: "unexpected", voice: .caseyKasem)
+                await recorder.record(text: "unexpected", voice: .heart)
                 throw BulletinAudioTestError.renderFailed
             })
         defer { coordinator.invalidate() }
@@ -403,7 +403,7 @@ final class WiltedMacBulletinAudioCoordinatorTests: XCTestCase {
         XCTAssertEqual(ready.requesterDeviceID, phoneID)
         XCTAssertEqual(ready.audioOffer?.spokenTextSHA256, MediaHash.sha256(text: phoneBulletin.text))
         XCTAssertEqual(Data(try XCTUnwrap(rendered.first?.text).utf8), Data(phoneBulletin.text.utf8))
-        XCTAssertEqual(rendered.first?.voice, .rodSerling)
+        XCTAssertEqual(rendered.first?.voice, .heart)
     }
 
     private func makeCoordinator(
@@ -421,7 +421,7 @@ final class WiltedMacBulletinAudioCoordinatorTests: XCTestCase {
             currentOwner: { await authority.owner() },
             currentGeneration: { await authority.generation() },
             bulletin: activeBulletin, bulletinFallback: bulletinFallback, readyAudioURL: readyAudioURL,
-            selectedVoice: { bulletin in bulletin.kind == .alert ? .rodSerling : .caseyKasem },
+            selectedVoice: { _ in .heart },
             voiceAvailability: { _ in .available },
             render: render, now: { fixedNow })
     }

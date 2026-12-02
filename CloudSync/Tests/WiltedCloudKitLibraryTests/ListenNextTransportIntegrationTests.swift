@@ -17,7 +17,7 @@ final class ListenNextTransportIntegrationTests: XCTestCase {
 
     private func offer(for audio: URL, revision: String = "rev-first") throws -> LibraryStoryAudioOffer {
         try LibraryStoryAudioOffer(requestID: "story-request", storyID: "item-headline",
-                                   requesterDeviceID: "phone", voiceID: "casey", voiceRevision: "casey-v1",
+                                   requesterDeviceID: "phone", voiceID: "kokoro-af-heart", voiceRevision: "kokoro-af-heart-v1",
                                    audioRevision: RevisionID(rawValue: revision), contentHash: MediaHash.sha256(fileAt: audio),
                                    byteCount: 100, mediaType: "audio/mp4", durationSeconds: 3)
     }
@@ -75,7 +75,7 @@ final class ListenNextTransportIntegrationTests: XCTestCase {
         let bulletinID = "headline:fixture-42"
         let offer = try LibraryStoryAudioOffer(
             requestID: requestID, storyID: bulletinID, requesterDeviceID: "phone",
-            voiceID: "casey-kasem", voiceRevision: "casey-kasem-short-v1",
+            voiceID: "kokoro-af-heart", voiceRevision: "kokoro-af-heart-short-v1",
             audioRevision: base.audioRevision, contentHash: base.contentHash,
             byteCount: base.byteCount, mediaType: base.mediaType, durationSeconds: base.durationSeconds)
         let request = try LibraryIntent.requestBulletinAudio(

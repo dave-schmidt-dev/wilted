@@ -102,6 +102,9 @@ final class WiltedMacReportsCardTests: XCTestCase {
 
         let helpText = WiltedMacReportsCard.help.text
         XCTAssertTrue(helpText.contains("Larder > All"))
+        for retired in ["clone", "announcer", "Chatterbox"] {
+            XCTAssertFalse(helpText.localizedCaseInsensitiveContains(retired), "Retired \(retired) wording in help")
+        }
         for detail in [
             "local National Weather Service forecast",
             "up to five stories from the last 12 hours",
@@ -113,6 +116,7 @@ final class WiltedMacReportsCardTests: XCTestCase {
             "does not disable weather alerts",
             "Story voice reads stories you choose with Listen next",
             "the other voices are set per card",
+            "Kokoro voices generated on this Mac",
             "point to one to keep it open",
             "spoken bulletins are off",
             "hover to pause",

@@ -14,7 +14,7 @@ final class LibraryStoryAudioTests: XCTestCase {
     }
 
     private func offer(
-        voice: String = "casey", revision: String = "story-audio-r1", spokenTextSHA256: String? = nil
+        voice: String = "kokoro-af-heart", revision: String = "story-audio-r1", spokenTextSHA256: String? = nil
     ) throws -> LibraryStoryAudioOffer {
         try LibraryStoryAudioOffer(
             requestID: "request-1", storyID: "story-1", requesterDeviceID: "phone-1",
@@ -36,11 +36,11 @@ final class LibraryStoryAudioTests: XCTestCase {
         XCTAssertNil(legacyOffer.spokenTextSHA256, "old Mac offers decode but remain distinguishable")
         XCTAssertThrowsError(try LibraryStoryAudioOffer(
             requestID: "request-1", storyID: "story-1", requesterDeviceID: "phone-1",
-            voiceID: "casey", voiceRevision: "voice-r1", audioRevision: RevisionID(rawValue: "r1"),
+            voiceID: "kokoro-af-heart", voiceRevision: "voice-r1", audioRevision: RevisionID(rawValue: "r1"),
             contentHash: "invalid", byteCount: 120, mediaType: "audio/mp4", durationSeconds: 8))
         XCTAssertThrowsError(try LibraryStoryAudioOffer(
             requestID: "request-1", storyID: "story-1", requesterDeviceID: "phone-1",
-            voiceID: "casey", voiceRevision: "voice-r1", audioRevision: RevisionID(rawValue: "r1"),
+            voiceID: "kokoro-af-heart", voiceRevision: "voice-r1", audioRevision: RevisionID(rawValue: "r1"),
             contentHash: "sha256:" + String(repeating: "a", count: 64), byteCount: 120,
             mediaType: "audio/wav", durationSeconds: 8))
         XCTAssertThrowsError(try offer(spokenTextSHA256: "not-a-digest"))

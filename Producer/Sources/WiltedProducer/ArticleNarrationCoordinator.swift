@@ -2,29 +2,63 @@ import CryptoKit
 import Foundation
 import WiltedLibrary
 
+/// Kokoro voices the narration worker may render. The raw values must match
+/// `_APPROVED_VOICES` in `Producer/Runtime/src/wilted/article_voice.py` and the iPhone
+/// bulletin allowlist; `test_swift_enums_and_python_allowlist_never_drift` fails when any of the three drift.
 public enum ApprovedReadingVoiceID: String, CaseIterable, Codable, Sendable, Identifiable {
-    case caseyKasem = "casey-kasem"
-    case wolfmanJack = "wolfman-jack"
-    case paulHarvey = "paul-harvey"
-    case rodSerling = "rod-serling"
+    case heart = "kokoro-af-heart"
+    case bella = "kokoro-af-bella"
+    case nicole = "kokoro-af-nicole"
+    case aoede = "kokoro-af-aoede"
+    case kore = "kokoro-af-kore"
+    case sarah = "kokoro-af-sarah"
+    case michael = "kokoro-am-michael"
+    case fenrir = "kokoro-am-fenrir"
+    case puck = "kokoro-am-puck"
+    case emma = "kokoro-bf-emma"
+    case isabella = "kokoro-bf-isabella"
+    case george = "kokoro-bm-george"
+    case fable = "kokoro-bm-fable"
+
+    /// The accent group a voice belongs to, used to section the pickers.
+    public enum Accent: String, CaseIterable, Sendable, Identifiable {
+        case american = "American"
+        case british = "British"
+
+        public var id: String { rawValue }
+        public var title: String { rawValue }
+    }
 
     public var id: String { rawValue }
+
     public var displayName: String {
         switch self {
-        case .caseyKasem: "Casey Kasem"
-        case .wolfmanJack: "Wolfman Jack"
-        case .paulHarvey: "Paul Harvey"
-        case .rodSerling: "Rod Serling"
+        case .heart: "Heart"
+        case .bella: "Bella"
+        case .nicole: "Nicole"
+        case .aoede: "Aoede"
+        case .kore: "Kore"
+        case .sarah: "Sarah"
+        case .michael: "Michael"
+        case .fenrir: "Fenrir"
+        case .puck: "Puck"
+        case .emma: "Emma"
+        case .isabella: "Isabella"
+        case .george: "George"
+        case .fable: "Fable"
         }
     }
 
-    fileprivate var referenceFilename: String {
+    public var accent: Accent {
         switch self {
-        case .caseyKasem: "casey-reference.wav"
-        case .wolfmanJack: "wolfman-reference.wav"
-        case .paulHarvey: "paul-harvey-reference.wav"
-        case .rodSerling: "rod-serling-reference.wav"
+        case .heart, .bella, .nicole, .aoede, .kore, .sarah, .michael, .fenrir, .puck: .american
+        case .emma, .isabella, .george, .fable: .british
         }
+    }
+
+    /// Voices in one accent group, in picker order.
+    public static func voices(in accent: Accent) -> [ApprovedReadingVoiceID] {
+        allCases.filter { $0.accent == accent }
     }
 }
 
@@ -143,8 +177,6 @@ public enum ArticleNarrationError: Error, Equatable, LocalizedError, Sendable {
 
 public enum ArticleVoiceAvailability: Equatable, Sendable {
     case available
-    case missingVoice
-    case missingModel
     case missingRuntime
 }
 
@@ -152,15 +184,11 @@ public struct ArticleNarrationConfiguration: Sendable {
     public let pythonURL: URL
     public let helperURL: URL
     public let workerDirectory: URL
-    public let modelDirectory: URL
-    public let referenceDirectory: URL
     public let encoderURL: URL
 
     public init(
         pythonURL: URL,
         helperURL: URL,
-        modelDirectory: URL,
-        referenceDirectory: URL,
         workerDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
             .appending(path: "Documents/Projects/wilted/Producer/Workers"),
         encoderURL: URL = URL(fileURLWithPath: "/opt/homebrew/bin/ffmpeg")
@@ -168,8 +196,6 @@ public struct ArticleNarrationConfiguration: Sendable {
         self.pythonURL = pythonURL
         self.helperURL = helperURL
         self.workerDirectory = workerDirectory
-        self.modelDirectory = modelDirectory
-        self.referenceDirectory = referenceDirectory
         self.encoderURL = encoderURL
     }
 
@@ -189,8 +215,6 @@ public struct ArticleNarrationConfiguration: Sendable {
         return Self(
             pythonURL: home.appending(path: ".venvs/speech/bin/python"),
             helperURL: helper,
-            modelDirectory: home.appending(path: "Documents/Projects/chatterbox/models/chatterbox-turbo-8bit"),
-            referenceDirectory: home.appending(path: "Documents/Projects/chatterbox/reference-audio/prepared"),
             workerDirectory: home.appending(path: "Documents/Projects/wilted/Producer/Workers"),
             encoderURL: encoder
         )
@@ -199,10 +223,10 @@ public struct ArticleNarrationConfiguration: Sendable {
 
 /// Extracts article text on Mac and synthesizes a voice-selected private M4A without saving a transcript.
 public struct ArticleNarrationCoordinator: Sendable {
-    public static let engineRevision = "chatterbox-turbo-mlx-aac96-r1"
+    public static let engineRevision = "kokoro-82m-speechd-aac96-r1"
     public static let maximumShortTextUTF8Bytes = Bulletin.maximumTextUTF8Bytes
     public static let maximumShortTextDuration: TimeInterval = 900
-    private static let shortTextEngineRevision = "chatterbox-turbo-mlx-aac96-loudnorm-r1"
+    private static let shortTextEngineRevision = "kokoro-82m-speechd-aac96-loudnorm-r1"
 
     struct SynthesisMetadata: Sendable {
         let duration: TimeInterval
@@ -237,24 +261,13 @@ public struct ArticleNarrationCoordinator: Sendable {
     }
 
     public func availability(for voiceID: ApprovedReadingVoiceID) -> ArticleVoiceAvailability {
-        if let unavailable = sharedAvailabilityFailure() {
-            return unavailable
-        }
-        let reference = configuration.referenceDirectory.appending(path: voiceID.referenceFilename)
-        return FileManager.default.isReadableFile(atPath: reference.path) ? .available : .missingVoice
+        sharedAvailabilityFailure() ?? .available
     }
 
-    /// Checks shared runtime files once, then checks every approved voice file.
+    /// Checks shared runtime files once, then maps every approved voice.
     public func availabilities() -> [ApprovedReadingVoiceID: ArticleVoiceAvailability] {
-        if let unavailable = sharedAvailabilityFailure() {
-            return Dictionary(uniqueKeysWithValues: ApprovedReadingVoiceID.allCases.map { ($0, unavailable) })
-        }
-        return Dictionary(uniqueKeysWithValues: ApprovedReadingVoiceID.allCases.map { voiceID in
-            let reference = configuration.referenceDirectory.appending(path: voiceID.referenceFilename)
-            let result: ArticleVoiceAvailability = FileManager.default.isReadableFile(atPath: reference.path)
-                ? .available : .missingVoice
-            return (voiceID, result)
-        })
+        let status = sharedAvailabilityFailure() ?? .available
+        return Dictionary(uniqueKeysWithValues: ApprovedReadingVoiceID.allCases.map { ($0, status) })
     }
 
     private func sharedAvailabilityFailure() -> ArticleVoiceAvailability? {
@@ -267,10 +280,6 @@ public struct ArticleNarrationCoordinator: Sendable {
               }),
               FileManager.default.isExecutableFile(atPath: configuration.encoderURL.path) else {
             return .missingRuntime
-        }
-        guard FileManager.default.fileExists(atPath: configuration.modelDirectory.appending(path: "model.safetensors").path),
-              FileManager.default.fileExists(atPath: configuration.modelDirectory.appending(path: "config.json").path) else {
-            return .missingModel
         }
         return nil
     }
@@ -296,8 +305,6 @@ public struct ArticleNarrationCoordinator: Sendable {
         }
         switch availability(for: request.voiceID) {
         case .available: break
-        case .missingVoice: throw ArticleNarrationError.voiceUnavailable
-        case .missingModel: throw ArticleNarrationError.modelUnavailable
         case .missingRuntime: throw ArticleNarrationError.runtimeUnavailable
         }
         try Task.checkCancellation()
@@ -370,8 +377,6 @@ public struct ArticleNarrationCoordinator: Sendable {
         }
         switch availability(for: voiceID) {
         case .available: break
-        case .missingVoice: throw ArticleNarrationError.voiceUnavailable
-        case .missingModel: throw ArticleNarrationError.modelUnavailable
         case .missingRuntime: throw ArticleNarrationError.runtimeUnavailable
         }
         try Task.checkCancellation()
@@ -472,7 +477,7 @@ public struct ArticleNarrationCoordinator: Sendable {
                     switch code {
                     case "missing_voice": throw ArticleNarrationError.voiceUnavailable
                     case "missing_model": throw ArticleNarrationError.modelUnavailable
-                    case "missing_encoder": throw ArticleNarrationError.runtimeUnavailable
+                    case "missing_encoder", "missing_runtime": throw ArticleNarrationError.runtimeUnavailable
                     case "audio_too_large": throw ArticleNarrationError.audioTooLarge
                     case "unsupported_voice": throw ArticleNarrationError.invalidRequest
                     case "cancelled": throw ArticleNarrationError.cancelled

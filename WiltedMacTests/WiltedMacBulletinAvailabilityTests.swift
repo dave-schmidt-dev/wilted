@@ -26,7 +26,7 @@ final class WiltedMacBulletinAvailabilityTests: XCTestCase {
             currentGeneration: { await authority.generation() },
             bulletin: { id in currentBulletin?.id == id ? currentBulletin : nil },
             readyAudioURL: { _, _ in nil },
-            selectedVoice: { _ in .caseyKasem },
+            selectedVoice: { _ in .heart },
             voiceAvailability: { _ in gate.check() },
             render: { text, voice, outputURL in
                 await renders.record(text: text, voice: voice)

@@ -38,8 +38,8 @@ final class WiltedHeadlineListenNextIntegrationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: deliveredURL) }
 
         XCTAssertEqual(deliveredBytes, generatedAudio)
-        XCTAssertEqual(ready.voiceID, ApprovedReadingVoiceID.caseyKasem.rawValue)
-        XCTAssertEqual(ready.voiceRevision, ArticleNarrationCoordinator.voiceRevision(for: .caseyKasem))
+        XCTAssertEqual(ready.voiceID, ApprovedReadingVoiceID.heart.rawValue)
+        XCTAssertEqual(ready.voiceRevision, ArticleNarrationCoordinator.voiceRevision(for: .heart))
         XCTAssertEqual(ready.storyID, story.id)
 
         let trace = await backend.trace()
@@ -205,7 +205,7 @@ final class WiltedHeadlineListenNextIntegrationTests: XCTestCase {
             arguments: [], stateDirectoryOverride: directory,
             preferences: WiltedMacTestPreferences.ephemeral())
         try model.headlineCatalogStore.mergeRecent([story], at: now)
-        model.selectReadingVoice(ApprovedReadingVoiceID.caseyKasem.rawValue)
+        model.selectReadingVoice(ApprovedReadingVoiceID.heart.rawValue)
         return model
     }
 

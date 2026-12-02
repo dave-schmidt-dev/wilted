@@ -20,12 +20,6 @@ extension WiltedManagedAssets {
                 status: "Checking…", bytes: nil, progress: nil, canDownload: false, canCancel: false, canRemove: false),
             Row(id: "gemma-transcript-summary", title: "Transcript summary model", detail: "Gemma 4 E4B · repaired GGUF",
                 status: "Checking…", bytes: nil, progress: nil, canDownload: false, canCancel: false, canRemove: false),
-            Row(id: "chatterbox-runtime", title: "Article narration runtime", detail: "Python and Wilted's local voice worker",
-                status: "Checking…", bytes: nil, progress: nil, canDownload: false, canCancel: false, canRemove: false),
-            Row(id: "chatterbox-narration", title: "Article narration model", detail: "Chatterbox Turbo · local voice synthesis",
-                status: "Checking…", bytes: nil, progress: nil, canDownload: false, canCancel: false, canRemove: false),
-            Row(id: "chatterbox-voices", title: "Narration voice samples", detail: "Local reference audio used by Chatterbox",
-                status: "Checking…", bytes: nil, progress: nil, canDownload: false, canCancel: false, canRemove: false),
         ]
     }
 
@@ -122,50 +116,12 @@ extension WiltedManagedAssets {
             canCancel: false, canRemove: removable
         )
 
-        let chatterbox = paths.home.appending(path: "Documents/Projects/chatterbox/models/chatterbox-turbo-8bit", directoryHint: .isDirectory)
-        let voiceSamples = paths.home.appending(path: "Documents/Projects/chatterbox/reference-audio/prepared", directoryHint: .isDirectory)
-        let chatterboxPresent = isDirectory(chatterbox)
-        let voiceSamplesPresent = isDirectory(voiceSamples)
-        let narrationPython = paths.home.appending(path: ".venvs/speech/bin/python")
-        let narrationHelpers = [
-            paths.resources.appending(path: "article_voice.py"),
-            paths.home.appending(path: "Documents/Projects/wilted/Producer/Runtime/src/wilted/article_voice.py"),
-        ]
-        let narrationWorker = paths.home.appending(path: "Documents/Projects/wilted/Producer/Workers/wilted_worker")
-        let narrationWorkerFiles = ["__init__.py", "gpu_admission.py", "reporting.py", "constants.py"]
-        let narrationRuntimeReady = isExecutableFile(narrationPython)
-            && narrationHelpers.contains(where: { isRegularFileFollowingSymlinks($0) })
-            && narrationWorkerFiles.allSatisfy {
-                isRegularFileFollowingSymlinks(narrationWorker.appending(path: $0))
-            }
-            && ffmpeg != nil
-        let narrationRuntimeRow = Row(
-            id: "chatterbox-runtime", title: "Article narration runtime",
-            detail: "Chatterbox Python, Wilted voice worker, and FFmpeg",
-            status: narrationRuntimeReady ? "Ready in a shared installation" : "Incomplete configuration",
-            bytes: nil, progress: nil, canDownload: false, canCancel: false, canRemove: false
-        )
-        let narrationRow = Row(
-            id: "chatterbox-narration", title: "Article narration model",
-            detail: "Chatterbox Turbo · external article narration",
-            status: chatterboxPresent ? "Folder found in a shared installation" : "Not found",
-            bytes: chatterboxPresent ? directoryBytes(chatterbox) : nil,
-            progress: nil, canDownload: false, canCancel: false, canRemove: false
-        )
-        let voiceRow = Row(
-            id: "chatterbox-voices", title: "Narration voice samples",
-            detail: "Local reference audio used by Chatterbox",
-            status: voiceSamplesPresent ? "Folder found in a shared installation" : "Not found",
-            bytes: voiceSamplesPresent ? directoryBytes(voiceSamples) : nil,
-            progress: nil, canDownload: false, canCancel: false, canRemove: false
-        )
-
         let kokoroRoot = paths.huggingFaceHub.appending(
             path: "models--mlx-community--Kokoro-82M-bf16", directoryHint: .isDirectory
         )
         let kokoroPresent = hasHuggingFaceSnapshot(
             modelRoot: kokoroRoot,
-            requiredFiles: ["config.json", "model.safetensors"],
+            requiredFiles: ["config.json", "kokoro-v1_0.safetensors"],
             cacheRoot: paths.huggingFaceHub
         )
         let kokoroBytes = directoryBytes(kokoroRoot.appending(path: "blobs", directoryHint: .isDirectory))
@@ -202,9 +158,6 @@ extension WiltedManagedAssets {
             modelRow,
             kokoroRow,
             ggufRow,
-            narrationRuntimeRow,
-            narrationRow,
-            voiceRow,
         ]
     }
 

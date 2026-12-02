@@ -70,6 +70,14 @@ extension LibraryListenNextPhoneModelTests {
         XCTAssertFalse(offlineManager.canSpeak(bulletin), "a missing local asset must never pause playback")
     }
 
+    func testPhoneVoiceAllowlistMatchesTheThirteenApprovedKokoroVoices() {
+        XCTAssertEqual(LibraryApprovedBulletinVoiceID.allCases.map(\.rawValue), [
+            "kokoro-af-heart", "kokoro-af-bella", "kokoro-af-nicole", "kokoro-af-aoede", "kokoro-af-kore",
+            "kokoro-af-sarah", "kokoro-am-michael", "kokoro-am-fenrir", "kokoro-am-puck",
+            "kokoro-bf-emma", "kokoro-bf-isabella", "kokoro-bm-george", "kokoro-bm-fable",
+        ])
+    }
+
     func testBulletinAudioKeepsTheMacSelectedVoiceForHeadlinesAndWeather() async throws {
         let transport = transport(OutboxSendScript(.deliver))
         let model = model(transport)
@@ -77,8 +85,10 @@ extension LibraryListenNextPhoneModelTests {
         model.macAddActions = ["requestBulletinAudio"]
         let manager = model.bulletinAudioManager
         let cases: [(String, BulletinKind, String)] = [
-            ("headline:paul-harvey", .headline, "paul-harvey"),
-            ("alert:rod-serling", .alert, "rod-serling"),
+            ("headline:kokoro-af-heart", .headline, "kokoro-af-heart"),
+            ("alert:kokoro-af-heart", .alert, "kokoro-af-heart"),
+            ("headline:kokoro-bf-emma", .headline, "kokoro-bf-emma"),
+            ("alert:kokoro-am-puck", .alert, "kokoro-am-puck"),
         ]
 
         for (id, kind, voiceID) in cases {
@@ -100,6 +110,21 @@ extension LibraryListenNextPhoneModelTests {
             XCTAssertEqual(fetchedOffers.last?.voiceID, voiceID)
             XCTAssertEqual(fetchedOffers.last?.voiceRevision, "\(voiceID)-short-v1")
         }
+
+        let rejected = try Bulletin(
+            id: "headline:casey-kasem", kind: .headline, text: "An unapproved clone bulletin",
+            issuedAt: now, expiresAt: now.addingTimeInterval(900))
+        manager.prepare(rejected)
+        clock.advance(by: 11)
+        await manager.refreshPreparedAudio()
+        let intents = await server.allIntents()
+        let rejectedRequest = try XCTUnwrap(intents.last)
+        try await transport.audio.publishReadyBulletinStatus(
+            for: rejectedRequest, at: now, voiceID: "casey-kasem", voiceRevision: "casey-kasem-short-v1")
+        clock.advance(by: 11)
+        await manager.refreshPreparedAudio()
+        XCTAssertFalse(manager.canSpeak(rejected))
+        XCTAssertEqual(manager.issue(for: rejected), LibraryBulletinAudioIssue.unapprovedVoice.message)
     }
 
     func testUpdatedSameIDBulletinPurgesLegacyCachedSpeech() async throws {

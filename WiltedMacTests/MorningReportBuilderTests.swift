@@ -64,7 +64,7 @@ final class MorningReportBuilderTests: XCTestCase {
     ) -> MorningReportBuilder {
         let periods = self.periods
         return MorningReportBuilder(
-            store: store, voiceID: .caseyKasem, renderVoice: voiceRenderer(calls, seconds: seconds),
+            store: store, voiceID: .heart, renderVoice: voiceRenderer(calls, seconds: seconds),
             coordinates: { located ? (35.0, -80.0) : nil }, forecast: { _, _ in periods },
             headlines: { _, _ in news }, calendar: Calendar(identifier: .gregorian))
     }
@@ -179,7 +179,7 @@ final class MorningReportBuilderTests: XCTestCase {
         let selectedVoices = VoiceCalls()
         let periods = self.periods
         let builder = MorningReportBuilder(
-            store: store, voiceID: .caseyKasem,
+            store: store, voiceID: .heart,
             renderVoice: { _, voiceID, outputURL in
                 selectedVoices.record(voiceID)
                 let samples = (0..<48_000).map { Float(0.3 * sin(2 * Double.pi * 330 * Double($0) / 24_000)) }
@@ -197,30 +197,10 @@ final class MorningReportBuilderTests: XCTestCase {
         guard case let .published(itemID, _, duration, _, _) = outcome else {
             return XCTFail("expected a report, got \(outcome)")
         }
-        XCTAssertEqual(selectedVoices.all, [.caseyKasem])
+        XCTAssertEqual(selectedVoices.all, [.heart])
         XCTAssertEqual(duration, 2, accuracy: 0.1)
         let firstIsSaved = try await store.hasMorningReport(itemID)
         XCTAssertTrue(firstIsSaved)
-
-        let secondBuilder = MorningReportBuilder(
-            store: store, voiceID: .rodSerling,
-            renderVoice: { _, voiceID, outputURL in
-                selectedVoices.record(voiceID)
-                let samples = (0..<48_000).map { Float(0.3 * sin(2 * Double.pi * 330 * Double($0) / 24_000)) }
-                let duration = try MorningReportAudio.write(samples: samples, sampleRate: 24_000, to: outputURL)
-                return ArticleNarrationAudio(
-                    audioURL: outputURL, duration: duration,
-                    voiceRevision: ArticleNarrationCoordinator.shortTextVoiceRevision(for: voiceID))
-            },
-            coordinates: { (35.0, -80.0) }, forecast: { _, _ in periods },
-            headlines: { _, _ in MorningReportHeadlines(hasNewsFeeds: true, titles: [MorningReportStory(title: "A headline", sourceTitles: [])]) },
-            calendar: Calendar(identifier: .gregorian))
-        let secondOutcome = await secondBuilder.build(now: Date(timeIntervalSince1970: 1_800_000_000))
-        guard case let .published(secondItemID, _, _, _, _) = secondOutcome else {
-            return XCTFail("expected the changed voice to publish a report, got \(secondOutcome)")
-        }
-        XCTAssertNotEqual(itemID, secondItemID)
-        XCTAssertEqual(selectedVoices.all, [.caseyKasem, .rodSerling])
     }
 
     func testAnOverlongSynthesisIsRedoneWithOneFewerHeadline() async throws {
@@ -289,7 +269,7 @@ final class MorningReportBuilderTests: XCTestCase {
         let calls = Calls()
         let huge = String(repeating: "x", count: 1_000_000)
         let builder = MorningReportBuilder(
-            store: store, voiceID: .caseyKasem, renderVoice: voiceRenderer(calls),
+            store: store, voiceID: .heart, renderVoice: voiceRenderer(calls),
             coordinates: { (35.0, -80.0) }, forecast: { _, _ in [MorningReportForecastPeriod(name: "Today", text: huge)] },
             headlines: { _, _ in MorningReportHeadlines(hasNewsFeeds: true, titles: [MorningReportStory(title: huge, sourceTitles: [])]) }, calendar: Calendar(identifier: .gregorian))
         _ = await builder.build(now: Date(timeIntervalSince1970: 1_800_000_000))
@@ -305,7 +285,7 @@ final class MorningReportBuilderTests: XCTestCase {
             MorningReportForecastPeriod(name: "Today", text: String(repeating: "🌤", count: 1_000))
         }
         let builder = MorningReportBuilder(
-            store: store, voiceID: .caseyKasem, renderVoice: voiceRenderer(calls),
+            store: store, voiceID: .heart, renderVoice: voiceRenderer(calls),
             coordinates: { (35.0, -80.0) }, forecast: { _, _ in periods },
             headlines: { _, _ in MorningReportHeadlines(hasNewsFeeds: true, titles: []) },
             calendar: Calendar(identifier: .gregorian))
@@ -337,7 +317,7 @@ final class MorningReportBuilderTests: XCTestCase {
         let periods = self.periods
         func racing() -> MorningReportBuilder {
             MorningReportBuilder(
-                store: store, voiceID: .caseyKasem, renderVoice: voiceRenderer(Calls()),
+                store: store, voiceID: .heart, renderVoice: voiceRenderer(Calls()),
                 coordinates: { (35.0, -80.0) }, forecast: { _, _ in periods },
                 headlines: { _, _ in MorningReportHeadlines(hasNewsFeeds: true, titles: [MorningReportStory(title: "Headline1 a b c", sourceTitles: [])]) },
                 calendar: Calendar(identifier: .gregorian), afterPrecheck: { await barrier.arrive() })
@@ -417,7 +397,7 @@ final class MorningReportBuilderTests: XCTestCase {
         let calls = Calls()
         let periods = self.periods
         let builder = MorningReportBuilder(
-            store: store, voiceID: .caseyKasem, renderVoice: voiceRenderer(calls),
+            store: store, voiceID: .heart, renderVoice: voiceRenderer(calls),
             coordinates: { (35.0, -80.0) }, forecast: { _, _ in periods }, feedClient: client,
             topics: HeadlineTopicFilter(skipSports: true),
             calendar: Calendar(identifier: .gregorian))
@@ -491,7 +471,7 @@ final class MorningReportBuilderTests: XCTestCase {
         let (store, _) = try makeStore()
         let periods = self.periods
         let builder = MorningReportBuilder(
-            store: store, voiceID: .caseyKasem, renderVoice: voiceRenderer(Calls()),
+            store: store, voiceID: .heart, renderVoice: voiceRenderer(Calls()),
             coordinates: { (35.0, -80.0) }, forecast: { _, _ in periods },
             headlines: { _, _ in
                 throw URLError(
@@ -510,7 +490,7 @@ final class MorningReportBuilderTests: XCTestCase {
         let periods = self.periods
         let news = headlines(2)
         let builder = MorningReportBuilder(
-            store: store, voiceID: .caseyKasem,
+            store: store, voiceID: .heart,
             renderVoice: { _, _, _ in throw ArticleNarrationError.runtimeUnavailable },
             coordinates: { (35.0, -80.0) }, forecast: { _, _ in periods },
             headlines: { _, _ in news }, calendar: Calendar(identifier: .gregorian))
@@ -524,7 +504,7 @@ final class MorningReportBuilderTests: XCTestCase {
         let (store, _) = try makeStore()
         let periods = self.periods
         let builder = MorningReportBuilder(
-            store: store, voiceID: .caseyKasem, renderVoice: voiceRenderer(Calls()),
+            store: store, voiceID: .heart, renderVoice: voiceRenderer(Calls()),
             coordinates: { (35.0, -80.0) }, forecast: { _, _ in periods },
             headlines: { _, _ in throw PlainFailure() }, calendar: Calendar(identifier: .gregorian))
         let outcome = await builder.build(now: Date(timeIntervalSince1970: 1_800_000_000))
