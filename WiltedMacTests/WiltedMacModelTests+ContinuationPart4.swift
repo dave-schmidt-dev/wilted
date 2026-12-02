@@ -379,114 +379,6 @@ extension WiltedMacModelTests {
         XCTAssertFalse(WiltedMacEpisodePreparationState.failed("Failed").isPrepared)
     }
 
-    /// Manually starting a middle episode in the Larder preserves queue order and
-    /// checkpoints the outgoing current episode's position, then natural completions
-    /// choose the first Ready row, including the earlier unfinished episode, and
-    /// stop only once no eligible Ready row remains.
-    func testManualLarderStartAdvancesThroughLaterEpisodesAndStopsWithoutRestartingEarlierUnfinished() async throws {
-        let directory = temporaryDirectory("continue-larder-advance")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let feedURL = try XCTUnwrap(URL(string: "https://feeds.example.test/continue-larder.xml"))
-        let feedID = try ItemID.derivePodcastFeed(from: feedURL)
-        let created = Timestamp(Date(timeIntervalSince1970: 1_700_000_000))
-        let enc18 = try XCTUnwrap(URL(string: "https://media.example.test/continue-larder-18.mp3"))
-        let enc19 = try XCTUnwrap(URL(string: "https://media.example.test/continue-larder-19.mp3"))
-        let enc20 = try XCTUnwrap(URL(string: "https://media.example.test/continue-larder-20.mp3"))
-        let enc21 = try XCTUnwrap(URL(string: "https://media.example.test/continue-larder-21.mp3"))
-        let id18 = try ItemID.derivePodcastEpisode(feedURL: feedURL, rssGUID: "larder-18", enclosureURL: enc18)
-        let id19 = try ItemID.derivePodcastEpisode(feedURL: feedURL, rssGUID: "larder-19", enclosureURL: enc19)
-        let id20 = try ItemID.derivePodcastEpisode(feedURL: feedURL, rssGUID: "larder-20", enclosureURL: enc20)
-        let id21 = try ItemID.derivePodcastEpisode(feedURL: feedURL, rssGUID: "larder-21", enclosureURL: enc21)
-
-        let storeCapture = StoreCapture()
-        let model = WiltedMacModel(
-            arguments: [],
-            stateDirectoryOverride: directory,
-            storeBootstrap: { url in
-                let store = try LocalLibraryStore(url: url)
-                try await store.save(feed: try PodcastFeed(
-                    itemID: feedID, canonicalURL: feedURL, title: "Larder Advance", createdAt: created
-                ))
-                try await store.save(subscription: PodcastSubscription(feedID: feedID, subscribedAt: created))
-                try await Self.addReadyEpisode(
-                    id18, guid: "larder-18", feedID: feedID, feedURL: feedURL,
-                    enclosureURL: enc18, publishedAt: created.date,
-                    directory: directory, store: store, created: created
-                )
-                try await Self.addReadyEpisode(
-                    id19, guid: "larder-19", feedID: feedID, feedURL: feedURL,
-                    enclosureURL: enc19, publishedAt: created.date.addingTimeInterval(60),
-                    directory: directory, store: store, created: created
-                )
-                try await Self.addReadyEpisode(
-                    id20, guid: "larder-20", feedID: feedID, feedURL: feedURL,
-                    enclosureURL: enc20, publishedAt: created.date.addingTimeInterval(120),
-                    directory: directory, store: store, created: created
-                )
-                try await Self.addReadyEpisode(
-                    id21, guid: "larder-21", feedID: feedID, feedURL: feedURL,
-                    enclosureURL: enc21, publishedAt: created.date.addingTimeInterval(180),
-                    directory: directory, store: store, created: created
-                )
-                try await store.replacePodcastQueue(PodcastQueueState(
-                    episodeIDs: [id18, id19, id20, id21],
-                    currentEpisodeID: id18
-                ))
-                await storeCapture.capture(store)
-                return store
-            },
-            preferences: WiltedMacTestPreferences.ephemeral()
-        )
-        model.startStoreBootstrap()
-        await model.waitForStoreBootstrap()
-        try await settle(model)
-
-        let ep18 = try XCTUnwrap(model.episodes.first { $0.id == id18.rawValue })
-        model.playEpisode(ep18)
-        await model.waitForPlaybackOperationForTesting()
-        try await settle(model)
-        await model.seekPlaybackForTesting(to: 4)
-        try await settle(model)
-        XCTAssertEqual(model.currentPodcastEpisodeID, id18.rawValue)
-
-        let ep19 = try XCTUnwrap(model.episodes.first { $0.id == id19.rawValue })
-        model.playLarderEpisode(ep19)
-        await model.waitForPlaybackOperationForTesting()
-        try await settle(model)
-
-        XCTAssertEqual(model.currentPodcastEpisodeID, id19.rawValue)
-        XCTAssertEqual(model.podcastQueueIDs, [id18.rawValue, id19.rawValue, id20.rawValue, id21.rawValue])
-        let capturedStore = await storeCapture.store
-        let storedStore = try XCTUnwrap(capturedStore)
-        let readyRevision = try await storedStore.readyRevision(for: id18)
-        let ep18Rev = try XCTUnwrap(readyRevision)
-        let ep18Playback = try await storedStore.playbackState(for: id18, revisionID: ep18Rev.revision.revisionID)
-        let storedPlayback = try XCTUnwrap(ep18Playback)
-        // The muted real player clock can advance slightly before handoff.
-        XCTAssertEqual(storedPlayback.positionSeconds, 4, accuracy: 0.5,
-                       "outgoing loaded current position was checkpointed")
-        XCTAssertFalse(storedPlayback.completed, "18 was not completed")
-
-        try finishLoadedPodcastSuccessfully(model)
-        try await settle(model)
-        XCTAssertEqual(model.currentPodcastEpisodeID, id18.rawValue,
-                       "natural completion chooses the earlier unfinished top Ready row over the queued successor")
-        XCTAssertTrue(model.isPlaying, "the chosen earlier row starts playing")
-
-        try finishLoadedPodcastSuccessfully(model)
-        try await settle(model)
-        XCTAssertEqual(model.currentPodcastEpisodeID, id20.rawValue, "after 18 finishes the top Ready row is 20")
-
-        try finishLoadedPodcastSuccessfully(model)
-        try await settle(model)
-        XCTAssertEqual(model.currentPodcastEpisodeID, id21.rawValue, "natural completion of 20 advances forward to 21")
-
-        try finishLoadedPodcastSuccessfully(model)
-        try await settle(model)
-        XCTAssertFalse(model.isPlaying, "playback stops after the last episode in queue")
-        XCTAssertNotEqual(model.currentPodcastEpisodeID, id18.rawValue, "all Ready episodes have finished")
-    }
-
     /// Feeds sorting does not change the Ready group's displayed queue order.
     /// Natural ends choose its first eligible row for either playback origin.
     func testLarderQueueEndStopsUnderTheDefaultFeedsSortAndGenericPlayKeepsTheLarderFallback() async throws {
@@ -505,6 +397,7 @@ extension WiltedMacModelTests {
             )
         }
 
+        let storeCapture = StoreCapture()
         let model = WiltedMacModel(
             arguments: [],
             stateDirectoryOverride: directory,
@@ -527,6 +420,7 @@ extension WiltedMacModelTests {
                     episodeIDs: [ids[1], ids[2], ids[3], ids[4]],
                     currentEpisodeID: ids[1]
                 ))
+                await storeCapture.capture(store)
                 return store
             },
             preferences: WiltedMacTestPreferences.ephemeral()
@@ -553,11 +447,23 @@ extension WiltedMacModelTests {
         model.playLarderEpisode(ep19)
         await model.waitForPlaybackOperationForTesting()
         try await settle(model)
+        XCTAssertEqual(model.currentPodcastEpisodeID, ids[2].rawValue)
         XCTAssertEqual(model.podcastQueueIDs, [ids[1].rawValue, ids[2].rawValue, ids[3].rawValue, ids[4].rawValue])
+        let capturedStore = await storeCapture.store
+        let storedStore = try XCTUnwrap(capturedStore)
+        let readyRevision = try await storedStore.readyRevision(for: ids[1])
+        let ep18Rev = try XCTUnwrap(readyRevision)
+        let ep18Playback = try await storedStore.playbackState(for: ids[1], revisionID: ep18Rev.revision.revisionID)
+        let storedPlayback = try XCTUnwrap(ep18Playback)
+        // The muted real player clock can advance slightly before handoff.
+        XCTAssertEqual(storedPlayback.positionSeconds, 4, accuracy: 0.5,
+                       "outgoing loaded current position was checkpointed")
+        XCTAssertFalse(storedPlayback.completed, "18 was not completed")
 
         try finishLoadedPodcastSuccessfully(model)
         try await settle(model)
         XCTAssertEqual(model.currentPodcastEpisodeID, ids[1].rawValue, "19 chooses the earlier top Ready row 18")
+        XCTAssertTrue(model.isPlaying, "the chosen earlier row starts playing")
         try finishLoadedPodcastSuccessfully(model)
         try await settle(model)
         XCTAssertEqual(model.currentPodcastEpisodeID, ids[3].rawValue, "18 chooses the next top Ready row 20")
