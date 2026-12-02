@@ -506,6 +506,11 @@ final class LibraryListenNextPhoneModelTests: XCTestCase {
             guard case let .saved(saved) = self.outbox.load() else { return false }
             return saved.entries.first?.audioCached == true
         }
+        // The download task clears its progress one suspension after it saves the cache, so the
+        // label can still read "Downloading audio (100%)" for a moment on a loaded host.
+        await eventually("the download to finish reporting progress") {
+            model.listenNextDownloadProgress[request.requestID] == nil
+        }
 
         let fetchedOffers = await transport.audio.fetchedOffers
         XCTAssertEqual(fetchedOffers, [offer])
