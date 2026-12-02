@@ -286,3 +286,52 @@ enum WiltedMacHeadless {
         }
     }
 }
+
+/// An early-exit replacement for a fixed spin of `Task.yield` plus 5 ms sleeps. It waits for the
+/// model's playback quiescence, then polls a fingerprint of the state the caller asserts on and returns
+/// once that state has stopped changing for `quietPolls` polls. A caller whose work never goes quiet
+/// (a held gate, a ticking backend) runs to `cap` polls, exactly as the old fixed spin did.
+@MainActor
+enum WiltedMacSettling {
+    private final class Flag { var done = false }
+
+    /// The model state the playback, queue, undo, library-read and preparation assertions read.
+    static func fingerprint(of model: WiltedMacModel) -> String {
+        [
+            String(describing: model.episodes), String(describing: model.articles),
+            String(describing: model.podcastQueueIDs), String(describing: model.currentPodcastEpisodeID),
+            String(describing: model.undoableSkip?.id), String(describing: model.undoableRemoval),
+            String(describing: model.undoToast.offers.count), String(describing: model.subscriptions),
+            String(describing: model.feedRefreshStates), String(describing: model.pendingFeedWrites),
+            String(describing: model.preparation), String(describing: model.playbackError),
+            String(describing: model.podcastOperationMessage), String(describing: model.playbackOperationStatus),
+            "\(model.libraryReadEpoch)/\(model.lastAppliedLibraryReadEpoch)/\(model.preparationRequestSequence)"
+        ].joined(separator: "|")
+    }
+
+    static func settle(
+        _ model: WiltedMacModel, cap: Int, quietPolls: Int = 8,
+        extra: () async -> String = { "" }
+    ) async throws {
+        let flag = Flag()
+        let waiter = Task { @MainActor in
+            await model.waitForPlaybackOperationForTesting()
+            flag.done = true
+        }
+        defer { _ = waiter }
+        var last = ""
+        var quiet = 0
+        for _ in 0..<cap {
+            await Task.yield()
+            try await Task.sleep(nanoseconds: 5_000_000)
+            let now = "\(flag.done)|" + fingerprint(of: model) + "|" + (await extra())
+            if flag.done, now == last {
+                quiet += 1
+                if quiet >= quietPolls { return }
+            } else {
+                quiet = 0
+                last = now
+            }
+        }
+    }
+}

@@ -50,7 +50,7 @@ final class WiltedMacNaturalEndGapTests: XCTestCase {
         XCTAssertLessThan(gap, Self.reloadDelay, "end of file to the successor's start waited on a library reload")
 
         await rig.model.waitForPlaybackOperationForTesting()
-        try await settle()
+        try await settle(rig)
         XCTAssertEqual(rig.model.currentPodcastEpisodeID, rig.id(20))
         let finished = try await rig.store.removalKind(for: try XCTUnwrap(rig.ids[19]))
         XCTAssertEqual(finished, .retired, "the finished episode is still retired, after the start")
@@ -80,7 +80,7 @@ final class WiltedMacNaturalEndGapTests: XCTestCase {
         XCTAssertNotNil(started, "the successor must start while library reloads are held")
         XCTAssertEqual(reloadsBeforeStart, 0, "no library reload may begin ahead of the successor's start")
         await rig.model.waitForPlaybackOperationForTesting()
-        try await settle()
+        try await settle(rig)
 
         XCTAssertEqual(rig.model.currentPodcastEpisodeID, rig.id(20), "the first Ready row after 19 plays")
         XCTAssertTrue(rig.backend.isPlaying)
@@ -119,7 +119,7 @@ final class WiltedMacNaturalEndGapTests: XCTestCase {
             try await rig.model.drainLocalWorkForTermination()
             quit.finished = true
         }
-        try await settle(iterations: 10)
+        try await spin(iterations: 10)
         XCTAssertFalse(quit.finished, "the quit drain waits for the queued retirement")
         await lane.releaseAll()
         try await drain.value
@@ -153,7 +153,7 @@ final class WiltedMacNaturalEndGapTests: XCTestCase {
         XCTAssertNotEqual(pendingKind, .retired, "the pending natural end owns the retirement")
 
         handler = nil
-        try await settle(iterations: 4)
+        try await spin(iterations: 4)
         await rig.model.waitForPlaybackOperationForTesting()
         let kind = try await rig.store.removalKind(for: finishedID)
         XCTAssertEqual(kind, .retired, "the released handler queued the retirement")
@@ -211,7 +211,7 @@ final class WiltedMacNaturalEndGapTests: XCTestCase {
         }, preferences: WiltedMacTestPreferences.ephemeral())
         model.startStoreBootstrap()
         await model.waitForStoreBootstrap()
-        try await settle()
+        try await WiltedMacSettling.settle(model, cap: 60)
         let backend = WiltedMacStartRecordingBackend()
         model.installPlaybackBackendForTesting(backend)
         return Rig(model: model, store: try XCTUnwrap(model.store), ids: ids, backend: backend, directory: directory)
@@ -221,7 +221,7 @@ final class WiltedMacNaturalEndGapTests: XCTestCase {
     private func startLarder(_ rig: Rig, at number: Int) async throws {
         rig.model.playLarderEpisode(try rig.episode(number))
         await rig.model.waitForPlaybackOperationForTesting()
-        try await settle()
+        try await settle(rig)
         XCTAssertEqual(rig.model.currentPodcastEpisodeID, rig.id(number))
         XCTAssertTrue(rig.backend.isPlaying)
     }
@@ -248,7 +248,19 @@ final class WiltedMacNaturalEndGapTests: XCTestCase {
         return rig.backend.starts.count > count ? rig.backend.starts[count] : nil
     }
 
-    private func settle(iterations: Int = 60) async throws {
+    /// Returns early once the model, backend starts and store removal state stop changing; `iterations` is the hard cap.
+    private func settle(_ rig: Rig, iterations: Int = 60) async throws {
+        try await WiltedMacSettling.settle(rig.model, cap: iterations) {
+            var removals = ""
+            for number in [18, 19, 20, 21] {
+                if let id = rig.ids[number] { removals += "\(String(describing: try? await rig.store.removalKind(for: id)))," }
+            }
+            return "\(rig.backend.starts.count)|" + removals
+        }
+    }
+
+    /// A fixed spin for waits that assert something has NOT happened yet.
+    private func spin(iterations: Int) async throws {
         for _ in 0..<iterations {
             await Task.yield()
             try await Task.sleep(nanoseconds: 5_000_000)

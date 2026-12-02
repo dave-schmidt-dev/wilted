@@ -213,14 +213,14 @@ final class WiltedMacLifecycleRegressionTests: XCTestCase {
         rig.model.libraryOrder = .oldest
         rig.model.playEpisode(try rig.episode(19))
         await rig.model.waitForPlaybackOperationForTesting()
-        try await settle()
+        try await settle(rig)
         XCTAssertEqual(rig.model.currentPodcastEpisodeID, rig.id(19))
 
         await rig.model.simulatePodcastPlaybackReachedEndForTesting()
         rig.model.simulatePodcastPlaybackFinishedForTesting()
         rig.model.playEpisode(try rig.episode(18))
         await rig.model.waitForPlaybackOperationForTesting()
-        try await settle()
+        try await settle(rig)
 
         XCTAssertLessThanOrEqual(rig.recorder.completed.filter { $0 == rig.id(19) }.count, 1)
         let finishedKind = try await rig.store.removalKind(for: try XCTUnwrap(rig.ids[19]))
@@ -285,7 +285,7 @@ final class WiltedMacLifecycleRegressionTests: XCTestCase {
         }, preferences: WiltedMacTestPreferences.ephemeral())
         model.startStoreBootstrap()
         await model.waitForStoreBootstrap()
-        try await settle()
+        try await WiltedMacSettling.settle(model, cap: 60)
         let backend = WiltedFixturePlaybackBackend()
         model.installPlaybackBackendForTesting(backend)
         let playback = try XCTUnwrap(model.playback)
@@ -326,7 +326,7 @@ final class WiltedMacLifecycleRegressionTests: XCTestCase {
     private func startQueue(_ rig: Rig, at number: Int) async throws {
         rig.model.playLarderEpisode(try rig.episode(number))
         await rig.model.waitForPlaybackOperationForTesting()
-        try await settle()
+        try await settle(rig)
         XCTAssertEqual(rig.model.currentPodcastEpisodeID, rig.id(number))
         XCTAssertTrue(rig.backend.isPlaying)
         rig.recorder.observed.removeAll()
@@ -343,13 +343,17 @@ final class WiltedMacLifecycleRegressionTests: XCTestCase {
         for _ in 0..<times { completion(generation, true) }
         after()
         await rig.model.waitForPlaybackOperationForTesting()
-        try await settle()
+        try await settle(rig)
     }
 
-    private func settle(iterations: Int = 60) async throws {
-        for _ in 0..<iterations {
-            await Task.yield()
-            try await Task.sleep(nanoseconds: 5_000_000)
+    /// Returns early once the model, backend and store removal state stop changing; `iterations` is the hard cap.
+    private func settle(_ rig: Rig, iterations: Int = 60) async throws {
+        try await WiltedMacSettling.settle(rig.model, cap: iterations) {
+            var removals = ""
+            for number in [18, 19, 20, 21] {
+                if let id = rig.ids[number] { removals += "\(String(describing: try? await rig.store.removalKind(for: id)))," }
+            }
+            return "\(rig.backend.isPlaying)|\(rig.backend.loadedGeneration)|\(rig.recorder.observed)|\(rig.recorder.completed)|\(rig.recorder.finishes)|" + removals
         }
     }
 }

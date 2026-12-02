@@ -199,11 +199,9 @@ extension WiltedMacModelTests {
 
     /// The manage actions run detached tasks, so a test has to let the
     /// MainActor drain before reading the result.
+    /// Returns early once the model's state stops changing; `iterations` is the hard cap.
     func settle(_ model: WiltedMacModel, iterations: Int = 40) async throws {
-        for _ in 0..<iterations {
-            await Task.yield()
-            try await Task.sleep(nanoseconds: 5_000_000)
-        }
+        try await WiltedMacSettling.settle(model, cap: iterations)
     }
 
     func testStartupSurfacesHaveDistinctAccessibilityIdentifiers() {
