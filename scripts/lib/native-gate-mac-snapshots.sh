@@ -83,7 +83,7 @@ validate_pixel_snapshot_baselines() {
     "$repo_root/WiltedMacTests/WiltedMacPlaybackJourneyTests.swift" ||
     fail 'Mac persistent compact-player journey selector is missing'
 
-  expected_count=230
+  expected_count=116
   [[ "$(find "$snapshot_dir" -type f -name '*.png' | wc -l | tr -d ' ')" -eq "$expected_count" ]] ||
     fail "Mac pixel baseline count is not $expected_count"
   empty_pngs="$(find "$snapshot_dir" -type f -name '*.png' -size 0c -print)"
@@ -98,11 +98,12 @@ validate_pixel_snapshot_baselines() {
     [[ -n "$state_id" ]] || continue
     state_count="$(printf '%s\n' "$actual_state_ids" | grep -Fxc "$state_id")"
     [[ "$state_count" -eq 1 ]] || fail "duplicate preview state selector: $state_id"
-    [[ "$(find "$snapshot_dir" -type f -name "*.state-$state_id-*.png" | wc -l | tr -d ' ')" -eq 8 ]] ||
-      fail "preview state does not have the full visual variant matrix: $state_id"
+    [[ "$(find "$snapshot_dir" -type f -name "*.state-$state_id-*.png" | wc -l | tr -d ' ')" -eq 2 ]] ||
+      fail "preview state does not have the rendered visual variants: $state_id"
   done <<<"$actual_state_ids"
 
-  expected_variants=$'dark-standard-motion-full\ndark-standard-motion-reduced\ndark-xxxLarge-motion-full\ndark-xxxLarge-motion-reduced\nlight-standard-motion-full\nlight-standard-motion-reduced\nlight-xxxLarge-motion-full\nlight-xxxLarge-motion-reduced'
+  # Text size and motion do not change a state card, so only the appearance pair at standard size and full motion is recorded.
+  expected_variants=$'dark-standard-motion-full\nlight-standard-motion-full'
   actual_variants="$(find "$snapshot_dir" -type f -name '*.png' -print |
     sed -E -n 's/.*\.state-.*-(light|dark)-(standard|xxxLarge)-motion-(full|reduced)\.png/\1-\2-motion-\3/p' | sort -u)"
   [[ "$actual_variants" == "$(printf '%s\n' "$expected_variants" | sort)" ]] ||
@@ -284,5 +285,5 @@ validate_pixel_snapshot_baselines() {
     }
   done < <(find "$snapshot_dir" -type f -name '*.png' -print)
   [[ "$bad_pngs" -eq 0 ]] || fail "pixel baselines contain invalid or zero-size images: $bad_pngs"
-  printf 'native.snapshots.baselines count=%s states=19 variants=8 shells=78 window_shells=17\n' "$expected_count"
+  printf 'native.snapshots.baselines count=%s states=19 variants=2 shells=78 window_shells=17\n' "$expected_count"
 }

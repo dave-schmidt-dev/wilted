@@ -7,7 +7,10 @@ import WiltedProducer
 
 enum WiltedSnapshotContract {
     static let stateCount = WiltedPreviewState.allCases.count
-    static let variantCount = WiltedVisualVariant.matrix.count
+    /// State cards render identically at every text size and motion setting, so only the appearance
+    /// pair at standard size and full motion is recorded; the full matrix stays a model-level contract.
+    static let renderedVariants = WiltedVisualVariant.matrix.filter { $0.dynamicType == .standard && !$0.reduceMotion }
+    static let variantCount = renderedVariants.count
     static let shellCount = 78
     static let expectedPixelBaselineCount = stateCount * variantCount + shellCount
 

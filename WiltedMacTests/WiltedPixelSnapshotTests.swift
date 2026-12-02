@@ -21,7 +21,7 @@ final class WiltedPixelSnapshotTests: XCTestCase {
     let windowCanvas = CGSize(width: 1100, height: 700)
 
     fileprivate static let visualFixtures = WiltedPreviewFixture.matrix
-    fileprivate static let visualVariants = WiltedVisualVariant.matrix
+    fileprivate static let visualVariants = WiltedSnapshotContract.renderedVariants
 
     func testEveryPreviewStateHasLightAndDarkPixelBaselines() {
         for fixture in Self.visualFixtures {
