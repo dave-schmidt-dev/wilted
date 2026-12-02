@@ -26,6 +26,7 @@ All notable changes to this project are documented in this file.
 
 ### Security
 
+- Updated the Producer runtime's locked pytest to 9.2.0 and setuptools to 84.2.1 for advisories found by the 2026-12-01 OSV scan. diskcache 5.6.3 has no fixed release yet.
 - Updated the preparation runtime's `lxml` (6.2.1), `lxml-html-clean` (0.4.7), and `msgpack` (1.2.4) dependencies to fixed releases.
 
 ## [0.10.4] - 2026-11-30
