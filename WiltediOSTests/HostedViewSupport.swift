@@ -59,6 +59,10 @@ enum HostedAccessibility {
     }
 }
 
+/// `HostedView.settle` polls this often and returns after this many unchanged polls in a row.
+private let hostedSettleSlice: TimeInterval = 0.05
+private let hostedStableSlices = 4
+
 /// Hosts a SwiftUI view in a real window on the hosted-test simulator so its layout and accessibility
 /// tree are the shipping ones; elements are found by their `accessibilityIdentifier`.
 @MainActor
@@ -103,11 +107,56 @@ final class HostedView<Content: View> {
         Task { @MainActor in window.isHidden = true }
     }
 
-    /// Lets layout, `onAppear` and queued state updates run.
+    /// Lets layout, `onAppear` and queued state updates run. Returns early once the hosted view has
+    /// not changed for `stableSlices` consecutive run-loop slices, and never later than `seconds`, the
+    /// old fixed wait, so the worst case is unchanged. "Changed" means any change to the rendered
+    /// layers (frame, opacity, contents, as the animation shows them) or to the accessibility tree
+    /// (identifier, label, value, traits, frame), so a running animation or a state update that still
+    /// lands keeps the wait going. Pass an explicit `seconds` as the cap for a slower view.
     func settle(_ seconds: TimeInterval = 0.4) {
+        window.layoutIfNeeded()
+        let deadline = Date().addingTimeInterval(seconds)
+        var previous = renderSignature()
+        var stable = 0
+        while Date() < deadline {
+            RunLoop.current.run(until: min(deadline, Date().addingTimeInterval(hostedSettleSlice)))
+            window.layoutIfNeeded()
+            let current = renderSignature()
+            stable = current == previous ? stable + 1 : 0
+            previous = current
+            if stable >= hostedStableSlices { break }
+        }
+        window.layoutIfNeeded()
+    }
+
+    /// The old behaviour: spin the run loop for the whole duration with no early exit. For a call site
+    /// that must outwait a view with no visible change in between (a delayed task, a timer).
+    func settleFixed(_ seconds: TimeInterval = 0.4) {
         window.layoutIfNeeded()
         RunLoop.current.run(until: Date().addingTimeInterval(seconds))
         window.layoutIfNeeded()
+    }
+
+    /// A hash of everything a test can observe: the presentation-layer tree and the accessibility tree.
+    private func renderSignature() -> Int {
+        var hasher = Hasher()
+        func visit(_ layer: CALayer) {
+            let shown = layer.presentation() ?? layer
+            hasher.combine(shown.frame.minX); hasher.combine(shown.frame.minY)
+            hasher.combine(shown.bounds.width); hasher.combine(shown.bounds.height)
+            hasher.combine(shown.opacity); hasher.combine(shown.isHidden)
+            if let contents = layer.contents { hasher.combine(ObjectIdentifier(contents as AnyObject)) }
+            hasher.combine(layer.sublayers?.count ?? 0)
+            layer.sublayers?.forEach(visit)
+        }
+        visit(window.layer)
+        for element in elements() {
+            hasher.combine(element.identifier); hasher.combine(element.label); hasher.combine(element.value)
+            hasher.combine(element.traits.rawValue)
+            hasher.combine(element.frame.minX); hasher.combine(element.frame.minY)
+            hasher.combine(element.frame.width); hasher.combine(element.frame.height)
+        }
+        return hasher.finalize()
     }
 
     /// Scrolls the largest hosted list to its end so lazy rows enter the accessibility tree.
