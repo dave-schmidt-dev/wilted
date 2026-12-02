@@ -129,14 +129,6 @@ final class HostedView<Content: View> {
         window.layoutIfNeeded()
     }
 
-    /// The old behaviour: spin the run loop for the whole duration with no early exit. For a call site
-    /// that must outwait a view with no visible change in between (a delayed task, a timer).
-    func settleFixed(_ seconds: TimeInterval = 0.4) {
-        window.layoutIfNeeded()
-        RunLoop.current.run(until: Date().addingTimeInterval(seconds))
-        window.layoutIfNeeded()
-    }
-
     /// A hash of everything a test can observe: the presentation-layer tree and the accessibility tree.
     private func renderSignature() -> Int {
         var hasher = Hasher()

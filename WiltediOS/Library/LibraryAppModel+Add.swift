@@ -260,12 +260,6 @@ extension LibraryAppModel {
         guard (try? await transport.send(intent: add.intent)) != nil,
               let index = adds.firstIndex(where: { $0.id == add.id }) else { return }
         adds[index].sentAt = adds[index].sentAt ?? now()
-        #if DEBUG
-        if LibraryAddUITestSeam.mac == .rejectsNoAudio,
-           let refusal = try? IntentOutcome.rejected(for: add.intent, reason: "noAudio", at: now()) {
-            await resolveAdds(outcomes: [refusal])
-        }
-        #endif
     }
 
     private func clearAddDraftIfMatching(_ add: PendingAdd) {

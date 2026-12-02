@@ -72,7 +72,6 @@ final class PumpScriptedAudioSource: WiltedMacReadyAudioSource, @unchecked Senda
     }
 
     func setQueueOrder(_ order: [ItemID]) { lock.withLock { queue = order } }
-    func setTranscript(_ entryID: ItemID, _ transcript: LibraryTranscript) { lock.withLock { transcriptStore[entryID] = transcript } }
     func readyAudio(for entryID: ItemID) async throws -> WiltedMacReadyAudio? {
         lock.withLock {
             readyCalls += 1
@@ -147,8 +146,6 @@ final class PumpTrackingTransport: LibraryTransport, @unchecked Sendable {
     func setLatch(for entryID: String, latch: @escaping @Sendable () async -> Void) {
         lock.withLock { uploadLatches[entryID] = latch }
     }
-
-    func clearLatch(for entryID: String) { lock.withLock { uploadLatches.removeValue(forKey: entryID) } }
 
     func verifiedOwnerToken() async -> String? { await inner.verifiedOwnerToken() }
     func operationGeneration() async -> UInt64 { await inner.operationGeneration() }

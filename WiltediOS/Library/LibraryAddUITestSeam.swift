@@ -3,7 +3,7 @@ import WiltedCatalog
 
 #if DEBUG
 /// DEBUG-only: what the Add sheet's Mac does inside the fixture's pixel scenario, chosen by
-/// `--wilted-library-add-mac=ready|old|rejects-no-audio`. The fixture's in-memory Mac neither publishes
+/// `--wilted-library-add-mac=ready|old`. The fixture's in-memory Mac neither publishes
 /// the actions it applies nor answers intents, so the captures need this stand-in; it is compiled out of
 /// release builds and inert outside `--wilted-library-root-scenario=pixel`.
 @MainActor
@@ -13,8 +13,6 @@ enum LibraryAddUITestSeam {
         case ready
         /// Advertises nothing, like a Mac that predates the Add flow.
         case old
-        /// Advertises the current actions and refuses every add because the feed has no audio.
-        case rejectsNoAudio = "rejects-no-audio"
     }
 
     static let argumentPrefix = "--wilted-library-add-mac="
