@@ -341,7 +341,7 @@ done
   fail() { printf 'native.error %s\n' "$1" >&2; exit 1; }
   source "$repo_root/scripts/lib/native-gate-validation.sh"
   [[ "$(expected_test_count_floor macos-unit-tests)" == 30 ]]
-  [[ "$(expected_test_count_floor ios27-appintents-tests)" == 5 ]]
+  [[ "$(expected_test_count_floor ios27-appintents-tests)" == 4 ]]
   WILTED_MAC_UNIT_SELECTORS='Foo/testBar'
   [[ "$(expected_test_count_floor macos-unit-tests)" == 1 ]]
 ) || { printf '%s\n' 'assertion failed: unit selector floor' >&2; exit 1; }
@@ -474,7 +474,6 @@ ios27_argv="$(run_xcode_harness ios27-appintents-tests WiltediOS27 'platform=iOS
   WiltediOS27UITests/WiltedSiriAppIntentsTests/testAudioSchemaQueryAndPlaybackThroughSystemRunner unfiltered -- \
   WiltediOS27UITests/WiltedSiriAppIntentsTests/testAmbiguousShowWaitsForChosenEntityAndPlaysLatest \
   WiltediOS27UITests/WiltedSiriAppIntentsTests/testDuplicateEpisodeTitlesAreDisambiguatedByShow \
-  WiltediOS27UITests/WiltedSiriAppIntentsTests/testQueueLocationNextDoesNotStartPlayback \
   WiltediOS27UITests/WiltedSiriAppIntentsTests/testMarkCompletedIntentPersistsOutboxBeforeTransportAck)"
 ios27_root="$(dirname "$ios27_argv")"
 ios27_build_argv="$ios27_root/build-argv-ios27-appintents-tests.txt"
@@ -482,7 +481,6 @@ ios27_build_argv="$ios27_root/build-argv-ios27-appintents-tests.txt"
 for method in testAudioSchemaQueryAndPlaybackThroughSystemRunner \
   testAmbiguousShowWaitsForChosenEntityAndPlaysLatest \
   testDuplicateEpisodeTitlesAreDisambiguatedByShow \
-  testQueueLocationNextDoesNotStartPlayback \
   testMarkCompletedIntentPersistsOutboxBeforeTransportAck; do
   assert_contains "-only-testing:WiltediOS27UITests/WiltedSiriAppIntentsTests/$method" "$ios27_build_argv"
   assert_contains "-only-testing:WiltediOS27UITests/WiltedSiriAppIntentsTests/$method" "$ios27_argv"

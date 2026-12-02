@@ -34,8 +34,36 @@ final class WiltedSiriAppIntentsTests: XCTestCase {
         let unspecifiedShowCount: Int
     }
 
+    /// One launch covers two former tests. Play Next runs first because it asserts nothing is playing yet;
+    /// the playback section then asserts the same precondition itself. XCTContext.runActivity has no
+    /// async form in this SDK, so each former test is a named helper instead of an activity.
     func testAudioSchemaQueryAndPlaybackThroughSystemRunner() async throws {
         let (_, definitions) = try await launchSiriFixture()
+        try await assertPlayNextDoesNotStartPlayback(definitions)
+        try await assertAudioSchemaQueryAndPlayback(definitions)
+    }
+
+    private func assertPlayNextDoesNotStartPlayback(_ definitions: IntentDefinitions) async throws {
+        let episodeResults = try await definitions.entities["WiltedPodcastEpisodeEntity"].entities(matching: "A Newest Episode")
+        XCTAssertEqual(episodeResults.count, 1)
+        let episode = episodeResults[0]
+        let showResults = try await definitions.entities["WiltedPodcastShowEntity"].entities(matching: "Latest Show")
+        XCTAssertEqual(showResults.count, 1)
+        let show = showResults[0]
+
+        let beforeRequest = try await probe(using: definitions)
+        XCTAssertNil(beforeRequest.nowPlayingID)
+
+        try await requestNext(episode, using: definitions)
+        let afterEpisodeRequest = try await probe(using: definitions)
+        XCTAssertNil(afterEpisodeRequest.nowPlayingID, "Play Next for a specific episode must not start playback")
+
+        try await requestNext(show, using: definitions)
+        let afterShowRequest = try await probe(using: definitions)
+        XCTAssertNil(afterShowRequest.nowPlayingID, "Play Next for a podcast show must not start playback")
+    }
+
+    private func assertAudioSchemaQueryAndPlayback(_ definitions: IntentDefinitions) async throws {
         let typedSearch = try await audioSearchProbe(using: definitions)
         XCTAssertEqual(typedSearch.showQueryIDs, ["siri-show-twin-a", "siri-show-twin-b"])
         XCTAssertEqual(typedSearch.showQuerySubtitles, ["Twin Audio A", "Twin Audio B"])
@@ -111,28 +139,6 @@ final class WiltedSiriAppIntentsTests: XCTestCase {
 
         let afterSelection = try await probe(using: definitions)
         XCTAssertEqual(afterSelection.nowPlayingID, "siri-twin-c-episode", "the chosen show-specific episode must be the one played")
-    }
-
-    func testQueueLocationNextDoesNotStartPlayback() async throws {
-        let (_, definitions) = try await launchSiriFixture()
-        let episodeResults = try await definitions.entities["WiltedPodcastEpisodeEntity"].entities(matching: "A Newest Episode")
-        XCTAssertEqual(episodeResults.count, 1)
-        let episode = episodeResults[0]
-        let showResults = try await definitions.entities["WiltedPodcastShowEntity"].entities(matching: "Latest Show")
-        XCTAssertEqual(showResults.count, 1)
-        let show = showResults[0]
-
-        let beforeRequest = try await probe(using: definitions)
-        XCTAssertNil(beforeRequest.nowPlayingID)
-
-        try await requestNext(episode, using: definitions)
-        let afterEpisodeRequest = try await probe(using: definitions)
-        XCTAssertNil(afterEpisodeRequest.nowPlayingID, "Play Next for a specific episode must not start playback")
-
-        try await requestNext(show, using: definitions)
-        let afterShowRequest = try await probe(using: definitions)
-        XCTAssertNil(afterShowRequest.nowPlayingID, "Play Next for a podcast show must not start playback")
-
     }
 
     func testMarkCompletedIntentPersistsOutboxBeforeTransportAck() async throws {
