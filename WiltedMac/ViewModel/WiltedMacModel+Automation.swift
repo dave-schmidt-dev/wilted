@@ -68,7 +68,7 @@ extension WiltedMacModel {
 #if canImport(WiltedProducer)
         if previous.skipSportsHeadlines != settings.skipSportsHeadlines
             || previous.skippedHeadlineWords != settings.skippedHeadlineWords {
-            _ = headlineCatalogState.reconcileFilteredStories()
+            _ = headlineCatalogState.reconcileFilteredStories(userInitiated: true)
         }
 #endif
         // Turning an override on acts on the Larder the reader is looking at,

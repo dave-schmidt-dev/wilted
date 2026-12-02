@@ -38,7 +38,8 @@ final class WiltedMacHeadlineCatalogState {
     func reconcileFilteredStories(
         at date: Date = Date(),
         excludedPublisherIDs: Set<String> = [],
-        classifiedSportsStoryIDs: Set<String> = []
+        classifiedSportsStoryIDs: Set<String> = [],
+        userInitiated: Bool = false
     ) -> Bool {
         guard let model else { return false }
         let filter = Self.topicFilter(model)
@@ -51,7 +52,8 @@ final class WiltedMacHeadlineCatalogState {
                skipKnownSports: filter.skipSports, at: date)
             projectionMessage = nil
             appliedTopics = filter
-            if previousRevision != projection?.revision {
+            // Only a topic change the owner just made goes out at once; automatic pruning waits for the round.
+            if userInitiated, previousRevision != projection?.revision {
                 model.librarySyncController?.requestPublish()
             }
             return true
@@ -63,16 +65,13 @@ final class WiltedMacHeadlineCatalogState {
 
     func refresh(at date: Date = Date()) {
         do {
-            let previousRevision = projection?.revision
             let filter = model.map(Self.topicFilter)
             projection = try store.pruneRecent(matching: { story in
                 filter?.skips(title: story.title, link: story.link) ?? false
             }, skipKnownSports: filter?.skipSports ?? false, at: date)
             projectionMessage = nil
             appliedTopics = filter
-            if previousRevision != projection?.revision {
-                model?.librarySyncController?.requestPublish()
-            }
+            // A pruned catalog goes out with the next 30 s sync round, never on its own request.
         } catch {
             projectionMessage = "Recent stories could not be loaded. Try again later."
         }
@@ -85,15 +84,11 @@ final class WiltedMacHeadlineCatalogState {
         do {
             let latest = try store.projection(at: date)
             guard latest.revision != projection?.revision || appliedTopics != filter else { return projection }
-            let previousRevision = projection?.revision
             projection = try store.pruneRecent(matching: { story in
                 filter.skips(title: story.title, link: story.link)
             }, skipKnownSports: filter.skipSports, at: date)
             projectionMessage = nil
             appliedTopics = filter
-            if previousRevision != projection?.revision {
-                model.librarySyncController?.requestPublish()
-            }
             return projection
         } catch {
             projectionMessage = "Recent stories could not be loaded. Try again later."
@@ -114,7 +109,6 @@ final class WiltedMacHeadlineCatalogState {
         let filteredCandidates = candidates.filter { candidate in
             !filter.skips(title: candidate.title, link: candidate.link, categories: candidate.categories)
         }
-        let previousRevision = projection?.revision
         do {
             projection = try store.pruneRecent(matching: { story in
                 filter.skips(title: story.title, link: story.link)
@@ -141,13 +135,7 @@ final class WiltedMacHeadlineCatalogState {
                 stories, classifiedSportsStoryIDs: classifiedSportsIDs, at: date)
             projectionMessage = nil
             appliedTopics = filter
-            if previousRevision != projection?.revision {
-                model?.librarySyncController?.requestPublish()
-            }
         } catch {
-            if previousRevision != projection?.revision {
-                model?.librarySyncController?.requestPublish()
-            }
             projectionMessage = "Recent stories could not be updated. Try again later."
             throw error
         }

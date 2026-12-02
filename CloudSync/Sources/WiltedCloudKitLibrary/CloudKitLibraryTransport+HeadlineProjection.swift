@@ -145,12 +145,16 @@ extension CloudKitLibraryTransport {
 
             let staging = try Self.index(matching: active, retired: [], staged: [current])
             try await writeHeadlineIndex(staging, generation: generation, owner: owner)
-            for page in pages {
-                let id = try mapper.recordID(
-                    headlineProjectionPage: page.generationID, kind: page.kind, pageIndex: page.pageIndex)
-                try await write(name: id.recordName, conflictIsSuccess: true, context: (generation, owner)) { base in
+            // One send per batch of pages, never one per page: a full catalog is dozens of pages.
+            let items = try pages.map { page in
+                (name: try mapper.recordID(
+                    headlineProjectionPage: page.generationID, kind: page.kind, pageIndex: page.pageIndex).recordName,
+                 build: { (base: CKRecord?) throws -> CKRecord in
                     try self.mapper.record(headlineProjectionPage: page, existing: base)
-                }
+                })
+            }
+            for start in stride(from: 0, to: items.count, by: Self.pageSendBatchSize) {
+                try await writeMany(Array(items[start..<min(start + Self.pageSendBatchSize, items.count)]))
             }
             try verifyFetchContext(generation: generation, owner: owner)
 
@@ -246,6 +250,9 @@ extension CloudKitLibraryTransport {
         }
         return result
     }
+
+    /// Pages per `sendChanges`, well under CloudKit's per-request record limit.
+    private static let pageSendBatchSize = 100
 
     private static let emptyGenerationID = "00000000000000000000000000000000"
 

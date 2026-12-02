@@ -4,6 +4,7 @@
 
 - A **user action** (a decision, a media request, a play start, a seek, a pause) may send its write at once as a single operation. Any read that confirms it waits for the next round.
 - After a **rate limit** (CKError 7/6) the whole tick backs off by the server's Retry-After, shared by every operation through `TransportGate`. The first round after the wait is the probe.
+- **Automatic writes** (headline feed refreshes, Recent pruning, topic reconciliation) never start their own pass: they wait for the next round, and the headline catalog goes up as one staging-index send, one send per 100 pages, and one final-index send, whatever the page count (`CloudKitHeadlineProjectionRequestCountTests`, `WiltedMacHeadlinePublishTimingTests`). Before 2026-12-02 each page was its own send, so one catalog change cost 60 or more requests (measured 2026-12-02: 150 `bulletins.sendChanges` in 5 minutes).
 - **Pull to refresh** runs a full round now and restarts the timer. While the gate is closed it sends nothing and the existing retry banner shows. Pulls made while a round runs join it.
 - A silent push or the app coming forward runs a round only if one is due; the timer round covers it otherwise.
 - A record known to be missing (the Mac's own `intentindex:mac-…`) is created once or skipped, never refetched.
@@ -15,7 +16,7 @@ Pinned in tests: `SyncTickTests` (WiltedKit), `LibraryPollRequestCountTests` (Cl
 | | Mac (runs while the app runs) | Phone (runs while in front or playing) |
 |---|---|---|
 | Read | `poll([.intents, .deviceRecords])`: one `fetch-records` for the intent indexes and the playback records, with progress names budgeted to fill it to 100 (SYNC-R1); stage 2 only for records that changed or a pair a now-playing record just made hot | `poll([.deviceRecords, .offers] + .outcomes while a decision waits)`: one request when nothing changed |
-| Write | library state and statistics when changed; the playing checkpoint (NowPlaying + Progress as one write); stored positions every 2nd round | the playing checkpoint; positions saved offline |
+| Write | library state, statistics and the headline catalog when changed; the playing checkpoint (NowPlaying + Progress as one write); stored positions every 2nd round | the playing checkpoint; positions saved offline |
 | State fetch | CKSyncEngine, on its own push | every 10th round, and at once on a foreground, push, pull, or while a decision waits |
 | Scan | `discoverPeers` every 4 rounds while no peer is known, every 40 once one is; it reads the device directory and runs a throwaway scan engine only when the directory is missing or three reads in a row failed (SYNC-R1) | none |
 | Handoff | decides from the round's own records | decides from the round's own records (no separate observe loop, no confirming fetch after a takeover) |
