@@ -232,9 +232,7 @@ final class WiltediOSPixelSnapshotTests: XCTestCase {
         default:
             break
         }
-        // Let the menu dismissal, sheet presentation and list layout finish before the capture.
-        Thread.sleep(forTimeInterval: 1.5)
-        let screenshot = app.screenshot().image
+        let screenshot = settledScreenshot(of: app)
         assertLibraryTitleBounds(screen, in: app, image: screenshot)
         assertLibraryTitleIsVisible(screen, dark: dark, in: screenshot)
         let attachment = XCTAttachment(image: screenshot)
@@ -243,6 +241,19 @@ final class WiltediOSPixelSnapshotTests: XCTestCase {
         add(attachment)
         assertShippingFacts(screen, app: app, image: screenshot)
         return normalized(screenshot)
+    }
+
+    /// Captures once two consecutive screenshots match within `assertSnapshot`'s tolerance, so menu dismissal, sheet
+    /// presentation and list layout have finished. Capped at 1.5 s; at the cap the last capture is used.
+    private func settledScreenshot(of app: XCUIApplication) -> UIImage {
+        let deadline = Date().addingTimeInterval(1.5)
+        var latest = app.screenshot().image
+        while Date() < deadline {
+            let previous = latest
+            latest = app.screenshot().image
+            if pixelPrecision(expected: previous, actual: latest) >= 0.99 { break }
+        }
+        return latest
     }
 
     /// Confirms the title is painted in the navigation bar, independent of its accessibility grouping.
