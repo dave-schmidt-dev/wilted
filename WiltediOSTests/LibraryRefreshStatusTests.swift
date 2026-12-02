@@ -329,7 +329,7 @@ final class LibraryRefreshStatusTests: XCTestCase {
             }
             for scheme in [ColorScheme.light, .dark] {
                 let host = HostedView(NavigationStack { LibraryListView(model: model, playingID: nil) }, dark: scheme == .dark)
-                try await Task.sleep(for: .milliseconds(250)); host.settle()
+                host.settle()
                 let image = UIGraphicsImageRenderer(size: host.window.bounds.size).image { context in
                     host.window.layer.render(in: context.cgContext)
                 }
