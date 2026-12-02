@@ -11,6 +11,7 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Spoken headlines, weather alerts, the morning report and queued stories now play at one consistent loudness. The quieter Kokoro voices had failed the bulletin loudness check, which dropped the bulletin.
 - The push gate no longer fails when a Time Machine network volume is mounted, or when the installed Wilted app writes headline audio while the gate runs.
 
 ## [0.10.5] - 2026-12-01

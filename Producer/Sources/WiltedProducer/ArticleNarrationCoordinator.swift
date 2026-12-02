@@ -223,10 +223,10 @@ public struct ArticleNarrationConfiguration: Sendable {
 
 /// Extracts article text on Mac and synthesizes a voice-selected private M4A without saving a transcript.
 public struct ArticleNarrationCoordinator: Sendable {
-    public static let engineRevision = "kokoro-82m-speechd-aac96-r1"
+    public static let engineRevision = "kokoro-82m-speechd-level16-r1"
     public static let maximumShortTextUTF8Bytes = Bulletin.maximumTextUTF8Bytes
     public static let maximumShortTextDuration: TimeInterval = 900
-    private static let shortTextEngineRevision = "kokoro-82m-speechd-aac96-loudnorm-r1"
+    private static let shortTextEngineRevision = "kokoro-82m-speechd-level16-short-r1"
 
     struct SynthesisMetadata: Sendable {
         let duration: TimeInterval
@@ -392,7 +392,7 @@ public struct ArticleNarrationCoordinator: Sendable {
             progress(ArticleNarrationProgress(stage: .loadingVoice, fraction: nil))
             let metadata = try await synthesize(
                 textURL: textURL, outputURL: outputURL, voiceID: voiceID,
-                normalizeLoudness: true, progress: progress)
+                progress: progress)
             try Task.checkCancellation()
             guard metadata.byteCount > 44, metadata.duration > 0,
                   metadata.duration <= Self.maximumShortTextDuration,
@@ -413,7 +413,6 @@ public struct ArticleNarrationCoordinator: Sendable {
         textURL: URL,
         outputURL: URL,
         voiceID: ApprovedReadingVoiceID,
-        normalizeLoudness: Bool = false,
         progress: @escaping @Sendable (ArticleNarrationProgress) -> Void
     ) async throws -> SynthesisMetadata {
         if let synthesisOperation {
@@ -425,15 +424,15 @@ public struct ArticleNarrationCoordinator: Sendable {
                 let process = Process()
                 let pipe = Pipe()
                 process.executableURL = configuration.pythonURL
-                var arguments = [
+                // Kokoro output is about 10 LU under the playback target, so every surface is levelled.
+                process.arguments = [
                     configuration.helperURL.path,
                     "synthesize",
                     "--voice-id", voiceID.rawValue,
                     "--text-file", textURL.path,
-                    "--output", outputURL.path
+                    "--output", outputURL.path,
+                    "--normalize-loudness",
                 ]
-                if normalizeLoudness { arguments.append("--normalize-loudness") }
-                process.arguments = arguments
                 process.environment = [
                     "HOME": FileManager.default.homeDirectoryForCurrentUser.path,
                     "PATH": "\(configuration.encoderURL.deletingLastPathComponent().path):/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
