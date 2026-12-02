@@ -43,6 +43,37 @@ class TempLeakChecks(unittest.TestCase):
         after = self.save("after.json")
         self.assertEqual(module.compare(before, after, "net-decrease"), 1)
 
+    def headline_compare(self, label: str, running: bool) -> int:
+        before = self.save("before.json")
+        (self.root / "wilted-headline-ABC").mkdir()
+        after = self.save("after.json")
+        original = module.installed_app_running
+        module.installed_app_running = lambda: running
+        try:
+            return module.compare(before, after, label)
+        finally:
+            module.installed_app_running = original
+
+    def test_installed_app_headline_scratch_is_foreign_to_a_parent_audit(self) -> None:
+        self.assertEqual(self.headline_compare("native-parent", True), 0)
+
+    def test_headline_scratch_is_a_leak_when_the_installed_app_is_not_running(self) -> None:
+        self.assertEqual(self.headline_compare("native-parent", False), 1)
+
+    def test_headline_scratch_is_always_a_leak_in_a_leg_audit(self) -> None:
+        self.assertEqual(self.headline_compare("native-leg-playback-tests", True), 1)
+
+    def test_other_entries_still_leak_while_the_installed_app_runs(self) -> None:
+        before = self.save("before.json")
+        (self.root / "wilted-other").mkdir()
+        after = self.save("after.json")
+        original = module.installed_app_running
+        module.installed_app_running = lambda: True
+        try:
+            self.assertEqual(module.compare(before, after, "native-parent"), 1)
+        finally:
+            module.installed_app_running = original
+
     def test_unchanged_baseline_passes(self) -> None:
         (self.root / "wilted-existing").mkdir()
         before = self.save("before.json")

@@ -113,6 +113,31 @@ def foreign(data: dict[str, object], entry: tuple[object, ...], owner_pid: str |
     return None
 
 
+INSTALLED_APP = "/Applications/Wilted.app/Contents/MacOS/Wilted"
+INSTALLED_APP_PREFIXES = ("wilted-headline-",)
+
+
+def installed_app_running() -> bool:
+    """Return whether the installed Wilted app (never a gate-built test host) is running."""
+    try:
+        commands = subprocess.run(
+            ["/bin/ps", "-axo", "comm="], capture_output=True, text=True, check=False
+        ).stdout.splitlines()
+    except OSError:
+        return False
+    return any(command.strip() == INSTALLED_APP for command in commands)
+
+
+def installed_app_entry(name: str, app_running: bool) -> bool:
+    """Return whether *name* is headline scratch the owner's running installed app wrote.
+
+    The installed app narrates headlines into ``$TMPDIR``, which the parent audit
+    shares with it. Gate children run with a per-leg ``TMPDIR``, so their own
+    headline scratch lands in the leg audit, which never takes this exemption.
+    """
+    return app_running and name.startswith(INSTALLED_APP_PREFIXES)
+
+
 def compare(before_path: Path, after_path: Path, label: str, owner_pid: str | None = None) -> int:
     before = load(before_path)
     after = load(after_path)
@@ -121,9 +146,13 @@ def compare(before_path: Path, after_path: Path, label: str, owner_pid: str | No
         return 2
     before_entries, after_entries = identities(before), identities(after)
     additions = []
-    for entry in sorted(after_entries - before_entries):
+    added = sorted(after_entries - before_entries)
+    app_running = bool(added) and not label.startswith("native-leg-") and installed_app_running()
+    for entry in added:
         if recorded := foreign(after, entry, owner_pid):
             print(f"temp.foreign label={label} entry={entry[0]} owner_pid={recorded['pid']}")
+        elif installed_app_entry(str(entry[0]), app_running):
+            print(f"temp.foreign label={label} entry={entry[0]} owner=installed-app")
         else:
             additions.append(entry)
     removals = sorted(before_entries - after_entries)
