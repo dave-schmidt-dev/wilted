@@ -301,13 +301,18 @@ done
 reject_selector_values=('' 'A,,B' 'A,' ',A' 'A B' 'A/testB/testC' 'A/b' 'A;true' 'A$(true)' '-only-testing:X' '../A')
 reject_iteration_values=('' '0' '101' '3x' '-1')
 reject_index=0
+# The Mac and iOS variables go through the same validators
+# (validate_unit_test_environment loops both families), so the full reject list
+# runs for Mac and iOS gets one reject per variable to prove the wiring.
 for family in mac ios; do
   if [[ "$family" == mac ]]; then
     leg=macos-unit-tests; selectors_var=WILTED_MAC_UNIT_SELECTORS; iterations_var=WILTED_MAC_UNIT_ITERATIONS
+    family_selector_values=("${reject_selector_values[@]}"); family_iteration_values=("${reject_iteration_values[@]}")
   else
     leg=ios-unit-tests; selectors_var=WILTED_IOS_UNIT_SELECTORS; iterations_var=WILTED_IOS_UNIT_ITERATIONS
+    family_selector_values=('A B'); family_iteration_values=('101')
   fi
-  for value in "${reject_selector_values[@]}"; do
+  for value in "${family_selector_values[@]}"; do
     reject_index=$((reject_index + 1))
     label="reject-$family-selector-$reject_index"
     log="$tmp_dir/$label.log"
@@ -316,7 +321,7 @@ for family in mac ios; do
     assert_absent 'native.leg.start' "$log"
     assert_absent 'native.passed' "$log"
   done
-  for value in "${reject_iteration_values[@]}"; do
+  for value in "${family_iteration_values[@]}"; do
     reject_index=$((reject_index + 1))
     label="reject-$family-iterations-$reject_index"
     log="$tmp_dir/$label.log"
