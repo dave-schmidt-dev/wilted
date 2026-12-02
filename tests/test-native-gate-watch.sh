@@ -99,8 +99,9 @@ assert_contains 'cp -R "$repo_root/Producer/Workers" "$integration_root/Producer
 assert_contains 'cp -R "$repo_root/Producer/Runtime/src" "$integration_root/Producer/Runtime/"' \
   "$repo_root/scripts/lib/native-gate-staging.sh"
 assert_contains 'scripts/stage-worker-sources.sh' "$repo_root/scripts/lib/native-gate-staging.sh"
-assert_contains 'stage_worker_source_inputs "$first"' "$staging"
-assert_contains 'stage_worker_source_inputs "$second"' "$staging"
+assert_contains 'stage_generated_project_inputs "$first"' "$staging"
+assert_contains 'stage_generated_project_inputs "$second"' "$staging"
+assert_contains 'stage_worker_source_inputs "$project_root"' "$staging"
 assert_contains 'cp -R "$integration_root/Producer/Workers" "$project_root/Producer/"' "$staging"
 assert_contains 'cp -R "$integration_root/Producer/Runtime/src" "$project_root/Producer/Runtime/"' "$staging"
 assert_contains 'cp "$integration_root/scripts/stage-worker-sources.sh" "$project_root/scripts/stage-worker-sources.sh"' "$staging"
