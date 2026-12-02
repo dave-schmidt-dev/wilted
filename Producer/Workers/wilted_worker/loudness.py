@@ -18,6 +18,19 @@ from .reporting import WorkerError
 
 TARGET_I = -16.0
 TARGET_TP = -1.5
+# Short-speech limiter ceiling sits below TARGET_TP so the AAC/MP3 encode's
+# inter-sample overshoot still passes the TARGET_TP + 0.1 acceptance check.
+_SHORT_LIMITER_CEILING_DBTP = -2.0
+_SHORT_RETRY_TOLERANCE_LU = 0.3
+_SHORT_MAX_RENDERS = 4
+# Limiting absorbs part of each gain step; measured Kokoro voices return about
+# 0.5-0.9 LU per dB, so the first correction assumes 0.6 and later ones use the
+# slope observed between the last two renders, clamped to this range.
+_SHORT_FIRST_SLOPE = 0.6
+_SHORT_SLOPE_RANGE = (0.2, 1.0)
+# Low AAC bitrates add up to ~1.4 dB of true-peak overshoot on some voices; at
+# 128 kbps the measured overshoot stays near 0.1 dB.
+_SHORT_BITRATE = "128k"
 VOICE_LEVEL_FILTER = "dynaudnorm=f=500:g=3:p=0.95:m=30:r=0.1,alimiter=limit=0.5:attack=5:release=50:level=0"
 _JSON_OBJECT = re.compile(r"\{[^{}]*\}", re.DOTALL)
 
@@ -113,7 +126,12 @@ def normalize(audio_path: Path, output_path: Path) -> tuple[dict[str, float] | N
 
 
 def normalize_short(audio_path: Path, output_path: Path) -> tuple[dict[str, float] | None, str | None]:
-    """Normalize short generated speech with FFmpeg's measured dynamic loudness filter."""
+    """Normalize short generated speech with measured gain into a true-peak margin limiter.
+
+    Renders at most ``_SHORT_MAX_RENDERS`` times. Each retry scales the measured
+    loudness shortfall by the observed gain-to-loudness slope and lowers the
+    limiter ceiling by any measured peak overshoot. Duration and sample rate are kept.
+    """
     temporary: Path | None = None
     try:
         if not audio_path.is_file() or audio_path.stat().st_size == 0:
@@ -129,22 +147,52 @@ def normalize_short(audio_path: Path, output_path: Path) -> tuple[dict[str, floa
     output_path.parent.mkdir(parents=True, exist_ok=True)
     temporary = output_path.with_name(f".{output_path.stem}.short-leveling-{os.getpid()}{output_path.suffix}")
     temporary.unlink(missing_ok=True)
-    command = [
-        "ffmpeg", "-y", "-v", "error", "-i", str(audio_path), "-map", "0:a:0",
-        "-af", f"loudnorm=I={TARGET_I}:TP={TARGET_TP}:LRA=11,atrim=duration={before_duration:.6f},asetpts=PTS-STARTPTS",
-        "-ar", str(sample_rate), *_cue._render_codec_arguments(output_path), str(temporary),
-    ]
+    # Quiet synthesized speech has peaks far above its loudness, so reaching the
+    # target forces several dB of limiting, which costs loudness, and the lossy
+    # encode then lifts true peak past the limiter ceiling. A measured linear
+    # gain into an oversampled limiter with a margin below TARGET_TP, corrected
+    # by the measured shortfall, avoids both and needs no loudnorm 3 s window.
+    gain = TARGET_I - before_i
+    ceiling = _SHORT_LIMITER_CEILING_DBTP
+    previous: tuple[float, float] | None = None
     reporting.progress("audio.loudness.render", f"normalizing to {TARGET_I:g} LUFS")
     try:
-        _cue._run_render_with_progress(command, timeout_s=RENDER_TIMEOUT_S,
-                                       stage="audio.loudness.render.progress")
-        if not temporary.is_file() or temporary.stat().st_size == 0:
-            raise WorkerError("loudness-output-empty", "normalization produced no playable audio")
-        after_i, after_tp = measure(temporary)
-        after_duration = _cue.probe_duration(temporary)
-        after_rate = _probe_sample_rate(temporary)
-        if abs(after_duration - before_duration) > 0.05 or after_rate != sample_rate:
-            raise WorkerError("loudness-duration-changed", "normalization changed the audio timeline or sample rate")
+        for _ in range(_SHORT_MAX_RENDERS):
+            if not math.isfinite(gain):
+                raise WorkerError("loudness-measure-failed", "normalization gain is not finite")
+            command = [
+                "ffmpeg", "-y", "-v", "error", "-i", str(audio_path), "-map", "0:a:0",
+                "-af", (f"aresample={sample_rate * 4},volume={gain:.6f}dB,"
+                        f"alimiter=limit={10 ** (ceiling / 20):.6f}:level=0:attack=5:release=50:latency=1,"
+                        f"aresample={sample_rate},atrim=duration={before_duration:.6f},asetpts=PTS-STARTPTS"),
+                "-ar", str(sample_rate), *_cue._render_codec_arguments(output_path),
+                "-b:a", _SHORT_BITRATE, str(temporary),
+            ]
+            _cue._run_render_with_progress(command, timeout_s=RENDER_TIMEOUT_S,
+                                           stage="audio.loudness.render.progress")
+            if not temporary.is_file() or temporary.stat().st_size == 0:
+                raise WorkerError("loudness-output-empty", "normalization produced no playable audio")
+            after_i, after_tp = measure(temporary)
+            after_duration = _cue.probe_duration(temporary)
+            after_rate = _probe_sample_rate(temporary)
+            if abs(after_duration - before_duration) > 0.05 or after_rate != sample_rate:
+                raise WorkerError("loudness-duration-changed", "normalization changed the audio timeline or sample rate")
+            level_ok = abs(after_i - TARGET_I) <= _SHORT_RETRY_TOLERANCE_LU
+            peak_ok = after_tp <= TARGET_TP + 0.1
+            if level_ok and peak_ok:
+                break
+            if not peak_ok:
+                # A lower ceiling changes the gain-to-loudness slope, so restart its estimate.
+                ceiling -= after_tp - (TARGET_TP + 0.1) + 0.2
+                previous = None
+            if not level_ok:
+                slope = _SHORT_FIRST_SLOPE
+                if previous is not None and gain != previous[0]:
+                    slope = (after_i - previous[1]) / (gain - previous[0])
+                slope = min(max(slope, _SHORT_SLOPE_RANGE[0]), _SHORT_SLOPE_RANGE[1])
+                # A render made at the old ceiling is no slope reference for the new one.
+                previous = (gain, after_i) if peak_ok else None
+                gain += (TARGET_I - after_i) / slope
         if abs(after_i - TARGET_I) > 1.0 or after_tp > TARGET_TP + 0.1:
             raise WorkerError("loudness-target-unreachable", "audio could not meet loudness and peak targets")
         os.replace(temporary, output_path)

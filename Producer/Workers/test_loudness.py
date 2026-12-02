@@ -42,6 +42,80 @@ class LoudnessTests(unittest.TestCase):
                 results.append(measured_i)
             self.assertLessEqual(abs(results[0] - results[1]), 1.0)
 
+    def test_short_quiet_peaky_speech_meets_targets_after_lossy_encode(self):
+        # Quiet synthesized speech (about -29 LUFS) with peaks far above its loudness:
+        # the former single-pass loudnorm left the AAC encode above the true-peak
+        # ceiling and short of the integrated target, so it was rejected.
+        tone = ("aevalsrc=0.04*sin(2*PI*180*t)*(0.5+0.5*sin(2*PI*3*t))"
+                "+0.35*sin(2*PI*1200*t)*lt(mod(t\\,0.4)\\,0.006):s=24000:d={duration}")
+        # Dense broadband syllables with a voiced buzz (about -36 LUFS): at the default AAC
+        # bitrate the encode lifted true peak past the -1.4 dBTP check, the failure
+        # seen on the bm_fable Kokoro voice.
+        noise = ("anoisesrc=c=pink:a=0.1:r=24000:d={duration}:seed=1,"
+                 "volume=0.5+0.5*sin(2*PI*3*t):eval=frame,"
+                 "aeval=val(0)+0.08*lt(mod(100*t\\,1)\\,0.05)*abs(sin(2*PI*2*t))")
+        with tempfile.TemporaryDirectory(prefix="wilted-short-loudness-") as scratch:
+            root = Path(scratch)
+            for name, signal, duration in (("tone", tone, 2), ("tone", tone, 5), ("noise", noise, 10)):
+                source = root / f"{name}-{duration}.m4a"
+                output = root / f"{name}-{duration}-levelled.m4a"
+                subprocess.run(
+                    ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", signal.format(duration=duration),
+                     "-c:a", "aac", str(source)],
+                    check=True, timeout=30,
+                )
+                metrics, skipped = loudness.normalize_short(source, output)
+                self.assertIsNone(skipped, f"{duration}s {name} clip was rejected")
+                measured_i, measured_tp = loudness.measure(output)
+                self.assertLessEqual(abs(measured_i - loudness.TARGET_I), 1.0)
+                self.assertLessEqual(measured_tp, loudness.TARGET_TP + 0.1)
+                self.assertEqual(metrics["outputIntegratedLufs"], round(measured_i, 2))
+                self.assertLessEqual(abs(cue_timing.probe_duration(source) - cue_timing.probe_duration(output)), 0.05)
+                self.assertEqual(loudness._probe_sample_rate(output), 24000)
+
+    def test_short_retries_use_observed_slope_and_lower_ceiling_after_peak_overshoot(self):
+        # Scripted measurements drive every retry path: a first-step correction, a
+        # slope from two renders, a peak overshoot that lowers the limiter ceiling,
+        # and a fourth render; a clip that never converges is still rejected.
+        def run(measurements):
+            commands = []
+
+            def render(command, **_kwargs):
+                commands.append(command)
+                Path(command[-1]).write_bytes(b"audio")
+
+            with tempfile.TemporaryDirectory(prefix="wilted-short-retry-") as scratch:
+                source, output = Path(scratch) / "speech.m4a", Path(scratch) / "levelled.m4a"
+                source.write_bytes(b"audio")
+                with mock.patch.object(loudness, "measure", side_effect=measurements), \
+                        mock.patch.object(loudness._cue, "_run_render_with_progress", side_effect=render), \
+                        mock.patch.object(loudness._cue, "probe_duration", return_value=5.0), \
+                        mock.patch.object(loudness, "_probe_sample_rate", return_value=24000):
+                    result = loudness.normalize_short(source, output)
+                    produced = output.exists()
+            filters = [command[command.index("-af") + 1] for command in commands]
+            gains = [float(f.split("volume=")[1].split("dB")[0]) for f in filters]
+            limits = [float(f.split("alimiter=limit=")[1].split(":")[0]) for f in filters]
+            self.assertTrue(all(command[command.index("-b:a") + 1] == "128k" for command in commands))
+            return result, produced, gains, limits
+
+        (metrics, reason), produced, gains, limits = run(
+            [(-26.0, -8.0), (-17.0, -1.9), (-16.6, -1.9), (-16.1, -1.0), (-16.2, -1.8)])
+        self.assertIsNone(reason)
+        self.assertTrue(produced)
+        self.assertEqual((metrics["outputIntegratedLufs"], metrics["outputTruePeakDbtp"]), (-16.2, -1.8))
+        for actual, expected in zip(gains, (10.0, 10.0 + 1.0 / 0.6, 10.0 + 1.0 / 0.6 + 0.6 / 0.24, 10.0 + 1.0 / 0.6 + 0.6 / 0.24)):
+            self.assertAlmostEqual(actual, expected, places=4)
+        self.assertEqual(len(gains), 4)
+        for actual, expected in zip(limits, (-2.0, -2.0, -2.0, -2.6)):
+            self.assertAlmostEqual(actual, 10 ** (expected / 20), places=5)
+
+        (metrics, reason), produced, gains, _ = run([(-26.0, -8.0)] + [(-17.5, -1.9)] * 4)
+        self.assertIsNone(metrics)
+        self.assertEqual(reason, "loudness-target-unreachable")
+        self.assertFalse(produced)
+        self.assertEqual(len(gains), 4)
+
     def test_voice_level_filter_reduces_a_quiet_guest_loud_host_difference(self):
         with tempfile.TemporaryDirectory(prefix="wilted-two-level-") as scratch:
             root = Path(scratch)
