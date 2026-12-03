@@ -181,6 +181,7 @@ final class WiltedMacIntentApplier {
     private let headlineCatalog: WiltedMacHeadlineCatalogStore?
     private let now: @Sendable () -> Date
     private let onApplied: (@MainActor () -> Void)?
+    private let onHeadlineCommandApplied: (@MainActor () -> Void)?
     private let listenNextHandler: (@MainActor (LibraryIntent) async throws -> IntentOutcome)?
     private let notebookEntryHandler: (@MainActor (LibraryNotebookEntry, WiltedMacNotebookWriteAuthority) async throws -> Bool)?
     private var notebookAuthorityProvider: (@MainActor @Sendable (ItemID) async throws -> WiltedMacNotebookWriteAuthority)?
@@ -191,6 +192,7 @@ final class WiltedMacIntentApplier {
         transport: any LibraryTransport, headlineCatalog: WiltedMacHeadlineCatalogStore? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
         onApplied: (@MainActor () -> Void)? = nil,
+        onHeadlineCommandApplied: (@MainActor () -> Void)? = nil,
         listenNextHandler: (@MainActor (LibraryIntent) async throws -> IntentOutcome)? = nil,
         notebookEntryHandler: (@MainActor (LibraryNotebookEntry, WiltedMacNotebookWriteAuthority) async throws -> Bool)? = nil
     ) {
@@ -201,6 +203,7 @@ final class WiltedMacIntentApplier {
         self.headlineCatalog = headlineCatalog
         self.now = now
         self.onApplied = onApplied
+        self.onHeadlineCommandApplied = onHeadlineCommandApplied
         self.listenNextHandler = listenNextHandler
         self.notebookEntryHandler = notebookEntryHandler
     }
@@ -274,6 +277,8 @@ final class WiltedMacIntentApplier {
             outcome = try .rejected(for: intent, reason: IntentOutcome.reasonFailed, at: at)
         }
         try await book.save(outcome, published: false)
+        // A save or mute sent from the phone is an owner action: its catalog change skips the spacing.
+        onHeadlineCommandApplied?()
         onApplied?()
         try await publish(outcome)
     }

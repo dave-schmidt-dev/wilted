@@ -15,6 +15,8 @@ final class WiltedMacHeadlineCatalogState {
     private(set) var projectionMessage: String?
     private(set) var actionMessage: String?
     private(set) var isActionInProgress = false
+    /// Counts owner actions on the catalog. The publisher sends a change at once when this moves.
+    @ObservationIgnored private(set) var publishNowCount: UInt64 = 0
 
     init(model: WiltedMacModel) {
         self.model = model
@@ -28,6 +30,9 @@ final class WiltedMacHeadlineCatalogState {
         }
         catch { projectionMessage = "Recent stories could not be loaded." }
     }
+
+    /// Marks the catalog as changed by the owner, so the next pass skips the automatic-publish spacing.
+    func markPublishNow() { publishNowCount &+= 1 }
 
     private static func topicFilter(_ model: WiltedMacModel) -> HeadlineTopicFilter {
         HeadlineTopicFilter(
@@ -54,6 +59,7 @@ final class WiltedMacHeadlineCatalogState {
             appliedTopics = filter
             // Only a topic change the owner just made goes out at once; automatic pruning waits for the round.
             if userInitiated, previousRevision != projection?.revision {
+                markPublishNow()
                 model.librarySyncController?.requestPublish()
             }
             return true
@@ -148,6 +154,7 @@ final class WiltedMacHeadlineCatalogState {
                 commandID: UUID().uuidString, at: Date())
             switch result {
             case .applied:
+                self.markPublishNow()
                 self.model?.librarySyncController?.requestPublish()
                 return isSaved ? "Saved to Notebook." : "Removed from Notebook."
             case .staleRevision:
@@ -167,6 +174,7 @@ final class WiltedMacHeadlineCatalogState {
             switch result {
             case .applied:
                 self.model?.bulletinHub.publisherMuteChanged(story.publisherID)
+                self.markPublishNow()
                 self.model?.librarySyncController?.requestPublish()
                 return isMuted ? "Source muted." : "Source unmuted."
             case .staleRevision:

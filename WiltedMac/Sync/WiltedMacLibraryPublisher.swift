@@ -68,6 +68,11 @@ actor WiltedMacLibraryPublisher {
         WiltedMacLibraryRuntimeSelection.override(in: environment) == .on
     }
 
+    /// The least time between two automatic headline catalog publishes. The catalog changes every few
+    /// minutes while its feeds are only checked every 15, so a change waits for the next send instead
+    /// of re-sending the whole catalog on every 30 s round. Owner actions and the first publish skip it.
+    static let headlineCatalogMinimumSpacing: TimeInterval = 15 * 60
+
     nonisolated let isEnabled: Bool
     private let source: any LibraryStateSource
     private let transport: any LibraryTransport
@@ -86,6 +91,11 @@ actor WiltedMacLibraryPublisher {
     private let approvedOwner: (@Sendable () async -> String?)?
     private let headlineProjectionProvider: (@MainActor @Sendable () -> LibraryHeadlineProjection?)?
     private let notebookAcknowledged: (@Sendable (LibraryNotebookEntry, UInt64, String?) async -> Void)?
+    /// Counts owner actions on the catalog; a count the publisher has not yet served skips the spacing.
+    private let headlinePublishNowProvider: (@MainActor @Sendable () -> UInt64)?
+    private var servedHeadlinePublishNow: UInt64 = 0
+    /// In memory only: a new launch publishes its first catalog change at once.
+    private var lastHeadlinePublishAt: Date?
     private var lastHeadlineProjection: LibraryHeadlineProjection?
     private var hasLoadedHeadlineProjection = false
     private let deviceID: String
@@ -125,6 +135,7 @@ actor WiltedMacLibraryPublisher {
         deviceID: String = "mac",
         approvedOwner: (@Sendable () async -> String?)? = nil,
         headlineProjectionProvider: (@MainActor @Sendable () -> LibraryHeadlineProjection?)? = nil,
+        headlinePublishNowProvider: (@MainActor @Sendable () -> UInt64)? = nil,
         notebookAcknowledged: (@Sendable (LibraryNotebookEntry, UInt64, String?) async -> Void)? = nil,
         operationID: @escaping @Sendable () -> String = { UUID().uuidString }
     ) {
@@ -141,6 +152,7 @@ actor WiltedMacLibraryPublisher {
         self.deviceID = deviceID
         self.approvedOwner = approvedOwner
         self.headlineProjectionProvider = headlineProjectionProvider
+        self.headlinePublishNowProvider = headlinePublishNowProvider
         self.notebookAcknowledged = notebookAcknowledged
         self.operationID = operationID
     }
@@ -258,6 +270,7 @@ actor WiltedMacLibraryPublisher {
         publishedStats = nil
         lastHeadlineProjection = nil
         hasLoadedHeadlineProjection = false
+        lastHeadlinePublishAt = nil
         deliveredIntentIDs = []
         cachedProjectionInputs = nil
         cachedReplicatedContent = nil
@@ -269,6 +282,8 @@ actor WiltedMacLibraryPublisher {
     /// Reads the server once for a new owner, then writes only when the Mac's durable catalog changes.
     private func syncHeadlineProjection(context: Context) async throws {
         guard transport.supportsHeadlineProjection, let headlineProjectionProvider else { return }
+        // Read the owner-action count before the catalog, so an action after this read is never lost.
+        let publishNow = await headlinePublishNowProvider?() ?? 0
         let local = await headlineProjectionProvider()
         try await verify(context)
         guard let local else { return }
@@ -278,9 +293,14 @@ actor WiltedMacLibraryPublisher {
             hasLoadedHeadlineProjection = true
         }
         guard lastHeadlineProjection != local else { return }
+        // An automatic change stays pending until the spacing has passed; nothing else in the pass waits.
+        if publishNow == servedHeadlinePublishNow, let last = lastHeadlinePublishAt,
+           clock().timeIntervalSince(last) < Self.headlineCatalogMinimumSpacing { return }
         try await transport.publishHeadlineProjection(local)
         try await verify(context)
         lastHeadlineProjection = local
+        lastHeadlinePublishAt = clock()
+        servedHeadlinePublishNow = publishNow
     }
 
     // MARK: - State

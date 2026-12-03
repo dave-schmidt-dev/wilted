@@ -244,6 +244,7 @@ extension WiltedMacModel {
             transport: resolvedTransport,
             headlineCatalog: headlineCatalogStore,
             onApplied: { [weak self] in self?.librarySyncController?.requestPublish() },
+            onHeadlineCommandApplied: { [weak self] in self?.headlineCatalogState.markPublishNow() },
             listenNextHandler: listenNextHandler,
             notebookEntryHandler: { entry, authority in
                 guard let scope = try? NotebookLocalScope(ownerToken: authority.ownerToken, deviceID: deviceID) else {
@@ -325,6 +326,7 @@ extension WiltedMacModel {
                 guard let self else { return nil }
                 return self.headlineCatalogState.projectionForPublication(at: Date())
             },
+            headlinePublishNowProvider: { [weak self] in self?.headlineCatalogState.publishNowCount ?? 0 },
             notebookAcknowledged: { entry, version, owner in
                 guard let scope = try? NotebookLocalScope(ownerToken: owner, deviceID: deviceID) else { return }
                 _ = try? await store.acknowledgeNotebookEntry(entry, version: version, in: scope)
