@@ -108,13 +108,14 @@ final class LibraryPublicationRecordTests: XCTestCase {
         await transport.resetAfterAccountChange() // Completes the old buggy waiter on the red run.
         do { try await task.value; XCTFail("old operation succeeded") } catch {}
     }
-    func testReceiptAcknowledgementCannotSucceedAcrossActualOwnerSwitch() async throws {
-        let sequence = OwnerProbeSequence()
+    /// The account lookup is reused between account events, so the switch arrives as the engine's event.
+    func testReceiptAcknowledgementCannotSucceedAcrossAnAccountSwitch() async throws {
         let value = try LibraryPublication(id: "p", publishedAt: Date(), writerDeviceID: "mac")
         let record = try LibraryRecordMapper().record(publication: value)
         let driver = ScriptedDriver(send: {
-            [.sent(saved: [record], failed: [], deleted: [], failedDeletes: [:]), .sendCompleted]
-        }, identity: { await sequence.next() })
+            [.accountChanged(.switchAccounts, identity: .init(currentOwnerToken: "different")),
+             .sent(saved: [record], failed: [], deleted: [], failedDeletes: [:]), .sendCompleted]
+        }, identity: { .init(currentOwnerToken: "owner") })
         let transport = try cloudEndpoint(driver, owner: "owner")
         await XCTAssertThrowsErrorAsync(try await transport.publishPublication(value)) { _ in }
         let held = await transport.isQuarantined()
@@ -351,10 +352,12 @@ extension CloudKitLibraryTransportTests {
         XCTAssertFalse(held)
     }
 
-    func testActualOwnerSwitchOnPostFetchProbeRejectsProvisionalState() async throws {
-        let sequence = OwnerProbeSequence()
-        let driver = ScriptedDriver(fetch: { [.stateUpdated(Data("new".utf8)), .fetchCompleted] },
-                                    identity: { await sequence.next() })
+    /// The account lookup is reused between account events, so the switch arrives as the engine's event.
+    func testAccountSwitchDuringFetchRejectsProvisionalState() async throws {
+        let driver = ScriptedDriver(fetch: {
+            [.accountChanged(.switchAccounts, identity: .init(currentOwnerToken: "different")),
+             .stateUpdated(Data("new".utf8)), .fetchCompleted]
+        }, identity: { .init(currentOwnerToken: "owner") })
         let transport = try cloudEndpoint(driver, owner: "owner")
         await XCTAssertThrowsErrorAsync(try await transport.fetchChanges(since: nil)) { _ in }
         let held = await transport.isQuarantined()
@@ -458,14 +461,6 @@ extension CloudKitLibraryTransportTests {
         XCTAssertEqual(committed, token)
         _ = try await transport.fetchChanges(since: token)
         XCTAssertEqual(log.states, [prior])
-    }
-}
-
-private actor OwnerProbeSequence {
-    private var reads = 0
-    func next() -> CloudKitAccountIdentity {
-        reads += 1
-        return .init(currentOwnerToken: reads == 1 ? "owner" : "different")
     }
 }
 

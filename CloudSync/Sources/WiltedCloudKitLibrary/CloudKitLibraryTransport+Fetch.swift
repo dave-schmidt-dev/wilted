@@ -168,16 +168,45 @@ extension CloudKitLibraryTransport {
 
     /// Checks the actual current account without discovering its name or exposing its record ID.
     /// A legacy driver leaves evidence unknown; failures never clear a held account.
+    ///
+    /// A confirmed lookup is reused until `invalidateOwnerLookup()` runs, so the account is asked
+    /// for once and again only after an account event, reset, hold, engine rebuild or account error.
     func observeCurrentOwner(generation: UInt64) async throws {
         guard !quarantined else { throw CloudKitSyncError.quarantined }
+        if hasCurrentOwnerLookup, observedOwnerToken != nil {
+            guard generation == operationGenerationValue else { throw LibraryTransportError.superseded }
+            return
+        }
         let epoch = mainEpoch
         let priorOwner = observedOwnerToken
+        let lookup = ownerLookupInvalidations
         let identity = try await driver.currentAccountIdentity()
         guard !quarantined, epoch == mainEpoch, generation == operationGenerationValue,
               priorOwner == observedOwnerToken else { throw LibraryTransportError.superseded }
         if let identity {
             await handleAccountChange(identity.currentOwnerToken == nil ? .signOut : .signIn, identity)
             guard !quarantined, generation == operationGenerationValue else { throw LibraryTransportError.superseded }
+            // Reusable only if nothing invalidated it while the lookup was out and it named this owner.
+            if lookup == ownerLookupInvalidations, let token = identity.currentOwnerToken, token == observedOwnerToken {
+                confirmedOwnerLookup = lookup
+            }
         }
+    }
+
+    /// Whether the next owner check may reuse the last confirmed lookup.
+    var hasCurrentOwnerLookup: Bool { confirmedOwnerLookup == ownerLookupInvalidations }
+
+    func invalidateOwnerLookup() {
+        ownerLookupInvalidations &+= 1
+        confirmedOwnerLookup = nil
+    }
+
+    /// CloudKit errors that mean the signed-in account is missing or not usable right now.
+    static func isAccountError(_ error: Error) -> Bool {
+        let accountCodes: Set<Int> = [CKError.Code.notAuthenticated.rawValue,
+                                      CKError.Code.accountTemporarilyUnavailable.rawValue]
+        if let code = (error as? CKError)?.code { return accountCodes.contains(code.rawValue) }
+        if case let .cloudKit(code, _)? = error as? CloudKitSyncError { return accountCodes.contains(code) }
+        return false
     }
 }

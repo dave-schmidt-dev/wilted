@@ -38,6 +38,12 @@ public actor CloudKitLibraryTransport: LibraryTransport {
     var quarantined = false
     var knownOwnerToken: String?
     var observedOwnerToken: String?
+    /// Moves whenever the current account may have changed (an engine account event, an account
+    /// reset or hold, a rebuilt engine, an authentication error). A live lookup taken at the current
+    /// value is reused, so a steady account costs one CloudKit lookup, not one per operation.
+    var ownerLookupInvalidations: UInt64 = 0
+    var confirmedOwnerLookup: UInt64?
+    private let accountObservation: CloudKitAccountChangeObservation
     var needsFetchRebuild = false
     var freshNilDriver: Bool
     var operation: Operation?
@@ -79,7 +85,8 @@ public actor CloudKitLibraryTransport: LibraryTransport {
                 mapper: LibraryRecordMapper = LibraryRecordMapper(),
                 mediaWatchdogInterval: TimeInterval = 300,
                 counters: CloudKitOperationCounters? = nil,
-                notebookCloudWriteMode: NotebookCloudWriteMode = .localOnly) throws {
+                notebookCloudWriteMode: NotebookCloudWriteMode = .localOnly,
+                accountNotifications: NotificationCenter = .default) throws {
         let opCounters = counters ?? CloudKitOperationCounters()
         self.counters = opCounters
         self.mediaWatchdogInterval = mediaWatchdogInterval
@@ -104,7 +111,11 @@ public actor CloudKitLibraryTransport: LibraryTransport {
         self.enginePosition = try Self.stateData(state)
         self.committedFetchToken = state
         (accountChanges, accountContinuation) = AsyncStream<CloudKitAccountChangeSignal>.makeStream()
+        accountObservation = CloudKitAccountChangeObservation(center: accountNotifications)
         Task { [weak self] in await self?.startConsuming() }
+        accountObservation.setHandler { [weak self] in
+            Task { await self?.invalidateOwnerLookup() }
+        }
     }
 
     /// Engine events are buffered by the driver, so starting after `init` loses none.
@@ -272,6 +283,7 @@ public actor CloudKitLibraryTransport: LibraryTransport {
     /// Re-enables operations once the owner has reviewed an account change.
     public func resetAfterAccountChange() async {
         operationGenerationValue &+= 1
+        invalidateOwnerLookup()
         finish(.failure(LibraryTransportError.superseded))
         knownOwnerToken = nil
         observedOwnerToken = nil
@@ -433,6 +445,8 @@ public actor CloudKitLibraryTransport: LibraryTransport {
 
     func replaceDriver(state: Data?) async throws {
         let replacement = try driverFactory(state)
+        // An event the old engine had not yet delivered is lost with it, so the next check looks again.
+        invalidateOwnerLookup()
         consumer?.cancel()
         await driver.cancelOperations()
         driver = replacement
@@ -472,6 +486,7 @@ public actor CloudKitLibraryTransport: LibraryTransport {
     }
 
     func failure(_ error: Error) -> Error {
+        if Self.isAccountError(error) { invalidateOwnerLookup() }
         if quarantined { return CloudKitSyncError.accountChanged }
         if error is LibraryTransportError || error is LibraryRecordMapperError { return error }
         return CloudKitSyncError.map(error)
@@ -481,6 +496,7 @@ public actor CloudKitLibraryTransport: LibraryTransport {
 
     private func handle(_ event: CloudKitEngineEvent, epoch: Int) async {
         if case let .accountChanged(changeType, identity) = event {
+            invalidateOwnerLookup()
             if epoch == mainEpoch { await handleAccountChange(changeType, identity) }
             return
         }
@@ -517,6 +533,7 @@ public actor CloudKitLibraryTransport: LibraryTransport {
             accountContinuation.yield(.ownershipConfirmed)
         case .quarantine:
             operationGenerationValue &+= 1
+            invalidateOwnerLookup()
             observedOwnerToken = nil
             needsFetchRebuild = true
             freshNilDriver = false
