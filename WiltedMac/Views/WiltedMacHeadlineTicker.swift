@@ -1,104 +1,6 @@
+import AppKit
 import SwiftUI
 import WiltedLibrary
-
-enum WiltedMacHeadlineTickerMotion {
-    /// Steady crawl speed in points per second.
-    static let steadySpeed: CGFloat = 36
-
-    static let separator = "•"
-
-    static func shouldAutoScroll(
-        reduceMotion: Bool,
-        isHovering: Bool,
-        hasKeyboardFocus: Bool,
-        isPresentingStory: Bool,
-        storyCount: Int
-    ) -> Bool {
-        storyCount > 0 && !reduceMotion && !isHovering && !hasKeyboardFocus && !isPresentingStory
-    }
-
-    static func wrapOffset(_ offset: CGFloat, loopWidth: CGFloat) -> CGFloat {
-        guard loopWidth > 0 else { return 0 }
-        let remainder = offset.truncatingRemainder(dividingBy: loopWidth)
-        return remainder >= 0 ? remainder : remainder + loopWidth
-    }
-
-    static func copiesNeeded(containerWidth: CGFloat, loopWidth: CGFloat) -> Int {
-        guard containerWidth > 0, loopWidth > 0 else { return 2 }
-        return max(2, Int(ceil((containerWidth + loopWidth) / loopWidth)) + 1)
-    }
-
-    static func estimatedSequenceWidth(for stories: [LibraryHeadlineStory]) -> CGFloat {
-        let characters = stories.reduce(0) { $0 + $1.publisherName.count + $1.title.count }
-        return max(CGFloat(characters) * 8 + CGFloat(stories.count) * 48, 320)
-    }
-
-    static func focusedStoryOffset(leadingEdge: CGFloat, leftInset: CGFloat, loopWidth: CGFloat) -> CGFloat {
-        min(max(0, leadingEdge - leftInset), max(0, loopWidth - 1))
-    }
-}
-
-struct WiltedMacHeadlineTickerMotionState {
-    private(set) var accumulatedOffset: CGFloat = 0
-    private var resumeDate: Date?
-
-    mutating func resume(at date: Date) {
-        resumeDate = date
-    }
-
-    mutating func pause(at date: Date, loopWidth: CGFloat) {
-        if let resumeDate {
-            let elapsed = max(0, date.timeIntervalSince(resumeDate))
-            accumulatedOffset = WiltedMacHeadlineTickerMotion.wrapOffset(
-                accumulatedOffset + CGFloat(elapsed) * WiltedMacHeadlineTickerMotion.steadySpeed,
-                loopWidth: loopWidth
-            )
-        }
-        resumeDate = nil
-    }
-
-    mutating func revealFocusedStory(at offset: CGFloat, loopWidth: CGFloat) {
-        resumeDate = nil
-        accumulatedOffset = WiltedMacHeadlineTickerMotion.wrapOffset(offset, loopWidth: loopWidth)
-    }
-
-    func offset(at date: Date, loopWidth: CGFloat) -> CGFloat {
-        guard let resumeDate else { return accumulatedOffset }
-        let elapsed = max(0, date.timeIntervalSince(resumeDate))
-        return WiltedMacHeadlineTickerMotion.wrapOffset(
-            accumulatedOffset + CGFloat(elapsed) * WiltedMacHeadlineTickerMotion.steadySpeed,
-            loopWidth: loopWidth
-        )
-    }
-}
-
-struct WiltedMacHeadlineTickerSequencePin {
-    private(set) var snapshot: [LibraryHeadlineStory]?
-
-    func stories(current: [LibraryHeadlineStory]) -> [LibraryHeadlineStory] {
-        snapshot ?? Array(current.prefix(20))
-    }
-
-    mutating func pin(_ stories: [LibraryHeadlineStory]) {
-        guard snapshot == nil else { return }
-        snapshot = Array(stories.prefix(20))
-    }
-
-    mutating func release() {
-        snapshot = nil
-    }
-}
-
-enum WiltedMacHeadlineTickerSelection {
-    static func currentStory(
-        matching snapshot: LibraryHeadlineStory,
-        in projection: LibraryHeadlineProjection?
-    ) -> LibraryHeadlineStory {
-        projection?.saved.first(where: { $0.id == snapshot.id })
-            ?? projection?.recent.first(where: { $0.id == snapshot.id })
-            ?? snapshot
-    }
-}
 
 private struct WiltedMacHeadlineTickerWidthKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
@@ -199,8 +101,72 @@ private struct TickerKeyboardAccess: ViewModifier {
     }
 }
 
-/// A continuous, seamless crawl. The timeline changes only the track's translation;
-/// its static sequence owns catalog iteration and is not rebuilt per animation frame.
+/// The look of one story while the crawl moves: the same text and spacing as its button, with none
+/// of the interaction machinery. The interactive copy takes over whenever the crawl is paused.
+private struct WiltedMacHeadlineTickerPlainStory: View {
+    let story: LibraryHeadlineStory
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        HStack(spacing: WiltedTheme.Spacing.medium) {
+            HStack(spacing: WiltedTheme.Spacing.xSmall) {
+                Text(story.publisherName)
+                    .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                Text(story.title)
+                    .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
+            }
+            .wiltedFont(.utility)
+            .padding(.horizontal, WiltedTheme.Spacing.small)
+            .padding(.vertical, WiltedTheme.Spacing.xSmall)
+
+            Text(WiltedMacHeadlineTickerMotion.separator)
+                .wiltedFont(.utility)
+                .foregroundStyle(WiltedTheme.color(.steel, scheme: colorScheme))
+        }
+        .fixedSize()
+        .accessibilityHidden(true)
+    }
+}
+
+/// Reports whether the hosting window can be seen (not minimized, hidden or fully covered).
+/// It reports only on changes, so a window that has not changed state stays "visible".
+private struct WiltedMacWindowVisibilityReader: NSViewRepresentable {
+    let onChange: (Bool) -> Void
+
+    func makeNSView(context: Context) -> ObserverView {
+        let view = ObserverView()
+        view.onChange = onChange
+        return view
+    }
+
+    func updateNSView(_ view: ObserverView, context: Context) {
+        view.onChange = onChange
+    }
+
+    final class ObserverView: NSView {
+        var onChange: ((Bool) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self)
+            guard let window else { return }
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(occlusionChanged(_:)),
+                name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        }
+
+        @objc private func occlusionChanged(_ note: Notification) {
+            guard let window = note.object as? NSWindow else { return }
+            onChange?(window.occlusionState.contains(.visible))
+        }
+    }
+}
+
+/// A continuous, seamless crawl with two layers. While it moves, a plain-text layer draws only the
+/// stories currently in view and the timeline translates just that layer, so each frame costs the
+/// same whatever the story count. The interactive copies (buttons, menus, focus, accessibility)
+/// stay put and invisible while it moves and take over, at the same position, whenever it pauses.
+/// Hovering, focusing and opening a story all pause it, so nothing needs a click while it moves.
 private struct WiltedMacHeadlineTickerCrawl: View {
     let model: WiltedMacModel
     let stories: [LibraryHeadlineStory]
@@ -211,6 +177,7 @@ private struct WiltedMacHeadlineTickerCrawl: View {
     @State private var measuredSequenceWidth: CGFloat = 0
     @State private var storyLeadingEdges: [String: CGFloat] = [:]
     @State private var motion = WiltedMacHeadlineTickerMotionState()
+    @State private var isWindowVisible = true
 
     private var loopWidth: CGFloat {
         measuredSequenceWidth > 0
@@ -218,28 +185,48 @@ private struct WiltedMacHeadlineTickerCrawl: View {
             : WiltedMacHeadlineTickerMotion.estimatedSequenceWidth(for: stories)
     }
 
+    /// The crawl stands still while nothing can see it.
+    private var isStill: Bool { isPaused || !isWindowVisible }
+
+    /// Leading edge of each story in one copy, or nil until every story has been measured.
+    private var orderedEdges: [CGFloat]? {
+        let edges = stories.compactMap { storyLeadingEdges[$0.id] }
+        return edges.count == stories.count ? edges : nil
+    }
+
     var body: some View {
         GeometryReader { geometry in
             let copies = WiltedMacHeadlineTickerMotion.copiesNeeded(
                 containerWidth: geometry.size.width, loopWidth: loopWidth)
-            let track = HStack(spacing: 0) {
-                ForEach(0..<copies, id: \.self) { index in
-                    WiltedMacHeadlineTickerSequence(
-                        model: model,
-                        stories: stories,
-                        isKeyboardSequence: index == 0,
-                        copyIndex: index,
-                        selectedStorySnapshot: $selectedStorySnapshot,
-                        focusedStoryID: $focusedStoryID
-                    )
+            let edges = orderedEdges
+            let showsInteractive = isPaused || edges == nil
+            ZStack(alignment: .leading) {
+                HStack(spacing: 0) {
+                    ForEach(0..<copies, id: \.self) { index in
+                        WiltedMacHeadlineTickerSequence(
+                            model: model,
+                            stories: stories,
+                            isKeyboardSequence: index == 0,
+                            copyIndex: index,
+                            selectedStorySnapshot: $selectedStorySnapshot,
+                            focusedStoryID: $focusedStoryID
+                        )
+                    }
                 }
-            }
-            .fixedSize()
+                .fixedSize()
+                .offset(x: showsInteractive ? -motion.accumulatedOffset : 0)
+                .opacity(showsInteractive ? 1 : 0)
+                .allowsHitTesting(showsInteractive)
+                .frame(height: geometry.size.height, alignment: .center)
 
-            TimelineView(.animation(paused: isPaused)) { context in
-                track
-                    .offset(x: -displayOffset(at: context.date))
-                    .frame(height: geometry.size.height, alignment: .center)
+                if let edges, !isPaused {
+                    TimelineView(.animation(paused: isStill)) { context in
+                        plainLayer(
+                            offset: displayOffset(at: context.date), edges: edges,
+                            copies: copies, size: geometry.size)
+                    }
+                    .allowsHitTesting(false)
+                }
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .leading)
             .contentShape(Rectangle())
@@ -274,10 +261,13 @@ private struct WiltedMacHeadlineTickerCrawl: View {
             storyLeadingEdges = positions
             revealFocusedStoryIfNeeded()
         }
-        .onAppear {
-            if !isPaused { motion.resume(at: Date()) }
+        .background {
+            WiltedMacWindowVisibilityReader { isWindowVisible = $0 }
         }
-        .onChange(of: isPaused) { _, paused in
+        .onAppear {
+            if !isStill { motion.resume(at: Date()) }
+        }
+        .onChange(of: isStill) { _, paused in
             let now = Date()
             if paused {
                 motion.pause(at: now, loopWidth: loopWidth)
@@ -301,7 +291,23 @@ private struct WiltedMacHeadlineTickerCrawl: View {
     }
 
     private func displayOffset(at date: Date) -> CGFloat {
-        isPaused ? motion.accumulatedOffset : motion.offset(at: date, loopWidth: loopWidth)
+        isStill ? motion.accumulatedOffset : motion.offset(at: date, loopWidth: loopWidth)
+    }
+
+    private func plainLayer(
+        offset: CGFloat, edges: [CGFloat], copies: Int, size: CGSize
+    ) -> some View {
+        let placements = WiltedMacHeadlineTickerMotion.visiblePlacements(
+            offset: offset, containerWidth: size.width, leadingEdges: edges,
+            loopWidth: loopWidth, copies: copies)
+        return ZStack(alignment: .leading) {
+            ForEach(placements) { placement in
+                WiltedMacHeadlineTickerPlainStory(story: stories[placement.index])
+                    .offset(x: placement.x)
+            }
+        }
+        .frame(width: size.width, height: size.height, alignment: .leading)
+        .offset(x: -offset)
     }
 }
 
