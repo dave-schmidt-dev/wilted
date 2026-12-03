@@ -575,7 +575,10 @@ public actor CloudKitLibraryTransport: LibraryTransport {
         for (id, error) in failed + failedDeletes.map({ ($0.key, $0.value as Error) }) {
             sendRecordErrors[id.recordName] = error
             let ckError = error as? CKError
-            if ckError?.code == .unknownItem, failedDeletes[id] != nil { sendAcc.deleted.insert(id.recordName); continue }
+            if ckError?.code == .unknownItem, failedDeletes[id] != nil {
+                // The server says it is already gone, so the cached copy goes too.
+                sendAcc.deleted.insert(id.recordName); serverRecords[id.recordName] = nil; continue
+            }
             if Self.isServerReset(error) { sendAcc.zoneMissing = true; continue }
             if Self.isAccountError(error) { // The account may have changed: ask again, and keep the edit.
                 invalidateOwnerLookup()
