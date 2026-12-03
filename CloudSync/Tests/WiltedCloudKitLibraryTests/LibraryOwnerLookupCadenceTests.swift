@@ -5,10 +5,11 @@ import WiltedLibrary
 import XCTest
 @testable import WiltedCloudKitLibrary
 
-/// The current-account lookup (`fetch-user-record-id` against CloudKit) runs once and is reused
-/// until something says the account may have changed: an engine account event, an account reset,
-/// a rebuilt engine or an authentication error. It used to run on every owner check, so the Mac's
-/// 30 s sync round paid one account request each time, and more for every publication receipt.
+/// The current-account lookup (`fetch-user-record-id` against CloudKit) is reused by reads and idle
+/// checks until something says the account may have changed (an engine account event, a system
+/// notification, an account reset, a rebuilt engine, an authentication error) or 15 minutes pass.
+/// It used to run on every owner check, so the Mac's idle 30 s sync round paid one request each
+/// time. Every write still asks CloudKit fresh, exactly once, immediately before it is sent.
 final class LibraryOwnerLookupCadenceTests: XCTestCase {
     private let rounds = 10
 
@@ -17,9 +18,50 @@ final class LibraryOwnerLookupCadenceTests: XCTestCase {
         let driver = try receiptDriver(lookups)
         let transport = try endpoint(driver, owner: "owner")
         try await runRounds(transport)
-        XCTAssertEqual(lookups.count, 1, "\(rounds) rounds without an account signal must look the account up once")
+        XCTAssertEqual(lookups.count, 1, "\(rounds) idle rounds without an account signal must look the account up once")
         let owner = await transport.verifiedOwnerToken()
         XCTAssertEqual(owner, "owner")
+    }
+
+    func testAWriteLooksUpFreshEvenWhenTheLookupIsCurrentAndExactlyOnce() async throws {
+        let lookups = LookupCounter(owner: "owner")
+        let transport = try endpoint(try receiptDriver(lookups), owner: "owner")
+        try await runRounds(transport)
+        let reusable = await transport.hasCurrentOwnerLookup
+        XCTAssertTrue(reusable)
+        try await transport.publishPublication(receipt())
+        XCTAssertEqual(lookups.count, 2, "a write asks CloudKit itself, once, whatever the cache holds")
+        try await transport.publishPublication(receipt())
+        XCTAssertEqual(lookups.count, 3)
+        try await runRounds(transport)
+        XCTAssertEqual(lookups.count, 3, "the write's answer still serves the idle checks")
+    }
+
+    /// The submission task is where the engine is finally called, after the actor has let other work
+    /// in. A notification that lands between the confirming lookup and that task stops the send.
+    func testTheSubmissionTaskStopsASendWhenAnAccountChangeFollowedTheConfirmation() async throws {
+        let lookups = LookupCounter(owner: "owner")
+        let center = NotificationCenter()
+        let transport = try endpoint(try receiptDriver(lookups), owner: "owner", notifications: center)
+        try await transport.verifyOwner()
+        let clearance = try await transport.confirmOwnerForRawWrite()
+        center.post(name: .CKAccountChanged, object: nil)
+        let submitted = SendFailure()
+        await XCTAssertThrowsErrorAsync(try await transport.wait(clearance: clearance) { submitted.isOn = true }) {
+            XCTAssertEqual($0 as? LibraryTransportError, .superseded)
+        }
+        await XCTAssertThrowsErrorAsync(try await transport.withMediaWatchdog(clearance: clearance) { _ in
+            submitted.isOn = true
+        }) { XCTAssertEqual($0 as? LibraryTransportError, .superseded) }
+        XCTAssertFalse(submitted.isOn, "neither the engine send nor the upload may start")
+        XCTAssertEqual(lookups.count, 2, "the re-check makes no request")
+        // `wait` completes only from engine events, so the body reports that it ran by throwing.
+        let fresh = try await transport.confirmOwnerForRawWrite()
+        await XCTAssertThrowsErrorAsync(try await transport.wait(clearance: fresh) {
+            submitted.isOn = true
+            throw CKError(.operationCancelled)
+        }) { XCTAssertEqual(($0 as? CKError)?.code, .operationCancelled) }
+        XCTAssertTrue(submitted.isOn, "an unchanged clearance submits")
     }
 
     func testAnAccountSignalCausesExactlyOneMoreLookup() async throws {
@@ -200,34 +242,36 @@ final class LibraryOwnerLookupCadenceTests: XCTestCase {
         try await transport.publish(position, as: .progress)
         let sent = await driver.pending
         XCTAssertEqual(sent.count, 1, "the retry sends under the owner just confirmed")
-        XCTAssertEqual(lookups.count, 1)
+        XCTAssertEqual(lookups.count, 2, "the retry is a write, so it asks again")
     }
 
-    func testAClockMovedBackwardsExpiresTheLookup() async throws {
+    func testALookupIsReusedForFifteenMonotonicMinutesAtMost() async throws {
         let lookups = LookupCounter(owner: "owner")
-        let now = Clock(Date(timeIntervalSince1970: 1_000_000))
+        let elapsed = Elapsed()
         let transport = try endpoint(try receiptDriver(lookups), owner: "owner")
-        await transport.setClock { now.value }
+        await transport.setMonotonicClock { elapsed.now }
         try await transport.verifyOwner()
-        now.advance(-1)
-        try await transport.verifyOwner()
-        XCTAssertEqual(lookups.count, 2, "a negative age is treated as expired")
-    }
-
-    func testALookupIsReusedForFifteenMinutesAtMost() async throws {
-        let lookups = LookupCounter(owner: "owner")
-        let now = Clock(Date(timeIntervalSince1970: 1_000_000))
-        let transport = try endpoint(try receiptDriver(lookups), owner: "owner")
-        await transport.setClock { now.value }
-        try await transport.verifyOwner()
-        now.advance(14 * 60 + 59)
+        elapsed.advance(.seconds(14 * 60 + 59))
         try await transport.verifyOwner()
         XCTAssertEqual(lookups.count, 1, "reused before 15 minutes")
-        now.advance(1)
+        elapsed.advance(.seconds(1))
         try await transport.verifyOwner()
         XCTAssertEqual(lookups.count, 2, "asked again at 15 minutes")
-        try await transport.publishPublication(receipt())
-        XCTAssertEqual(lookups.count, 2, "the fresh answer covers the next write")
+    }
+
+    func testAWallClockJumpDoesNotChangeTheLookupAge() async throws {
+        let lookups = LookupCounter(owner: "owner")
+        let elapsed = Elapsed()
+        let wall = Clock(Date(timeIntervalSince1970: 1_000_000))
+        let transport = try endpoint(try receiptDriver(lookups), owner: "owner")
+        await transport.setMonotonicClock { elapsed.now }
+        await transport.setClock { wall.value }
+        try await transport.verifyOwner()
+        wall.advance(-3_600)
+        try await transport.verifyOwner()
+        wall.advance(7 * 24 * 3_600)
+        try await transport.verifyOwner()
+        XCTAssertEqual(lookups.count, 1, "only monotonic time ages the lookup")
     }
 
     func testExpiringTheLookupOnActivationCostsOneMoreLookup() async throws {
@@ -256,15 +300,32 @@ final class LibraryOwnerLookupCadenceTests: XCTestCase {
         try await transport.verifyOwner()
         failing.isOn = true
         await XCTAssertThrowsErrorAsync(try await transport.publishPublication(self.receipt())) { _ in }
+        XCTAssertEqual(lookups.count, 2, "the write asked once")
         failing.isOn = false
         try await runRounds(transport)
-        XCTAssertEqual(lookups.count, 2, "an authentication failure must make the next check ask CloudKit again")
+        XCTAssertEqual(lookups.count, 3, "an authentication failure must make the next check ask CloudKit again")
+    }
+
+    func testAPerRecordAuthenticationFailureExpiresTheLookupAndIsRetryable() async throws {
+        let lookups = LookupCounter(owner: "owner")
+        let position = try makePosition(device: "mac")
+        let record = try LibraryRecordMapper().record(playback: position, channel: .progress)
+        let driver = ScriptedDriver(send: {
+            [.sent(saved: [], failed: [CloudKitRecordFailure(record: record, error: CKError(.accountTemporarilyUnavailable))],
+                   deleted: [], failedDeletes: [:]), .sendCompleted]
+        }, identity: { lookups.next() })
+        let transport = try endpoint(driver, owner: "owner")
+        try await transport.verifyOwner()
+        let accumulated = try await transport.runSend(saves: [record], deletes: [])
+        XCTAssertEqual(accumulated.failed[record.recordID.recordName]?.disposition, .retryable)
+        let reusable = await transport.hasCurrentOwnerLookup
+        XCTAssertFalse(reusable, "an account error on one record must make the next check ask again")
     }
 
     // MARK: - Helpers
 
-    /// One round's worth of owner checks: an explicit check, an incremental library fetch (the
-    /// iPhone's state read), a publication read and a publication receipt.
+    /// One idle round's worth of owner checks, sending nothing: an explicit check, an incremental
+    /// library fetch (the iPhone's state read) and a publication read.
     private func runRounds(_ transport: CloudKitLibraryTransport) async throws {
         for _ in 0..<rounds {
             try await transport.verifyOwner()
@@ -273,7 +334,6 @@ final class LibraryOwnerLookupCadenceTests: XCTestCase {
             let owner = await transport.verifiedOwnerToken()
             XCTAssertEqual(batch.provenance?.ownerToken, owner)
             _ = try await transport.readPublication()
-            try await transport.publishPublication(receipt())
         }
     }
 
@@ -369,4 +429,12 @@ private final class Clock: @unchecked Sendable {
     init(_ start: Date) { now = start }
     var value: Date { lock.withLock { now } }
     func advance(_ seconds: TimeInterval) { lock.withLock { now = now.addingTimeInterval(seconds) } }
+}
+
+/// A settable monotonic clock for the lookup's age.
+private final class Elapsed: @unchecked Sendable {
+    private let lock = NSLock()
+    private var instant = ContinuousClock.now
+    var now: ContinuousClock.Instant { lock.withLock { instant } }
+    func advance(_ by: Duration) { lock.withLock { instant = instant.advanced(by: by) } }
 }

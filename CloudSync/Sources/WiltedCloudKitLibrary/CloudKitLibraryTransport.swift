@@ -41,7 +41,8 @@ public actor CloudKitLibraryTransport: LibraryTransport {
     /// Moves whenever the current account may have changed (an engine account event, an account
     /// reset or hold, a rebuilt engine, an authentication error, an activation). A live lookup is
     /// reused while this, the system notification count and its age allow (see `hasCurrentOwnerLookup`),
-    /// so a steady account costs one CloudKit lookup per 15 minutes, not one per operation.
+    /// so a steady account's reads and idle checks cost one CloudKit lookup per 15 minutes, not one
+    /// per operation. Writes never reuse it (see `confirmOwnerBeforeSend`).
     var ownerLookupInvalidations: UInt64 = 0
     var confirmedOwnerLookup: OwnerLookupStamp?
     let accountObservation: CloudKitAccountChangeObservation
@@ -71,6 +72,8 @@ public actor CloudKitLibraryTransport: LibraryTransport {
     var lastObservedOfferGeneration: UInt64?
     var cachedOffers: [LibraryMediaOffer] = []
     var clock: @Sendable () -> Date = { Date() }
+    /// Ages the reusable account lookup; keeps counting during sleep and ignores wall-clock changes.
+    var monotonicNow: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
     /// Seconds without upload or download progress before a media transfer is abandoned.
     let mediaWatchdogInterval: TimeInterval
     private var gate: [CheckedContinuation<Void, Never>] = []
@@ -136,6 +139,7 @@ public actor CloudKitLibraryTransport: LibraryTransport {
     public func expireOwnerLookup() async { invalidateOwnerLookup() }
 
     public func setClock(_ clock: @escaping @Sendable () -> Date) { self.clock = clock }
+    func setMonotonicClock(_ now: @escaping @Sendable () -> ContinuousClock.Instant) { monotonicNow = now }
 
     /// Exposes a Sendable snapshot of CloudKit operation counters for diagnostics and status lines.
     public func operationSummary() async -> CloudKitOperationSummary { counters.summary() }
@@ -407,7 +411,8 @@ public actor CloudKitLibraryTransport: LibraryTransport {
     func runSend(saves: [CKRecord], deletes: [CKRecord.ID]) async throws -> LibrarySendAccumulator {
         let generation = operationGenerationValue
         let owner = observedOwnerToken
-        try await confirmOwnerBeforeSend(generation: generation, owner: owner)
+        // One fresh account lookup per send; the checks after it are synchronous and request-free.
+        let clearance = try await confirmOwnerBeforeSend(generation: generation, owner: owner)
         outbox.set(saves)
         defer { outbox.clear() }
         sendAcc = LibrarySendAccumulator()
@@ -417,10 +422,10 @@ public actor CloudKitLibraryTransport: LibraryTransport {
         defer { operation = nil; activeEpoch = -1 }
         let target = driver
         await target.addPendingRecordZoneChanges(saves.map { .saveRecord($0.recordID) } + deletes.map { .deleteRecord($0) })
-        try await confirmOwnerBeforeSend(generation: generation, owner: owner)
-        // No suspension between that final check and handing the send to the engine. A change announced
-        // after this point cannot be stopped in app code: CloudKit sends under the account current at submission.
-        do { try await wait { try await target.sendChanges() } }
+        try requireClearance(clearance)
+        // The submission task re-checks the clearance before calling the engine. A change announced
+        // after that cannot be stopped in app code: CloudKit sends under the account current at submission.
+        do { try await wait(clearance: clearance) { try await target.sendChanges() } }
         catch where Self.isServerReset(error) { sendAcc.zoneMissing = true }
         try verifyFetchContext(generation: generation, owner: owner)
         if sendAcc.zoneMissing {
@@ -430,11 +435,14 @@ public actor CloudKitLibraryTransport: LibraryTransport {
         return sendAcc
     }
 
-    func wait(_ body: @escaping @Sendable () async throws -> Void) async throws {
+    func wait(clearance: SendClearance? = nil, _ body: @escaping @Sendable () async throws -> Void) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             waiter = continuation
             Task {
-                do { try await body() } catch { self.finish(.failure(error)) }
+                do {
+                    if let clearance { try self.requireClearance(clearance) }
+                    try await body()
+                } catch { self.finish(.failure(error)) }
             }
         }
     }
@@ -561,6 +569,11 @@ public actor CloudKitLibraryTransport: LibraryTransport {
             let ckError = error as? CKError
             if ckError?.code == .unknownItem, failedDeletes[id] != nil { sendAcc.deleted.insert(id.recordName); continue }
             if Self.isServerReset(error) { sendAcc.zoneMissing = true; continue }
+            if Self.isAccountError(error) { // The account may have changed: ask again, and keep the edit.
+                invalidateOwnerLookup()
+                sendAcc.failed[id.recordName] = (.retryable, nil)
+                continue
+            }
             if let server = ckError?.serverRecord, ckError?.code == .serverRecordChanged {
                 serverRecords[id.recordName] = server
                 sendAcc.failed[id.recordName] = (.conflict, server)

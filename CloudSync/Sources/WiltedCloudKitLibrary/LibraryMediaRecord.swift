@@ -469,8 +469,8 @@ extension CloudKitLibraryTransport {
             let target = driver
             log.notice("Uploading \(offer.byteCount, privacy: .public) bytes of audio for \(offer.entryID.rawValue, privacy: .public)")
             try await target.ensureZone(mapper.mediaZoneID)
-            try await confirmOwnerForRawWrite() // The upload is the next suspension.
-            try await withMediaWatchdog { touch in try await target.saveRecordRaw(record) { _ in touch() } }
+            let clearance = try await confirmOwnerForRawWrite()
+            try await withMediaWatchdog(clearance: clearance) { touch in try await target.saveRecordRaw(record) { _ in touch() } }
             log.notice("Uploaded audio for \(offer.entryID.rawValue, privacy: .public)")
         } catch { throw failure(error) }
     }

@@ -19,8 +19,8 @@ extension CloudKitLibraryTransport: LibraryStoryAudioTransport {
         let zone = mapper.mediaZoneID
         let record = try LibraryStoryAudioRecord.record(for: offer, audio: scratch, in: zone)
         try await target.ensureZone(zone)
-        try await confirmOwnerBeforeSend(generation: generation, owner: expectedOwner)
-        try await withMediaWatchdog { touch in
+        let clearance = try await confirmOwnerBeforeSend(generation: generation, owner: expectedOwner)
+        try await withMediaWatchdog(clearance: clearance) { touch in
             try await target.saveRecordRaw(record) { _ in touch() }
         }
         try verifyFetchContext(generation: generation, owner: expectedOwner)
