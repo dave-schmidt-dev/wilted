@@ -16,9 +16,10 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- The Mac sends the headline bulletin with the 30-second sync instead of on its own timer.
 - The Mac sends the headline bulletin once per refresh instead of twice.
 - An edit on the Mac now goes to iCloud with the next 30-second sync instead of in its own send.
-- The Mac publishes the headline catalog to iCloud in one all-or-nothing request instead of five sends in a row, and no longer re-downloads the old pages (about 350 KB) before replacing them. A catalog too large for one request still uses the staged publish.
+- The Mac publishes the headline catalog to iCloud in one all-or-nothing request instead of five sends in a row, and no longer re-downloads the old pages (about 350 KB) before replacing them. A catalog too large for one request, or one iCloud refuses, still uses the staged publish.
 - The automatic feed refresh no longer uses minutes of CPU converting the show notes of every episode in every feed; it now converts only the episodes it keeps.
 - The Mac no longer re-reads the whole iCloud library history at every launch (about 560 requests and 41,000 old headline page deletions). It saves what it last published with its fetch position, per account, and a relaunch fetches only the changes since then. It also keeps the list of phone playback positions it watches, so a relaunch still notices progress the phone changes while idle.
 - The Mac headline ticker no longer costs most of a CPU core while idle. The moving crawl is now plain text slid by one Core Animation, so the window does no per-frame work, and the clickable copies take over, in the same place, whenever it pauses. The crawl also stands still while the window is minimized, hidden or covered.

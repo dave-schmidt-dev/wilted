@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import OSLog
 import WiltedCloudKitLibrary
 import WiltedDomain
@@ -10,14 +11,27 @@ import WiltedProducer
 
 // MARK: - Controller
 
+/// One send left to the next sync round, with the caller waiting for its result.
+@MainActor
+private final class RoundSend {
+    let send: @Sendable () async throws -> Void
+    var waiter: CheckedContinuation<Void, any Error>?
+    /// Set by the waiting task's cancellation handler, on any thread; read before the send runs.
+    nonisolated let cancelled = OSAllocatedUnfairLock(initialState: false)
+
+    init(_ send: @escaping @Sendable () async throws -> Void) { self.send = send }
+}
+
 /// Republishes when the queue or removals change: it watches the model with
 /// `withObservationTracking`, coalesces bursts, and runs one publisher pass at a time. While the
 /// inbound poller is running, edits and `requestPublish()` wait for the next sync round
 /// (`tickRound`, 30 s) instead of starting their own pass. When no poller is running, a trigger
 /// still runs a pass, spaced at least 30 seconds after the previous pass started. Everything else,
-/// statistics and the playing checkpoint included, also waits for `tickRound`, which is what
-/// retries a failed pass; `syncNow()` runs at once. Owned by the model through an associated
-/// object, so it ends with the model.
+/// statistics, the playing checkpoint and the headline bulletin (`sendWithRound`) included, also
+/// waits for `tickRound`, which is what retries a failed pass; `syncNow()` runs at once. An edit
+/// still waiting at quit is durable locally and goes out with the first round of the next launch
+/// (W-INV-019: a quit starts no pass). Owned by the
+/// model through an associated object, so it ends with the model.
 @MainActor
 final class WiltedMacLibrarySyncController {
     let publisher: WiltedMacLibraryPublisher
@@ -26,7 +40,9 @@ final class WiltedMacLibrarySyncController {
     private(set) var lastFailure: String?
     private(set) var passCount = 0
     /// The media service, inbound poller and intent ledger; stopped with the controller.
-    var inbound: WiltedMacInboundRuntime?
+    var inbound: WiltedMacInboundRuntime? {
+        didSet { inbound?.onRoundsEnded = { [weak self] in self?.roundsEnded() } }
+    }
     /// The only writer of the Mac's playback records; stopped with the controller.
     var handoff: WiltedMacHandoffController?
     /// The iCloud account binding that gates every server call; nil when unmanaged (Task 5.0).
@@ -40,6 +56,12 @@ final class WiltedMacLibrarySyncController {
     private(set) var pendingTrigger = false
     /// Triggers left to the next sync round because a poller was running (observed by tests).
     private(set) var triggersDeferredToRound = 0
+    /// Sends left to the next sync round, oldest first. Taking an entry out of this list is the
+    /// only licence to resume its caller, so a round, a stop and a cancel never resume one twice.
+    private var roundSends: [RoundSend] = []
+    private var roundSendDrain: Task<Void, Never>?
+    /// How many sends wait for the next round (observed by tests).
+    var roundSendsWaiting: Int { roundSends.count }
     private let triggers: AsyncStream<Void>.Continuation
     private var loop: Task<Void, Never>?
     var publicationHydration: Task<Void, Never>?
@@ -142,15 +164,71 @@ final class WiltedMacLibrarySyncController {
     }
 
     /// The Mac's own work in one sync round, after the round's reads: the library state and
-    /// statistics (a request only when one changed), then the playing checkpoint and the stored positions.
+    /// statistics (a request only when one changed), then the playing checkpoint and the stored
+    /// positions, then the sends that waited for this round (`sendWithRound`).
     func tickRound() async {
         guard !stopped else { return }
         _ = await runPass(includesStats: true)
         await handoff?.tickRound()
+        await runRoundSends()
+    }
+
+    /// Runs `send` in the next sync round, after the publisher pass, so the round stays the only
+    /// moment this Mac writes to iCloud; with no round coming it runs at once. Returns or throws
+    /// that send's own result. A caller cancelled while it waits gets `CancellationError` and its
+    /// send does not run (one already started is not recalled). `stop()` fails what still waits
+    /// the same way; a poller stopped for the account runs it (`roundsEnded`).
+    func sendWithRound(_ send: @escaping @Sendable () async throws -> Void) async throws {
+        guard roundIsComing, !stopped else { return try await send() }
+        let entry = RoundSend(send)
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                entry.waiter = continuation
+                roundSends.append(entry)
+            }
+        } onCancel: {
+            entry.cancelled.withLock { $0 = true }
+            Task { @MainActor [weak self] in self?.failRoundSends { $0 === entry } }
+        }
+    }
+
+    /// Runs what waited for this round, oldest first; each caller gets its own send's result.
+    private func runRoundSends() async {
+        let batch = roundSends
+        roundSends = []
+        for entry in batch {
+            let result: Result<Void, any Error>
+            if stopped || entry.cancelled.withLock({ $0 }) {
+                result = .failure(CancellationError())
+            } else {
+                do { result = .success(try await entry.send()) } catch { result = .failure(error) }
+            }
+            entry.waiter?.resume(with: result)
+        }
+    }
+
+    /// Fails the waiting sends that match with `CancellationError`, without running them.
+    private func failRoundSends(where matches: (RoundSend) -> Bool = { _ in true }) {
+        let failed = roundSends.filter(matches)
+        roundSends.removeAll(where: matches)
+        for entry in failed { entry.waiter?.resume(throwing: CancellationError()) }
+    }
+
+    /// The poller stopped while this controller lives on (the account gate closed): no round is
+    /// coming, so what waited for one runs now, as any send does with no round coming. It fails at
+    /// the closed gate without a request, and its caller hears the account's own error.
+    private func roundsEnded() {
+        guard !stopped, !roundSends.isEmpty else { return }
+        let previous = roundSendDrain
+        roundSendDrain = Task { [weak self] in
+            await previous?.value
+            await self?.runRoundSends()
+        }
     }
 
     func stop() {
         stopped = true
+        failRoundSends()
         account?.stop()
         inbound?.stop()
         handoff?.stop()
@@ -169,6 +247,7 @@ final class WiltedMacLibrarySyncController {
         await loop?.value
         await publicationHydration?.value
         await offerReconcile?.value
+        await roundSendDrain?.value
         await syncNowTask?.value
         _ = await passTail?.value
     }

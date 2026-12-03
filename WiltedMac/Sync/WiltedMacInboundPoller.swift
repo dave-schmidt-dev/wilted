@@ -211,6 +211,9 @@ final class WiltedMacInboundRuntime {
     private var startup: Task<Void, Never>?
     private var shutdown: Task<Void, Never>?
     private(set) var poller: WiltedMacInboundPoller?
+    /// Called in `stop()` the moment the poller is gone and no round is coming, whoever stopped it
+    /// (the controller, or the account gate closing), so nothing is left waiting for a round.
+    var onRoundsEnded: (@MainActor () -> Void)?
     /// Bumped on every start and stop, so a read that spans one can tell it is stale.
     private(set) var lifecycle = 0
 
@@ -386,6 +389,7 @@ final class WiltedMacInboundRuntime {
         guard let poller else { return shutdown }
         self.poller = nil
         lifecycle += 1
+        onRoundsEnded?()
         let startup = startup
         startup?.cancel()
         let service = service

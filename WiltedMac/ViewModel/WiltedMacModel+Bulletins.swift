@@ -329,15 +329,23 @@ final class WiltedMacBulletinHub {
             },
             fetchPublished: { [weak self] in
                 guard let self else { throw CancellationError() }
-                let channel = try await self.publisher().fetchBulletins()
+                let channel = try await self.syncController().publisher.fetchBulletins()
                 await self.channelUpdated(channel)
                 return channel
             },
             publish: { [weak self] bulletins in
                 guard let self else { throw CancellationError() }
-                try await self.publisher().publishBulletins(bulletins)
-                await self.channelUpdated(bulletins)
+                try await self.publishChannel(bulletins)
             })
+    }
+
+    /// Sends the channel with the next 30-second sync round (at once when none is coming), and
+    /// adopts it once that send succeeded; throws the send's own error otherwise.
+    func publishChannel(_ bulletins: LibraryBulletins) async throws {
+        let controller = try syncController()
+        let publisher = controller.publisher
+        try await controller.sendWithRound { try await publisher.publishBulletins(bulletins) }
+        channelUpdated(bulletins)
     }
 
     func makeProducer(
@@ -371,13 +379,14 @@ final class WiltedMacBulletinHub {
             topics: HeadlineTopicFilter(skipSports: settings.skipSportsHeadlines, words: settings.skippedHeadlineWords))
     }
 
-    /// The running library publisher, whose transport holds the account gate and the rate limit.
-    private func publisher() throws -> WiltedMacLibraryPublisher {
+    /// The running sync controller: its publisher's transport holds the account gate and the rate
+    /// limit, and its rounds are when the channel is sent.
+    private func syncController() throws -> WiltedMacLibrarySyncController {
         guard let model, !model.isClosingTemporaryState else { throw CancellationError() }
         guard let controller = model.librarySyncController else {
             throw BulletinProducerUnavailable(reason: "Library sync is not running")
         }
-        return controller.publisher
+        return controller
     }
 
     /// The posts of every followed article feed marked as news. A feed that fails is skipped; the

@@ -409,11 +409,9 @@ extension WiltedMacModel {
 
     func waitForLibrarySyncShutdown() async { await librarySyncShutdown?.value }
 
-    /// A normal quit's network step: cancel outstanding network generations,
-    /// then close and join the library controllers. Pending library and
-    /// playback work is already durable locally, so nothing here waits for
-    /// cloud success, and the caller bounds the join. Task 5.0's publisher
-    /// shutdown belongs here, between the cancel and the join.
+    /// A normal quit's network step: close and join the library controllers. It starts no pass
+    /// (W-INV-019): an edit still waiting for its sync round is durable locally and goes out with
+    /// the first round of the next launch. The caller bounds the join.
     func closeLibraryControllersForTermination() async {
         stopLibrarySync()
         await waitForLibrarySyncShutdown()
