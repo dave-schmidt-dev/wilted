@@ -252,12 +252,14 @@ final class WiltedMacLibraryPublicationStoreTests: XCTestCase {
         XCTAssertEqual(first, [nil], "the very first launch seeds from the whole zone")
         let firstPushes = await scenario.transport.pushes
         XCTAssertEqual(firstPushes, 1)
+        let savedPosition = await scenario.inner.committedFetchToken
 
         let next = scenario.relaunch()
         _ = try await next.publisher.sync(includesStats: false)
         let resumed = await next.transport.fetchedSince
         XCTAssertEqual(resumed.count, 1)
         XCTAssertNotNil(resumed.first ?? nil, "a relaunch must resume from the saved position, not from nil")
+        XCTAssertEqual(resumed.first ?? nil, savedPosition)
         let resumedPushes = await next.transport.pushes
         XCTAssertEqual(resumedPushes, 0, "the resumed baseline already matches the server")
     }
@@ -273,6 +275,18 @@ final class WiltedMacLibraryPublicationStoreTests: XCTestCase {
         let snapshot = await scenario.server.currentSnapshot
         XCTAssertEqual(snapshot.entries[entry]?.title, "Renamed")
         XCTAssertNotNil(snapshot.slots[entry])
+    }
+
+    func testSavedBaselineIncludesAcknowledgedPushesWhenTheDeltaDoesNotEchoThem() async throws {
+        let scenario = try PublicationScenario()
+        _ = try await scenario.publisher().sync(includesStats: false)
+        // A server whose log holds nothing after the saved position: no echo of this Mac's own writes.
+        let next = scenario.relaunch(server: InMemoryLibraryServer(writerDeviceID: "mac"))
+        _ = try await next.publisher.sync(includesStats: false)
+        let fetched = await next.transport.fetchedSince
+        XCTAssertNotNil(fetched.first ?? nil)
+        let pushes = await next.transport.pushes
+        XCTAssertEqual(pushes, 0, "the pushed content was saved with the baseline")
     }
 
     func testAnotherAccountNeverResumesFromThisAccountsPosition() async throws {
