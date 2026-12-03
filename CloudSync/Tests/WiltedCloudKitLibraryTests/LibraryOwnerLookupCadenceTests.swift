@@ -90,7 +90,7 @@ final class LibraryOwnerLookupCadenceTests: XCTestCase {
         XCTAssertEqual(lookups.count, 2)
     }
 
-    func testANotificationDuringAnInFlightLookupLeavesItUnreusable() async throws {
+    func testANotificationDuringAnInFlightLookupMakesTheCheckAskAgain() async throws {
         let lookups = LookupCounter(owner: "owner")
         let gate = HoldOnce()
         let center = NotificationCenter()
@@ -101,11 +101,10 @@ final class LibraryOwnerLookupCadenceTests: XCTestCase {
         center.post(name: .CKAccountChanged, object: nil)
         await gate.release()
         try await check.value
-        let reusable = await transport.hasCurrentOwnerLookup
-        XCTAssertFalse(reusable, "an answer that was out when the account changed must not be reused")
+        XCTAssertEqual(lookups.count, 2, "the answer that was out authorizes nothing; the check asked again")
         try await transport.verifyOwner()
         try await transport.verifyOwner()
-        XCTAssertEqual(lookups.count, 2, "the next check asks again, then that answer is reused")
+        XCTAssertEqual(lookups.count, 2, "the settled answer is then reused")
     }
 
     func testADifferentOwnerAnsweredDuringAnInvalidationStillHolds() async throws {
@@ -146,6 +145,73 @@ final class LibraryOwnerLookupCadenceTests: XCTestCase {
         XCTAssertTrue(pending.isEmpty, "nothing may be handed to the engine under the stale lookup")
         XCTAssertTrue(held)
         XCTAssertEqual(lookups.count, 2, "the send asked once more before writing")
+    }
+
+    /// The pre-send lookup itself is out when the account changes and comes back naming the old
+    /// owner: that answer may predate the switch, so the write is not sent on it.
+    func testAStaleSameOwnerAnswerDuringThePreSendCheckDoesNotAuthorizeTheSend() async throws {
+        let lookups = LookupCounter(owner: "owner")
+        let zone = HoldOnce()
+        let preSendLookup = HoldOnce(at: 2)
+        let center = NotificationCenter()
+        let record = try LibraryRecordMapper().record(publication: receipt())
+        let driver = ScriptedDriver(send: {
+            [.sent(saved: [record], failed: [], deleted: [], failedDeletes: [:]), .sendCompleted]
+        }, identity: {
+            let answer = lookups.next() // Answered before the switch, returned after it.
+            await preSendLookup.pass()
+            return answer
+        }, zone: { await zone.pass() })
+        let transport = try endpoint(driver, owner: "owner", notifications: center)
+        try await transport.verifyOwner()
+        let value = try receipt()
+        let write = Task { try await transport.publishPublication(value) }
+        await zone.waitUntilHeld()
+        center.post(name: .CKAccountChanged, object: nil) // Stale: the send must ask first.
+        await zone.release()
+        await preSendLookup.waitUntilHeld()
+        lookups.owner = "different"
+        center.post(name: .CKAccountChanged, object: nil)
+        await preSendLookup.release()
+        await XCTAssertThrowsErrorAsync(try await write.value) { _ in }
+        let pending = await driver.pending
+        let held = await transport.isQuarantined()
+        XCTAssertTrue(pending.isEmpty, "a same-owner answer that was out during the switch must not authorize the send")
+        XCTAssertTrue(held, "asking again found the new account")
+        XCTAssertEqual(lookups.count, 3)
+    }
+
+    func testAWriteWithNoObservedOwnerAsksFirstAndSendsNothingUnderTheOwnerItFinds() async throws {
+        let lookups = LookupCounter(owner: "owner")
+        let position = try makePosition(device: "mac")
+        let saved = try LibraryRecordMapper().record(playback: position, channel: .progress)
+        let driver = ScriptedDriver(send: {
+            [.sent(saved: [saved], failed: [], deleted: [], failedDeletes: [:]), .sendCompleted]
+        }, identity: { lookups.next() })
+        let transport = try endpoint(driver, owner: "owner")
+        let unverified = await transport.verifiedOwnerToken()
+        XCTAssertNil(unverified, "a saved owner is not observed until something checks it")
+        await XCTAssertThrowsErrorAsync(try await transport.publish(position, as: .progress)) {
+            XCTAssertEqual($0 as? LibraryTransportError, .superseded)
+        }
+        let pending = await driver.pending
+        XCTAssertTrue(pending.isEmpty, "nothing goes out before the account is known")
+        XCTAssertEqual(lookups.count, 1)
+        try await transport.publish(position, as: .progress)
+        let sent = await driver.pending
+        XCTAssertEqual(sent.count, 1, "the retry sends under the owner just confirmed")
+        XCTAssertEqual(lookups.count, 1)
+    }
+
+    func testAClockMovedBackwardsExpiresTheLookup() async throws {
+        let lookups = LookupCounter(owner: "owner")
+        let now = Clock(Date(timeIntervalSince1970: 1_000_000))
+        let transport = try endpoint(try receiptDriver(lookups), owner: "owner")
+        await transport.setClock { now.value }
+        try await transport.verifyOwner()
+        now.advance(-1)
+        try await transport.verifyOwner()
+        XCTAssertEqual(lookups.count, 2, "a negative age is treated as expired")
     }
 
     func testALookupIsReusedForFifteenMinutesAtMost() async throws {
@@ -264,8 +330,11 @@ private final class SendFailure: @unchecked Sendable {
     }
 }
 
-/// Parks the first caller until released; later callers pass straight through.
+/// Parks the `at`-th caller until released; every other caller passes straight through.
 private actor HoldOnce {
+    private let at: Int
+    private var calls = 0
+    init(at: Int = 1) { self.at = at }
     private var used = false
     private var held = false
     private var heldWaiters: [CheckedContinuation<Void, Never>] = []
@@ -273,7 +342,8 @@ private actor HoldOnce {
     private var released = false
 
     func pass() async {
-        guard !used else { return }
+        calls += 1
+        guard !used, calls == at else { return }
         used = true
         held = true
         heldWaiters.forEach { $0.resume() }

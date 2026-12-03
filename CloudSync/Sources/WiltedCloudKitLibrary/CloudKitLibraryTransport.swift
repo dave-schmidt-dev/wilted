@@ -418,6 +418,8 @@ public actor CloudKitLibraryTransport: LibraryTransport {
         let target = driver
         await target.addPendingRecordZoneChanges(saves.map { .saveRecord($0.recordID) } + deletes.map { .deleteRecord($0) })
         try await confirmOwnerBeforeSend(generation: generation, owner: owner)
+        // No suspension between that final check and handing the send to the engine. A change announced
+        // after this point cannot be stopped in app code: CloudKit sends under the account current at submission.
         do { try await wait { try await target.sendChanges() } }
         catch where Self.isServerReset(error) { sendAcc.zoneMissing = true }
         try verifyFetchContext(generation: generation, owner: owner)

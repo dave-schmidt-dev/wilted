@@ -387,7 +387,10 @@ extension CloudKitLibraryTransport {
             }
             try await upload(offer, from: fileURL)
         } else {
-            do { try await driver.deleteRecordsRaw([audioID]) } catch { throw failure(error) }
+            do {
+                try await confirmOwnerForRawWrite()
+                try await driver.deleteRecordsRaw([audioID])
+            } catch { throw failure(error) }
         }
         let offerWriteStarted = ContinuousClock.now
         // The offer is saved only after its asset is durable, so it never points at nothing.
@@ -442,8 +445,10 @@ extension CloudKitLibraryTransport {
         // Offer first, so no offer ever points at a missing asset.
         try await deleteFromLibraryZone(try mapper.recordID(offerFor: entryID))
         try await updateOfferIndex(adding: nil, removing: entryID)
-        do { try await driver.deleteRecordsRaw([LibraryMediaRecord.recordID(entryID: entryID, zoneID: mapper.mediaZoneID)]) }
-        catch { throw failure(error) }
+        do {
+            try await confirmOwnerForRawWrite()
+            try await driver.deleteRecordsRaw([LibraryMediaRecord.recordID(entryID: entryID, zoneID: mapper.mediaZoneID)])
+        } catch { throw failure(error) }
         log.notice("Removed audio for \(entryID.rawValue, privacy: .public)")
     }
 
@@ -464,6 +469,7 @@ extension CloudKitLibraryTransport {
             let target = driver
             log.notice("Uploading \(offer.byteCount, privacy: .public) bytes of audio for \(offer.entryID.rawValue, privacy: .public)")
             try await target.ensureZone(mapper.mediaZoneID)
+            try await confirmOwnerForRawWrite() // The upload is the next suspension.
             try await withMediaWatchdog { touch in try await target.saveRecordRaw(record) { _ in touch() } }
             log.notice("Uploaded audio for \(offer.entryID.rawValue, privacy: .public)")
         } catch { throw failure(error) }

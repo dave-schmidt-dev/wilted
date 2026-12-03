@@ -22,6 +22,7 @@ extension CloudKitLibraryTransport {
                 let record = LibraryTranscriptRecord.record(transcript: transcript, byteCount: data.count, assetURL: file, zoneID: mapper.mediaZoneID)
                 log.notice("Uploading \(data.count, privacy: .public) bytes of transcript for \(transcript.entryID.rawValue, privacy: .public)")
                 try await driver.ensureZone(mapper.mediaZoneID)
+                try await confirmOwnerForRawWrite()
                 try await driver.saveRecordRaw(record) { _ in }
                 log.notice("Uploaded transcript for \(transcript.entryID.rawValue, privacy: .public)")
             } catch { throw failure(error) }
@@ -66,6 +67,7 @@ extension CloudKitLibraryTransport {
         try await CloudKitOperationContext.$caller.withValue(.transcripts) {
             try requireTranscriptWriter()
             do {
+                try await confirmOwnerForRawWrite()
                 try await driver.deleteRecordsRaw([LibraryTranscriptRecord.recordID(entryID: entryID, zoneID: mapper.mediaZoneID)])
             } catch { throw failure(error) }
             log.notice("Removed transcript for \(entryID.rawValue, privacy: .public)")

@@ -184,25 +184,31 @@ extension CloudKitLibraryTransport {
             guard generation == operationGenerationValue else { throw LibraryTransportError.superseded }
             return
         }
-        let epoch = mainEpoch
-        let priorOwner = observedOwnerToken
-        // Taken before the request: a change announced while it is out leaves the answer unreusable.
-        let stamp = OwnerLookupStamp(invalidations: ownerLookupInvalidations,
-                                     notifications: accountObservation.changeCount, at: clock())
-        let identity = try await driver.currentAccountIdentity()
-        guard !quarantined, epoch == mainEpoch, generation == operationGenerationValue,
-              priorOwner == observedOwnerToken else { throw LibraryTransportError.superseded }
-        if let identity {
+        for _ in 0..<Self.ownerLookupAttempts {
+            let epoch = mainEpoch
+            let priorOwner = observedOwnerToken
+            // Taken before the request: a change announced while it is out makes the answer untrusted.
+            let stamp = OwnerLookupStamp(invalidations: ownerLookupInvalidations,
+                                         notifications: accountObservation.changeCount, at: clock())
+            let identity = try await driver.currentAccountIdentity()
+            guard !quarantined, epoch == mainEpoch, generation == operationGenerationValue,
+                  priorOwner == observedOwnerToken else { throw LibraryTransportError.superseded }
+            guard let identity else { return } // A legacy driver gives no evidence either way.
+            // A different owner is acted on (held) whatever arrived meanwhile.
             await handleAccountChange(identity.currentOwnerToken == nil ? .signOut : .signIn, identity)
             guard !quarantined, generation == operationGenerationValue else { throw LibraryTransportError.superseded }
-            // Reusable only if nothing invalidated it while the lookup was out and it named this owner.
-            // A different owner was already acted on above, whatever arrived meanwhile.
-            if stamp.invalidations == ownerLookupInvalidations, stamp.notifications == accountObservation.changeCount,
-               let token = identity.currentOwnerToken, token == observedOwnerToken {
-                confirmedOwnerLookup = stamp
-            }
+            // A same-owner answer that was out when the account changed may predate the change, so it
+            // authorizes nothing: ask again.
+            guard stamp.invalidations == ownerLookupInvalidations,
+                  stamp.notifications == accountObservation.changeCount else { continue }
+            if let token = identity.currentOwnerToken, token == observedOwnerToken { confirmedOwnerLookup = stamp }
+            return
         }
+        // Still changing after every attempt: nothing is authorized; the caller's next round retries.
+        throw LibraryTransportError.superseded
     }
+
+    static let ownerLookupAttempts = 3
 
     /// Whether the next owner check may reuse the last confirmed lookup: nothing has invalidated it,
     /// no system account notification has arrived since, and it is younger than `ownerLookupLifetime`
@@ -219,10 +225,24 @@ extension CloudKitLibraryTransport {
     /// The last gate before a write reaches the engine or driver. A verified owner whose lookup has
     /// gone stale (notification, event, age) is looked up again here rather than sent under; a
     /// different account holds the transport and supersedes the write.
+    ///
+    /// A write admitted with no observed owner (before this launch's first lookup or account event)
+    /// is checked too. If that check establishes an owner, the write is superseded before anything
+    /// is sent and its retry runs under the owner now known; only a legacy driver that reports no
+    /// identity sends with none.
     func confirmOwnerBeforeSend(generation: UInt64, owner: String?) async throws {
         try verifyFetchContext(generation: generation, owner: owner)
-        if owner != nil, !hasCurrentOwnerLookup { try await observeCurrentOwner(generation: generation) }
+        if !hasCurrentOwnerLookup {
+            try await observeCurrentOwner(generation: generation)
+            if owner == nil, observedOwnerToken != nil { throw LibraryTransportError.superseded }
+        }
+        // Synchronous from here: callers hand the write to the driver next, with no other suspension.
         try verifyFetchContext(generation: generation, owner: owner)
+    }
+
+    /// `confirmOwnerBeforeSend` for a raw driver write that captured no operation context of its own.
+    func confirmOwnerForRawWrite() async throws {
+        try await confirmOwnerBeforeSend(generation: operationGenerationValue, owner: observedOwnerToken)
     }
 
     func invalidateOwnerLookup() {
