@@ -64,6 +64,27 @@ final class LibraryPollRequestCountTests: XCTestCase {
         XCTAssertEqual(asked.filter { $0.contains(ownIndex) }.count, 3)
     }
 
+    /// A restarted Mac no longer reads the whole zone, so the pairs it knew must be restored: an
+    /// idle phone's changed progress has no now-playing record that would name the entry again.
+    func testARestartedMacReadsAnIdlePhonesChangedProgressThroughRestoredPairs() async throws {
+        let fixture = try MediaFixture()
+        let phone = try fixture.endpoint("phone", writer: false)
+        try await phone.transport.publish(makePosition(device: "phone", entry: "ep-old", epoch: 2), as: .progress)
+        let first = try fixture.endpoint("mac", writer: true)
+        _ = try await first.transport.fetchChanges(since: nil)  // a first launch's whole-zone read
+        let pairs = await first.transport.knownPlaybackPairs()
+        XCTAssertTrue(pairs.contains(LibraryPlaybackPair(deviceID: "phone", entryID: try item("ep-old"))))
+
+        try await phone.transport.publish(makePosition(device: "phone", entry: "ep-old", epoch: 3), as: .progress)
+        let forgetful = try fixture.endpoint("mac", writer: true)
+        let missed = try await forgetful.transport.poll([.deviceRecords])
+        XCTAssertEqual(missed.records?.progress.count ?? 0, 0, "without restored pairs the change is never read")
+        let restarted = try fixture.endpoint("mac", writer: true)
+        await restarted.transport.track(pairs: pairs)
+        let result = try await restarted.transport.poll([.deviceRecords])
+        XCTAssertEqual(result.records?.progress.map(\.record.epoch), [3])
+    }
+
     func testNowPlayingAndProgressGoUpInOneSend() async throws {
         let fixture = try MediaFixture()
         let phone = try fixture.endpoint("phone", writer: false)

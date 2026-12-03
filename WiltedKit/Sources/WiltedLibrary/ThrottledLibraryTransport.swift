@@ -64,6 +64,11 @@ public struct ThrottledLibraryTransport: LibraryTransport {
         await inner.track(devices: devices, entries: entries)
     }
 
+    /// Local bookkeeping, not a request: it does not wait at the gate.
+    public func track(pairs: Set<LibraryPlaybackPair>) async { await inner.track(pairs: pairs) }
+
+    public func knownPlaybackPairs() async -> Set<LibraryPlaybackPair> { await inner.knownPlaybackPairs() }
+
     public func publish(_ records: [(record: DevicePlaybackPosition, channel: PlaybackChannel)]) async throws {
         try await gate.run(priority: .handoff) { try await inner.publish(records) }
     }

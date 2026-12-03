@@ -470,6 +470,8 @@ actor WiltedMacLibraryPublisher {
         }
         try await verify(context)
         let resumed = batch.provenance?.isFullBootstrap == true ? nil : saved
+        // The pairs the whole-zone read would have taught the poller; a fresh seed learns them itself.
+        if let resumed { await transport.track(pairs: Set(resumed.playbackPairs)) }
         var snapshot = resumed?.snapshot ?? LibrarySnapshot()
         var seededVersions = versions.merging(resumed?.versions ?? [:], uniquingKeysWith: max)
         for item in batch.changes.sorted(by: { $0.version < $1.version }) {
@@ -493,9 +495,11 @@ actor WiltedMacLibraryPublisher {
     private func saveBaseline(_ snapshot: LibrarySnapshot, versions: [LibraryRecordKey: UInt64]? = nil,
                               context: Context) async {
         guard let publicationStore, let owner = context.owner, let baselineToken else { return }
+        let pairs = await transport.knownPlaybackPairs()
+        guard (try? await verify(context)) != nil else { return }
         do {
             try await publicationStore.saveBaseline(.init(ownerToken: owner, token: baselineToken, snapshot: snapshot,
-                                                          versions: versions ?? self.versions))
+                                                          versions: versions ?? self.versions, playbackPairs: pairs))
         } catch {
             librarySyncLog.warning("Library baseline could not be saved; the next launch resumes from an older position")
         }

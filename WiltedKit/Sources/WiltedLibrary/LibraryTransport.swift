@@ -55,6 +55,17 @@ public struct VersionedLibraryChange: Codable, Sendable, Equatable {
 }
 
 /// Opaque resume position. Owned by the store; a transport only interprets its own tokens.
+/// One device's playback records (now playing and progress) for one library entry.
+public struct LibraryPlaybackPair: Hashable, Codable, Sendable {
+    public let deviceID: String
+    public let entryID: ItemID
+
+    public init(deviceID: String, entryID: ItemID) {
+        self.deviceID = deviceID
+        self.entryID = entryID
+    }
+}
+
 public struct LibraryChangeToken: Hashable, Codable, Sendable {
     public let rawValue: String
 
@@ -255,6 +266,12 @@ public protocol LibraryTransport: Sendable {
     /// only from the records it fetches, so a new process that is told nothing reads nothing from a
     /// device that has been idle since this one last synced.
     func track(devices: [String], entries: [ItemID]) async
+    /// Exact device and entry pairs to read playback records for, as a full zone read would have
+    /// taught them. Unlike `track(devices:entries:)` it adds no entry for every other device.
+    func track(pairs: Set<LibraryPlaybackPair>) async
+    /// Every pair this transport currently reads playback records for, so a restarted process can
+    /// be told them again with `track(pairs:)` instead of reading the whole zone.
+    func knownPlaybackPairs() async -> Set<LibraryPlaybackPair>
     /// The inbound reads of one sync round, as one batch. See `LibraryPollOptions`.
     func poll(_ options: LibraryPollOptions) async throws -> LibraryPollResult
     /// Mac only: offers `fileURL` as the audio for `offer`. The transport takes its own copy.
@@ -319,6 +336,8 @@ public extension LibraryTransport {
         for item in records { try await publish(item.record, as: item.channel) }
     }
     func track(devices: [String], entries: [ItemID]) async {}
+    func track(pairs: Set<LibraryPlaybackPair>) async {}
+    func knownPlaybackPairs() async -> Set<LibraryPlaybackPair> { [] }
     func poll(_ options: LibraryPollOptions) async throws -> LibraryPollResult {
         var result = LibraryPollResult()
         if options.contains(.intents) { result.intents = try await listIntents() }

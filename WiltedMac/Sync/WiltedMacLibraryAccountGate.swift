@@ -113,6 +113,9 @@ struct WiltedMacAccountGatedLibraryTransport: LibraryTransport {
     func poll(_ options: LibraryPollOptions) async throws -> LibraryPollResult {
         try await run { try await inner.poll(options) }
     }
+    /// Local bookkeeping, not a request, so it is not gated; the publisher verifies its own context.
+    func track(pairs: Set<LibraryPlaybackPair>) async { await inner.track(pairs: pairs) }
+    func knownPlaybackPairs() async -> Set<LibraryPlaybackPair> { await inner.knownPlaybackPairs() }
     func publishMedia(offer: LibraryMediaOffer, fileURL: URL) async throws {
         try await run { try await inner.publishMedia(offer: offer, fileURL: fileURL) }
     }

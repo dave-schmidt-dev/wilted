@@ -14,12 +14,19 @@ actor PublicationBytes {
     func load(_ key: String) -> Data? { bytes[key] }
     func seed(owner: String, data: Data) { bytes[WiltedMacLibraryPublicationStore.key(for: owner)] = data }
     func seedRaw(_ key: String, _ data: Data) { bytes[key] = data }
+    /// Fails every saved-baseline write while true (the publication envelope is unaffected).
+    var failsBaselineWrites = false
+    func failBaselineWrites(_ value: Bool) { failsBaselineWrites = value }
     func fail(_ number: Int?) { failingWrite = number }
     func setHook(_ value: (@Sendable (Int) async -> Void)?) { hook = value }
     /// `writes`, the hook and injected failures count publication envelope writes only; the saved
     /// baseline (`library-author-baseline:`) is stored without being numbered.
     func save(_ key: String, _ value: Data) async throws {
-        guard !key.hasPrefix("library-author-baseline:") else { bytes[key] = value; return }
+        if key.hasPrefix("library-author-baseline:") {
+            if failsBaselineWrites { throw LibraryTransportError.transport("injected baseline write failure") }
+            bytes[key] = value
+            return
+        }
         writes += 1
         await hook?(writes)
         if writes == failingWrite { throw LibraryTransportError.transport("injected sidecar write failure") }
@@ -81,6 +88,12 @@ actor PublicationTransport: LibraryTransport {
     init(_ inner: InMemoryLibraryTransport) { self.inner = inner }
     func resetServer(_ value: Bool) { serverReset = value }
     func rejectSavedPosition(_ value: Bool) { rejectsSavedPosition = value }
+    /// Pairs the poller knows; `trackedPairs` lists each restore the publisher made.
+    var pairs: Set<LibraryPlaybackPair> = []
+    var trackedPairs: [Set<LibraryPlaybackPair>] = []
+    func learn(_ pair: LibraryPlaybackPair) { pairs.insert(pair) }
+    func track(pairs restored: Set<LibraryPlaybackPair>) { trackedPairs.append(restored); pairs.formUnion(restored) }
+    func knownPlaybackPairs() -> Set<LibraryPlaybackPair> { pairs }
     func setFailure(_ value: Failure?) { failure = value }
     func failToken(_ value: Bool) { tokenFails = value }
     func failReceipt(_ value: Bool) { receiptFails = value }
@@ -332,5 +345,66 @@ final class WiltedMacLibraryPublicationStoreTests: XCTestCase {
         _ = try await scenario.publisher().sync(includesStats: false)
         let fetched = await scenario.transport.fetchedSince
         XCTAssertEqual(fetched, [nil])
+    }
+
+    // MARK: Known playback pairs and failed saves across launches
+
+    private static func phonePair() throws -> LibraryPlaybackPair {
+        LibraryPlaybackPair(deviceID: "phone", entryID: try ItemID(rawValue: "entry-publication"))
+    }
+
+    func testRelaunchRestoresThePlaybackPairsTheLastLaunchKnew() async throws {
+        let scenario = try PublicationScenario()
+        await scenario.transport.learn(try Self.phonePair())
+        _ = try await scenario.publisher().sync(includesStats: false)
+        let next = scenario.relaunch()
+        _ = try await next.publisher.sync(includesStats: false)
+        let restored = await next.transport.trackedPairs
+        XCTAssertEqual(restored, [[try Self.phonePair()]], "the poller must read the phone's progress without a now-playing hint")
+    }
+
+    func testPairsAreNotRestoredForAnotherAccountAServerResetOrARejectedPosition() async throws {
+        let scenario = try PublicationScenario()
+        await scenario.transport.learn(try Self.phonePair())
+        _ = try await scenario.publisher().sync(includesStats: false)
+        let other = scenario.relaunch(owner: "other")
+        _ = try await other.publisher.sync(includesStats: false)
+        let wiped = scenario.relaunch(server: InMemoryLibraryServer(writerDeviceID: "mac"))
+        await wiped.transport.resetServer(true)
+        _ = try await wiped.publisher.sync(includesStats: false)
+        let rejected = scenario.relaunch()
+        await rejected.transport.rejectSavedPosition(true)
+        _ = try await rejected.publisher.sync(includesStats: false)
+        for transport in [other.transport, wiped.transport, rejected.transport] {
+            let restored = await transport.trackedPairs
+            XCTAssertEqual(restored, [])
+        }
+    }
+
+    func testFailedBaselineSaveKeepsThePriorBaselineAndPositionAcrossReopen() async throws {
+        let scenario = try PublicationScenario()
+        _ = try await scenario.publisher().sync(includesStats: false)
+        let savedPosition = await scenario.inner.committedFetchToken
+        let key = WiltedMacLibraryPublicationStore.baselineKey(for: "owner")
+        let savedBytes = await scenario.bytes.load(key)
+
+        await scenario.bytes.failBaselineWrites(true)
+        await scenario.source.set(try PublicationScenario.state(title: "Renamed"))
+        let failing = scenario.relaunch()
+        let report = try await failing.publisher.sync(includesStats: false)
+        XCTAssertEqual(report.pushed, 1, "a failed baseline save never blocks publishing")
+        let afterFailure = await scenario.bytes.load(key)
+        XCTAssertEqual(afterFailure, savedBytes, "the earlier baseline and its position stay in force")
+
+        await scenario.bytes.failBaselineWrites(false)
+        let reopened = scenario.relaunch()
+        _ = try await reopened.publisher.sync(includesStats: false)
+        let fetched = await reopened.transport.fetchedSince
+        XCTAssertEqual(fetched, [savedPosition], "the reopen resumes from the last saved position, never one ahead of it")
+        let pushes = await reopened.transport.pushes
+        XCTAssertEqual(pushes, 0, "the changes since that position include the push made while saves failed")
+        let entry = try ItemID(rawValue: "entry-publication")
+        let title = await scenario.server.currentSnapshot.entries[entry]?.title
+        XCTAssertEqual(title, "Renamed")
     }
 }

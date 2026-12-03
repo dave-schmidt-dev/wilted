@@ -89,12 +89,6 @@ public enum LibraryMediaRecord {
     }
 }
 
-/// A playback position pair (device and entry) observed from playback records or seeded.
-struct LibraryPlaybackPair: Hashable, Sendable {
-    let deviceID: String
-    let entryID: ItemID
-}
-
 /// Device ids and observed playback pairs seen in fetched records or explicitly seeded.
 struct LibraryPeerDirectory {
     var devices: Set<String> = []
@@ -166,6 +160,13 @@ extension CloudKitLibraryTransport {
     public func track(devices: [String] = [], entries: [ItemID] = []) async {
         peers.seed(devices: devices, entries: entries)
     }
+
+    /// Restores pairs learned in an earlier process as if their records had just been fetched.
+    public func track(pairs: Set<LibraryPlaybackPair>) async {
+        for pair in pairs { peers.note(device: pair.deviceID, entry: pair.entryID) }
+    }
+
+    public func knownPlaybackPairs() async -> Set<LibraryPlaybackPair> { peers.observedPairs }
 
     /// One whole-zone scan that learns every device and entry id and every intent already
     /// present. Runs only when no device directory record exists or three consecutive directory reads failed.

@@ -87,8 +87,12 @@ struct WiltedMacLibraryPublicationStore: Sendable {
 /// The publisher's view of the server and the fetch position it was read at, saved as one value so
 /// the position is never ahead of the baseline it describes. A relaunch fetches only the changes
 /// since `token` and applies them to this copy, instead of reading the zone's whole history again.
+/// `playbackPairs` are the device and entry pairs the poller knew, which the whole-zone read used to
+/// teach it; a resumed launch restores them so an idle device's changed progress is still read.
+/// Schema 1 (without pairs) is not trusted and costs one whole-zone read.
 struct WiltedMacLibraryPublishedBaseline: Codable, Equatable, Sendable {
-    var schemaVersion = 1
+    static let currentSchema = 2
+    var schemaVersion = Self.currentSchema
     var ownerToken: String
     var token: LibraryChangeToken
     var sources: [LibrarySource]
@@ -97,8 +101,11 @@ struct WiltedMacLibraryPublishedBaseline: Codable, Equatable, Sendable {
     var listening: [ListeningRecord]
     var notebookEntries: [LibraryNotebookEntry]
     var versions: [LibraryRecordKey: UInt64]
+    var playbackPairs: [LibraryPlaybackPair]
 
-    init(ownerToken: String, token: LibraryChangeToken, snapshot: LibrarySnapshot, versions: [LibraryRecordKey: UInt64]) {
+    init(ownerToken: String, token: LibraryChangeToken, snapshot: LibrarySnapshot, versions: [LibraryRecordKey: UInt64],
+         playbackPairs: Set<LibraryPlaybackPair>) {
+        self.playbackPairs = Array(playbackPairs)
         self.ownerToken = ownerToken
         self.token = token
         sources = Array(snapshot.sources.values)
@@ -124,7 +131,7 @@ extension WiltedMacLibraryPublicationStore {
         guard !owner.isEmpty,
               let bytes = try? await loadBytes(Self.baselineKey(for: owner)), !bytes.isEmpty,
               let value = try? JSONDecoder().decode(WiltedMacLibraryPublishedBaseline.self, from: bytes),
-              value.schemaVersion == 1, value.ownerToken == owner else { return nil }
+              value.schemaVersion == WiltedMacLibraryPublishedBaseline.currentSchema, value.ownerToken == owner else { return nil }
         return value
     }
 

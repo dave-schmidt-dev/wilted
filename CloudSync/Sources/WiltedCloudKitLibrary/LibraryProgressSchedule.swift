@@ -1,5 +1,6 @@
 import Foundation
 import WiltedDomain
+import WiltedLibrary
 
 /// Which progress records one sync round reads, so a round stays one request however long the
 /// playback history grows.
