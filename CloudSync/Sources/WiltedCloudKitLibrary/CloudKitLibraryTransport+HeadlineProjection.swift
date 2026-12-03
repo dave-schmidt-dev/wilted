@@ -22,7 +22,8 @@ actor CloudKitHeadlineProjectionGate {
 // MARK: - Mac-owned headline projection
 
 extension CloudKitLibraryTransport {
-    /// Writes immutable bounded pages before replacing the single index that makes them visible.
+    /// Publishes the catalog: one atomic request when it fits (`publishHeadlineAtomically`), otherwise
+    /// immutable bounded pages written before the single index that makes them visible is replaced.
     public func publishHeadlineProjection(_ projection: LibraryHeadlineProjection) async throws {
         try await CloudKitOperationContext.$caller.withValue(.bulletins) {
             guard isLibraryWriter else {
@@ -121,6 +122,13 @@ extension CloudKitLibraryTransport {
                 throw LibraryTransportError.transport("headline projection revision changed within a generation")
             }
 
+            if try await publishHeadlineAtomically(
+                projection: projection, pages: pages, current: current, stored: oldIndex,
+                storedRecord: existingIndexRecords.first, generation: generation, owner: owner) {
+                return
+            }
+
+            // Too large for one request (or no atomic driver): the staged protocol below.
             // Remove any pages left by an earlier interrupted stage before beginning another.
             if let storedIndex = oldIndex {
                 for stale in storedIndex.retiredGenerations + storedIndex.stagedGenerations {
@@ -225,7 +233,7 @@ extension CloudKitLibraryTransport {
         }
     }
 
-    private static func pages(for projection: LibraryHeadlineProjection) throws -> [LibraryHeadlineProjectionPage] {
+    static func pages(for projection: LibraryHeadlineProjection) throws -> [LibraryHeadlineProjectionPage] {
         var result: [LibraryHeadlineProjectionPage] = []
         for (kind, stories) in [(LibraryHeadlineProjectionPage.Kind.recent, projection.recent), (.saved, projection.saved)] {
             for (index, chunk) in chunks(stories, size: LibraryHeadlineProjectionPage.maximumStories).enumerated() {
@@ -254,15 +262,15 @@ extension CloudKitLibraryTransport {
     /// Pages per `sendChanges`, well under CloudKit's per-request record limit.
     private static let pageSendBatchSize = 100
 
-    private static let emptyGenerationID = "00000000000000000000000000000000"
+    static let emptyGenerationID = "00000000000000000000000000000000"
 
-    private static func emptyIndex(at date: Date) throws -> LibraryHeadlineProjectionIndex {
+    static func emptyIndex(at date: Date) throws -> LibraryHeadlineProjectionIndex {
         try LibraryHeadlineProjectionIndex(
             generationID: emptyGenerationID, revision: 0, updatedAt: date,
             recentPageCount: 0, savedPageCount: 0, publisherPageCount: 0, expiredPageCount: 0)
     }
 
-    private static func index(
+    static func index(
         matching source: LibraryHeadlineProjectionIndex,
         retired: [LibraryHeadlineProjectionGeneration],
         staged: [LibraryHeadlineProjectionGeneration]
@@ -274,7 +282,7 @@ extension CloudKitLibraryTransport {
             retiredGenerations: retired, stagedGenerations: staged)
     }
 
-    private static func pageCounts(_ pages: [LibraryHeadlineProjectionPage]) -> (
+    static func pageCounts(_ pages: [LibraryHeadlineProjectionPage]) -> (
         recent: Int, saved: Int, publishers: Int, expired: Int
     ) {
         (
@@ -285,7 +293,7 @@ extension CloudKitLibraryTransport {
         )
     }
 
-    private static func generation(
+    static func generation(
         for projection: LibraryHeadlineProjection,
         pageCounts: (recent: Int, saved: Int, publishers: Int, expired: Int)
     ) throws -> LibraryHeadlineProjectionGeneration {
@@ -297,7 +305,7 @@ extension CloudKitLibraryTransport {
             expiredPageCount: pageCounts.expired)
     }
 
-    private static func pageIDs(
+    static func pageIDs(
         for index: LibraryHeadlineProjectionIndex,
         using mapper: LibraryRecordMapper
     ) throws -> (ids: [CKRecord.ID], kinds: [String: (LibraryHeadlineProjectionPage.Kind, Int)]) {
@@ -309,7 +317,7 @@ extension CloudKitLibraryTransport {
             expiredPageCount: index.expiredPageCount), using: mapper)
     }
 
-    private static func pageIDs(
+    static func pageIDs(
         for generation: LibraryHeadlineProjectionGeneration,
         using mapper: LibraryRecordMapper
     ) throws -> (ids: [CKRecord.ID], kinds: [String: (LibraryHeadlineProjectionPage.Kind, Int)]) {

@@ -67,6 +67,20 @@ actor FakeMediaDriver: CloudKitEngineDriver {
 
     func setFailSends(_ value: Bool) { failSends = value }
 
+    /// One atomic request as the engine received it.
+    struct AtomicSend: Equatable {
+        let saves: [String]
+        let deletes: [String]
+        let atomic: Bool
+    }
+    private(set) var atomicSends: [AtomicSend] = []
+    /// The next atomic request fails as CloudKit reports it: `name` gets `code` (a stale tag, with the
+    /// server's copy, for `.serverRecordChanged`), every other record `batchRequestFailed`, nothing applies.
+    private var atomicFailure: (name: String, code: CKError.Code, beforeFailing: (@Sendable () async -> Void)?)?
+    func failNextAtomicSend(
+        on name: String, code: CKError.Code, beforeFailing: (@Sendable () async -> Void)? = nil
+    ) { atomicFailure = (name, code, beforeFailing) }
+
     private var beforeNextAssetFetch: (@Sendable () async -> Void)?
     func onNextAssetFetch(_ action: @escaping @Sendable () async -> Void) { beforeNextAssetFetch = action }
 
@@ -90,6 +104,49 @@ actor FakeMediaDriver: CloudKitEngineDriver {
     func cancelOperations() async {}
     func addPendingRecordZoneChanges(_ changes: [CKSyncEngine.PendingRecordZoneChange]) async { pending += changes }
     nonisolated func isValidStateData(_ data: Data) -> Bool { true }
+    nonisolated var supportsAtomicSend: Bool { true }
+
+    /// Applies the requested changes all together or not at all, like CloudKit's atomic zone batches.
+    /// A delete of a record the server does not hold fails the batch with `unknownItem`.
+    func sendChangesAtomically(saves: [CKRecord.ID], deletes: [CKRecord.ID]) async throws {
+        sendCount += 1
+        atomicSends.append(AtomicSend(saves: saves.map(\.recordName), deletes: deletes.map(\.recordName), atomic: true))
+        if failSends { throw CKError(.networkFailure) }
+        let requested = saves.map { CKSyncEngine.PendingRecordZoneChange.saveRecord($0) }
+            + deletes.map { CKSyncEngine.PendingRecordZoneChange.deleteRecord($0) }
+        pending.removeAll { requested.contains($0) }
+        var failing: (id: CKRecord.ID, error: CKError)?
+        if let failure = atomicFailure, let id = (saves + deletes).first(where: { $0.recordName == failure.name }) {
+            atomicFailure = nil
+            await failure.beforeFailing?()
+            let serverCopy = await server.present([id]).first
+            let info: [String: Any] = serverCopy.map { [CKRecordChangedErrorServerRecordKey: $0] } ?? [:]
+            failing = (id, CKError(failure.code, userInfo: info))
+        } else {
+            for id in deletes where await server.present([id]).isEmpty {
+                failing = (id, CKError(.unknownItem))
+                break
+            }
+        }
+        if let failing {
+            var failedSaves: [CloudKitRecordFailure] = []
+            var failedDeletes: [CKRecord.ID: CKError] = [:]
+            for id in saves {
+                guard let record = outbox.record(for: id) else { continue }
+                failedSaves.append(CloudKitRecordFailure(
+                    record: record, error: id == failing.id ? failing.error : CKError(.batchRequestFailed)))
+            }
+            for id in deletes { failedDeletes[id] = id == failing.id ? failing.error : CKError(.batchRequestFailed) }
+            continuation.yield(.sent(saved: [], failed: failedSaves, deleted: [], failedDeletes: failedDeletes))
+            continuation.yield(.sendCompleted)
+            return
+        }
+        var saved: [CKRecord] = []
+        for id in saves { if let record = outbox.record(for: id) { saved.append(await server.putEngine(record)) } }
+        for id in deletes { await server.remove(id, via: "engine") }
+        continuation.yield(.sent(saved: saved, failed: [], deleted: deletes, failedDeletes: [:]))
+        continuation.yield(.sendCompleted)
+    }
 
     func sendChanges() async throws {
         sendCount += 1

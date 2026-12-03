@@ -59,6 +59,17 @@ final class CountingEngineDriver: CloudKitEngineDriver, @unchecked Sendable {
     }
 
     func sendChanges() async throws {
+        try await countedSend { try await self.inner.sendChanges() }
+    }
+
+    nonisolated var supportsAtomicSend: Bool { inner.supportsAtomicSend }
+
+    func sendChangesAtomically(saves: [CKRecord.ID], deletes: [CKRecord.ID]) async throws {
+        try await countedSend { try await self.inner.sendChangesAtomically(saves: saves, deletes: deletes) }
+    }
+
+    /// One `sendChanges` operation, counted whether the send is atomic or not.
+    private func countedSend(_ send: () async throws -> Void) async throws {
         let (pending, caller) = lock.withLock { () -> ([CKSyncEngine.PendingRecordZoneChange], CloudKitOperationCaller) in
             let p = self.pendingChanges
             self.pendingChanges = []
@@ -74,7 +85,7 @@ final class CountingEngineDriver: CloudKitEngineDriver, @unchecked Sendable {
             }
         }
         do {
-            try await inner.sendChanges()
+            try await send()
             note(.sendChanges, caller: caller, recordCount: pending.count, bytes: bytes, result: .ok)
         } catch {
             let result = CloudKitOperationCounters.classifyResult(error: error)

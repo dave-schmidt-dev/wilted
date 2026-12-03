@@ -52,7 +52,7 @@ public actor CloudKitLibraryTransport: LibraryTransport {
     private var waiter: CheckedContinuation<Void, Error>?
     var fetchAcc = LibraryFetchAccumulator()
     private var sendAcc = LibrarySendAccumulator()
-    private var sendRecordErrors: [String: Error] = [:]
+    var sendRecordErrors: [String: Error] = [:]
     var serverRecords: [String: CKRecord] = [:]
     /// Progress read history; cleared with `serverRecords` by `clearRecordCache()`.
     var progressReads = LibraryProgressReads()
@@ -408,7 +408,10 @@ public actor CloudKitLibraryTransport: LibraryTransport {
 
     // MARK: Engine plumbing
 
-    func runSend(saves: [CKRecord], deletes: [CKRecord.ID]) async throws -> LibrarySendAccumulator {
+    /// Sends `saves` and `deletes` through the engine. With `atomic`, they go as one request that
+    /// CloudKit applies entirely or not at all (see `CloudKitEngineDriver.sendChangesAtomically`);
+    /// the caller must have checked `driver.supportsAtomicSend`.
+    func runSend(saves: [CKRecord], deletes: [CKRecord.ID], atomic: Bool = false) async throws -> LibrarySendAccumulator {
         let generation = operationGenerationValue
         let owner = observedOwnerToken
         // One fresh account lookup per send; the checks after it are synchronous and request-free.
@@ -425,8 +428,13 @@ public actor CloudKitLibraryTransport: LibraryTransport {
         try requireClearance(clearance)
         // The submission task re-checks the clearance before calling the engine. A change announced
         // after that cannot be stopped in app code: CloudKit sends under the account current at submission.
-        do { try await wait(clearance: clearance) { try await target.sendChanges() } }
-        catch where Self.isServerReset(error) { sendAcc.zoneMissing = true }
+        let saveIDs = saves.map(\.recordID)
+        do {
+            try await wait(clearance: clearance) {
+                if atomic { try await target.sendChangesAtomically(saves: saveIDs, deletes: deletes) }
+                else { try await target.sendChanges() }
+            }
+        } catch where Self.isServerReset(error) { sendAcc.zoneMissing = true }
         try verifyFetchContext(generation: generation, owner: owner)
         if sendAcc.zoneMissing {
             log.notice("Library zone missing while sending; discarding engine state")

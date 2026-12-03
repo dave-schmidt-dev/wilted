@@ -135,6 +135,16 @@ public protocol CloudKitEngineDriver: Sendable {
     /// Deletes records with a raw operation; a record that is already gone counts as deleted.
     func deleteRecordsRaw(_ ids: [CKRecord.ID]) async throws
     func sendChanges() async throws
+    /// Whether `sendChangesAtomically` really sends its changes as one all-or-nothing request.
+    /// Callers that need atomicity for correctness (not only for speed) check this first, so a
+    /// driver that cannot promise it is never asked.
+    nonisolated var supportsAtomicSend: Bool { get }
+    /// Sends exactly `saves` and `deletes` (already registered with `addPendingRecordZoneChanges`)
+    /// as ONE request that CloudKit applies entirely or not at all. On any per-record failure
+    /// CloudKit changes nothing, reports the failing record with its own error and every other
+    /// record with `batchRequestFailed`. Changes pending for other reasons are neither sent nor
+    /// touched, and the requested changes are removed from the pending list afterwards.
+    func sendChangesAtomically(saves: [CKRecord.ID], deletes: [CKRecord.ID]) async throws
     func cancelOperations() async
     func resetZoneBootstrap() async
     func addPendingRecordZoneChanges(_ changes: [CKSyncEngine.PendingRecordZoneChange]) async
@@ -145,6 +155,10 @@ public protocol CloudKitEngineDriver: Sendable {
 public typealias CloudKitEngineDriverFactory = @Sendable (Data?) throws -> any CloudKitEngineDriver
 
 public extension CloudKitEngineDriver {
+    nonisolated var supportsAtomicSend: Bool { false }
+    func sendChangesAtomically(saves: [CKRecord.ID], deletes: [CKRecord.ID]) async throws {
+        throw CloudKitSyncError.cloudKit(code: -1, message: "Atomic sends are unavailable")
+    }
     func currentAccountIdentity() async throws -> CloudKitAccountIdentity? { nil }
     func ensureZone() async throws {}
     func resetZoneBootstrap() async {}
@@ -307,6 +321,24 @@ public actor LiveCloudKitEngineDriver: CloudKitEngineDriver {
     public func sendChanges() async throws {
         try await engine.sendChanges()
     }
+    public nonisolated var supportsAtomicSend: Bool { true }
+    public func sendChangesAtomically(saves: [CKRecord.ID], deletes: [CKRecord.ID]) async throws {
+        let requested = saves.map { CKSyncEngine.PendingRecordZoneChange.saveRecord($0) }
+            + deletes.map { CKSyncEngine.PendingRecordZoneChange.deleteRecord($0) }
+        engine.state.add(pendingRecordZoneChanges: requested)
+        await delegate.armAtomicSend(requested)
+        do {
+            try await engine.sendChanges()
+        } catch {
+            await delegate.disarmAtomicSend()
+            engine.state.remove(pendingRecordZoneChanges: requested)
+            throw error
+        }
+        await delegate.disarmAtomicSend()
+        // A failed record stays pending after a recoverable error; an atomic publish is rebuilt
+        // from scratch by its caller, so a stale delete must never ride along on a later send.
+        engine.state.remove(pendingRecordZoneChanges: requested)
+    }
     public func cancelOperations() async {
         await recordFetchCoordinator.cancelAll()
         await zoneBootstrap.cancel()
@@ -328,6 +360,19 @@ private actor CloudKitEngineDelegateProxy: CKSyncEngineDelegate {
     let events: AsyncStream<CloudKitEngineEvent>
     private let continuation: AsyncStream<CloudKitEngineEvent>.Continuation
     private let recordProvider: @Sendable (CKRecord.ID) async -> CKRecord?
+    /// While armed, the next batch is exactly these changes, sent atomically; later batches are empty.
+    private var atomicChanges: [CKSyncEngine.PendingRecordZoneChange]?
+    private var atomicBatchReturned = false
+
+    func armAtomicSend(_ changes: [CKSyncEngine.PendingRecordZoneChange]) {
+        atomicChanges = changes
+        atomicBatchReturned = false
+    }
+
+    func disarmAtomicSend() {
+        atomicChanges = nil
+        atomicBatchReturned = false
+    }
 
     init(recordProvider: @escaping @Sendable (CKRecord.ID) async -> CKRecord?) {
         let (events, continuation) = AsyncStream<CloudKitEngineEvent>.makeStream()
@@ -377,6 +422,25 @@ private actor CloudKitEngineDelegateProxy: CKSyncEngineDelegate {
     }
 
     func nextRecordZoneChangeBatch(_ context: CKSyncEngine.SendChangesContext, syncEngine: CKSyncEngine) async -> CKSyncEngine.RecordZoneChangeBatch? {
+        if let requested = atomicChanges {
+            // One request per returned batch (CKSyncEngine.h, "Batches"), so the whole publish goes in the
+            // first batch and the engine is then told there is nothing more.
+            guard !atomicBatchReturned else { return nil }
+            atomicBatchReturned = true
+            var saves: [CKRecord] = [], deletes: [CKRecord.ID] = []
+            for change in requested where context.options.scope.contains(change) {
+                switch change {
+                case let .saveRecord(id):
+                    // All or nothing: a batch missing one of its saves must never delete the pages it replaces.
+                    guard let record = await recordProvider(id) else { return nil }
+                    saves.append(record)
+                case let .deleteRecord(id): deletes.append(id)
+                @unknown default: break
+                }
+            }
+            guard !saves.isEmpty || !deletes.isEmpty else { return nil }
+            return CKSyncEngine.RecordZoneChangeBatch(recordsToSave: saves, recordIDsToDelete: deletes, atomicByZone: true)
+        }
         let scoped = syncEngine.state.pendingRecordZoneChanges.filter { context.options.scope.contains($0) }
         return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: scoped, recordProvider: recordProvider)
     }
