@@ -17,7 +17,7 @@ All notable changes to this project are documented in this file.
 ### Fixed
 
 - The Mac no longer re-reads the whole iCloud library history at every launch (about 560 requests and 41,000 old headline page deletions). It saves what it last published with its fetch position, per account, and a relaunch fetches only the changes since then.
-- The Mac headline ticker no longer costs most of a CPU core while idle. The moving crawl now draws only the headlines in view as plain text, and the clickable copies take over, in the same place, whenever it pauses. The crawl also stands still while the window is minimized, hidden or covered.
+- The Mac headline ticker no longer costs most of a CPU core while idle. The moving crawl is now plain text slid by one Core Animation, so the window does no per-frame work, and the clickable copies take over, in the same place, whenever it pauses. The crawl also stands still while the window is minimized, hidden or covered.
 - The Mac's headline catalog now keeps expired story identities for 3 days past the 24-hour window instead of without a time limit, so it no longer grows by a day of stories every day and each iCloud update carries fewer pages. A phone can still save a cached story for those 3 days.
 - The Mac no longer sends the headline catalog to iCloud as dozens of separate requests, and feed refreshes no longer trigger an immediate send. The catalog goes up at most once per 30-second sync round in about three requests, which ends bursts of 60 or more requests a few times an hour.
 - Spoken headlines, weather alerts, the morning report and queued stories now play at one consistent loudness. The quieter Kokoro voices had failed the bulletin loudness check, which dropped the bulletin.

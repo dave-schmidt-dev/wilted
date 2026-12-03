@@ -33,49 +33,45 @@ enum WiltedMacHeadlineTickerMotion {
         return max(CGFloat(characters) * 8 + CGFloat(stories.count) * 48, 320)
     }
 
-    /// One story drawn by the moving layer: which copy and story, and where its leading edge sits
-    /// along the whole track.
-    struct Placement: Equatable, Identifiable {
-        let copy: Int
-        let index: Int
-        let x: CGFloat
-        var id: Int { copy * 100_000 + index }
-    }
-
-    /// The stories whose span overlaps the window the container shows at `offset`. Each frame
-    /// draws only these, so per-frame work depends on the container width, not on the story or
-    /// copy count. `leadingEdges` holds each story's leading edge within one copy, in order.
-    static func visiblePlacements(
-        offset: CGFloat, containerWidth: CGFloat, leadingEdges: [CGFloat], loopWidth: CGFloat, copies: Int
-    ) -> [Placement] {
-        guard loopWidth > 0, !leadingEdges.isEmpty, copies > 0 else { return [] }
-        let lower = offset - 1
-        let upper = offset + containerWidth + 1
-        let firstCopy = max(0, Int(floor(lower / loopWidth)))
-        let lastCopy = min(copies - 1, Int(floor(upper / loopWidth)))
-        guard firstCopy <= lastCopy else { return [] }
-        var placements: [Placement] = []
-        for copy in firstCopy...lastCopy {
-            let base = CGFloat(copy) * loopWidth
-            for index in leadingEdges.indices {
-                let start = base + leadingEdges[index]
-                let end = base + (index + 1 < leadingEdges.count ? leadingEdges[index + 1] : loopWidth)
-                if end > lower && start < upper {
-                    placements.append(Placement(copy: copy, index: index, x: start))
-                }
-            }
-        }
-        return placements
-    }
-
     static func focusedStoryOffset(leadingEdge: CGFloat, leftInset: CGFloat, loopWidth: CGFloat) -> CGFloat {
         min(max(0, leadingEdge - leftInset), max(0, loopWidth - 1))
     }
 }
 
+struct WiltedMacHeadlineTickerRunAnchor: Equatable {
+    let offset: CGFloat
+    let since: Date
+}
+
+/// How the crawl layer is animated. Pure, so a test pins the speed and the seamless wrap.
+struct WiltedMacHeadlineTickerMarqueeTiming: Equatable {
+    let loopWidth: CGFloat
+    /// Distance into the loop at the moment the animation starts.
+    let phase: CGFloat
+
+    init(anchor: WiltedMacHeadlineTickerRunAnchor, now: Date, loopWidth: CGFloat) {
+        self.loopWidth = loopWidth
+        phase = WiltedMacHeadlineTickerMotion.wrapOffset(
+            anchor.offset + CGFloat(max(0, now.timeIntervalSince(anchor.since)))
+                * WiltedMacHeadlineTickerMotion.steadySpeed,
+            loopWidth: loopWidth)
+    }
+
+    /// Seconds for one full loop at the steady speed.
+    var duration: CFTimeInterval { CFTimeInterval(loopWidth / WiltedMacHeadlineTickerMotion.steadySpeed) }
+    /// Starting point inside the repeating animation.
+    var timeOffset: CFTimeInterval { CFTimeInterval(phase / WiltedMacHeadlineTickerMotion.steadySpeed) }
+}
+
 struct WiltedMacHeadlineTickerMotionState {
     private(set) var accumulatedOffset: CGFloat = 0
     private var resumeDate: Date?
+
+    /// Where the crawl stood when it last started moving, or nil while it stands still. The
+    /// Core Animation crawl derives its phase from this, so both clocks agree.
+    var runningAnchor: WiltedMacHeadlineTickerRunAnchor? {
+        resumeDate.map { WiltedMacHeadlineTickerRunAnchor(offset: accumulatedOffset, since: $0) }
+    }
 
     mutating func resume(at date: Date) {
         resumeDate = date

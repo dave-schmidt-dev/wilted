@@ -101,33 +101,6 @@ private struct TickerKeyboardAccess: ViewModifier {
     }
 }
 
-/// The look of one story while the crawl moves: the same text and spacing as its button, with none
-/// of the interaction machinery. The interactive copy takes over whenever the crawl is paused.
-private struct WiltedMacHeadlineTickerPlainStory: View {
-    let story: LibraryHeadlineStory
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        HStack(spacing: WiltedTheme.Spacing.medium) {
-            HStack(spacing: WiltedTheme.Spacing.xSmall) {
-                Text(story.publisherName)
-                    .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                Text(story.title)
-                    .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
-            }
-            .wiltedFont(.utility)
-            .padding(.horizontal, WiltedTheme.Spacing.small)
-            .padding(.vertical, WiltedTheme.Spacing.xSmall)
-
-            Text(WiltedMacHeadlineTickerMotion.separator)
-                .wiltedFont(.utility)
-                .foregroundStyle(WiltedTheme.color(.steel, scheme: colorScheme))
-        }
-        .fixedSize()
-        .accessibilityHidden(true)
-    }
-}
-
 /// Reports whether the hosting window can be seen (not minimized, hidden or fully covered).
 /// It reports only on changes, so a window that has not changed state stays "visible".
 private struct WiltedMacWindowVisibilityReader: NSViewRepresentable {
@@ -162,15 +135,16 @@ private struct WiltedMacWindowVisibilityReader: NSViewRepresentable {
     }
 }
 
-/// A continuous, seamless crawl with two layers. While it moves, a plain-text layer draws only the
-/// stories currently in view and the timeline translates just that layer, so each frame costs the
-/// same whatever the story count. The interactive copies (buttons, menus, focus, accessibility)
-/// stay put and invisible while it moves and take over, at the same position, whenever it pauses.
-/// Hovering, focusing and opening a story all pause it, so nothing needs a click while it moves.
+/// A continuous, seamless crawl with two layers. While it moves, a plain-text layer slides under a
+/// repeating Core Animation, so the window's SwiftUI graph does no work per frame. The interactive
+/// copies (buttons, menus, focus, accessibility) stay put and invisible while it moves and take
+/// over, at the same position, whenever it pauses. Hovering, focusing and opening a story all
+/// pause it, so nothing needs a click while it moves.
 private struct WiltedMacHeadlineTickerCrawl: View {
     let model: WiltedMacModel
     let stories: [LibraryHeadlineStory]
     let isPaused: Bool
+    let plainLayerOnlyForTesting: Bool
     @Binding var selectedStorySnapshot: LibraryHeadlineStory?
     @FocusState.Binding var focusedStoryID: String?
 
@@ -199,7 +173,7 @@ private struct WiltedMacHeadlineTickerCrawl: View {
             let copies = WiltedMacHeadlineTickerMotion.copiesNeeded(
                 containerWidth: geometry.size.width, loopWidth: loopWidth)
             let edges = orderedEdges
-            let showsInteractive = isPaused || edges == nil
+            let showsInteractive = !plainLayerOnlyForTesting && (isPaused || edges == nil)
             ZStack(alignment: .leading) {
                 HStack(spacing: 0) {
                     ForEach(0..<copies, id: \.self) { index in
@@ -219,12 +193,14 @@ private struct WiltedMacHeadlineTickerCrawl: View {
                 .allowsHitTesting(showsInteractive)
                 .frame(height: geometry.size.height, alignment: .center)
 
-                if let edges, !isPaused {
-                    TimelineView(.animation(paused: isStill)) { context in
-                        plainLayer(
-                            offset: displayOffset(at: context.date), edges: edges,
-                            copies: copies, size: geometry.size)
-                    }
+                if let edges {
+                    WiltedMacHeadlineTickerMarquee(
+                        stories: stories, edges: edges, loopWidth: loopWidth, copies: copies,
+                        height: geometry.size.height, restOffset: motion.accumulatedOffset,
+                        anchor: isStill ? nil : motion.runningAnchor,
+                        isVisible: plainLayerOnlyForTesting || !isPaused
+                    )
+                    .frame(width: geometry.size.width, height: geometry.size.height)
                     .allowsHitTesting(false)
                 }
             }
@@ -289,26 +265,6 @@ private struct WiltedMacHeadlineTickerCrawl: View {
             loopWidth: loopWidth
         )
     }
-
-    private func displayOffset(at date: Date) -> CGFloat {
-        isStill ? motion.accumulatedOffset : motion.offset(at: date, loopWidth: loopWidth)
-    }
-
-    private func plainLayer(
-        offset: CGFloat, edges: [CGFloat], copies: Int, size: CGSize
-    ) -> some View {
-        let placements = WiltedMacHeadlineTickerMotion.visiblePlacements(
-            offset: offset, containerWidth: size.width, leadingEdges: edges,
-            loopWidth: loopWidth, copies: copies)
-        return ZStack(alignment: .leading) {
-            ForEach(placements) { placement in
-                WiltedMacHeadlineTickerPlainStory(story: stories[placement.index])
-                    .offset(x: placement.x)
-            }
-        }
-        .frame(width: size.width, height: size.height, alignment: .leading)
-        .offset(x: -offset)
-    }
 }
 
 /// A compact, optional ticker for opening recent headlines without interrupting playback.
@@ -322,6 +278,7 @@ struct WiltedMacHeadlineTicker: View {
     @State private var sequencePin = WiltedMacHeadlineTickerSequencePin()
     @FocusState private var focusedStoryID: String?
     private let motionPausedForTesting: Bool
+    private let plainLayerOnlyForTesting: Bool
 
     static func storyAccessibilityLabel(_ story: LibraryHeadlineStory) -> String {
         "\(story.publisherName): \(story.title)"
@@ -334,10 +291,14 @@ struct WiltedMacHeadlineTicker: View {
         self.init(model: model, stories: stories, motionPausedForTesting: false)
     }
 
-    init(model: WiltedMacModel, stories: [LibraryHeadlineStory], motionPausedForTesting: Bool) {
+    init(
+        model: WiltedMacModel, stories: [LibraryHeadlineStory], motionPausedForTesting: Bool,
+        plainLayerOnlyForTesting: Bool = false
+    ) {
         _model = Bindable(model)
         self.stories = Array(stories.prefix(20))
         self.motionPausedForTesting = motionPausedForTesting
+        self.plainLayerOnlyForTesting = plainLayerOnlyForTesting
     }
 
     private var autoScrollEnabled: Bool {
@@ -369,6 +330,7 @@ struct WiltedMacHeadlineTicker: View {
                     model: model,
                     stories: visibleStories,
                     isPaused: !autoScrollEnabled,
+                    plainLayerOnlyForTesting: plainLayerOnlyForTesting,
                     selectedStorySnapshot: $selectedStorySnapshot,
                     focusedStoryID: $focusedStoryID
                 )
