@@ -1,4 +1,5 @@
 import Foundation
+import WiltedCloudKit
 import WiltedDomain
 import WiltedLibrary
 import WiltedProducer
@@ -12,9 +13,13 @@ actor PublicationBytes {
     var hook: (@Sendable (Int) async -> Void)?
     func load(_ key: String) -> Data? { bytes[key] }
     func seed(owner: String, data: Data) { bytes[WiltedMacLibraryPublicationStore.key(for: owner)] = data }
+    func seedRaw(_ key: String, _ data: Data) { bytes[key] = data }
     func fail(_ number: Int?) { failingWrite = number }
     func setHook(_ value: (@Sendable (Int) async -> Void)?) { hook = value }
+    /// `writes`, the hook and injected failures count publication envelope writes only; the saved
+    /// baseline (`library-author-baseline:`) is stored without being numbered.
     func save(_ key: String, _ value: Data) async throws {
+        guard !key.hasPrefix("library-author-baseline:") else { bytes[key] = value; return }
         writes += 1
         await hook?(writes)
         if writes == failingWrite { throw LibraryTransportError.transport("injected sidecar write failure") }
@@ -67,13 +72,29 @@ actor PublicationTransport: LibraryTransport {
     var tokenHook: (@Sendable () async -> Void)?
     var pushes = 0
     var receipts: [LibraryPublication] = []
+    /// Every `since` position asked for, in order; nil is a fetch of the zone's whole history.
+    var fetchedSince: [LibraryChangeToken?] = []
+    /// Simulates a server reset: the fetch starts over from nil and says it is a full bootstrap.
+    var serverReset = false
+    /// Simulates an engine that cannot decode a saved position.
+    var rejectsSavedPosition = false
     init(_ inner: InMemoryLibraryTransport) { self.inner = inner }
+    func resetServer(_ value: Bool) { serverReset = value }
+    func rejectSavedPosition(_ value: Bool) { rejectsSavedPosition = value }
     func setFailure(_ value: Failure?) { failure = value }
     func failToken(_ value: Bool) { tokenFails = value }
     func failReceipt(_ value: Bool) { receiptFails = value }
     func setTokenHook(_ value: (@Sendable () async -> Void)?) { tokenHook = value }
     func operationGeneration() async -> UInt64 { await inner.operationGeneration() }
-    func fetchChanges(since token: LibraryChangeToken?) async throws -> LibraryChangeBatch { try await inner.fetchChanges(since: token) }
+    func fetchChanges(since token: LibraryChangeToken?) async throws -> LibraryChangeBatch {
+        fetchedSince.append(token)
+        if rejectsSavedPosition, token != nil { throw CloudKitSyncError.stateCorrupt }
+        let batch = try await inner.fetchChanges(since: serverReset ? nil : token)
+        guard serverReset else { return batch }
+        return LibraryChangeBatch(generationID: batch.generationID, changes: batch.changes, token: batch.token,
+            provenance: .init(ownerToken: "owner", operationGeneration: 0, isFullBootstrap: true),
+            observedPublication: batch.observedPublication)
+    }
     func commitFetchedState(_ token: LibraryChangeToken?) async throws { try await inner.commitFetchedState(token) }
     func commitSentState(_ token: LibraryChangeToken?) async throws {
         await tokenHook?()
@@ -134,6 +155,15 @@ struct PublicationScenario: Sendable {
                    ownerProvider: (@Sendable () async -> String?)? = nil) -> WiltedMacLibraryPublisher {
         WiltedMacLibraryPublisher(source: source, transport: transport, sink: PublicationSink(), relaysIntents: false,
             clock: { date }, publicationStore: bytes.store, deviceID: "mac", approvedOwner: ownerProvider ?? { owner })
+    }
+    /// A relaunch: a new transport and publisher over the same server (or `server`) and saved bytes.
+    func relaunch(owner: String = "owner", server: InMemoryLibraryServer? = nil)
+        -> (transport: PublicationTransport, publisher: WiltedMacLibraryPublisher) {
+        let transport = PublicationTransport(InMemoryLibraryTransport(deviceID: "mac", server: server ?? self.server))
+        let publisher = WiltedMacLibraryPublisher(source: source, transport: transport, sink: PublicationSink(),
+            relaysIntents: false, clock: { Date(timeIntervalSince1970: 100) }, publicationStore: bytes.store,
+            deviceID: "mac", approvedOwner: { owner })
+        return (transport, publisher)
     }
 }
 
@@ -211,5 +241,82 @@ final class WiltedMacLibraryPublicationStoreTests: XCTestCase {
         let loaded = try await reopened.load(owner: "owner")
         let raw = try await local.syncState(for: WiltedMacLibraryPublicationStore.key(for: "owner"))
         XCTAssertEqual(loaded.fulfilled, value); XCTAssertFalse(try XCTUnwrap(raw).engineState.isEmpty)
+    }
+
+    // MARK: Saved fetch position across launches
+
+    func testRelaunchResumesFromSavedPositionInsteadOfRefetchingWholeHistory() async throws {
+        let scenario = try PublicationScenario()
+        _ = try await scenario.publisher().sync(includesStats: false)
+        let first = await scenario.transport.fetchedSince
+        XCTAssertEqual(first, [nil], "the very first launch seeds from the whole zone")
+        let firstPushes = await scenario.transport.pushes
+        XCTAssertEqual(firstPushes, 1)
+
+        let next = scenario.relaunch()
+        _ = try await next.publisher.sync(includesStats: false)
+        let resumed = await next.transport.fetchedSince
+        XCTAssertEqual(resumed.count, 1)
+        XCTAssertNotNil(resumed.first ?? nil, "a relaunch must resume from the saved position, not from nil")
+        let resumedPushes = await next.transport.pushes
+        XCTAssertEqual(resumedPushes, 0, "the resumed baseline already matches the server")
+    }
+
+    func testResumedBaselineStillPublishesOnlyWhatChanged() async throws {
+        let scenario = try PublicationScenario()
+        _ = try await scenario.publisher().sync(includesStats: false)
+        await scenario.source.set(try PublicationScenario.state(title: "Renamed"))
+        let next = scenario.relaunch()
+        let report = try await next.publisher.sync(includesStats: false)
+        XCTAssertEqual(report.pushed, 1)
+        let entry = try ItemID(rawValue: "entry-publication")
+        let snapshot = await scenario.server.currentSnapshot
+        XCTAssertEqual(snapshot.entries[entry]?.title, "Renamed")
+        XCTAssertNotNil(snapshot.slots[entry])
+    }
+
+    func testAnotherAccountNeverResumesFromThisAccountsPosition() async throws {
+        let scenario = try PublicationScenario()
+        _ = try await scenario.publisher().sync(includesStats: false)
+        let other = scenario.relaunch(owner: "other")
+        _ = try await other.publisher.sync(includesStats: false)
+        let fetched = await other.transport.fetchedSince
+        XCTAssertEqual(fetched, [nil])
+    }
+
+    func testFullBootstrapAfterServerResetReplacesSavedBaseline() async throws {
+        let scenario = try PublicationScenario()
+        _ = try await scenario.publisher().sync(includesStats: false)
+        let wiped = InMemoryLibraryServer(writerDeviceID: "mac")
+        let next = scenario.relaunch(server: wiped)
+        await next.transport.resetServer(true)
+        _ = try await next.publisher.sync(includesStats: false)
+        let wipedPushes = await next.transport.pushes
+        XCTAssertEqual(wipedPushes, 1, "a wiped zone is republished, not trusted from the saved copy")
+        let entry = try ItemID(rawValue: "entry-publication")
+        let restored = await wiped.currentSnapshot.entries[entry]
+        XCTAssertNotNil(restored)
+    }
+
+    func testRejectedSavedPositionFallsBackToOneFullSeed() async throws {
+        let scenario = try PublicationScenario()
+        _ = try await scenario.publisher().sync(includesStats: false)
+        let next = scenario.relaunch()
+        await next.transport.rejectSavedPosition(true)
+        _ = try await next.publisher.sync(includesStats: false)
+        let fetched = await next.transport.fetchedSince
+        XCTAssertEqual(fetched.count, 2)
+        XCTAssertNotNil(fetched.first ?? nil)
+        XCTAssertNil(fetched.last ?? nil)
+        let pushes = await next.transport.pushes
+        XCTAssertEqual(pushes, 0)
+    }
+
+    func testDamagedSavedPositionFallsBackToOneFullSeed() async throws {
+        let scenario = try PublicationScenario()
+        await scenario.bytes.seedRaw(WiltedMacLibraryPublicationStore.baselineKey(for: "owner"), Data("damaged".utf8))
+        _ = try await scenario.publisher().sync(includesStats: false)
+        let fetched = await scenario.transport.fetchedSince
+        XCTAssertEqual(fetched, [nil])
     }
 }

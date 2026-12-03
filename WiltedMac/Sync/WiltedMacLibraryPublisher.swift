@@ -1,4 +1,5 @@
 import Foundation
+import WiltedCloudKit
 import WiltedDomain
 import WiltedLibrary
 
@@ -79,6 +80,8 @@ actor WiltedMacLibraryPublisher {
     private let sink: any LibraryIntentSink
     private var published: LibrarySnapshot?
     private var versions: [LibraryRecordKey: UInt64] = [:]
+    /// The fetch position `published` was seeded at; saved with the baseline so a relaunch resumes there.
+    private var baselineToken: LibraryChangeToken?
     private var nextLocalSeq: UInt64 = 1
     private var deliveredIntentIDs = Set<String>()
     private let statsProvider: (@Sendable () async -> LifetimeStatistics?)?
@@ -267,6 +270,7 @@ actor WiltedMacLibraryPublisher {
         published = nil
         publishedBaselineGeneration &+= 1
         versions = [:]
+        baselineToken = nil
         publishedStats = nil
         lastHeadlineProjection = nil
         hasLoadedHeadlineProjection = false
@@ -396,6 +400,7 @@ actor WiltedMacLibraryPublisher {
             case .terminal: report.terminal += 1
             }
         }
+        if !accepted.isEmpty { await saveBaseline(next, context: context) }
         if var durable = envelope, var obligation = durable.pending {
             let acknowledged = Set(accepted.map(\.key))
             obligation.remaining.removeAll { acknowledged.contains($0.key) }
@@ -445,23 +450,55 @@ actor WiltedMacLibraryPublisher {
         envelope = next
     }
 
-    /// A restarted publisher seeds from the server without treating that fetch as publication.
+    /// A restarted publisher seeds from the server without treating that fetch as publication. It
+    /// resumes from this account's saved baseline and fetches only the changes since its position;
+    /// with none saved, a position the engine rejects, or a server reset, it reads the whole zone once.
     private func seededBaseline(context: Context) async throws -> LibrarySnapshot {
         if let published { return published }
-        let batch = try await transport.fetchChanges(since: nil)
+        var saved: WiltedMacLibraryPublishedBaseline?
+        if let publicationStore, let owner = context.owner {
+            saved = await publicationStore.loadBaseline(owner: owner)
+            try await verify(context)
+        }
+        let batch: LibraryChangeBatch
+        do {
+            batch = try await transport.fetchChanges(since: saved?.token)
+        } catch CloudKitSyncError.stateCorrupt where saved != nil {
+            librarySyncLog.warning("Saved library fetch position was rejected; reading the whole zone once")
+            saved = nil
+            batch = try await transport.fetchChanges(since: nil)
+        }
         try await verify(context)
-        var snapshot = LibrarySnapshot()
-        var seededVersions = versions
+        let resumed = batch.provenance?.isFullBootstrap == true ? nil : saved
+        var snapshot = resumed?.snapshot ?? LibrarySnapshot()
+        var seededVersions = versions.merging(resumed?.versions ?? [:], uniquingKeysWith: max)
         for item in batch.changes.sorted(by: { $0.version < $1.version }) {
             snapshot = snapshot.applying(item.change)
             seededVersions[item.change.key] = max(seededVersions[item.change.key] ?? 0, item.version)
         }
+        // The baseline and its position are saved together before the transport's position moves.
+        baselineToken = batch.token
+        await saveBaseline(snapshot, versions: seededVersions, context: context)
         try await transport.commitFetchedState(batch.token)
         try await verify(context)
         versions = seededVersions
         published = snapshot
         publishedBaselineGeneration &+= 1
         return snapshot
+    }
+
+    /// Saves what this Mac knows the server holds, with the position it was fetched at. Acknowledged
+    /// pushes are saved too, in case a resumed fetch does not echo this Mac's own writes. A failed save
+    /// leaves the older copy, which is still consistent with its own position, so it is only logged.
+    private func saveBaseline(_ snapshot: LibrarySnapshot, versions: [LibraryRecordKey: UInt64]? = nil,
+                              context: Context) async {
+        guard let publicationStore, let owner = context.owner, let baselineToken else { return }
+        do {
+            try await publicationStore.saveBaseline(.init(ownerToken: owner, token: baselineToken, snapshot: snapshot,
+                                                          versions: versions ?? self.versions))
+        } catch {
+            librarySyncLog.warning("Library baseline could not be saved; the next launch resumes from an older position")
+        }
     }
 
     // MARK: - Statistics

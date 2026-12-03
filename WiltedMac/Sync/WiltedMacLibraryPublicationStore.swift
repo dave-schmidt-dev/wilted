@@ -84,6 +84,55 @@ struct WiltedMacLibraryPublicationStore: Sendable {
     }
 }
 
+/// The publisher's view of the server and the fetch position it was read at, saved as one value so
+/// the position is never ahead of the baseline it describes. A relaunch fetches only the changes
+/// since `token` and applies them to this copy, instead of reading the zone's whole history again.
+struct WiltedMacLibraryPublishedBaseline: Codable, Equatable, Sendable {
+    var schemaVersion = 1
+    var ownerToken: String
+    var token: LibraryChangeToken
+    var sources: [LibrarySource]
+    var entries: [LibraryEntry]
+    var slots: [QueueSlot]
+    var listening: [ListeningRecord]
+    var notebookEntries: [LibraryNotebookEntry]
+    var versions: [LibraryRecordKey: UInt64]
+
+    init(ownerToken: String, token: LibraryChangeToken, snapshot: LibrarySnapshot, versions: [LibraryRecordKey: UInt64]) {
+        self.ownerToken = ownerToken
+        self.token = token
+        sources = Array(snapshot.sources.values)
+        entries = Array(snapshot.entries.values)
+        slots = Array(snapshot.slots.values)
+        listening = Array(snapshot.listening.values)
+        notebookEntries = Array(snapshot.notebookEntries.values)
+        self.versions = versions
+    }
+
+    var snapshot: LibrarySnapshot {
+        LibrarySnapshot(sources: sources, entries: entries, slots: slots, listening: listening,
+                        notebookEntries: notebookEntries)
+    }
+}
+
+extension WiltedMacLibraryPublicationStore {
+    static func baselineKey(for owner: String) -> String { "library-author-baseline:\(owner)" }
+
+    /// The saved baseline for `owner`, or nil when there is none or it cannot be trusted (damaged,
+    /// another schema or another account); the caller then seeds from the whole zone once.
+    func loadBaseline(owner: String) async -> WiltedMacLibraryPublishedBaseline? {
+        guard !owner.isEmpty,
+              let bytes = try? await loadBytes(Self.baselineKey(for: owner)), !bytes.isEmpty,
+              let value = try? JSONDecoder().decode(WiltedMacLibraryPublishedBaseline.self, from: bytes),
+              value.schemaVersion == 1, value.ownerToken == owner else { return nil }
+        return value
+    }
+
+    func saveBaseline(_ value: WiltedMacLibraryPublishedBaseline) async throws {
+        try await saveBytes(Self.baselineKey(for: value.ownerToken), JSONEncoder().encode(value))
+    }
+}
+
 extension WiltedMacModel {
     /// Last durable author evidence for the currently approved account, including offline reads.
     /// Later status surfaces may display this date without treating it as mirror equality.
