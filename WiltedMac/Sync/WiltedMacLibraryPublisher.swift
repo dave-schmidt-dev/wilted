@@ -82,6 +82,8 @@ actor WiltedMacLibraryPublisher {
     private var versions: [LibraryRecordKey: UInt64] = [:]
     /// The fetch position `published` was seeded at; saved with the baseline so a relaunch resumes there.
     private var baselineToken: LibraryChangeToken?
+    /// The playback pairs last written with the baseline; a pass saves again only when they change.
+    private var savedPlaybackPairs: Set<LibraryPlaybackPair>?
     private var nextLocalSeq: UInt64 = 1
     private var deliveredIntentIDs = Set<String>()
     private let statsProvider: (@Sendable () async -> LifetimeStatistics?)?
@@ -180,6 +182,7 @@ actor WiltedMacLibraryPublisher {
         try await syncHeadlineProjection(context: context)
         if includesStats { try await publishStats(context: context, into: &report) }
         if relaysIntents { try await relayIntents(context: context, into: &report) }
+        await saveBaselineIfPlaybackPairsChanged(context: context)
         try await verify(context)
         report.publication = envelope?.fulfilled
         return report
@@ -271,6 +274,7 @@ actor WiltedMacLibraryPublisher {
         publishedBaselineGeneration &+= 1
         versions = [:]
         baselineToken = nil
+        savedPlaybackPairs = nil
         publishedStats = nil
         lastHeadlineProjection = nil
         hasLoadedHeadlineProjection = false
@@ -492,11 +496,30 @@ actor WiltedMacLibraryPublisher {
     /// Saves what this Mac knows the server holds, with the position it was fetched at. Acknowledged
     /// pushes are saved too, in case a resumed fetch does not echo this Mac's own writes. A failed save
     /// leaves the older copy, which is still consistent with its own position, so it is only logged.
+    /// A pair the poller learned mid-session (from a now-playing hint for an unchanged progress
+    /// record) is not replayed by the next launch's fetch, so it is saved when the set changes. An
+    /// idle pass compares sets in memory and writes nothing.
+    private func saveBaselineIfPlaybackPairsChanged(context: Context) async {
+        guard let published, baselineToken != nil, publicationStore != nil else { return }
+        let pairs = Self.savablePairs(await transport.knownPlaybackPairs(), in: published)
+        guard pairs != savedPlaybackPairs else { return }
+        await saveBaseline(published, context: context)
+    }
+
+    /// Only pairs for entries in the library are kept: the Mac imports positions for its own
+    /// entries, and an entry never leaves the snapshot (removal is a state), so the stored set is
+    /// bounded by library entries times devices.
+    static func savablePairs(_ pairs: Set<LibraryPlaybackPair>, in snapshot: LibrarySnapshot) -> Set<LibraryPlaybackPair> {
+        pairs.filter { snapshot.entries[$0.entryID] != nil }
+    }
+
     private func saveBaseline(_ snapshot: LibrarySnapshot, versions: [LibraryRecordKey: UInt64]? = nil,
                               context: Context) async {
         guard let publicationStore, let owner = context.owner, let baselineToken else { return }
-        let pairs = await transport.knownPlaybackPairs()
+        let pairs = Self.savablePairs(await transport.knownPlaybackPairs(), in: snapshot)
         guard (try? await verify(context)) != nil else { return }
+        // Recorded even when the write fails, so a failing store is not retried on every pass.
+        savedPlaybackPairs = pairs
         do {
             try await publicationStore.saveBaseline(.init(ownerToken: owner, token: baselineToken, snapshot: snapshot,
                                                           versions: versions ?? self.versions, playbackPairs: pairs))

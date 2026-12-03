@@ -16,6 +16,7 @@ actor PublicationBytes {
     func seedRaw(_ key: String, _ data: Data) { bytes[key] = data }
     /// Fails every saved-baseline write while true (the publication envelope is unaffected).
     var failsBaselineWrites = false
+    var baselineWrites = 0
     func failBaselineWrites(_ value: Bool) { failsBaselineWrites = value }
     func fail(_ number: Int?) { failingWrite = number }
     func setHook(_ value: (@Sendable (Int) async -> Void)?) { hook = value }
@@ -24,6 +25,7 @@ actor PublicationBytes {
     func save(_ key: String, _ value: Data) async throws {
         if key.hasPrefix("library-author-baseline:") {
             if failsBaselineWrites { throw LibraryTransportError.transport("injected baseline write failure") }
+            baselineWrites += 1
             bytes[key] = value
             return
         }
@@ -406,5 +408,36 @@ final class WiltedMacLibraryPublicationStoreTests: XCTestCase {
         let entry = try ItemID(rawValue: "entry-publication")
         let title = await scenario.server.currentSnapshot.entries[entry]?.title
         XCTAssertEqual(title, "Renamed")
+    }
+
+    func testPairLearnedMidSessionIsSavedWithoutAPushAndAnIdlePassWritesNothing() async throws {
+        let scenario = try PublicationScenario()
+        let publisher = scenario.publisher()
+        _ = try await publisher.sync(includesStats: false)
+        await scenario.transport.learn(try Self.phonePair())  // a now-playing hint, no library change
+        _ = try await publisher.sync(includesStats: false)
+        let afterLearning = await scenario.bytes.baselineWrites
+        _ = try await publisher.sync(includesStats: false)
+        _ = try await publisher.sync(includesStats: false)
+        let afterIdle = await scenario.bytes.baselineWrites
+        XCTAssertEqual(afterIdle, afterLearning, "idle passes write nothing")
+        let pushes = await scenario.transport.pushes
+        XCTAssertEqual(pushes, 1)
+        let next = scenario.relaunch()
+        _ = try await next.publisher.sync(includesStats: false)
+        let restored = await next.transport.trackedPairs
+        XCTAssertEqual(restored, [[try Self.phonePair()]])
+    }
+
+    func testOnlyPairsForLibraryEntriesAreSaved() async throws {
+        let scenario = try PublicationScenario()
+        let stray = LibraryPlaybackPair(deviceID: "phone", entryID: try ItemID(rawValue: "not-in-library"))
+        await scenario.transport.learn(try Self.phonePair())
+        await scenario.transport.learn(stray)
+        _ = try await scenario.publisher().sync(includesStats: false)
+        let next = scenario.relaunch()
+        _ = try await next.publisher.sync(includesStats: false)
+        let restored = await next.transport.trackedPairs
+        XCTAssertEqual(restored, [[try Self.phonePair()]])
     }
 }
