@@ -244,6 +244,9 @@ public protocol LibraryTransport: Sendable {
     /// A relaunched engine restores its state without an account event, so nothing else checks first.
     /// A failure leaves the owner unverified and propagates to the shared server-pressure gate.
     func verifyOwner() async throws
+    /// Forgets the reused account lookup, so the next owner check (and any write) asks iCloud again.
+    /// Local only: no request. The phone calls it on activation, when a missed account change is likeliest.
+    func expireOwnerLookup() async
     func fetchChanges(since token: LibraryChangeToken?) async throws -> LibraryChangeBatch
     func push(changes: [PendingLibraryChange]) async throws -> LibraryPushResult
     /// Idempotent by `LibraryIntent.id`.
@@ -328,6 +331,7 @@ public extension LibraryTransport {
     func operationGeneration() async -> UInt64 { 0 }
     func verifiedOwnerToken() async -> String? { nil }
     func verifyOwner() async throws {}
+    func expireOwnerLookup() async {}
     func fetchDeviceRecords(entries: Set<ItemID>) async throws -> LibraryDeviceRecords {
         let all = try await fetchDeviceRecords()
         return LibraryDeviceRecords(nowPlaying: all.nowPlaying, progress: all.progress.filter { entries.contains($0.record.entryID) })

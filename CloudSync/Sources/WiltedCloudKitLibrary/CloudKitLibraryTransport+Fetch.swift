@@ -3,6 +3,13 @@ import Foundation
 import WiltedCloudKit
 import WiltedLibrary
 
+/// When a confirmed account lookup was taken, so the transport can tell whether it may be reused.
+struct OwnerLookupStamp: Equatable {
+    let invalidations: UInt64
+    let notifications: UInt64
+    let at: Date
+}
+
 /// Engine fetch accumulation and complete-batch admission.
 extension CloudKitLibraryTransport {
     public func fetchChanges(since token: LibraryChangeToken?) async throws -> LibraryChangeBatch {
@@ -179,7 +186,9 @@ extension CloudKitLibraryTransport {
         }
         let epoch = mainEpoch
         let priorOwner = observedOwnerToken
-        let lookup = ownerLookupInvalidations
+        // Taken before the request: a change announced while it is out leaves the answer unreusable.
+        let stamp = OwnerLookupStamp(invalidations: ownerLookupInvalidations,
+                                     notifications: accountObservation.changeCount, at: clock())
         let identity = try await driver.currentAccountIdentity()
         guard !quarantined, epoch == mainEpoch, generation == operationGenerationValue,
               priorOwner == observedOwnerToken else { throw LibraryTransportError.superseded }
@@ -187,14 +196,34 @@ extension CloudKitLibraryTransport {
             await handleAccountChange(identity.currentOwnerToken == nil ? .signOut : .signIn, identity)
             guard !quarantined, generation == operationGenerationValue else { throw LibraryTransportError.superseded }
             // Reusable only if nothing invalidated it while the lookup was out and it named this owner.
-            if lookup == ownerLookupInvalidations, let token = identity.currentOwnerToken, token == observedOwnerToken {
-                confirmedOwnerLookup = lookup
+            // A different owner was already acted on above, whatever arrived meanwhile.
+            if stamp.invalidations == ownerLookupInvalidations, stamp.notifications == accountObservation.changeCount,
+               let token = identity.currentOwnerToken, token == observedOwnerToken {
+                confirmedOwnerLookup = stamp
             }
         }
     }
 
-    /// Whether the next owner check may reuse the last confirmed lookup.
-    var hasCurrentOwnerLookup: Bool { confirmedOwnerLookup == ownerLookupInvalidations }
+    /// Whether the next owner check may reuse the last confirmed lookup: nothing has invalidated it,
+    /// no system account notification has arrived since, and it is younger than `ownerLookupLifetime`
+    /// (which bounds a missed notification). Read synchronously, so it sees a notification at once.
+    var hasCurrentOwnerLookup: Bool {
+        guard let stamp = confirmedOwnerLookup, stamp.invalidations == ownerLookupInvalidations,
+              stamp.notifications == accountObservation.changeCount else { return false }
+        let age = clock().timeIntervalSince(stamp.at)
+        return age >= 0 && age < Self.ownerLookupLifetime
+    }
+
+    static let ownerLookupLifetime: TimeInterval = 15 * 60
+
+    /// The last gate before a write reaches the engine or driver. A verified owner whose lookup has
+    /// gone stale (notification, event, age) is looked up again here rather than sent under; a
+    /// different account holds the transport and supersedes the write.
+    func confirmOwnerBeforeSend(generation: UInt64, owner: String?) async throws {
+        try verifyFetchContext(generation: generation, owner: owner)
+        if owner != nil, !hasCurrentOwnerLookup { try await observeCurrentOwner(generation: generation) }
+        try verifyFetchContext(generation: generation, owner: owner)
+    }
 
     func invalidateOwnerLookup() {
         ownerLookupInvalidations &+= 1

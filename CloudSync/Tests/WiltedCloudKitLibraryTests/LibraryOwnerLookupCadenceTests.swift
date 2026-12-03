@@ -90,6 +90,94 @@ final class LibraryOwnerLookupCadenceTests: XCTestCase {
         XCTAssertEqual(lookups.count, 2)
     }
 
+    func testANotificationDuringAnInFlightLookupLeavesItUnreusable() async throws {
+        let lookups = LookupCounter(owner: "owner")
+        let gate = HoldOnce()
+        let center = NotificationCenter()
+        let driver = ScriptedDriver(identity: { await gate.pass(); return lookups.next() })
+        let transport = try endpoint(driver, owner: "owner", notifications: center)
+        let check = Task { try await transport.verifyOwner() }
+        await gate.waitUntilHeld()
+        center.post(name: .CKAccountChanged, object: nil)
+        await gate.release()
+        try await check.value
+        let reusable = await transport.hasCurrentOwnerLookup
+        XCTAssertFalse(reusable, "an answer that was out when the account changed must not be reused")
+        try await transport.verifyOwner()
+        try await transport.verifyOwner()
+        XCTAssertEqual(lookups.count, 2, "the next check asks again, then that answer is reused")
+    }
+
+    func testADifferentOwnerAnsweredDuringAnInvalidationStillHolds() async throws {
+        let lookups = LookupCounter(owner: "owner")
+        let gate = HoldOnce()
+        let center = NotificationCenter()
+        let driver = ScriptedDriver(identity: { await gate.pass(); return lookups.next() })
+        let transport = try endpoint(driver, owner: "owner", notifications: center)
+        let check = Task { try await transport.verifyOwner() }
+        await gate.waitUntilHeld()
+        lookups.owner = "different"
+        center.post(name: .CKAccountChanged, object: nil)
+        await gate.release()
+        await XCTAssertThrowsErrorAsync(try await check.value) { _ in }
+        let held = await transport.isQuarantined()
+        XCTAssertTrue(held)
+    }
+
+    func testANotificationBetweenTheCheckAndTheSendStopsTheWrite() async throws {
+        let lookups = LookupCounter(owner: "owner")
+        let zone = HoldOnce()
+        let center = NotificationCenter()
+        let record = try LibraryRecordMapper().record(publication: receipt())
+        let driver = ScriptedDriver(send: {
+            [.sent(saved: [record], failed: [], deleted: [], failedDeletes: [:]), .sendCompleted]
+        }, identity: { lookups.next() }, zone: { await zone.pass() })
+        let transport = try endpoint(driver, owner: "owner", notifications: center)
+        try await transport.verifyOwner()
+        let value = try receipt()
+        let write = Task { try await transport.publishPublication(value) }
+        await zone.waitUntilHeld() // Past the publication's own owner check, before the send.
+        lookups.owner = "different"
+        center.post(name: .CKAccountChanged, object: nil)
+        await zone.release()
+        await XCTAssertThrowsErrorAsync(try await write.value) { _ in }
+        let pending = await driver.pending
+        let held = await transport.isQuarantined()
+        XCTAssertTrue(pending.isEmpty, "nothing may be handed to the engine under the stale lookup")
+        XCTAssertTrue(held)
+        XCTAssertEqual(lookups.count, 2, "the send asked once more before writing")
+    }
+
+    func testALookupIsReusedForFifteenMinutesAtMost() async throws {
+        let lookups = LookupCounter(owner: "owner")
+        let now = Clock(Date(timeIntervalSince1970: 1_000_000))
+        let transport = try endpoint(try receiptDriver(lookups), owner: "owner")
+        await transport.setClock { now.value }
+        try await transport.verifyOwner()
+        now.advance(14 * 60 + 59)
+        try await transport.verifyOwner()
+        XCTAssertEqual(lookups.count, 1, "reused before 15 minutes")
+        now.advance(1)
+        try await transport.verifyOwner()
+        XCTAssertEqual(lookups.count, 2, "asked again at 15 minutes")
+        try await transport.publishPublication(receipt())
+        XCTAssertEqual(lookups.count, 2, "the fresh answer covers the next write")
+    }
+
+    func testExpiringTheLookupOnActivationCostsOneMoreLookup() async throws {
+        let lookups = LookupCounter(owner: "owner")
+        let concrete = try endpoint(try receiptDriver(lookups), owner: "owner")
+        let transport = concrete
+        try await runRounds(transport)
+        // Through the protocol and the shared throttle, as the phone's activation calls it.
+        let wrapped: any LibraryTransport = ThrottledLibraryTransport(wrapping: concrete, gate: TransportGate())
+        await wrapped.expireOwnerLookup()
+        let reusable = await transport.hasCurrentOwnerLookup
+        XCTAssertFalse(reusable)
+        try await runRounds(transport)
+        XCTAssertEqual(lookups.count, 2)
+    }
+
     func testAnAuthenticationErrorForcesAFreshLookup() async throws {
         let lookups = LookupCounter(owner: "owner")
         let failing = SendFailure()
@@ -174,4 +262,41 @@ private final class SendFailure: @unchecked Sendable {
         get { lock.withLock { value } }
         set { lock.withLock { value = newValue } }
     }
+}
+
+/// Parks the first caller until released; later callers pass straight through.
+private actor HoldOnce {
+    private var used = false
+    private var held = false
+    private var heldWaiters: [CheckedContinuation<Void, Never>] = []
+    private var releaser: CheckedContinuation<Void, Never>?
+    private var released = false
+
+    func pass() async {
+        guard !used else { return }
+        used = true
+        held = true
+        heldWaiters.forEach { $0.resume() }
+        heldWaiters.removeAll()
+        if released { return }
+        await withCheckedContinuation { releaser = $0 }
+    }
+
+    func waitUntilHeld() async {
+        if !held { await withCheckedContinuation { heldWaiters.append($0) } }
+    }
+
+    func release() {
+        released = true
+        releaser?.resume()
+        releaser = nil
+    }
+}
+
+private final class Clock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var now: Date
+    init(_ start: Date) { now = start }
+    var value: Date { lock.withLock { now } }
+    func advance(_ seconds: TimeInterval) { lock.withLock { now = now.addingTimeInterval(seconds) } }
 }

@@ -39,11 +39,12 @@ public actor CloudKitLibraryTransport: LibraryTransport {
     var knownOwnerToken: String?
     var observedOwnerToken: String?
     /// Moves whenever the current account may have changed (an engine account event, an account
-    /// reset or hold, a rebuilt engine, an authentication error). A live lookup taken at the current
-    /// value is reused, so a steady account costs one CloudKit lookup, not one per operation.
+    /// reset or hold, a rebuilt engine, an authentication error, an activation). A live lookup is
+    /// reused while this, the system notification count and its age allow (see `hasCurrentOwnerLookup`),
+    /// so a steady account costs one CloudKit lookup per 15 minutes, not one per operation.
     var ownerLookupInvalidations: UInt64 = 0
-    var confirmedOwnerLookup: UInt64?
-    private let accountObservation: CloudKitAccountChangeObservation
+    var confirmedOwnerLookup: OwnerLookupStamp?
+    let accountObservation: CloudKitAccountChangeObservation
     var needsFetchRebuild = false
     var freshNilDriver: Bool
     var operation: Operation?
@@ -113,9 +114,6 @@ public actor CloudKitLibraryTransport: LibraryTransport {
         (accountChanges, accountContinuation) = AsyncStream<CloudKitAccountChangeSignal>.makeStream()
         accountObservation = CloudKitAccountChangeObservation(center: accountNotifications)
         Task { [weak self] in await self?.startConsuming() }
-        accountObservation.setHandler { [weak self] in
-            Task { await self?.invalidateOwnerLookup() }
-        }
     }
 
     /// Engine events are buffered by the driver, so starting after `init` loses none.
@@ -134,6 +132,8 @@ public actor CloudKitLibraryTransport: LibraryTransport {
         catch { throw failure(error) }
     }
     public func isQuarantined() -> Bool { quarantined }
+    /// `async` so a direct call never resolves to the protocol's no-op default (async overloads win in async code).
+    public func expireOwnerLookup() async { invalidateOwnerLookup() }
 
     public func setClock(_ clock: @escaping @Sendable () -> Date) { self.clock = clock }
 
@@ -407,7 +407,7 @@ public actor CloudKitLibraryTransport: LibraryTransport {
     func runSend(saves: [CKRecord], deletes: [CKRecord.ID]) async throws -> LibrarySendAccumulator {
         let generation = operationGenerationValue
         let owner = observedOwnerToken
-        try verifyFetchContext(generation: generation, owner: owner)
+        try await confirmOwnerBeforeSend(generation: generation, owner: owner)
         outbox.set(saves)
         defer { outbox.clear() }
         sendAcc = LibrarySendAccumulator()
@@ -417,7 +417,7 @@ public actor CloudKitLibraryTransport: LibraryTransport {
         defer { operation = nil; activeEpoch = -1 }
         let target = driver
         await target.addPendingRecordZoneChanges(saves.map { .saveRecord($0.recordID) } + deletes.map { .deleteRecord($0) })
-        try verifyFetchContext(generation: generation, owner: owner)
+        try await confirmOwnerBeforeSend(generation: generation, owner: owner)
         do { try await wait { try await target.sendChanges() } }
         catch where Self.isServerReset(error) { sendAcc.zoneMissing = true }
         try verifyFetchContext(generation: generation, owner: owner)

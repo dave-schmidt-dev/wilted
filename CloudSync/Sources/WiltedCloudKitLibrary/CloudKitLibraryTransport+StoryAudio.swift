@@ -19,7 +19,7 @@ extension CloudKitLibraryTransport: LibraryStoryAudioTransport {
         let zone = mapper.mediaZoneID
         let record = try LibraryStoryAudioRecord.record(for: offer, audio: scratch, in: zone)
         try await target.ensureZone(zone)
-        try verifyFetchContext(generation: generation, owner: expectedOwner)
+        try await confirmOwnerBeforeSend(generation: generation, owner: expectedOwner)
         try await withMediaWatchdog { touch in
             try await target.saveRecordRaw(record) { _ in touch() }
         }
@@ -60,6 +60,7 @@ extension CloudKitLibraryTransport: LibraryStoryAudioTransport {
         guard isLibraryWriter else { throw LibraryTransportError.ownershipViolation("Only the Mac can remove a reading.") }
         let generation = try await storyContext(expectedOwner)
         let id = try LibraryStoryAudioRecord.id(for: offer, in: mapper.mediaZoneID)
+        try await confirmOwnerBeforeSend(generation: generation, owner: expectedOwner)
         try await driver.deleteRecordsRaw([id])
         try verifyFetchContext(generation: generation, owner: expectedOwner)
     }

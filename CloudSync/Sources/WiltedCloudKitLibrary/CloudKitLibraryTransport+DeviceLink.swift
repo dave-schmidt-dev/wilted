@@ -82,6 +82,7 @@ extension CloudKitLibraryTransport {
             try verifyFetchContext(generation: generation, owner: owner)
             let id = try mapper.recordID(deviceLinkFor: deviceID)
             do {
+                try await confirmOwnerBeforeSend(generation: generation, owner: owner)
                 try await driver.deleteRecordsRaw([id])
                 try await observeCurrentOwner(generation: generation)
                 try verifyFetchContext(generation: generation, owner: owner)

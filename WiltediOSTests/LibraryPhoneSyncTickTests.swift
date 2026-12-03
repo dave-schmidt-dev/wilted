@@ -87,7 +87,10 @@ private struct CountingPhoneTransport: LibraryTransport {
     /// Throws a Retry-After rate limit from the next `poll` while armed.
     let limit: PhoneLimit
     let roundBarrier: PhoneRoundBarrier
+    /// Calls that make no request (kept out of `calls`, which counts server traffic).
+    var local = PhoneCalls()
 
+    func expireOwnerLookup() async { local.bump("expireOwnerLookup"); await inner.expireOwnerLookup() }
     func fetchChanges(since token: LibraryChangeToken?) async throws -> LibraryChangeBatch {
         calls.bump("fetchChanges"); return try await inner.fetchChanges(since: token)
     }
@@ -141,6 +144,7 @@ final class LibraryPhoneSyncTickTests: XCTestCase {
         let server: InMemoryLibraryServer
         let roundBarrier: PhoneRoundBarrier
         let timerBarrier: PhoneTimerBarrier
+        let local: PhoneCalls
     }
 
     private let entry = try! ItemID(rawValue: "item-a")
@@ -151,10 +155,11 @@ final class LibraryPhoneSyncTickTests: XCTestCase {
         let limit = PhoneLimit()
         let roundBarrier = PhoneRoundBarrier()
         let timerBarrier = PhoneTimerBarrier()
+        let local = PhoneCalls()
         let server = InMemoryLibraryServer(writerDeviceID: "mac")
         let transport = CountingPhoneTransport(
             inner: InMemoryLibraryTransport(deviceID: "phone", server: server), calls: calls, limit: limit,
-            roundBarrier: roundBarrier)
+            roundBarrier: roundBarrier, local: local)
         UserDefaults(suiteName: "library-phone-tick-tests")!.removePersistentDomain(forName: "library-phone-tick-tests")
         let model = LibraryAppModel(
             transport: transport, deviceID: "phone",
@@ -170,7 +175,7 @@ final class LibraryPhoneSyncTickTests: XCTestCase {
         await model.sceneBecameActive()
         await model.start()
         return Rig(model: model, time: time, calls: calls, limit: limit, server: server,
-                   roundBarrier: roundBarrier, timerBarrier: timerBarrier)
+                   roundBarrier: roundBarrier, timerBarrier: timerBarrier, local: local)
     }
 
     func testAnIdlePhoneInFrontMakesAtMostAboutTwoAndAThirdRequestsAMinute() async throws {
@@ -188,6 +193,16 @@ final class LibraryPhoneSyncTickTests: XCTestCase {
         XCTAssertEqual(rig.calls.count("fetchDeviceRecords") + rig.calls.count("mediaOffers") + rig.calls.count("intentOutcomes"), 0,
                        "records, offers and outcomes ride the one read")
         XCTAssertLessThanOrEqual(Double(spent) / 10, 2.35, "idle requests per minute: \(spent) in 10 minutes")
+    }
+
+    /// A suspended phone may have missed iCloud's account-change notice, so activation makes the
+    /// next round ask which account is signed in before it writes anything.
+    func testComingToTheFrontExpiresTheReusedAccountLookup() async throws {
+        let rig = try await makeRig()
+        let before = rig.local.count("expireOwnerLookup")
+        await rig.model.sceneBecameBackground()
+        await rig.model.sceneBecameActive()
+        XCTAssertEqual(rig.local.count("expireOwnerLookup"), before + 1)
     }
 
     func testABackgroundedPhoneThatIsNotPlayingRoundsOnlyEveryFiveMinutes() async throws {

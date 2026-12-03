@@ -23,7 +23,7 @@ All notable changes to this project are documented in this file.
 - The Mac no longer sends the headline catalog to iCloud as dozens of separate requests, and feed refreshes no longer trigger an immediate send. The catalog goes up at most once per 30-second sync round in about three requests, which ends bursts of 60 or more requests a few times an hour.
 - Spoken headlines, weather alerts, the morning report and queued stories now play at one consistent loudness. The quieter Kokoro voices had failed the bulletin loudness check, which dropped the bulletin.
 - The push gate no longer fails when a Time Machine network volume is mounted, or when the installed Wilted app writes headline audio while the gate runs.
-- The Mac no longer asks iCloud which account is signed in on every 30-second sync round (about 2 extra requests a minute), and neither device asks twice more for every library read or publication receipt. The answer is kept until iCloud or the system reports an account change, the account is reset after review, or a request fails because the account is unavailable; a different account still holds sending.
+- The Mac no longer asks iCloud which account is signed in on every 30-second sync round (about 2 extra requests a minute), and neither device asks twice more for every library read or publication receipt. The answer is kept for at most 15 minutes, and asked again sooner when iCloud or the system reports an account change, the account is reset after review, a request fails because the account is unavailable, or the iPhone app comes to the front. A write whose answer went stale asks again before it is sent, and a different account still holds sending.
 
 ## [0.10.5] - 2026-12-01
 

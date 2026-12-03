@@ -46,6 +46,8 @@ extension LibraryAppModel {
         resumeSuspendedDirectRuns()
         handoffState.interruptions?.appBecameActive()
         guard started else { return }
+        // A suspended phone may have missed the account-change notice, so this round asks iCloud again.
+        await transport.expireOwnerLookup()
         tickState.forceFull = true
         await updateSyncTick()
         _ = await tickState.tick?.requestSoon()
