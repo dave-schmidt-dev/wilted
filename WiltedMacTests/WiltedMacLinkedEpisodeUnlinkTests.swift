@@ -157,6 +157,7 @@ final class WiltedMacLinkedEpisodeUnlinkTests: XCTestCase {
         let association = try await store.applyEpisodeAssociation(preview)
         await model.reloadLibraryRows()
         model.librarySyncController?.requestPublish()
+        await controller.tickRound()
         try await waitFor("association published") {
             await server.currentSnapshot.entries[second.itemID]?.episodeAssociation?.groupID == association.associationID
         }
@@ -165,6 +166,7 @@ final class WiltedMacLinkedEpisodeUnlinkTests: XCTestCase {
         let unlink = try XCTUnwrap(prepared)
         let reversed = await model.unlinkEpisodes(unlink)
         XCTAssertTrue(reversed)
+        await controller.tickRound()
         try await waitFor("reversal published") {
             let entries = await server.currentSnapshot.entries
             return entries[second.itemID]?.episodeAssociation == nil && entries[first.itemID]?.episodeAssociation == nil

@@ -243,7 +243,7 @@ final class WiltedMacLibrarySyncStatusTests: XCTestCase {
         let controller = try XCTUnwrap(model.librarySyncController)
         try await eventually("the first round and pass") {
             let running = await controller.inbound?.poller?.isRunning ?? false
-            return running && counts.count("poll") >= 1 && controller.passCount >= 2 && model.librarySyncActivity.lastCheckedAt != nil
+            return running && counts.count("poll") >= 1 && controller.passCount >= 1 && model.librarySyncActivity.lastCheckedAt != nil
         }
         XCTAssertEqual(model.librarySyncStatus.phase, .sent)
         XCTAssertNotNil(model.librarySyncActivity.lastSentAt, "the seeded library was acknowledged")

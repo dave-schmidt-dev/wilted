@@ -126,6 +126,7 @@ extension WiltedMacModel {
         mediaRequestConsumer: WiltedMacLibraryIntentSink.Consumer? = nil,
         inboundMaintenance: (@Sendable () async -> Void)? = nil,
         debounce: Duration = .seconds(2),
+        minimumInterval: Duration = .seconds(30),
         account accountSource: WiltedMacLibraryAccountSource? = nil
     ) -> Bool {
         stopLibrarySync()
@@ -336,7 +337,7 @@ extension WiltedMacModel {
             try await publisher.notebookWriteAuthority(for: entryID)
         }
         let controller = WiltedMacLibrarySyncController(
-            model: self, publisher: publisher, sink: sink, debounce: debounce
+            model: self, publisher: publisher, sink: sink, debounce: debounce, minimumInterval: minimumInterval
         )
         controller.inbound = inbound
         // The Mac's one 30 s sync round: reads, then its own writes (state, statistics, checkpoint).

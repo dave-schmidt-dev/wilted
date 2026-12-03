@@ -78,7 +78,9 @@ final class WiltedMacModelLibrarySyncTests: XCTestCase {
         let sink = WiltedMacLibraryIntentSink()
         let publisher = WiltedMacLibraryPublisher(source: source(store),
             transport: InMemoryLibraryTransport(deviceID: "mac-test", server: server), sink: sink, isEnabled: true)
-        let controller = WiltedMacLibrarySyncController(model: model, publisher: publisher, sink: sink, debounce: .zero)
+        let controller = WiltedMacLibrarySyncController(
+            model: model, publisher: publisher, sink: sink, debounce: .zero, minimumInterval: .zero
+        )
         try await eventually("initial publication") { controller.passCount == 1 }
         let baseline = model.librarySyncPublicationInputs()
         let reads = await store.podcastLibrarySnapshotFetchCount
@@ -495,7 +497,9 @@ final class WiltedMacModelLibrarySyncTests: XCTestCase {
             let row = try XCTUnwrap(model.subscriptions.first { $0.id == id.rawValue })
             let server = InMemoryLibraryServer(writerDeviceID: "mac-test")
             let transport = InMemoryLibraryTransport(deviceID: "mac-test", server: server)
-            XCTAssertTrue(model.startLibrarySyncIfEnabled(environment: flagOn, transport: transport, debounce: .milliseconds(1)))
+            XCTAssertTrue(model.startLibrarySyncIfEnabled(
+                environment: flagOn, transport: transport, debounce: .milliseconds(1), minimumInterval: .zero
+            ))
             await model.librarySyncController?.inbound?.stop()?.value
             XCTAssertNil(model.librarySyncController?.inbound?.poller)
             try await eventually("initial publisher title") { await server.currentSnapshot.sources[id]?.title == "Publisher" }
@@ -528,14 +532,16 @@ final class WiltedMacModelLibrarySyncTests: XCTestCase {
         XCTAssertEqual(snapshot.queue.map(\.entryID), [ids[0], ids[1]])
         XCTAssertEqual(snapshot.sources.count, 1)
 
-        // Queue reorder: the store changes, then the model's observed queue moves.
+        // Queue reorder: the store changes, then the model's observed queue moves; the next sync round publishes it.
         try await store.replacePodcastQueue(try PodcastQueueState(episodeIDs: [ids[1], ids[0]]))
         model.podcastQueueIDs = [ids[1].rawValue, ids[0].rawValue]
+        await model.librarySyncController?.tickRound()
         try await eventually("queue reorder") { await server.currentSnapshot.queue.first?.entryID == ids[1] }
 
         // Removal: retiring drops the episode from the observed queue, as the model's reload does.
         _ = try await store.retireEpisode(ids[0])
         model.podcastQueueIDs = [ids[1].rawValue]
+        await model.librarySyncController?.tickRound()
         try await eventually("retire") { await server.currentSnapshot.entries[ids[0]]?.removal == .retired }
         snapshot = await server.currentSnapshot
         XCTAssertEqual(snapshot.queue.map(\.entryID), [ids[1]])

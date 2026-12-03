@@ -186,9 +186,16 @@ final class WiltedMacLibraryAccountTests: XCTestCase {
         XCTAssertEqual(bound?.state, .bound)
         XCTAssertEqual(bound?.ownerToken, token(ownerName), "the owner is stored hashed")
         XCTAssertNotNil(controller.inbound?.poller, "the poller starts once the owner is bound")
+        // The gate opening starts the poller, whose first round is the one pass; its publish request
+        // is left to that round. An edit after it waits for the next round.
+        try await eventually("first round publishes for the owner") {
+            controller.passCount >= 1 && controller.triggersDeferredToRound >= 1 && !controller.pendingTrigger
+        }
+        XCTAssertEqual(controller.passCount, 1, "opening the gate makes one pass, not two")
         try await seed(store)
-        controller.requestPublish()
-        try await eventually("publish for the owner") { await server.currentSnapshot.entries.count == 1 }
+        await controller.tickRound()
+        let published = await server.currentSnapshot.entries.count
+        XCTAssertEqual(published, 1, "the next round publishes for the owner")
         await relaunchBoundary(model)
 
         let (relaunched, _) = try await launch(directory)

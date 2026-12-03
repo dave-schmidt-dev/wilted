@@ -5,9 +5,8 @@ import XCTest
 @testable import WiltedMac
 @testable import WiltedProducer
 
-/// Automatic headline work (feed refreshes, pruning, topic reconciliation) never starts its own
-/// publisher pass: the catalog goes out with the next 30 s sync round. Only an owner action asks
-/// for a pass at once.
+/// While the inbound poller is running, neither automatic headline work nor `requestPublish()`
+/// starts its own publisher pass: the catalog goes out with the next 30 s sync round (`tickRound()`).
 @MainActor
 final class WiltedMacHeadlinePublishTimingTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
@@ -51,7 +50,11 @@ final class WiltedMacHeadlinePublishTimingTests: XCTestCase {
         XCTAssertEqual(controller.passCount, settled + 1, "the next round carries them in one pass")
 
         controller.requestPublish()
-        await WiltedMacHeadless.eventually("owner action pass") { controller.passCount == settled + 2 }
+        await Task.yield()
+        XCTAssertEqual(controller.passCount, settled + 1, "while the poller runs, requestPublish waits for the next round")
+
+        await controller.tickRound()
+        XCTAssertEqual(controller.passCount, settled + 2, "tickRound publishes the pending change")
         model.stopLibrarySync()
         await model.waitForLibrarySyncShutdown()
     }
