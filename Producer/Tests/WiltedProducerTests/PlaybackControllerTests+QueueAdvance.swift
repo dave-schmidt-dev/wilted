@@ -108,6 +108,39 @@ extension PlaybackControllerTests {
         XCTAssertNil(controller.recoverableFault)
     }
 
+    /// A morning report played to its end leaves the queue once playback has
+    /// moved past it, both when a successor starts and when nothing follows.
+    func testAFinishedMorningReportLeavesTheQueue() async throws {
+        let path = storeURL(); let root = path.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let store = try LocalLibraryStore(url: path)
+        for (day, followers) in [("December 2", [71]), ("December 3", [])] {
+            let reportID = try LocalLibraryStore.reportItemID(script: "script", day: day)
+            let stored = try await queueRevision(index: followers.isEmpty ? 72 : 70, root: root, store: store, itemID: reportID)
+            _ = try await store.saveMorningReport(MorningReportSave(
+                itemID: reportID, revision: stored.revision, mediaURL: stored.mediaURL,
+                title: "Morning report, \(day)", createdAt: Date()))
+            var ids = [reportID]
+            for index in followers { ids.append(try await queueRevision(index: index, root: root, store: store).revision.itemID) }
+            try await store.replacePodcastQueue(try PodcastQueueState(episodeIDs: ids, currentEpisodeID: reportID))
+            let backend = FakeBackend()
+            let controller = PlaybackController(store: store, backend: backend)
+            let log = AdvanceLog()
+            controller.podcastStateHandler = { id, _ in log.observed.append(id) }
+            controller.playbackDidFinishHandler = { log.finishes += 1 }
+            await controller.restorePodcastQueue()
+            try controller.play()
+            backend.finish(successfully: true)
+            await waitUntil { !log.observed.isEmpty || log.finishes > 0 }
+            let state = try await store.podcastQueueState()
+            XCTAssertEqual(state.episodeIDs, Array(ids.dropFirst()), "\(day): the finished report left the queue")
+            XCTAssertEqual(state.currentEpisodeID, ids.dropFirst().first)
+            XCTAssertEqual(controller.itemID, ids.last)
+            XCTAssertEqual(backend.isPlaying, !followers.isEmpty)
+        }
+    }
+
     private func advanceRig(
         _ indices: [Int], current: Int = 0, root: URL, store: LocalLibraryStore
     ) async throws -> ([ItemID], FakeBackend, PlaybackController, AdvanceLog) {

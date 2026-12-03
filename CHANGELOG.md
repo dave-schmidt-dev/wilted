@@ -16,6 +16,7 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- A morning report played to the end now leaves the Larder queue, and each new report clears every earlier one from the queue, played or not. Before, a report you had heard stayed queued behind the next day's.
 - The Mac sends the headline bulletin with the 30-second sync instead of on its own timer.
 - The Mac sends the headline bulletin once per refresh instead of twice.
 - An edit on the Mac now goes to iCloud with the next 30-second sync instead of in its own send.

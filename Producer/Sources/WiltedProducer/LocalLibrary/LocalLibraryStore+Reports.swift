@@ -81,11 +81,13 @@ extension LocalLibraryStore {
         }
         for book in previous { book.isRemoved = true }
         let retired = Set(previous.map(\.id))
+        // Every earlier report leaves the queue, played or not: a report is only for its own day.
+        let expired = Set(books.filter { $0.sourceFormat == Self.reportSourceFormat }.map(\.id))
         let queue = try context.fetch(FetchDescriptor<LocalLibrarySchemaV6Models.PodcastQueueRecord>())
-        for record in queue where retired.contains(record.episodeID) { context.delete(record) }
+        for record in queue where expired.contains(record.episodeID) { context.delete(record) }
         // Stored positions keep the current-item offset, so shifting every row by one keeps
         // order and the current marker; the new report takes position 0.
-        for record in queue where !retired.contains(record.episodeID) { record.position += 1 }
+        for record in queue where !expired.contains(record.episodeID) { record.position += 1 }
         context.insert(LocalLibrarySchemaV17Models.AudiobookRecord(
             id: report.itemID.rawValue, title: report.title, author: nil,
             durationSeconds: report.revision.durationSeconds, chapters: Data("[]".utf8),
@@ -111,6 +113,24 @@ extension LocalLibraryStore {
         }
         try context.save()
         return .saved(retired: retired.compactMap { try? ItemID(rawValue: $0) }.sorted { $0.rawValue < $1.rawValue })
+    }
+}
+
+extension LocalLibraryStore {
+    /// Takes a morning report out of the queue once it has been played to the end. Called after
+    /// playback has moved past it, so it never removes the item still being played. Anything that
+    /// is not a completed report is left alone. Returns whether a queue row was removed.
+    @discardableResult
+    public func dequeueFinishedMorningReport(_ itemID: ItemID) throws -> Bool {
+        let context = ModelContext(container)
+        let books = try context.fetch(FetchDescriptor<LocalLibrarySchemaV17Models.AudiobookRecord>())
+        guard books.contains(where: { $0.id == itemID.rawValue && $0.sourceFormat == Self.reportSourceFormat })
+        else { return false }
+        let completed = try context.fetch(FetchDescriptor<LocalLibrarySchemaV21Models.PlaybackRecord>())
+            .contains { $0.itemID == itemID.rawValue && $0.completed }
+        guard completed, try podcastQueueState().episodeIDs.contains(itemID) else { return false }
+        try removePodcastQueueEpisode(itemID)
+        return true
     }
 }
 

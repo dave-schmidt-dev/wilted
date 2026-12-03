@@ -39,6 +39,9 @@ extension PlaybackController {
             skipped.insert(next)
             anchor = next
         }
+        // Nothing follows: a finished report still leaves the queue.
+        _ = try? await store.dequeueFinishedMorningReport(completedItemID)
+        guard generation == loadedBackendGeneration, itemID == completedItemID else { return }
         finishAdvance(completedItemID, skippedTo: lastMediaFailure)
     }
 
@@ -60,6 +63,8 @@ extension PlaybackController {
             activeGeneration = nextGeneration
             activeItemID = next
             try await store.setCurrentPodcastQueueEpisode(next)
+            // The successor is now the durable current item, so a finished report can go.
+            _ = try? await store.dequeueFinishedMorningReport(completedItemID)
             guard loadedBackendGeneration == activeGeneration, itemID == activeItemID else { return .settled }
             podcastStateHandler?(next, nil)
         } catch is CancellationError {

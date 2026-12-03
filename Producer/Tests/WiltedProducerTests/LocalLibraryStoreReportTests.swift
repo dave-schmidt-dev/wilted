@@ -89,6 +89,30 @@ struct LocalLibraryStoreReportTests {
         #expect(try await store.saveMorningReport(second) == .saved(retired: []))
         let books = try await store.audiobooks()
         #expect(books.first { $0.itemID == first.itemID }?.isRemoved == false)
+        // Played or not, yesterday's report leaves the queue; the new one sits first.
+        #expect(try await store.podcastQueueState().episodeIDs == [second.itemID])
+    }
+
+    @Test func dequeueFinishedMorningReportTakesOnlyACompletedReport() async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let store = fixture.store
+        let report = try makeSave(fixture, script: "one", day: "October 9", createdAt: Date(timeIntervalSince1970: 1_000))
+        _ = try await store.saveMorningReport(report)
+        let other = try ItemID.audiobook(contentDigest: String(repeating: "b", count: 64), layout: "x", volume: 0)
+        try await store.addPodcastQueueEpisode(other)
+        // Not yet played: stays.
+        #expect(try await store.dequeueFinishedMorningReport(report.itemID) == false)
+        // Not a report: stays.
+        #expect(try await store.dequeueFinishedMorningReport(other) == false)
+        let duration = report.revision.durationSeconds
+        try await store.save(playback: PlaybackState(
+            itemID: report.itemID, revisionID: report.revision.revisionID, sessionID: "session",
+            sequence: 1, positionSeconds: duration, durationSeconds: duration, completed: true,
+            intent: .progress, deviceID: "mac", updatedAt: Timestamp(Date(timeIntervalSince1970: 1_500))))
+        #expect(try await store.dequeueFinishedMorningReport(report.itemID) == true)
+        #expect(try await store.podcastQueueState().episodeIDs == [other])
+        #expect(try await store.audiobooks().first { $0.itemID == report.itemID }?.isRemoved == false)
     }
 
     @Test func aSavedReportStoresItsTranscriptForTheSameRevision() async throws {
