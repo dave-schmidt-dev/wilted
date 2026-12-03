@@ -369,6 +369,32 @@ struct PodcastFeedClientTests {
         #expect(published == published.sorted())
     }
 
+    @Test func overflowingFeedMatchesEquivalentSmallFeedEpisodesAndNotes() async throws {
+        let overflow = 5
+        let total = PodcastFeedClient.maximumEpisodeCount + overflow
+        let itemXML: (Int) -> String = { index in
+            let published = Date(timeIntervalSince1970: 1_700_000_000 + Double(index) * 3_600)
+            let notesXML = index.isMultiple(of: 2)
+                ? "<description><![CDATA[<p>Summary \(index)</p>]]></description>"
+                  + "<content:encoded><![CDATA[<p>Full &amp; detailed notes \(index) with <a href=\"https://example.test/\(index)\">link</a></p>]]></content:encoded>"
+                : "<description>Plain notes \(index)</description>"
+            return "<item><title>Episode \(index)</title><guid>guid-\(index)</guid>"
+                + "<pubDate>\(Self.rfc822.string(from: published))</pubDate>"
+                + notesXML
+                + "<enclosure url=\"https://cdn.example.test/\(index).mp3\" type=\"audio/mpeg\" /></item>"
+        }
+        let allItems = (0..<total).map(itemXML).joined()
+        let keptOnlyItems = (overflow..<total).map(itemXML).joined()
+        let ns = #"xmlns:content="http://purl.org/rss/1.0/modules/content/""#
+
+        let largeResult = try await client(xml: "<rss \(ns)><channel><title>Show</title>\(allItems)</channel></rss>").load(sourceURL)
+        let smallResult = try await client(xml: "<rss \(ns)><channel><title>Show</title>\(keptOnlyItems)</channel></rss>").load(sourceURL)
+
+        #expect(largeResult.droppedEpisodeCount == overflow)
+        #expect(smallResult.droppedEpisodeCount == 0)
+        #expect(largeResult.episodes == smallResult.episodes)
+    }
+
     /// An undated episode cannot claim to be recent, so it yields to every dated
     /// episode when the ceiling forces a choice.
     @Test func undatedEpisodesLoseToDatedOnesAtTheCeiling() async throws {

@@ -65,6 +65,7 @@ final class PodcastRSSParser: NSObject, XMLParserDelegate {
             artworkURL: artworkURL, createdAt: Timestamp(createdAt)
         )
         var episodes: [PodcastEpisode] = []
+        var notesByItemID: [ItemID: [String: String]] = [:]
         for item in completedItems {
             guard let enclosureURL = item.enclosureURL else { continue }
             guard PodcastFeedClient.isHTTPS(enclosureURL) else {
@@ -81,19 +82,38 @@ final class PodcastRSSParser: NSObject, XMLParserDelegate {
             let artworkURL = safeArtworkURL(item.artworkURL)
             let episodeLink = Self.episodeLink(item.link, feedURL: feedURL, enclosureURL: enclosureURL)
             let episodeID = try ItemID.derivePodcastEpisode(feedURL: feedURL, rssGUID: guid, enclosureURL: enclosureURL)
+            // Keep the first occurrence's candidates to match `deduplicatedByItemID()`.
+            if notesByItemID[episodeID] == nil {
+                notesByItemID[episodeID] = item.notesCandidates
+            }
             episodes.append(try PodcastEpisode(
                 itemID: episodeID, feedID: feedID, feedURL: feedURL, rssGUID: guid,
                 title: title, author: author, publishedTime: item.publishedAt.map(Timestamp.init),
                 enclosureURL: enclosureURL, enclosureMediaType: enclosureType,
                 enclosureByteCount: item.enclosureLength, durationSeconds: item.duration,
                 artworkURL: artworkURL, transcriptSources: item.transcriptSources, chapterSource: item.chapterSource,
-                notes: Self.notes(from: item.notesCandidates),
+                notes: nil,
                 episodeLink: episodeLink,
                 createdAt: Timestamp(createdAt)
             ))
         }
         let (kept, dropped) = Self.newestEpisodes(episodes.deduplicatedByItemID())
-        return LoadedPodcastFeed(feed: feed, episodes: kept, droppedEpisodeCount: dropped)
+        let episodesWithNotes = try kept.map { episode in
+            guard let candidates = notesByItemID[episode.itemID], !candidates.isEmpty,
+                  let notes = Self.notes(from: candidates) else {
+                return episode
+            }
+            return try PodcastEpisode(
+                itemID: episode.itemID, feedID: episode.feedID, feedURL: episode.feedURL, rssGUID: episode.rssGUID,
+                title: episode.title, author: episode.author, publishedTime: episode.publishedTime,
+                enclosureURL: episode.enclosureURL, enclosureMediaType: episode.enclosureMediaType,
+                enclosureByteCount: episode.enclosureByteCount, durationSeconds: episode.durationSeconds,
+                artworkURL: episode.artworkURL, transcriptSources: episode.transcriptSources,
+                chapterSource: episode.chapterSource, notes: notes, episodeLink: episode.episodeLink,
+                createdAt: episode.createdAt
+            )
+        }
+        return LoadedPodcastFeed(feed: feed, episodes: episodesWithNotes, droppedEpisodeCount: dropped)
     }
 
     /// The episode's own page from an RSS `<link>`, or nil when it is unsafe.
@@ -355,93 +375,6 @@ private let supportedAudioTypes: Set<String> = [
     "audio/aac", "audio/flac", "audio/m4a", "audio/mp3", "audio/mp4", "audio/mpeg",
     "audio/ogg", "audio/opus", "audio/wav", "audio/x-flac", "audio/x-m4a", "audio/x-wav",
 ]
-
-/// Show notes as readable text: block tags become line breaks, list items
-/// become dashes, links keep their address after the text (the address is
-/// often the only spelling of a sponsor or a guest's site that speech-to-text
-/// will never produce), everything else is stripped, and entities decoded.
-///
-/// Hand-rolled rather than `NSAttributedString(html:)`: that route loads
-/// WebKit, must run on the main thread, and is the wrong tool for a parser
-/// that runs off it on every refresh. Plain text without tags is also a
-/// safer thing to keep and hand to a language model than markup.
-func plainText(fromHTML html: String) -> String {
-    var text = html
-    func replace(_ pattern: String, with template: String) {
-        text = text.replacingOccurrences(
-            of: pattern, with: template, options: [.regularExpression, .caseInsensitive]
-        )
-    }
-    replace(#"<\s*(script|style)[^>]*>[\s\S]*?<\s*/\s*\1\s*>"#, with: "")
-    replace(#"<!--[\s\S]*?-->"#, with: "")
-    replace(#"<\s*a\b[^>]*\bhref\s*=\s*"([^"]*)"[^>]*>([\s\S]*?)<\s*/\s*a\s*>"#, with: "$2 ($1)")
-    replace(#"<\s*a\b[^>]*\bhref\s*=\s*'([^']*)'[^>]*>([\s\S]*?)<\s*/\s*a\s*>"#, with: "$2 ($1)")
-    replace(#"<\s*br\s*/?\s*>"#, with: "\n")
-    // An item opens its own line; its close adds nothing, or every list
-    // would be double-spaced.
-    replace(#"<\s*li\b[^>]*>"#, with: "\n- ")
-    replace(#"<\s*/\s*li\s*>"#, with: "")
-    replace(#"<\s*/\s*(p|div|ul|ol|h[1-6]|tr|blockquote|pre|table)\s*>"#, with: "\n")
-    replace(#"<\s*(p|div|h[1-6]|tr|blockquote|pre|table)\b[^>]*>"#, with: "\n")
-    replace(#"<[^>]+>"#, with: "")
-    text = decodingHTMLEntities(text)
-    // "text (url)" where the text already is the address reads twice; keep one.
-    replace(#"(\S+) \(\s*(https?://)?(www\.)?\1/?\s*\)"#, with: "$1")
-    // ICU spells a code point `\x{...}`; Swift's `\u{...}` is not a regex
-    // escape and an invalid pattern silently replaces nothing.
-    let lines = text.components(separatedBy: "\n").map {
-        $0.replacingOccurrences(of: #"[ \t\x{00A0}]+"#, with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespaces)
-    }
-    var collapsed: [String] = []
-    for line in lines where !(line.isEmpty && collapsed.last?.isEmpty != false) {
-        // Markup indentation between items became a blank line; consecutive
-        // items stay together.
-        if line.hasPrefix("- "), collapsed.last == "", collapsed.dropLast().last?.hasPrefix("- ") == true {
-            collapsed.removeLast()
-        }
-        collapsed.append(line)
-    }
-    return collapsed.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-}
-
-private func decodingHTMLEntities(_ text: String) -> String {
-    let named: [String: String] = [
-        "amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "nbsp": "\u{00A0}",
-        "ndash": "\u{2013}", "mdash": "\u{2014}", "hellip": "\u{2026}", "copy": "\u{00A9}",
-        "lsquo": "\u{2018}", "rsquo": "\u{2019}", "ldquo": "\u{201C}", "rdquo": "\u{201D}",
-    ]
-    var result = ""
-    var remainder = Substring(text)
-    while let ampersand = remainder.firstIndex(of: "&") {
-        result += remainder[..<ampersand]
-        let afterAmpersand = remainder[remainder.index(after: ampersand)...]
-        guard let semicolon = afterAmpersand.firstIndex(of: ";"),
-              afterAmpersand.distance(from: afterAmpersand.startIndex, to: semicolon) <= 8 else {
-            result.append("&")
-            remainder = afterAmpersand
-            continue
-        }
-        let name = String(afterAmpersand[..<semicolon])
-        let decoded: String?
-        if name.hasPrefix("#x") || name.hasPrefix("#X") {
-            decoded = UInt32(name.dropFirst(2), radix: 16).flatMap(Unicode.Scalar.init).map { String(Character($0)) }
-        } else if name.hasPrefix("#") {
-            decoded = UInt32(name.dropFirst()).flatMap(Unicode.Scalar.init).map { String(Character($0)) }
-        } else {
-            decoded = named[name]
-        }
-        if let decoded {
-            result += decoded
-            remainder = afterAmpersand[afterAmpersand.index(after: semicolon)...]
-        } else {
-            result.append("&")
-            remainder = afterAmpersand
-        }
-    }
-    result += remainder
-    return result
-}
 
 private func normalizedMediaType(_ value: String?) -> String? {
     value?.split(separator: ";", maxSplits: 1).first.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
