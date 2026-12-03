@@ -13,6 +13,7 @@ final class BulletinProducerHarness: @unchecked Sendable {
     private var _publishCount = 0
     private var _fetchCount = 0
     private var _newsFetches = 0
+    private var _publishCountsAtNewsFetch: [Int] = []
     private var _retainedCandidates: [[NewsHeadlineCandidate]] = []
     private var _now = Date(timeIntervalSince1970: 1_800_000_000)
     private var _publishError: Error?
@@ -32,6 +33,7 @@ final class BulletinProducerHarness: @unchecked Sendable {
         set { lock.withLock { _published = newValue } }
     }
     var publishCount: Int { lock.withLock { _publishCount } }
+    var publishCountsAtNewsFetch: [Int] { lock.withLock { _publishCountsAtNewsFetch } }
     var newsFetches: Int { lock.withLock { _newsFetches } }
     var retainedCandidates: [[NewsHeadlineCandidate]] { lock.withLock { _retainedCandidates } }
     var now: Date {
@@ -61,7 +63,10 @@ final class BulletinProducerHarness: @unchecked Sendable {
         BulletinProducer(
             settings: { [self] in settings },
             newsItems: { [self] in
-                lock.withLock { _newsFetches += 1 }
+                lock.withLock {
+                    _newsFetches += 1
+                    _publishCountsAtNewsFetch.append(_publishCount)
+                }
                 if let newsError { throw newsError }
                 return items
             },
@@ -411,6 +416,79 @@ final class BulletinProducerTests: XCTestCase {
         XCTAssertEqual(read, value)
         let stored = try await inner.fetchBulletins()
         XCTAssertEqual(stored, value)
+    }
+
+    // MARK: Publish count
+
+    func testExpiredHeadlineWithNewOrNoCandidatesPublishesOncePerPoll() async throws {
+        let h = BulletinProducerHarness()
+        let producer = h.producer()
+        await producer.poll()
+        h.items = [h.item("a")]
+        await producer.poll()
+        XCTAssertEqual(h.publishCount, 2)
+
+        // Expired headline + new candidate -> single publish at the end.
+        h.advance(minutes: 61)
+        h.items = [h.item("b")]
+        await producer.poll()
+        XCTAssertEqual(h.publishCount, 3)
+        XCTAssertEqual(h.published?.headlines.map(\.id), ["headline:b"])
+
+        // Expired headline + no new candidates -> single publish at the end.
+        h.advance(minutes: 61)
+        h.items = []
+        await producer.poll()
+        XCTAssertEqual(h.publishCount, 4)
+        XCTAssertEqual(h.published?.headlines, [])
+    }
+
+    func testSwitchChangePublishesBeforeNewsFetchAndAtMostOnceMoreAfter() async throws {
+        let h = BulletinProducerHarness()
+        let producer = h.producer()
+
+        await producer.poll()
+        XCTAssertEqual(h.publishCountsAtNewsFetch.last, 1, "first switch-on publishes before news fetch")
+        XCTAssertEqual(h.publishCount, 1)
+
+        // Switch change + new candidate -> 1 publish before news fetch, 1 after.
+        h.settings.alertsEnabled = false
+        h.items = [h.item("a")]
+        await producer.poll()
+        XCTAssertEqual(h.publishCountsAtNewsFetch.last, 2)
+        XCTAssertEqual(h.publishCount, 3)
+        XCTAssertEqual(h.published?.alertsEnabled, false)
+        XCTAssertEqual(h.published?.headlines.map(\.id), ["headline:a"])
+    }
+
+    func testExpiredHeadlinePublishesOnceBeforeRethrowingNewsFetchError() async throws {
+        let h = BulletinProducerHarness()
+        let producer = h.producer()
+        await producer.poll()
+        h.items = [h.item("a")]
+        await producer.poll()
+        XCTAssertEqual(h.publishCount, 2)
+
+        h.advance(minutes: 61)
+        h.newsError = Boom()
+        await producer.poll()
+
+        XCTAssertEqual(h.publishCount, 3)
+        XCTAssertEqual(h.published?.headlines, [])
+        let status = await producer.status
+        XCTAssertNotNil(status.lastError)
+        XCTAssertEqual(status.consecutiveFailures, 1)
+    }
+
+    func testRunWithNoChangePublishesZeroTimes() async throws {
+        let h = BulletinProducerHarness()
+        let producer = h.producer()
+        await producer.poll()
+        let before = h.publishCount
+
+        await producer.poll()
+
+        XCTAssertEqual(h.publishCount, before)
     }
 }
 

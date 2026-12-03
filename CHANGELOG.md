@@ -16,6 +16,7 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- The Mac sends the headline bulletin once per refresh instead of twice.
 - The Mac no longer re-reads the whole iCloud library history at every launch (about 560 requests and 41,000 old headline page deletions). It saves what it last published with its fetch position, per account, and a relaunch fetches only the changes since then. It also keeps the list of phone playback positions it watches, so a relaunch still notices progress the phone changes while idle.
 - The Mac headline ticker no longer costs most of a CPU core while idle. The moving crawl is now plain text slid by one Core Animation, so the window does no per-frame work, and the clickable copies take over, in the same place, whenever it pauses. The crawl also stands still while the window is minimized, hidden or covered.
 - Automatic headline catalog changes (new or expired stories, publisher updates) now go to iCloud at most once every 15 minutes instead of on every 30-second sync round that saw a change, which had re-sent the whole catalog about twice a minute. A story you act on from the phone still goes up on the next round.

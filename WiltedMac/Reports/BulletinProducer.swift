@@ -241,8 +241,10 @@ actor BulletinProducer {
             status.publishedActive = published.map { $0.alertsEnabled || $0.headlinesEnabled } ?? false
         }
 
-        // Publish setting changes before waiting on RSS. Turning off interruptions must reach
-        // devices even when every feed is down; the next section still refreshes quiet story cards.
+        // Publish switch changes before waiting on RSS so turning off interruptions reaches devices
+        // even when every feed is down. Expiry-only changes wait for the single publish at the end
+        // of the poll, unless the feed fetch fails and needs to clear expired headlines before
+        // rethrowing.
         let time = now()
         headlines.removeAll { $0.isExpired(at: time) }
         pendingHeadlines.removeAll { $0.isExpired(at: time) }
@@ -257,16 +259,22 @@ actor BulletinProducer {
             updatedAt: time)
         let mustClearPreviouslyActive = current.publishedActive
             && !settingsOnly.alertsEnabled && !settingsOnly.headlinesEnabled
-        if Self.differs(settingsOnly, from: published) || mustClearPreviouslyActive {
-            try await publish(settingsOnly)
-            published = settingsOnly
-            status.publishedActive = settingsOnly.alertsEnabled || settingsOnly.headlinesEnabled
+        if Self.switchesDiffer(settingsOnly, from: published) || mustClearPreviouslyActive {
+            try await write(settingsOnly)
         }
 
         // Candidate collection is independent of speech and weather switches, so Recent stays
         // current while the listener has speech turned off.
-        let candidates = try await newsItems()
-        try await onCandidates(candidates)
+        let candidates: [NewsHeadlineCandidate]
+        do {
+            candidates = try await newsItems()
+            try await onCandidates(candidates)
+        } catch {
+            if !(error is CancellationError), Self.differs(settingsOnly, from: published) {
+                try await write(settingsOnly)
+            }
+            throw error
+        }
 
         let desired: LibraryBulletins
         if current.interruptionsEnabled {
@@ -281,9 +289,23 @@ actor BulletinProducer {
             desired = try LibraryBulletins(alertsEnabled: false, headlinesEnabled: false, headlines: [], updatedAt: now())
         }
         guard Self.differs(desired, from: published) else { return }
-        try await publish(desired)
-        published = desired
-        status.publishedActive = desired.alertsEnabled || desired.headlinesEnabled
+        try await write(desired)
+    }
+
+    private func write(_ bulletins: LibraryBulletins) async throws {
+        try await publish(bulletins)
+        published = bulletins
+        status.publishedActive = bulletins.alertsEnabled || bulletins.headlinesEnabled
+    }
+
+    /// Whether the switches themselves need an immediate write before waiting on RSS.
+    /// A never-published channel only needs one when a switch is turning on.
+    private static func switchesDiffer(_ desired: LibraryBulletins, from published: LibraryBulletins?) -> Bool {
+        guard let published else {
+            return desired.alertsEnabled || desired.headlinesEnabled
+        }
+        return desired.alertsEnabled != published.alertsEnabled
+            || desired.headlinesEnabled != published.headlinesEnabled
     }
 
     /// Whether the channel needs a write. A channel never published and wanted all-off is not written:
