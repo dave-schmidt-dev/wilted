@@ -48,6 +48,7 @@ public actor CloudKitLibraryTransport: LibraryTransport {
     let accountObservation: CloudKitAccountChangeObservation
     var needsFetchRebuild = false
     var freshNilDriver: Bool
+    var atomicHeadlinePublishRefused = false
     var operation: Operation?
     private var waiter: CheckedContinuation<Void, Error>?
     var fetchAcc = LibraryFetchAccumulator()
@@ -300,6 +301,7 @@ public actor CloudKitLibraryTransport: LibraryTransport {
         consecutiveDirectoryFailures = 0
         lastObservedOfferGeneration = nil
         cachedOffers = []
+        atomicHeadlinePublishRefused = false
         await driver.resetZoneBootstrap()
         quarantined = false
     }

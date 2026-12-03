@@ -36,7 +36,8 @@ extension CloudKitLibraryTransport {
     /// staged, multi-send protocol. The record formats are identical, so readers cannot tell them apart.
     ///
     /// - Returns: `true` when the catalog is now published (or already was); `false` when the caller
-    ///   must use the staged protocol because the driver cannot send atomically or the catalog is too large.
+    ///   must use the staged protocol because the driver cannot send atomically, the catalog is too
+    ///   large, or CloudKit refused an atomic request on this transport.
     func publishHeadlineAtomically(
         projection: LibraryHeadlineProjection,
         pages: [LibraryHeadlineProjectionPage],
@@ -46,7 +47,7 @@ extension CloudKitLibraryTransport {
         generation: UInt64,
         owner: String?
     ) async throws -> Bool {
-        guard driver.supportsAtomicSend else { return false }
+        guard driver.supportsAtomicSend, !atomicHeadlinePublishRefused else { return false }
         let indexName = mapper.headlineProjectionIndexRecordID.recordName
         var stored = stored
         var storedRecord = storedRecord
@@ -74,7 +75,12 @@ extension CloudKitLibraryTransport {
                 guard !quarantined else { throw CloudKitSyncError.quarantined }
                 try verifyFetchContext(generation: generation, owner: owner)
                 try await driver.ensureZone()
-                acc = try await runSend(saves: saves, deletes: deletes, atomic: true)
+                do {
+                    acc = try await runSend(saves: saves, deletes: deletes, atomic: true)
+                } catch let error as CKError where Self.isAtomicThrownRefusal(error.code) {
+                    recordAtomicHeadlineRefusal(code: error.errorCode)
+                    return false
+                }
                 try verifyFetchContext(generation: generation, owner: owner)
             }
             if acc.zoneMissing {
@@ -103,13 +109,34 @@ extension CloudKitLibraryTransport {
                 rebuild = true
             }
             if !rebuild {
-                if let error = sendRecordErrors.values.first(where: { ($0 as? CKError)?.code != .batchRequestFailed }) {
+                if let error = sendRecordErrors.values.first(where: { !Self.isAtomicRecordRefusal($0) }) {
                     throw error
                 }
-                throw LibraryTransportError.transport("headline projection publish was not acknowledged")
+                let code = sendRecordErrors.values
+                    .compactMap { $0 as? CKError }
+                    .first { $0.code != .batchRequestFailed }?
+                    .errorCode
+                    ?? (sendRecordErrors.values.first as? CKError)?.errorCode
+                recordAtomicHeadlineRefusal(code: code)
+                return false
             }
         }
         throw LibraryTransportError.transport("headline projection publish was not acknowledged after rebuilding")
+    }
+
+    private func recordAtomicHeadlineRefusal(code: Int?) {
+        atomicHeadlinePublishRefused = true
+        let label = code.map(String.init) ?? "none"
+        log.notice("Atomic headline publish refused (code=\(label)); falling back to staged protocol")
+    }
+
+    private static func isAtomicThrownRefusal(_ code: CKError.Code) -> Bool {
+        code == .limitExceeded || code == .invalidArguments || code == .serverRejectedRequest
+    }
+
+    private static func isAtomicRecordRefusal(_ error: Error) -> Bool {
+        guard let ckError = error as? CKError else { return false }
+        return ckError.code == .batchRequestFailed || isAtomicThrownRefusal(ckError.code)
     }
 
     /// What one atomic request must contain for `stored` (the index as the server holds it).

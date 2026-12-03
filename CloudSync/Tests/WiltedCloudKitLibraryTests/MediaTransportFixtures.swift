@@ -77,9 +77,13 @@ actor FakeMediaDriver: CloudKitEngineDriver {
     /// The next atomic request fails as CloudKit reports it: `name` gets `code` (a stale tag, with the
     /// server's copy, for `.serverRecordChanged`), every other record `batchRequestFailed`, nothing applies.
     private var atomicFailure: (name: String, code: CKError.Code, beforeFailing: (@Sendable () async -> Void)?)?
+    private var atomicAllRecordsFailureCode: CKError.Code?
+    private var atomicThrownError: Error?
     func failNextAtomicSend(
         on name: String, code: CKError.Code, beforeFailing: (@Sendable () async -> Void)? = nil
     ) { atomicFailure = (name, code, beforeFailing) }
+    func failNextAtomicSendOnAllRecords(code: CKError.Code) { atomicAllRecordsFailureCode = code }
+    func failNextAtomicSend(throwing error: Error) { atomicThrownError = error }
 
     private var beforeNextAssetFetch: (@Sendable () async -> Void)?
     func onNextAssetFetch(_ action: @escaping @Sendable () async -> Void) { beforeNextAssetFetch = action }
@@ -115,7 +119,24 @@ actor FakeMediaDriver: CloudKitEngineDriver {
         let requested = saves.map { CKSyncEngine.PendingRecordZoneChange.saveRecord($0) }
             + deletes.map { CKSyncEngine.PendingRecordZoneChange.deleteRecord($0) }
         pending.removeAll { requested.contains($0) }
+        if let error = atomicThrownError {
+            atomicThrownError = nil
+            throw error
+        }
         var failing: (id: CKRecord.ID, error: CKError)?
+        if let code = atomicAllRecordsFailureCode {
+            atomicAllRecordsFailureCode = nil
+            var failedSaves: [CloudKitRecordFailure] = []
+            var failedDeletes: [CKRecord.ID: CKError] = [:]
+            for id in saves {
+                guard let record = outbox.record(for: id) else { continue }
+                failedSaves.append(CloudKitRecordFailure(record: record, error: CKError(code)))
+            }
+            for id in deletes { failedDeletes[id] = CKError(code) }
+            continuation.yield(.sent(saved: [], failed: failedSaves, deleted: [], failedDeletes: failedDeletes))
+            continuation.yield(.sendCompleted)
+            return
+        }
         if let failure = atomicFailure, let id = (saves + deletes).first(where: { $0.recordName == failure.name }) {
             atomicFailure = nil
             await failure.beforeFailing?()

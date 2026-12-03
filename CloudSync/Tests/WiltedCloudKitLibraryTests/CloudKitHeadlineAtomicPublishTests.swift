@@ -274,4 +274,86 @@ final class CloudKitHeadlineAtomicPublishTests: XCTestCase {
         let fetched = try await phone.transport.fetchHeadlineProjection()
         XCTAssertEqual(fetched, next)
     }
+
+    func testRefusedAtomicSendWithLimitExceededOnEveryRecordFallsBackToStagedAndSkipsAtomicThereafter() async throws {
+        let fixture = try MediaFixture()
+        let mac = try fixture.endpoint("mac", writer: true)
+        let phone = try fixture.endpoint("phone", writer: false)
+        let first = try projection(pages: 4)
+        try await mac.transport.publishHeadlineProjection(first)
+
+        let next = try projection(pages: 3, revision: 2)
+        await mac.driver.failNextAtomicSendOnAllRecords(code: .limitExceeded)
+        let atomicBefore = await mac.driver.atomicSends.count
+        let sendsBefore = await mac.driver.sendCount
+
+        try await mac.transport.publishHeadlineProjection(next)
+
+        let atomicAfterRefusal = await mac.driver.atomicSends.count
+        let sendsAfterRefusal = await mac.driver.sendCount
+        let fetchedNext = try await phone.transport.fetchHeadlineProjection()
+        let namesAfterNext = await serverNames(fixture)
+        XCTAssertEqual(atomicAfterRefusal - atomicBefore, 1, "tried atomic once before falling back")
+        XCTAssertGreaterThan(sendsAfterRefusal - sendsBefore, 1, "staged protocol completed the publish")
+        XCTAssertEqual(fetchedNext, next)
+        XCTAssertEqual(namesAfterNext, try pageNames(next).union([indexName]))
+
+        // Subsequent publishes must not attempt the atomic path again on this transport.
+        let third = try projection(pages: 2, revision: 3)
+        try await mac.transport.publishHeadlineProjection(third)
+        let atomicAfterThird = await mac.driver.atomicSends.count
+        let fetchedThird = try await phone.transport.fetchHeadlineProjection()
+        let namesAfterThird = await serverNames(fixture)
+        XCTAssertEqual(atomicAfterThird, atomicAfterRefusal, "no atomic send after refusal")
+        XCTAssertEqual(fetchedThird, third)
+        XCTAssertEqual(namesAfterThird, try pageNames(third).union([indexName]))
+    }
+
+    func testThrownAtomicRefusalFallsBackToStagedInSameCall() async throws {
+        let fixture = try MediaFixture()
+        let mac = try fixture.endpoint("mac", writer: true)
+        let phone = try fixture.endpoint("phone", writer: false)
+        let first = try projection(pages: 3)
+        try await mac.transport.publishHeadlineProjection(first)
+
+        let next = try projection(pages: 4, revision: 2)
+        await mac.driver.failNextAtomicSend(throwing: CKError(.limitExceeded))
+        let atomicBefore = await mac.driver.atomicSends.count
+
+        try await mac.transport.publishHeadlineProjection(next)
+
+        let atomicAfter = await mac.driver.atomicSends.count
+        let fetched = try await phone.transport.fetchHeadlineProjection()
+        let names = await serverNames(fixture)
+        XCTAssertEqual(atomicAfter - atomicBefore, 1)
+        XCTAssertEqual(fetched, next)
+        XCTAssertEqual(names, try pageNames(next).union([indexName]))
+    }
+
+    func testNetworkFailureOnAtomicSendThrowsAndNextPublishTriesAtomicAgain() async throws {
+        let fixture = try MediaFixture()
+        let mac = try fixture.endpoint("mac", writer: true)
+        let phone = try fixture.endpoint("phone", writer: false)
+        let first = try projection(pages: 3)
+        try await mac.transport.publishHeadlineProjection(first)
+
+        let next = try projection(pages: 2, revision: 2)
+        await mac.driver.setFailSends(true)
+        do {
+            try await mac.transport.publishHeadlineProjection(next)
+            XCTFail("network failure must throw")
+        } catch {}
+        await mac.driver.setFailSends(false)
+
+        let atomicBefore = await mac.driver.atomicSends.count
+        let sendsBefore = await mac.driver.sendCount
+        try await mac.transport.publishHeadlineProjection(next)
+
+        let atomicAfter = await mac.driver.atomicSends.count
+        let sendsAfter = await mac.driver.sendCount
+        let fetched = try await phone.transport.fetchHeadlineProjection()
+        XCTAssertEqual(atomicAfter - atomicBefore, 1, "next publish still tries atomic")
+        XCTAssertEqual(sendsAfter - sendsBefore, 1, "succeeded in one atomic send")
+        XCTAssertEqual(fetched, next)
+    }
 }
