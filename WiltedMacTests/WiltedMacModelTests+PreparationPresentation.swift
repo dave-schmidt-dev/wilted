@@ -214,28 +214,6 @@ extension WiltedMacModelTests {
                        "the saved position and the assembled audio's duration both survive the store load")
     }
 
-    func testLivePlaybackReadoutTracksScrubbingWithoutStoreReload() async throws {
-        let directory = temporaryDirectory("live-playback-readout")
-
-        let model = WiltedMacModel(
-            arguments: ["--wilted-ui-fixture-ready"], stateDirectoryOverride: directory,
-            preferences: WiltedMacTestPreferences.ephemeral()
-        )
-        let article = try XCTUnwrap(model.articles.first)
-        XCTAssertEqual(article.durationSeconds, 120)
-
-        model.openNowPlaying(for: article)
-        await model.waitForPlaybackOperationForTesting()
-        model.scrub(to: 60)
-        for _ in 0..<100 {
-            model.refreshPlaybackReadout()
-            if model.playbackPositionSeconds == 60 { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-
-        XCTAssertEqual(model.playbackPositionSeconds, 60)
-    }
-
     func testSwitchingPlaybackItemsRetainsOutgoingProgress() async throws {
         let directory = temporaryDirectory("switch-playback-progress")
 
@@ -289,11 +267,9 @@ extension WiltedMacModelTests {
         model.openNowPlaying(for: first)
         await model.waitForPlaybackOperationForTesting()
         model.scrub(to: 60)
-        for _ in 0..<100 {
-            model.refreshPlaybackReadout()
-            if model.playbackPositionSeconds == 60 { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await model.waitForPlaybackOperationForTesting()
+        model.refreshPlaybackReadout()
+        XCTAssertEqual(model.playbackPositionSeconds, 60, "the seek landed before the selection changes")
         // Selection changes before an asynchronous load completes. Leaving
         // the controller on the first item models the failure boundary.
         model.beginArticlePlaybackTransitionForTesting(second)

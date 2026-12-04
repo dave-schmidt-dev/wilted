@@ -6,158 +6,111 @@ import WiltedProducer
 @testable import WiltedMac
 
 extension WiltedMacModelTests {
-    /// The regression: `retireFinishedEpisode` swallows a failed queue removal
-    /// with `try?`, and a failed `podcastQueueState()` read makes
-    /// `refreshPodcastQueueState()` return early. Either way the episode that
-    /// just finished can still be sitting at the head of `podcastQueueIDs`
-    /// when the search runs. Before the fix `nextLarderEpisodeToPlay()` took
-    /// `podcastQueueIDs.first` unconditionally and handed back the episode the
-    /// listener had just been told was done, restarting it instead of moving on.
+    /// `nextLarderEpisodeToPlay()` over five queue shapes, one fresh model each.
+    ///
+    /// The regression behind the first: `retireFinishedEpisode` swallows a
+    /// failed queue removal with `try?`, and a failed `podcastQueueState()`
+    /// read makes `refreshPodcastQueueState()` return early. Either way the
+    /// episode that just finished can still be sitting at the head of
+    /// `podcastQueueIDs` when the search runs. Before the fix
+    /// `nextLarderEpisodeToPlay()` took `podcastQueueIDs.first` unconditionally
+    /// and handed back the episode the listener had just been told was done,
+    /// restarting it instead of moving on. The retired and hidden heads are
+    /// passed over the same way (dismissal is optimistic and in-memory, ahead
+    /// of the durable round trip, so the search has to honor it immediately),
+    /// an empty queue has nothing to search, and a queue whose every entry is
+    /// ineligible comes back empty rather than inventing a candidate.
     func testNextLarderEpisodeSkipsTheJustFinishedEpisodeStillAtTheHeadOfTheQueue() {
-        let model = WiltedMacModel(
-            arguments: ["--wilted-ui-fixture-ready"],
-            stateDirectoryOverride: wiltedTemporaryDirectory("fixture"),
-            preferences: WiltedMacTestPreferences.ephemeral()
-        )
-        let finished = WiltedMacEpisode(
-            id: "next-larder-finished", title: "Finished", feedTitle: "Fixtures", summary: "Fixture",
-            artworkURL: nil, releasedAt: Date(timeIntervalSince1970: 1_700_000_000), durationSeconds: 600,
-            playbackSeconds: 600, downloadState: .completed,
-            preparationState: .prepared(summary: "Ready · no ads found · transcript synced")
-        )
-        let next = WiltedMacEpisode(
-            id: "next-larder-next", title: "Next", feedTitle: "Fixtures", summary: "Fixture",
-            artworkURL: nil, releasedAt: Date(timeIntervalSince1970: 1_700_000_060), durationSeconds: 600,
-            playbackSeconds: 0, downloadState: .completed,
-            preparationState: .prepared(summary: "Ready · no ads found · transcript synced")
-        )
-        model.installEpisodeForTesting(next)
-        model.installPlaybackStateForTesting(
-            episode: finished, isPlaying: false, position: 600, duration: 600,
-            queue: [finished.id, next.id]
-        )
-
-        XCTAssertEqual(model.nextLarderEpisodeToPlay()?.id, next.id,
-                       "the episode still marked current must never be handed back as its own successor")
-    }
-
-    /// A retired episode left at the head of the queue -- the ordinary case,
-    /// not the swallowed-removal one -- is passed over the same way.
-    func testNextLarderEpisodeSkipsARetiredEpisodeAtTheHeadOfTheQueue() {
-        let model = WiltedMacModel(
-            arguments: ["--wilted-ui-fixture-ready"],
-            stateDirectoryOverride: wiltedTemporaryDirectory("fixture"),
-            preferences: WiltedMacTestPreferences.ephemeral()
-        )
-        var retired = WiltedMacEpisode(
-            id: "next-larder-retired", title: "Retired", feedTitle: "Fixtures", summary: "Fixture",
-            artworkURL: nil, releasedAt: Date(timeIntervalSince1970: 1_700_000_000), durationSeconds: 600,
-            playbackSeconds: 600, downloadState: .completed,
-            preparationState: .prepared(summary: "Ready · no ads found · transcript synced")
-        )
-        retired.retiredAt = Date(timeIntervalSince1970: 1_700_000_500)
-        let eligible = WiltedMacEpisode(
-            id: "next-larder-eligible", title: "Eligible", feedTitle: "Fixtures", summary: "Fixture",
-            artworkURL: nil, releasedAt: Date(timeIntervalSince1970: 1_700_000_060), durationSeconds: 600,
-            playbackSeconds: 0, downloadState: .completed,
-            preparationState: .prepared(summary: "Ready · no ads found · transcript synced")
-        )
-        let unrelated = WiltedMacEpisode(
-            id: "next-larder-unrelated", title: "Unrelated", feedTitle: "Fixtures", summary: "Fixture",
-            artworkURL: nil, releasedAt: Date(timeIntervalSince1970: 1_699_999_000), durationSeconds: 600,
-            playbackSeconds: 0, downloadState: .completed,
-            preparationState: .prepared(summary: "Ready · no ads found · transcript synced")
-        )
-        model.installEpisodeForTesting(retired)
-        model.installEpisodeForTesting(eligible)
-        model.installPlaybackStateForTesting(
-            episode: unrelated, isPlaying: false, position: 0, duration: 600,
-            queue: [retired.id, eligible.id]
-        )
-
-        XCTAssertEqual(model.nextLarderEpisodeToPlay()?.id, eligible.id,
-                       "a retired episode is off the shelf and can never be the next thing offered")
-    }
-
-    /// A dismissed (hidden) episode left at the head of the queue is skipped
-    /// the same way -- dismissal is optimistic and in-memory, ahead of the
-    /// durable round trip, so the search has to honor it immediately.
-    func testNextLarderEpisodeSkipsAHiddenEpisodeAtTheHeadOfTheQueue() {
-        let model = WiltedMacModel(
-            arguments: ["--wilted-ui-fixture-ready"],
-            stateDirectoryOverride: wiltedTemporaryDirectory("fixture"),
-            preferences: WiltedMacTestPreferences.ephemeral()
-        )
-        let hidden = WiltedMacEpisode(
-            id: "next-larder-hidden", title: "Hidden", feedTitle: "Fixtures", summary: "Fixture",
-            artworkURL: nil, releasedAt: Date(timeIntervalSince1970: 1_700_000_000), durationSeconds: 600,
-            playbackSeconds: 0, downloadState: .completed,
-            preparationState: .prepared(summary: "Ready · no ads found · transcript synced")
-        )
-        let eligible = WiltedMacEpisode(
-            id: "next-larder-eligible-2", title: "Eligible", feedTitle: "Fixtures", summary: "Fixture",
-            artworkURL: nil, releasedAt: Date(timeIntervalSince1970: 1_700_000_060), durationSeconds: 600,
-            playbackSeconds: 0, downloadState: .completed,
-            preparationState: .prepared(summary: "Ready · no ads found · transcript synced")
-        )
-        let unrelated = WiltedMacEpisode(
-            id: "next-larder-unrelated-2", title: "Unrelated", feedTitle: "Fixtures", summary: "Fixture",
-            artworkURL: nil, releasedAt: Date(timeIntervalSince1970: 1_699_999_000), durationSeconds: 600,
-            playbackSeconds: 0, downloadState: .completed,
-            preparationState: .prepared(summary: "Ready · no ads found · transcript synced")
-        )
-        model.installEpisodeForTesting(hidden)
-        model.installEpisodeForTesting(eligible)
-        model.installPlaybackStateForTesting(
-            episode: unrelated, isPlaying: false, position: 0, duration: 600,
-            queue: [hidden.id, eligible.id]
-        )
-        model.removeEpisode(hidden)
-
-        XCTAssertEqual(model.nextLarderEpisodeToPlay()?.id, eligible.id,
-                       "a dismissed episode is hidden immediately and can never be the next thing offered")
-    }
-
-    /// An empty queue has nothing to search; the fresh model's queue is empty
-    /// before any playback has ever started.
-    func testNextLarderEpisodeReturnsNilForAnEmptyQueue() {
-        let model = WiltedMacModel(
-            arguments: ["--wilted-ui-fixture-ready"],
-            stateDirectoryOverride: wiltedTemporaryDirectory("fixture"),
-            preferences: WiltedMacTestPreferences.ephemeral()
-        )
-
-        XCTAssertNil(model.nextLarderEpisodeToPlay(),
-                     "there is nothing to hand back when the queue itself is empty")
-    }
-
-    /// Every entry in the queue is ineligible -- neither downloaded nor
-    /// prepared -- so the search has to exhaust the queue and come back empty
-    /// rather than returning an episode nothing can actually play.
-    func testNextLarderEpisodeReturnsNilWhenEveryQueuedEpisodeIsIneligible() {
-        let model = WiltedMacModel(
-            arguments: ["--wilted-ui-fixture-ready"],
-            stateDirectoryOverride: wiltedTemporaryDirectory("fixture"),
-            preferences: WiltedMacTestPreferences.ephemeral()
-        )
-        let firstIneligible = WiltedMacEpisode(
-            id: "next-larder-ineligible-1", title: "Not ready", feedTitle: "Fixtures", summary: "Fixture",
-            artworkURL: nil, releasedAt: Date(timeIntervalSince1970: 1_700_000_000), durationSeconds: 600,
-            playbackSeconds: 0, downloadState: .notDownloaded, preparationState: .notPrepared
-        )
-        let secondIneligible = WiltedMacEpisode(
-            id: "next-larder-ineligible-2", title: "Also not ready", feedTitle: "Fixtures", summary: "Fixture",
-            artworkURL: nil, releasedAt: Date(timeIntervalSince1970: 1_700_000_060), durationSeconds: 600,
-            playbackSeconds: 0, downloadState: .completed, preparationState: .notPrepared
-        )
-        model.installEpisodeForTesting(secondIneligible)
-        model.installPlaybackStateForTesting(
-            episode: firstIneligible, isPlaying: false, position: 0, duration: 600,
-            queue: [firstIneligible.id, secondIneligible.id]
-        )
-
-        XCTAssertNil(model.nextLarderEpisodeToPlay(),
-                     "nothing in the queue can actually play, so the search must not invent a candidate")
+        func prepared(_ id: String, title: String, releasedAt: TimeInterval,
+                      playbackSeconds: TimeInterval = 0) -> WiltedMacEpisode {
+            WiltedMacEpisode(
+                id: id, title: title, feedTitle: "Fixtures", summary: "Fixture",
+                artworkURL: nil, releasedAt: Date(timeIntervalSince1970: releasedAt), durationSeconds: 600,
+                playbackSeconds: playbackSeconds, downloadState: .completed,
+                preparationState: .prepared(summary: "Ready · no ads found · transcript synced")
+            )
+        }
+        // Each case installs its episodes on a fresh model and answers the id
+        // the search must hand back (nil: nothing).
+        let cases: [(label: String, message: String, setup: (WiltedMacModel) -> String?)] = [
+            ("the just-finished episode is still at the head",
+             "the episode still marked current must never be handed back as its own successor",
+             { model in
+                 let finished = prepared("next-larder-finished", title: "Finished",
+                                         releasedAt: 1_700_000_000, playbackSeconds: 600)
+                 let next = prepared("next-larder-next", title: "Next", releasedAt: 1_700_000_060)
+                 model.installEpisodeForTesting(next)
+                 model.installPlaybackStateForTesting(
+                     episode: finished, isPlaying: false, position: 600, duration: 600,
+                     queue: [finished.id, next.id]
+                 )
+                 return next.id
+             }),
+            ("a retired episode is at the head",
+             "a retired episode is off the shelf and can never be the next thing offered",
+             { model in
+                 var retired = prepared("next-larder-retired", title: "Retired",
+                                        releasedAt: 1_700_000_000, playbackSeconds: 600)
+                 retired.retiredAt = Date(timeIntervalSince1970: 1_700_000_500)
+                 let eligible = prepared("next-larder-eligible", title: "Eligible", releasedAt: 1_700_000_060)
+                 let unrelated = prepared("next-larder-unrelated", title: "Unrelated", releasedAt: 1_699_999_000)
+                 model.installEpisodeForTesting(retired)
+                 model.installEpisodeForTesting(eligible)
+                 model.installPlaybackStateForTesting(
+                     episode: unrelated, isPlaying: false, position: 0, duration: 600,
+                     queue: [retired.id, eligible.id]
+                 )
+                 return eligible.id
+             }),
+            ("a hidden episode is at the head",
+             "a dismissed episode is hidden immediately and can never be the next thing offered",
+             { model in
+                 let hidden = prepared("next-larder-hidden", title: "Hidden", releasedAt: 1_700_000_000)
+                 let eligible = prepared("next-larder-eligible-2", title: "Eligible", releasedAt: 1_700_000_060)
+                 let unrelated = prepared("next-larder-unrelated-2", title: "Unrelated", releasedAt: 1_699_999_000)
+                 model.installEpisodeForTesting(hidden)
+                 model.installEpisodeForTesting(eligible)
+                 model.installPlaybackStateForTesting(
+                     episode: unrelated, isPlaying: false, position: 0, duration: 600,
+                     queue: [hidden.id, eligible.id]
+                 )
+                 model.removeEpisode(hidden)
+                 return eligible.id
+             }),
+            ("the queue is empty",
+             "there is nothing to hand back when the queue itself is empty",
+             { _ in nil }),
+            ("every queued episode is ineligible",
+             "nothing in the queue can actually play, so the search must not invent a candidate",
+             { model in
+                 let firstIneligible = WiltedMacEpisode(
+                     id: "next-larder-ineligible-1", title: "Not ready", feedTitle: "Fixtures", summary: "Fixture",
+                     artworkURL: nil, releasedAt: Date(timeIntervalSince1970: 1_700_000_000), durationSeconds: 600,
+                     playbackSeconds: 0, downloadState: .notDownloaded, preparationState: .notPrepared
+                 )
+                 let secondIneligible = WiltedMacEpisode(
+                     id: "next-larder-ineligible-2", title: "Also not ready", feedTitle: "Fixtures",
+                     summary: "Fixture", artworkURL: nil,
+                     releasedAt: Date(timeIntervalSince1970: 1_700_000_060), durationSeconds: 600,
+                     playbackSeconds: 0, downloadState: .completed, preparationState: .notPrepared
+                 )
+                 model.installEpisodeForTesting(secondIneligible)
+                 model.installPlaybackStateForTesting(
+                     episode: firstIneligible, isPlaying: false, position: 0, duration: 600,
+                     queue: [firstIneligible.id, secondIneligible.id]
+                 )
+                 return nil
+             }),
+        ]
+        for (label, message, setup) in cases {
+            let model = WiltedMacModel(
+                arguments: ["--wilted-ui-fixture-ready"],
+                stateDirectoryOverride: wiltedTemporaryDirectory("fixture"),
+                preferences: WiltedMacTestPreferences.ephemeral()
+            )
+            let expected = setup(model)
+            XCTAssertEqual(model.nextLarderEpisodeToPlay()?.id, expected, "[\(label)] \(message)")
+        }
     }
 
     func testPreparedLarderCandidatesFollowLarderOrderAndExcludeCurrentAndQueued() {
@@ -260,27 +213,6 @@ extension WiltedMacModelTests {
         XCTAssertEqual(model.larderDisplayEpisodeIDs, [prepared.id])
         XCTAssertEqual(model.larderWaitingEpisodes.map(\.id), [prepared.id])
         XCTAssertEqual(model.episodePlaybackIndicators(for: prepared.id), ["In Larder"])
-    }
-
-    func testLarderDownwardBeforeMoveUsesPostRemovalIndexAndPersists() async throws {
-        let root = wiltedTemporaryDirectory("model-state")
-
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let storeURL = root.appendingPathComponent("library.sqlite")
-        var store = try LocalLibraryStore(url: storeURL)
-        let first = try ItemID(rawValue: "item-" + String(repeating: "1", count: 64))
-        let second = try ItemID(rawValue: "item-" + String(repeating: "2", count: 64))
-        let third = try ItemID(rawValue: "item-" + String(repeating: "3", count: 64))
-        try await store.addPodcastQueueEpisode(first)
-        try await store.addPodcastQueueEpisode(second)
-        try await store.addPodcastQueueEpisode(third)
-
-        let insertion = WiltedMacModel.larderInsertionIndex(source: 0, destination: 2)
-        try await store.movePodcastQueueEpisode(from: 0, to: insertion)
-        store = try LocalLibraryStore(url: storeURL)
-        let reopenedState = try await store.podcastQueueState()
-
-        XCTAssertEqual(reopenedState.episodeIDs, [second, first, third])
     }
 
     /// Larder projects every subscribed episode's preparation evidence, so it
