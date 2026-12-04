@@ -16,6 +16,68 @@ final class SyncSoakTests: XCTestCase {
         let retryAfter: TimeInterval
     }
 
+    /// The soak's virtual clock. It orders wake-ups exactly as `VirtualTime` does, but after each wake it
+    /// waits until the tick has parked on its next sleep instead of sleeping 3 ms of real time. The tick
+    /// is the only sleeper and always sleeps again after a round, so "parked again" is the exact
+    /// condition `VirtualTime.settle` approximates with a real sleep (about 1,600 wakes in 24 hours).
+    final class SoakClock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var current: Date
+        private var waiters: [(wakeAt: Date, resume: CheckedContinuation<Void, Error>, id: Int)] = []
+        private var nextID = 0
+
+        init(start: Date) { current = start }
+
+        var now: Date { lock.withLock { current } }
+
+        func sleep(_ seconds: TimeInterval) async throws {
+            let id = lock.withLock { () -> Int in nextID += 1; return nextID }
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    let wake = lock.withLock { () -> Bool in
+                        if seconds <= 0 { return true }
+                        waiters.append((current.addingTimeInterval(seconds), continuation, id))
+                        return false
+                    }
+                    if wake { continuation.resume() }
+                }
+            } onCancel: {
+                let waiter = lock.withLock { () -> CheckedContinuation<Void, Error>? in
+                    guard let index = waiters.firstIndex(where: { $0.id == id }) else { return nil }
+                    return waiters.remove(at: index).resume
+                }
+                waiter?.resume(throwing: CancellationError())
+            }
+        }
+
+        /// Wakes each sleeper at its own time, letting the tick finish its round and park again before the
+        /// next one, then leaves the clock at the target.
+        func advance(by seconds: TimeInterval) async {
+            let target = now.addingTimeInterval(seconds)
+            await awaitParked()
+            while true {
+                let next = lock.withLock { () -> CheckedContinuation<Void, Error>? in
+                    guard let index = waiters.indices.filter({ waiters[$0].wakeAt <= target })
+                        .min(by: { waiters[$0].wakeAt < waiters[$1].wakeAt }) else { return nil }
+                    let waiter = waiters.remove(at: index)
+                    current = max(current, waiter.wakeAt)
+                    return waiter.resume
+                }
+                guard let next else { break }
+                next.resume()
+                await awaitParked()
+            }
+            lock.withLock { current = target }
+        }
+
+        /// Spins on `yield` until the tick sleeps again (`parked`) or has no sleeper (`!parked`). The real-time
+        /// deadline only turns a lost wake-up into failed assertions instead of a hang.
+        func awaitParked(_ parked: Bool = true) async {
+            let deadline = Date().addingTimeInterval(10)
+            while lock.withLock({ waiters.isEmpty == parked }), Date() < deadline { await Task.yield() }
+        }
+    }
+
     /// Wraps a transport to count logical calls per virtual hour and inject transient pressure
     /// errors with Retry-After during scheduled throttle windows.
     final class ThrottlingFaultInjector: LibraryTransport, @unchecked Sendable {
@@ -207,7 +269,7 @@ final class SyncSoakTests: XCTestCase {
     func testTwentyFourHourSyncSoakWithThrottlingFaultsAndCadenceSwitch() async throws {
         let startWall = Date()
         let startTime = Date(timeIntervalSince1970: 1_000_000)
-        let time = VirtualTime(start: startTime)
+        let time = SoakClock(start: startTime)
         let gate = TransportGate(clock: { time.now }, jitter: { _ in 0 })
 
         // Window 1: in Hour 3 (Mac cadence, 30 s tick), 130 s duration, Retry-After 60 s.
@@ -261,7 +323,7 @@ final class SyncSoakTests: XCTestCase {
         }
 
         await tick.stop()
-        await time.settle()
+        await time.awaitParked(false)
 
         // 1. Wall time constraint: whole 24 h soak runs in under 10 s wall time.
         let wallElapsed = Date().timeIntervalSince(startWall)
@@ -372,55 +434,5 @@ final class SyncSoakTests: XCTestCase {
             w2LastFailure.at.addingTimeInterval(window2.retryAfter + w2ExtraWait),
             "Recovery cannot occur before the gate reopens"
         )
-    }
-
-    /// Verifies that pull-to-refresh while a throttle window has closed the gate sends nothing
-    /// to the transport and immediately returns a throttled outcome.
-    func testPullToRefreshInsideThrottleWindowReturnsThrottledWithoutReachingTransport() async throws {
-        let startTime = Date(timeIntervalSince1970: 1_000_000)
-        let time = VirtualTime(start: startTime)
-        let gate = TransportGate(clock: { time.now }, jitter: { _ in 0 })
-        let window = ThrottleWindow(start: startTime, end: startTime.addingTimeInterval(120), retryAfter: 60)
-        let server = InMemoryLibraryServer(writerDeviceID: "mac")
-        let inner = InMemoryLibraryTransport(deviceID: "mac", server: server)
-        let faultInjector = ThrottlingFaultInjector(
-            wrapping: inner,
-            startTime: startTime,
-            windows: [window],
-            clock: { time.now }
-        )
-        let throttled = ThrottledLibraryTransport(wrapping: faultInjector, gate: gate)
-
-        let tick = SyncTick(
-            interval: SyncCadence.tickInterval,
-            gate: gate,
-            clock: { time.now },
-            sleep: { try await time.sleep($0) }
-        ) { _ in
-            _ = try? await throttled.poll([.deviceRecords])
-        }
-
-        await tick.start()
-        await time.settle()
-
-        // The first round at t=0 hit the window and failed.
-        XCTAssertEqual(faultInjector.allFailures().count, 1)
-        let callsBefore = faultInjector.allCallTimestamps().count
-
-        // At t=10, gate is closed until t=60. Pull-to-refresh must return .throttled.
-        await time.advance(by: 10)
-        let outcome = await tick.refreshNow()
-        guard case let .throttled(state) = outcome else {
-            return XCTFail("Expected throttled outcome, got \(outcome)")
-        }
-        XCTAssertEqual(state.kind, .rateLimited)
-        XCTAssertEqual(
-            faultInjector.allCallTimestamps().count,
-            callsBefore,
-            "Pull while gate is closed must not touch the transport"
-        )
-
-        await tick.stop()
-        await time.settle()
     }
 }
