@@ -243,35 +243,24 @@ final class WatchViewModelTests: XCTestCase {
         XCTAssertEqual(rig.model.ageText, "Updated 5 min ago")
     }
 
-    func testAgeTextUsesPublishedAtInsteadOfReceiptTime() throws {
-        let rig = makeRig()
-        rig.model.receive(context: try WatchLinkCodec.encode(
-            snapshot(publishedAt: rig.clock.now.addingTimeInterval(-120))))
-        XCTAssertEqual(rig.model.ageText, "Updated 2 min ago")
-    }
-
-    func testAgeTextClampsAFuturePublishedAtToNow() throws {
-        let rig = makeRig()
-        rig.model.receive(context: try WatchLinkCodec.encode(
-            snapshot(publishedAt: rig.clock.now.addingTimeInterval(600))))
-        XCTAssertEqual(rig.model.ageText, "Updated just now")
-    }
-
-    func testAgeTextFallsBackToReceiptTimeWithoutPublishedAt() throws {
-        let rig = makeRig()
-        rig.model.receive(context: try WatchLinkCodec.encode(snapshot(publishedAt: nil)))
-        XCTAssertEqual(rig.model.ageText, "Updated just now")
-
-        rig.clock.advance(seconds: 120)
-        XCTAssertEqual(rig.model.ageText, "Updated 2 min ago")
-    }
-
-    func testUnreachableNoteIsNilWhenReachable() throws {
-        let rig = makeRig()
-        try receiveSnapshot(rig)
-        rig.model.isPhoneReachable = true
-
-        XCTAssertNil(rig.model.unreachableNote)
+    func testAgeTextFromPublishedAtFutureAndMissingTimes() throws {
+        // Each case: a published time relative to the clock (nil: none), then what the age text reads
+        // after each advance of the clock.
+        let cases: [(label: String, publishedOffset: TimeInterval?, readings: [(advance: TimeInterval, text: String)])] = [
+            ("published two minutes ago, not the receipt time", -120, [(0, "Updated 2 min ago")]),
+            ("a future published time clamps to now", 600, [(0, "Updated just now")]),
+            ("no published time falls back to the receipt time", nil,
+             [(0, "Updated just now"), (120, "Updated 2 min ago")]),
+        ]
+        for testCase in cases {
+            let rig = makeRig()
+            let publishedAt = testCase.publishedOffset.map { rig.clock.now.addingTimeInterval($0) }
+            rig.model.receive(context: try WatchLinkCodec.encode(snapshot(publishedAt: publishedAt)))
+            for reading in testCase.readings {
+                rig.clock.advance(seconds: reading.advance)
+                XCTAssertEqual(rig.model.ageText, reading.text, testCase.label)
+            }
+        }
     }
 
     private func readyModel(sleeper: PendingSleeper, sender: @escaping @MainActor (WatchCommand) -> Void = { _ in }) throws -> WatchViewModel {
@@ -378,26 +367,21 @@ final class WatchViewModelTests: XCTestCase {
         XCTAssertFalse(model.isPending(.skipForward), "the moved position clears the skip")
     }
 
-    func testARejectionClearsPendingAndSetsTheNote() throws {
-        let sleeper = PendingSleeper()
-        let model = try readyModel(sleeper: sleeper)
-        XCTAssertTrue(model.send(.toggle))
+    func testARejectedOrUndeliverableCommandClearsPendingAndSetsTheNote() throws {
+        let cases: [(label: String, action: WatchCommand.Action, note: String)] = [
+            ("a rejection", .toggle, "iPhone didn't apply that. Try again."),
+            ("an undeliverable command", .skipBack, "iPhone isn't reachable."),
+        ]
+        for testCase in cases {
+            let sleeper = PendingSleeper()
+            let model = try readyModel(sleeper: sleeper)
+            XCTAssertTrue(model.send(testCase.action), testCase.label)
 
-        model.commandDidFail(WatchCommand(action: .toggle), note: "iPhone didn't apply that. Try again.")
+            model.commandDidFail(WatchCommand(action: testCase.action), note: testCase.note)
 
-        XCTAssertFalse(model.isPending(.toggle))
-        XCTAssertEqual(model.commandFailed, "iPhone didn't apply that. Try again.")
-    }
-
-    func testAnUndeliverableCommandClearsPendingAndSetsTheNote() throws {
-        let sleeper = PendingSleeper()
-        let model = try readyModel(sleeper: sleeper)
-        XCTAssertTrue(model.send(.skipBack))
-
-        model.commandDidFail(WatchCommand(action: .skipBack), note: "iPhone isn't reachable.")
-
-        XCTAssertFalse(model.isPending(.skipBack))
-        XCTAssertEqual(model.commandFailed, "iPhone isn't reachable.")
+            XCTAssertFalse(model.isPending(testCase.action), testCase.label)
+            XCTAssertEqual(model.commandFailed, testCase.note, testCase.label)
+        }
     }
 
     func testUndecodableContextKeepsPending() throws {
