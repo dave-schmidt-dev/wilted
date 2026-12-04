@@ -28,11 +28,6 @@ final class WiltedEpisodePresentationTests: XCTestCase {
         for (name, view, size) in views {
             let text = try WiltedMacHeadless.recognizedText(view, size: size).joined(separator: " ")
             XCTAssertTrue(text.contains(date), "\(name): \(text)")
-            for dark in [false, true] {
-                let bitmap = try WiltedMacHeadless.render(view.environment(\.colorScheme, dark ? .dark : .light), size: size)
-                let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])), uniformTypeIdentifier: "public.png")
-                attachment.name = "formats-date-\(name)-\(dark ? "dark" : "light")"; attachment.lifetime = .keepAlways; add(attachment)
-            }
         }
         let unknown = episode(publishedAt: nil, sourceDuration: nil)
         XCTAssertEqual(unknown.presentation.playerSubtitleLabel, unknown.presentation.showAndPublicationLabel)
@@ -287,41 +282,42 @@ final class WiltedEpisodePresentationTests: XCTestCase {
     }
 
     func testNewestPresentationPlacesUnknownFactsLastWithoutChangingCustomOrder() {
-        let known = episode(id: "known", publishedAt: Date(timeIntervalSince1970: 1_700_000_000), sourceDuration: 60)
-        let unknown = episode(id: "unknown", publishedAt: nil, sourceDuration: 60)
-        let source = [WiltedMacLarderSection(
-            id: "status-available", title: "Not downloaded", detail: nil, statusGroup: .available,
-            episodes: [unknown, known]
-        )]
+        XCTContext.runActivity(named: "unknown facts last, custom order unchanged") { _ in
+            let known = episode(id: "known", publishedAt: Date(timeIntervalSince1970: 1_700_000_000), sourceDuration: 60)
+            let unknown = episode(id: "unknown", publishedAt: nil, sourceDuration: 60)
+            let source = [WiltedMacLarderSection(
+                id: "status-available", title: "Not downloaded", detail: nil, statusGroup: .available,
+                episodes: [unknown, known]
+            )]
 
-        let custom = WiltedMacEpisodePresentationSections.displaySections(
-            source, grouping: .status, sort: .custom
-        )
-        let newest = WiltedMacEpisodePresentationSections.displaySections(
-            source, grouping: .status, sort: .newest
-        )
+            let custom = WiltedMacEpisodePresentationSections.displaySections(
+                source, grouping: .status, sort: .custom
+            )
+            let newest = WiltedMacEpisodePresentationSections.displaySections(
+                source, grouping: .status, sort: .newest
+            )
 
-        XCTAssertEqual(custom.first?.episodes.map(\.id), ["unknown", "known"])
-        XCTAssertEqual(newest.first?.episodes.map(\.id), ["known", "unknown"])
-        XCTAssertEqual(source.first?.episodes.map(\.id), ["unknown", "known"])
-    }
+            XCTAssertEqual(custom.first?.episodes.map(\.id), ["unknown", "known"])
+            XCTAssertEqual(newest.first?.episodes.map(\.id), ["known", "unknown"])
+            XCTAssertEqual(source.first?.episodes.map(\.id), ["unknown", "known"])
+        }
+        XCTContext.runActivity(named: "multiple known dates stay ahead of unknown facts") { _ in
+            let oldest = episode(id: "oldest", publishedAt: Date(timeIntervalSince1970: 1_700_000_000), sourceDuration: 60)
+            let middle = episode(id: "middle", publishedAt: Date(timeIntervalSince1970: 1_700_010_000), sourceDuration: 60)
+            let newest = episode(id: "newest", publishedAt: Date(timeIntervalSince1970: 1_700_020_000), sourceDuration: 60)
+            let unknown = episode(id: "unknown", publishedAt: nil, sourceDuration: 60)
+            let source = [WiltedMacLarderSection(
+                id: "status-available", title: "Not downloaded", detail: nil, statusGroup: .available,
+                episodes: [newest, unknown, middle, oldest]
+            )]
 
-    func testNewestPresentationKeepsMultipleKnownDatesAheadOfUnknownFacts() {
-        let oldest = episode(id: "oldest", publishedAt: Date(timeIntervalSince1970: 1_700_000_000), sourceDuration: 60)
-        let middle = episode(id: "middle", publishedAt: Date(timeIntervalSince1970: 1_700_010_000), sourceDuration: 60)
-        let newest = episode(id: "newest", publishedAt: Date(timeIntervalSince1970: 1_700_020_000), sourceDuration: 60)
-        let unknown = episode(id: "unknown", publishedAt: nil, sourceDuration: 60)
-        let source = [WiltedMacLarderSection(
-            id: "status-available", title: "Not downloaded", detail: nil, statusGroup: .available,
-            episodes: [newest, unknown, middle, oldest]
-        )]
-
-        XCTAssertEqual(
-            WiltedMacEpisodePresentationSections.displaySections(source, grouping: .status, sort: .newest)
-                .flatMap(\.episodes)
-                .map(\.id),
-            [newest.id, middle.id, oldest.id, unknown.id]
-        )
+            XCTAssertEqual(
+                WiltedMacEpisodePresentationSections.displaySections(source, grouping: .status, sort: .newest)
+                    .flatMap(\.episodes)
+                    .map(\.id),
+                [newest.id, middle.id, oldest.id, unknown.id]
+            )
+        }
     }
 
     func testLarderPresentationRowFieldsOrderUnknownsAndSourceDuration() {
@@ -352,29 +348,29 @@ final class WiltedEpisodePresentationTests: XCTestCase {
 
     func testVisibleNumberingRestartsAfterRemovingTheFirstSevenRows() {
         let queue = (1...10).map { episode(id: "episode-\($0)", publishedAt: nil, sourceDuration: 60) }
-        func sections(_ rows: [WiltedMacEpisode]) -> [WiltedMacLarderSection] {
-            [WiltedMacLarderSection(id: "visible", title: "Larder", detail: nil, statusGroup: nil, episodes: rows)]
+        XCTContext.runActivity(named: "numbering restarts after removing the first seven rows") { _ in
+            func sections(_ rows: [WiltedMacEpisode]) -> [WiltedMacLarderSection] {
+                [WiltedMacLarderSection(id: "visible", title: "Larder", detail: nil, statusGroup: nil, episodes: rows)]
+            }
+            let initial = WiltedMacEpisodePresentationSections.visibleNumbering(sections(queue))
+            XCTAssertEqual(initial.count, 10)
+            XCTAssertEqual(queue.map { initial.positions[$0.id] }, (1...10).map(Optional.some))
+
+            let remaining = Array(queue.dropFirst(7))
+            let numbered = WiltedMacEpisodePresentationSections.visibleNumbering(sections(remaining))
+            XCTAssertEqual(numbered.count, 3)
+            XCTAssertEqual(numbered.positions, ["episode-8": 1, "episode-9": 2, "episode-10": 3])
+            XCTAssertEqual(queue.map(\.id), (1...10).map { "episode-\($0)" }, "numbering must not rewrite the queue")
         }
-        let initial = WiltedMacEpisodePresentationSections.visibleNumbering(sections(queue))
-        XCTAssertEqual(initial.count, 10)
-        XCTAssertEqual(queue.map { initial.positions[$0.id] }, (1...10).map(Optional.some))
-
-        let remaining = Array(queue.dropFirst(7))
-        let numbered = WiltedMacEpisodePresentationSections.visibleNumbering(sections(remaining))
-        XCTAssertEqual(numbered.count, 3)
-        XCTAssertEqual(numbered.positions, ["episode-8": 1, "episode-9": 2, "episode-10": 3])
-        XCTAssertEqual(queue.map(\.id), (1...10).map { "episode-\($0)" }, "numbering must not rewrite the queue")
-    }
-
-    func testVisibleNumberingUsesTheFilteredSubsetAndItsVisibleCount() {
-        let queue = (1...10).map { episode(id: "episode-\($0)", publishedAt: nil, sourceDuration: 60) }
-        let filtered = [queue[7], queue[9]]
-        let section = WiltedMacLarderSection(id: "filtered", title: "Matches", detail: nil, statusGroup: nil, episodes: filtered)
-        let numbered = WiltedMacEpisodePresentationSections.visibleNumbering([section])
-        XCTAssertEqual(numbered.positions, ["episode-8": 1, "episode-10": 2])
-        XCTAssertEqual(numbered.count, 2, "VoiceOver's X of Y must count only rendered rows")
-        XCTAssertEqual(section.episodes.map(\.id), ["episode-8", "episode-10"])
-        XCTAssertEqual(WiltedMacEpisodePresentationSections.visibleNumbering([]).count, 0)
+        XCTContext.runActivity(named: "numbering uses the filtered subset and its visible count") { _ in
+            let filtered = [queue[7], queue[9]]
+            let section = WiltedMacLarderSection(id: "filtered", title: "Matches", detail: nil, statusGroup: nil, episodes: filtered)
+            let numbered = WiltedMacEpisodePresentationSections.visibleNumbering([section])
+            XCTAssertEqual(numbered.positions, ["episode-8": 1, "episode-10": 2])
+            XCTAssertEqual(numbered.count, 2, "VoiceOver's X of Y must count only rendered rows")
+            XCTAssertEqual(section.episodes.map(\.id), ["episode-8", "episode-10"])
+            XCTAssertEqual(WiltedMacEpisodePresentationSections.visibleNumbering([]).count, 0)
+        }
     }
 
     func testVisibleNumberingContinuesAcrossSectionsAfterActiveWorkMovesFirst() {
