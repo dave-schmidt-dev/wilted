@@ -11,12 +11,13 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$repo_root/scripts/lib/test-temp-state.sh"
 tmp_root="$(mktemp -d "${TMPDIR:?TMPDIR must be set}/wilted-bounded-entry.XXXXXX")"; wilted_temp_mark_owned "$tmp_root"
 native_owned_pids=""
+ui_owned_pids=""
 cleanup_native_fixture() {
   local pid
-  for pid in $native_owned_pids; do
+  for pid in $native_owned_pids $ui_owned_pids; do
     kill -TERM "$pid" 2>/dev/null || true
   done
-  for pid in $native_owned_pids; do
+  for pid in $native_owned_pids $ui_owned_pids; do
     wait "$pid" 2>/dev/null || true
   done
   rm -rf "$tmp_root"
@@ -149,39 +150,6 @@ env WILTED_BOUNDED_ENTRY=1 NATIVE_SELF_TEST=1 \
   bash "$repo_root/scripts/test-gate.sh" >"$tmp_root/native-interrupt.log" 2>&1 &
 native_gate_pid=$!
 native_owned_pids="$native_owned_pids $native_gate_pid"
-wait_for_native_file "$native_proof/grandchild.pid" "$native_fixture_readiness_timeout_seconds" || {
-  cat "$tmp_root/native-interrupt.log" >&2
-  exit 1
-}
-native_child_pid="$(<"$native_proof/child.pid")"
-native_grandchild_pid="$(<"$native_proof/grandchild.pid")"
-kill -TERM "$native_gate_pid"
-set +e
-wait "$native_gate_pid"
-native_result=$?
-set -e
-[[ "$native_result" -eq 143 ]] || {
-  printf 'native interruption fixture expected inner gate exit 143, got %s\n' "$native_result" >&2
-  cat "$tmp_root/native-interrupt.log" >&2
-  exit 1
-}
-assert_native_stopped "$native_child_pid" child
-assert_native_stopped "$native_grandchild_pid" descendant
-native_leftover="$(find "$native_parent" -maxdepth 1 -name 'wilted-native-gate.*' -print -quit)"
-[[ -z "$native_leftover" ]] || {
-  printf 'native interruption fixture left owned root %s\n' "$native_leftover" >&2
-  exit 1
-}
-kill -0 "$native_peer_pid" 2>/dev/null || {
-  printf '%s\n' 'native interruption fixture killed unrelated peer' >&2
-  exit 1
-}
-kill -TERM "$native_peer_pid" 2>/dev/null || true
-wait "$native_peer_pid" 2>/dev/null || true
-native_owned_pids=""
-printf 'native inner interrupt fixture passed child=%s descendant=%s\n' \
-  "$native_child_pid" "$native_grandchild_pid"
-
 ui_bin="$tmp_root/ui-bin"
 ui_set_root="$tmp_root/ui-set"
 ui_state="$tmp_root/ui-state.json"
@@ -190,6 +158,7 @@ ui_lock_pid_file="$tmp_root/ui-lock.pid"
 ui_lock_helper_pid_proof="$tmp_root/ui-lock-helper.pid"
 ui_lock_publication_proof="$tmp_root/ui-lock-published.pid"
 ui_bash_env="$tmp_root/ui-bash-env"
+ui_lock_release_proof="$tmp_root/ui-lock-release"
 ui_proof="$tmp_root/native-proof-ui"
 mkdir -p "$ui_bin" "$ui_set_root/clone/data"
 printf '%s\n' '{"devices":{}}' >"$ui_state"
@@ -197,7 +166,11 @@ printf '%s\n' '{"devices":{}}' >"$ui_state"
 cat >"$ui_bash_env" <<'BASH_ENV'
 printf() {
   if [[ "$BASH_SUBSHELL" -gt 0 && "$#" -eq 2 && "$1" == '%s\n' && "$2" =~ ^[1-9][0-9]*$ && -n "${GATE_UI_TEST_LOCK_PID_FILE:-}" ]]; then
-    sleep 2
+    local waited=0
+    while [[ ! -e "${UI_LOCK_RELEASE_PROOF:?}" && "$waited" -lt 400 ]]; do
+      sleep 0.05
+      waited=$((waited + 1))
+    done
     builtin printf '%s\n' "$2" >"${UI_LOCK_PUBLICATION_PROOF:?}"
   fi
   builtin printf "$@"
@@ -258,25 +231,63 @@ chmod +x "$ui_bin/apple-ui-test-lock" "$ui_bin/xcrun" "$ui_bin/stat"
 
 sleep 60 &
 ui_peer_pid=$!
-native_owned_pids="$ui_peer_pid"
+ui_owned_pids="$ui_peer_pid"
 env WILTED_BOUNDED_ENTRY=1 NATIVE_SELF_TEST=1 NATIVE_INTERRUPT_UI_TEST=1 \
   NATIVE_INTERRUPT_TEST_COMMAND="$native_fixture" NATIVE_INTERRUPT_UI_LOCK_PID_FILE="$ui_lock_pid_file" \
   WILTED_INTERRUPT_PROOF_DIR="$ui_proof" APPLE_UI_TEST_LOCK="$ui_bin/apple-ui-test-lock" \
-  WILTED_UI_LOCK_CLEANUP_TIMEOUT_SECONDS=10 GATE_XCTEST_DEVICE_SET="$ui_set_root" UI_SET_ROOT="$ui_set_root" UI_STATE="$ui_state" UI_EVENTS="$ui_events" UI_LOCK_HELPER_PID_PROOF="$ui_lock_helper_pid_proof" UI_LOCK_PUBLICATION_PROOF="$ui_lock_publication_proof" BASH_ENV="$ui_bash_env" PATH="$ui_bin:$PATH" \
+  WILTED_UI_LOCK_CLEANUP_TIMEOUT_SECONDS=10 GATE_XCTEST_DEVICE_SET="$ui_set_root" UI_SET_ROOT="$ui_set_root" UI_STATE="$ui_state" UI_EVENTS="$ui_events" UI_LOCK_HELPER_PID_PROOF="$ui_lock_helper_pid_proof" UI_LOCK_PUBLICATION_PROOF="$ui_lock_publication_proof" UI_LOCK_RELEASE_PROOF="$ui_lock_release_proof" BASH_ENV="$ui_bash_env" PATH="$ui_bin:$PATH" \
   bash "$repo_root/scripts/test-gate.sh" >"$tmp_root/native-ui-interrupt.log" 2>&1 &
 ui_gate_pid=$!
-native_owned_pids="$native_owned_pids $ui_gate_pid"
+ui_owned_pids="$ui_owned_pids $ui_gate_pid"
+
 wait_for_native_file "$ui_proof/grandchild.pid" "$native_fixture_readiness_timeout_seconds" || { cat "$tmp_root/native-ui-interrupt.log" >&2; exit 1; }
 wait_for_native_file "$ui_lock_helper_pid_proof" "$native_fixture_readiness_timeout_seconds" || { cat "$tmp_root/native-ui-interrupt.log" >&2; exit 1; }
 ui_child_pid="$(<"$ui_proof/child.pid")"
 ui_descendant_pid="$(<"$ui_proof/grandchild.pid")"
 ui_lock_helper_pid="$(<"$ui_lock_helper_pid_proof")"
-native_owned_pids="$native_owned_pids $ui_child_pid $ui_descendant_pid $ui_lock_helper_pid"
+ui_owned_pids="$ui_owned_pids $ui_child_pid $ui_descendant_pid $ui_lock_helper_pid"
 [[ ! -s "$ui_lock_pid_file" ]] || {
   printf '%s\n' 'native UI-lock fixture published the lock PID before inner interruption' >&2
   exit 1
 }
 kill -TERM "$ui_gate_pid"
+: >"$ui_lock_release_proof"
+
+# The native and UI-lock scenarios are independent: the native checks run while
+# the UI gate is still in its cleanup.
+wait_for_native_file "$native_proof/grandchild.pid" "$native_fixture_readiness_timeout_seconds" || {
+  cat "$tmp_root/native-interrupt.log" >&2
+  exit 1
+}
+native_child_pid="$(<"$native_proof/child.pid")"
+native_grandchild_pid="$(<"$native_proof/grandchild.pid")"
+kill -TERM "$native_gate_pid"
+set +e
+wait "$native_gate_pid"
+native_result=$?
+set -e
+[[ "$native_result" -eq 143 ]] || {
+  printf 'native interruption fixture expected inner gate exit 143, got %s\n' "$native_result" >&2
+  cat "$tmp_root/native-interrupt.log" >&2
+  exit 1
+}
+assert_native_stopped "$native_child_pid" child
+assert_native_stopped "$native_grandchild_pid" descendant
+native_leftover="$(find "$native_parent" -maxdepth 1 -name 'wilted-native-gate.*' -print -quit)"
+[[ -z "$native_leftover" ]] || {
+  printf 'native interruption fixture left owned root %s\n' "$native_leftover" >&2
+  exit 1
+}
+kill -0 "$native_peer_pid" 2>/dev/null || {
+  printf '%s\n' 'native interruption fixture killed unrelated peer' >&2
+  exit 1
+}
+kill -TERM "$native_peer_pid" 2>/dev/null || true
+wait "$native_peer_pid" 2>/dev/null || true
+native_owned_pids=""
+printf 'native inner interrupt fixture passed child=%s descendant=%s\n' \
+  "$native_child_pid" "$native_grandchild_pid"
+
 set +e
 wait "$ui_gate_pid"
 ui_result=$?
@@ -288,7 +299,7 @@ ui_lock_pid="$(<"$ui_lock_publication_proof")"
   printf 'native UI-lock fixture published unexpected PID %s (helper %s)\n' "$ui_lock_pid" "$ui_lock_helper_pid" >&2
   exit 1
 }
-native_owned_pids="$native_owned_pids $ui_lock_pid"
+ui_owned_pids="$ui_owned_pids $ui_lock_pid"
 assert_native_stopped "$ui_child_pid" ui-child
 assert_native_stopped "$ui_descendant_pid" ui-descendant
 assert_native_stopped "$ui_lock_pid" ui-lock
@@ -301,7 +312,7 @@ assert not json.load(open(sys.argv[1]))["devices"]["fixture"]
 PY
 kill -TERM "$ui_peer_pid" 2>/dev/null || true
 wait "$ui_peer_pid" 2>/dev/null || true
-native_owned_pids=""
+ui_owned_pids=""
 printf 'native UI-lock inner interrupt fixture passed lock=%s descendant=%s\n' "$ui_lock_pid" "$ui_descendant_pid"
 
 for entrypoint in "$repo_root/scripts/test-phase0.sh" "$repo_root/scripts/test-gate.sh" "$repo_root"/tests/*.sh; do
