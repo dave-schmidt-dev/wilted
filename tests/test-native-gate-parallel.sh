@@ -74,6 +74,7 @@ printf '%s %s %s\\n' "$failed_legs" "$completed_legs" "$deferred_legs"
     def tearDown(self): self.temp.cleanup()
     def execute(self, failure=None, extra=None):
         env = os.environ.copy()
+        env['WILTED_GATE_DEPENDENCY_POLL_SECONDS'] = '.05'
         if failure: env['FAIL_LEG'] = failure
         env.update(extra or {})
         return subprocess.run(['bash', str(self.script), str(ROOT), str(self.root)], env=env,
@@ -115,7 +116,7 @@ printf '%s %s %s\\n' "$failed_legs" "$completed_legs" "$deferred_legs"
     def test_sigkill_dependency_without_receipt_fails_and_drains(self):
         process=subprocess.Popen(['bash', str(self.script), str(ROOT), str(self.root)],
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                 env=dict(os.environ, HOLD_XCODEGEN='wait'))
+                                 env=dict(os.environ, HOLD_XCODEGEN='wait', WILTED_GATE_DEPENDENCY_POLL_SECONDS='.05'))
         try:
             deadline=time.monotonic()+20
             while not (self.root / 'xcodegen-reproducible.pid').exists() and time.monotonic()<deadline: time.sleep(.02)
@@ -133,7 +134,7 @@ printf '%s %s %s\\n' "$failed_legs" "$completed_legs" "$deferred_legs"
     def test_signal_waits_for_worker_cleanup(self):
         process = subprocess.Popen(['bash', str(self.script), str(ROOT), str(self.root)],
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                   env=dict(os.environ, HOLD_XCODEGEN='supervised'))
+                                   env=dict(os.environ, HOLD_XCODEGEN='supervised', WILTED_GATE_DEPENDENCY_POLL_SECONDS='.05'))
         try:
             # The dependent worker waits before run_leg, so its `.started`
             # marker cannot exist while xcodegen is held. Its first wait

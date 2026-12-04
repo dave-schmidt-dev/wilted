@@ -35,7 +35,8 @@ wilted_gate_parallel_worker() {
   trap 'exit 143' TERM
   trap 'exit 129' HUP
   if [[ -n "$dependency" ]]; then
-    local waited=0
+    # Poll interval is overridable for tests; the default stays one second.
+    local poll="${WILTED_GATE_DEPENDENCY_POLL_SECONDS:-1}" wait_start=$SECONDS next_report=0 waited
     while [[ ! -f "$tmp_root/$dependency.result" ]]; do
       if [[ -z "$dependency_pid" ]] || ! kill -0 "$dependency_pid" 2>/dev/null; then
         # A successful worker can publish its receipt between our file probe
@@ -45,8 +46,12 @@ wilted_gate_parallel_worker() {
         printf '1 1 0\n' >"$wilted_worker_result.tmp"; mv "$wilted_worker_result.tmp" "$wilted_worker_result"
         exit 0
       fi
-      (( waited % 15 != 0 )) || status "native.wait name=$name dependency=$dependency waited=${waited}s"
-      sleep 1; waited=$((waited + 1))
+      waited=$((SECONDS - wait_start))
+      if (( waited >= next_report )); then
+        status "native.wait name=$name dependency=$dependency waited=${waited}s"
+        next_report=$((waited - waited % 15 + 15))
+      fi
+      sleep "$poll"
     done
     local dependency_failed ignored ignored2
     read -r dependency_failed ignored ignored2 <"$tmp_root/$dependency.result"
