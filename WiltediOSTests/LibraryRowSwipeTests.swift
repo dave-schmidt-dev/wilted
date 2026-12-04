@@ -51,53 +51,28 @@ final class LibraryRowSwipeTests: XCTestCase {
 
     // MARK: Swipe hint
 
+    /// Was also the no-actions, de-duplication, pause-as-play and first-seen-order hint tests: one pure function, many inputs.
     func testSwipeHintBothSidesAndOneSideOnly() {
-        let both = LibrarySwipeHint.text(
-            leading: [[.markCompleted], [.removeFromLarder]],
-            trailing: [[.play], [.download]])
-        XCTAssertEqual(both, "Swipe right: Mark completed or Remove from Larder\nSwipe left: Play or Download")
-
-        let leadingOnly = LibrarySwipeHint.text(leading: [[.markCompleted]], trailing: [])
-        XCTAssertEqual(leadingOnly, "Swipe right: Mark completed")
-
-        let trailingOnly = LibrarySwipeHint.text(leading: [[], []], trailing: [[.download]])
-        XCTAssertEqual(trailingOnly, "Swipe left: Download")
-    }
-
-    func testSwipeHintNoActionsGivesNil() {
-        XCTAssertNil(LibrarySwipeHint.text(leading: [], trailing: []))
-        XCTAssertNil(LibrarySwipeHint.text(leading: [[], []], trailing: [[], []]))
-    }
-
-    func testSwipeHintDeduplicationAcrossRows() {
-        let text = LibrarySwipeHint.text(
-            leading: [[.markCompleted], [.markCompleted], [.removeFromLarder], [.markCompleted]],
-            trailing: [[.play], [.play], [.download], [.download]])
-        XCTAssertEqual(text, "Swipe right: Mark completed or Remove from Larder\nSwipe left: Play or Download")
-    }
-
-    func testSwipeHintPauseShownAsPlay() {
-        XCTAssertEqual(
-            LibrarySwipeHint.text(leading: [], trailing: [[.pause]]),
-            "Swipe left: Play")
-        XCTAssertEqual(
-            LibrarySwipeHint.text(leading: [], trailing: [[.pause], [.play]]),
-            "Swipe left: Play", "pause and play de-duplicate to single Play")
-        XCTAssertEqual(
-            LibrarySwipeHint.text(leading: [], trailing: [[.play], [.pause]]),
-            "Swipe left: Play", "play and pause de-duplicate to single Play")
-    }
-
-    func testSwipeHintFirstSeenOrder() {
-        let text1 = LibrarySwipeHint.text(
-            leading: [[.removeFromLarder], [.markCompleted]],
-            trailing: [[.download], [.play]])
-        XCTAssertEqual(text1, "Swipe right: Remove from Larder or Mark completed\nSwipe left: Download or Play")
-
-        let text2 = LibrarySwipeHint.text(
-            leading: [[.markCompleted], [.removeFromLarder]],
-            trailing: [[.play], [.download]])
-        XCTAssertEqual(text2, "Swipe right: Mark completed or Remove from Larder\nSwipe left: Play or Download")
+        typealias Rows = [[LibrarySwipe]]
+        let cases: [(label: String, leading: Rows, trailing: Rows, expected: String?)] = [
+            ("both sides", [[.markCompleted], [.removeFromLarder]], [[.play], [.download]],
+             "Swipe right: Mark completed or Remove from Larder\nSwipe left: Play or Download"),
+            ("leading only", [[.markCompleted]], [], "Swipe right: Mark completed"),
+            ("trailing only", [[], []], [[.download]], "Swipe left: Download"),
+            ("no rows give nil", [], [], nil),
+            ("empty rows give nil", [[], []], [[], []], nil),
+            ("repeated actions across rows are listed once",
+             [[.markCompleted], [.markCompleted], [.removeFromLarder], [.markCompleted]], [[.play], [.play], [.download], [.download]],
+             "Swipe right: Mark completed or Remove from Larder\nSwipe left: Play or Download"),
+            ("pause is shown as Play", [], [[.pause]], "Swipe left: Play"),
+            ("pause then play de-duplicate to single Play", [], [[.pause], [.play]], "Swipe left: Play"),
+            ("play then pause de-duplicate to single Play", [], [[.play], [.pause]], "Swipe left: Play"),
+            ("first-seen order, remove before mark", [[.removeFromLarder], [.markCompleted]], [[.download], [.play]],
+             "Swipe right: Remove from Larder or Mark completed\nSwipe left: Download or Play")
+        ]
+        for (label, leading, trailing, expected) in cases {
+            XCTAssertEqual(LibrarySwipeHint.text(leading: leading, trailing: trailing), expected, label)
+        }
     }
 
     // MARK: Hosted row
@@ -119,22 +94,18 @@ final class LibraryRowSwipeTests: XCTestCase {
         try await InMemoryLibraryTransport(deviceID: "mac", server: fixture.server).listIntents().count
     }
 
+    /// One launch of the seeded list checks the VoiceOver actions, the swipe hint and the absence of an inline tick
+    /// (was three tests, `testHostedLarderListExposesSwipeHint` and `testTheRowCarriesNoInlineCompletionTick` included).
     func testVoiceOverGetsTheSwipeActionsByName() async throws {
         let hosted = try await host()
         XCTAssertEqual(hosted.element("wilted-library-title-a")?.customActionNames, ["Play", "Mark completed", "Open episode"])
         XCTAssertEqual(hosted.element("wilted-library-title-b")?.customActionNames, ["Play", "Mark completed", "Open episode"], "downloaded but not started still offers it")
         XCTAssertEqual(hosted.element("wilted-library-title-c")?.customActionNames, ["Download", "Remove from Larder", "Open episode"])
-    }
 
-    func testHostedLarderListExposesSwipeHint() async throws {
-        let hosted = try await host()
         let hint = try XCTUnwrap(hosted.element("wilted-library-swipe-hint"))
         let label = try XCTUnwrap(hint.label)
         XCTAssertTrue(label.hasPrefix("Swipe"), "expected swipe hint label to start with 'Swipe', got '\(label)'")
-    }
 
-    func testTheRowCarriesNoInlineCompletionTick() async throws {
-        let hosted = try await host()
         XCTAssertNil(hosted.element("wilted-library-action-done-a"), "Mark completed moved to the swipe, the detail and Now Playing")
         XCTAssertNil(hosted.element("wilted-library-action-remove-a"))
     }
