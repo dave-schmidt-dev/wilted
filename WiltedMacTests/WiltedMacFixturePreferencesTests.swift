@@ -88,37 +88,29 @@ final class WiltedMacFixturePreferencesTests: XCTestCase {
         XCTAssertTrue(WiltedMacModel.preferenceSuiteOwnerIsLive(ownPID, created: nil))
     }
 
+    /// A suite named for a recycled PID is removed when its file predates the process, and a fresh one
+    /// is kept, for both the app's fixture suites and the test host's own.
     func testFixtureSweepRemovesASuiteWhosePIDWasReused() throws {
-        let directory = wiltedTemporaryDirectory("fixture-prefs-reused-pid")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let prefix = WiltedMacModel.fixturePreferencesSuitePrefix
-        let backdated = "\(prefix).1.\(UUID().uuidString).plist"
-        let fresh = "\(prefix).1.\(UUID().uuidString).plist"
-        let backdatedURL = directory.appendingPathComponent(backdated)
-        let freshURL = directory.appendingPathComponent(fresh)
-        try Data().write(to: backdatedURL)
-        try Data().write(to: freshURL)
-        try FileManager.default.setAttributes([.creationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: backdatedURL.path)
+        let cases: [(label: String, directory: String, prefix: String, sweep: (URL) -> Void)] = [
+            ("fixture suites", "fixture-prefs-reused-pid", "\(WiltedMacModel.fixturePreferencesSuitePrefix).1",
+             { WiltedMacModel.sweepStaleFixturePreferenceSuites(in: $0) }),
+            ("test host suites", "test-host-prefs-reused-pid", "\(WiltedMacTestPreferences.suitePrefix).ephemeral.1",
+             { WiltedMacTestPreferences.sweepExitedHostSuites(in: $0) }),
+        ]
+        for testCase in cases {
+            let directory = wiltedTemporaryDirectory(testCase.directory)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let backdated = "\(testCase.prefix).\(UUID().uuidString).plist"
+            let fresh = "\(testCase.prefix).\(UUID().uuidString).plist"
+            let backdatedURL = directory.appendingPathComponent(backdated)
+            let freshURL = directory.appendingPathComponent(fresh)
+            try Data().write(to: backdatedURL)
+            try Data().write(to: freshURL)
+            try FileManager.default.setAttributes([.creationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: backdatedURL.path)
 
-        WiltedMacModel.sweepStaleFixturePreferenceSuites(in: directory)
-        let remaining = Set(try FileManager.default.contentsOfDirectory(atPath: directory.path))
-        XCTAssertEqual(remaining, [fresh])
-    }
-
-    func testTestHostSweepRemovesASuiteWhosePIDWasReused() throws {
-        let directory = wiltedTemporaryDirectory("test-host-prefs-reused-pid")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let prefix = WiltedMacTestPreferences.suitePrefix
-        let backdated = "\(prefix).ephemeral.1.\(UUID().uuidString).plist"
-        let fresh = "\(prefix).ephemeral.1.\(UUID().uuidString).plist"
-        let backdatedURL = directory.appendingPathComponent(backdated)
-        let freshURL = directory.appendingPathComponent(fresh)
-        try Data().write(to: backdatedURL)
-        try Data().write(to: freshURL)
-        try FileManager.default.setAttributes([.creationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: backdatedURL.path)
-
-        WiltedMacTestPreferences.sweepExitedHostSuites(in: directory)
-        let remaining = Set(try FileManager.default.contentsOfDirectory(atPath: directory.path))
-        XCTAssertEqual(remaining, [fresh])
+            testCase.sweep(directory)
+            let remaining = Set(try FileManager.default.contentsOfDirectory(atPath: directory.path))
+            XCTAssertEqual(remaining, [fresh], testCase.label)
+        }
     }
 }
