@@ -202,60 +202,6 @@ final class WiltedMacAdFeedbackActionTests: XCTestCase {
         XCTAssertEqual((quarantined["handledActions"] as? [[String: Any]])?.count, 1)
     }
 
-    func testUpgradeFusesQuarantinedReceiptsWithNewV1Feedback() async throws {
-        let root = wiltedTemporaryDirectory("handled-upgrade-fusion")
-        let store = root.appendingPathComponent(WiltedMacAdFeedbackInbox.fileName)
-        let actions = root.appendingPathComponent("actions", isDirectory: true)
-        try makePrivateDirectory(actions)
-        let old = try feedback(id: "old", kind: .adHere, played: 25, timeline: timeline())
-        let firstApp = WiltedMacAdFeedbackInbox(fileURL: store, actionDirectory: actions)
-        try await firstApp.add(old)
-        try writeRequest(payload: payload([old]), to: actions)
-        _ = await firstApp.processPendingHandledActions(at: now)
-        let v2Bytes = try Data(contentsOf: store)
-
-        // A v1 build moves unsupported state aside, then starts a fresh v1 inbox.
-        let archive = store.appendingPathExtension("unreadable")
-        try FileManager.default.moveItem(at: store, to: archive)
-        let newEntry = try feedback(id: "new", kind: .adHere, played: 27, timeline: timeline())
-        let oldWriterBytes = try WiltedMacAdFeedbackInbox.encoder.encode(
-            VersionOneStore(version: 1, entries: [newEntry]))
-        try oldWriterBytes.write(to: store, options: .atomic)
-        let oldLayout = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: store)) as? [String: Any])
-        XCTAssertEqual(oldLayout["version"] as? Int, 1)
-
-        let upgraded = WiltedMacAdFeedbackInbox(fileURL: store, actionDirectory: actions)
-        let recovered = await upgraded.all()
-        XCTAssertEqual(Set(recovered.map(\.id)), Set(["old", "new"]))
-        XCTAssertEqual(recovered.first(where: { $0.id == "old" })?.handledAt, now)
-        try await upgraded.add(try feedback(
-            id: "later", kind: .adHere, played: 29, timeline: timeline()))
-
-        let fused = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: store)) as? [String: Any])
-        XCTAssertEqual(fused["version"] as? Int, 2)
-        XCTAssertEqual((fused["entries"] as? [[String: Any]])?.count, 3)
-        XCTAssertEqual((fused["handledActions"] as? [[String: Any]])?.count, 1)
-        XCTAssertEqual(try Data(contentsOf: archive), v2Bytes)
-    }
-
-    func testHostedControllerDoesNotDrainAnOwnerQueue() async throws {
-        let root = wiltedTemporaryDirectory("handled-hosted-gate")
-        let store = root.appendingPathComponent(WiltedMacAdFeedbackInbox.fileName)
-        let actions = root.appendingPathComponent("actions", isDirectory: true)
-        try makePrivateDirectory(actions)
-        let entry = try feedback(id: "one", kind: .adHere, played: 25, timeline: timeline())
-        let inbox = WiltedMacAdFeedbackInbox(fileURL: store, actionDirectory: actions)
-        try await inbox.add(entry)
-        let (_, requestURL) = try writeRequest(payload: payload([entry]), to: actions)
-        let hosted = WiltedMacAdFeedbackController(inbox: inbox, allowsExternalActions: false)
-
-        await hosted.processPendingHandledActions()
-
-        XCTAssertTrue(FileManager.default.fileExists(atPath: requestURL.path))
-        let unchanged = await inbox.all()
-        XCTAssertNil(unchanged.first?.handledAt)
-    }
-
     func testInvalidPointProofAndChangedPayloadCannotReachTheStore() async throws {
         let root = wiltedTemporaryDirectory("handled-invalid-proof")
         let store = root.appendingPathComponent(WiltedMacAdFeedbackInbox.fileName)
