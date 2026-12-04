@@ -37,6 +37,19 @@ run_case() {
   printf '%s\n' "$result"
 }
 
+# The stubbed gate runs are independent (own TMPDIR, diagnostics and log), so they
+# start together in the background and each assertion block reads its status later.
+# Usage: start_case <label> <env assignments...>; logs go to "$tmp_dir/<label>.log".
+gate_pids=()
+start_case() {
+  local label="$1"
+  shift
+  run_case "$label" "$tmp_dir/$label.log" "$@" >"$tmp_dir/$label.status" &
+  gate_pids+=($!)
+}
+# Usage: case_status <label>; echoes the recorded exit status.
+case_status() { cat "$tmp_dir/$1.status"; }
+
 assert_contains() {
   grep -Fq -- "$1" "$2" || { printf 'assertion failed: missing %s\n' "$1" >&2; cat "$2" >&2; exit 1; }
 }
@@ -45,11 +58,27 @@ assert_absent() {
   if grep -Fq -- "$1" "$2"; then printf 'assertion failed: unexpected %s\n' "$1" >&2; cat "$2" >&2; exit 1; fi
 }
 
-# The leg is selectable and brings the XcodeGen leg that generates its project.
-log="$tmp_dir/select.log"
 mkdir -p "$tmp_dir/diagnostics/select/watchos-build.xcresult"
 printf '%s\n' stale >"$tmp_dir/diagnostics/select/watchos-build.xcresult/stale"
-[[ "$(run_case select "$log" WILTED_GATE_LEGS=watchos-build)" -eq 0 ]] || { cat "$log" >&2; exit 1; }
+start_case select WILTED_GATE_LEGS=watchos-build
+start_case fail WILTED_GATE_LEGS=watchos-build NATIVE_FORCE_FAIL_LEG=watchos-build
+start_case zero WILTED_GATE_LEGS=watchos-build NATIVE_FORCE_ZERO_TEST_LEG=watchos-build
+start_case unknown WILTED_GATE_LEGS=no-such-leg
+start_case full WILTED_MAC_UI=1
+for count in 0 3; do
+  start_case "count-$count" WILTED_GATE_LEGS=watchos-build NATIVE_SELF_TEST_WATCH_COUNT="$count"
+done
+start_case summary WILTED_GATE_LEGS=watchos-build NATIVE_FORCE_FAILED_RESULT_SUMMARY_LEG=watchos-build
+wait_for_cases() {
+  local pid
+  for pid in "${gate_pids[@]}"; do wait "$pid"; done
+  gate_pids=()
+}
+
+# The leg is selectable and brings the XcodeGen leg that generates its project.
+wait_for_cases
+log="$tmp_dir/select.log"
+[[ "$(case_status select)" -eq 0 ]] || { cat "$log" >&2; exit 1; }
 assert_contains 'native.leg.start name=xcodegen-reproducible' "$log"
 assert_contains 'native.leg.start name=watchos-build' "$log"
 assert_contains 'native.complete failed_legs=0 total_legs=2 deferred_legs=0' "$log"
@@ -60,12 +89,12 @@ assert_contains 'native.ui-leg.failure-bundle-cleared leg=watchos-build' "$log"
 
 # It fails the gate when the leg fails.
 log="$tmp_dir/fail.log"
-[[ "$(run_case fail "$log" WILTED_GATE_LEGS=watchos-build NATIVE_FORCE_FAIL_LEG=watchos-build)" -ne 0 ]] || { cat "$log" >&2; exit 1; }
+[[ "$(case_status fail)" -ne 0 ]] || { cat "$log" >&2; exit 1; }
 assert_contains 'native.failed count=1' "$log"
 assert_contains 'self_test_watchos_failure_evidence' "$tmp_dir/diagnostics/fail/watchos-build.xcresult/self-test-evidence"
 assert_contains "native.ui-leg.failure-bundle leg=watchos-build path=$tmp_dir/diagnostics/fail/" "$log"
 log="$tmp_dir/zero.log"
-[[ "$(run_case zero "$log" WILTED_GATE_LEGS=watchos-build NATIVE_FORCE_ZERO_TEST_LEG=watchos-build)" -ne 0 ]] || { cat "$log" >&2; exit 1; }
+[[ "$(case_status zero)" -ne 0 ]] || { cat "$log" >&2; exit 1; }
 assert_contains 'self_test_watchos_zero_test_evidence' "$tmp_dir/diagnostics/zero/watchos-build.xcresult/self-test-evidence"
 
 # The self-test stubs the build, so check statically that a failed build fails
@@ -74,14 +103,14 @@ assert_contains 'xcode_test_leg watchos-build' "$watch_lib"
 
 # An unknown name still fails closed and the error names the new leg as known.
 log="$tmp_dir/unknown.log"
-[[ "$(run_case unknown "$log" WILTED_GATE_LEGS=no-such-leg)" -ne 0 ]] || { cat "$log" >&2; exit 1; }
+[[ "$(case_status unknown)" -ne 0 ]] || { cat "$log" >&2; exit 1; }
 assert_contains 'unknown leg in WILTED_GATE_LEGS: "no-such-leg"' "$log"
 assert_contains 'watchos-build' "$log"
 assert_absent 'native.leg.start' "$log"
 
 # The default gate is unchanged: the opt-in leg neither runs nor shows as skipped.
 log="$tmp_dir/full.log"
-[[ "$(run_case full "$log" WILTED_MAC_UI=1)" -eq 0 ]] || { cat "$log" >&2; exit 1; }
+[[ "$(case_status full)" -eq 0 ]] || { cat "$log" >&2; exit 1; }
 assert_contains 'native.passed count=10' "$log"
 assert_absent 'watchos-build' "$log"
 
@@ -157,10 +186,10 @@ assert_contains 'native.watch-tests.passed suite=NotebookCaptureIntentTests case
 done
 for count in 0 3; do
   log="$tmp_dir/count-$count.log"
-  [[ "$(run_case "count-$count" "$log" WILTED_GATE_LEGS=watchos-build NATIVE_SELF_TEST_WATCH_COUNT="$count")" -ne 0 ]] || { cat "$log" >&2; exit 1; }
+  [[ "$(case_status "count-$count")" -ne 0 ]] || { cat "$log" >&2; exit 1; }
 done
 log="$tmp_dir/summary.log"
-[[ "$(run_case summary "$log" WILTED_GATE_LEGS=watchos-build NATIVE_FORCE_FAILED_RESULT_SUMMARY_LEG=watchos-build)" -ne 0 ]] || { cat "$log" >&2; exit 1; }
+[[ "$(case_status summary)" -ne 0 ]] || { cat "$log" >&2; exit 1; }
 
 
 assert_contains 'leg_watchos_build()' "$watch_lib"
