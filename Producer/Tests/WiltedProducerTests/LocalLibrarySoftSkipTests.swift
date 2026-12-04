@@ -194,12 +194,11 @@ final class LocalLibrarySoftSkipTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.media[b]!.path))
     }
 
-    func testARecordCanBeNarrowedToTheMembersThatRemain() async throws {
-        let fixture = try await makeFixture(count: 2)
-        let (a, b) = (fixture.ids[0], fixture.ids[1])
-        let result = try await fixture.store.retireEpisodes([a, b], at: skippedAt, asOwnerChoice: true, deferringMediaDeletion: true)
-        let record = SoftSkipRecord(retiredAt: skippedAt, committed: result.committed,
-                                    alreadyAtTarget: result.alreadyAtTarget, prior: result.priorDecisions)
+    func testARecordCanBeNarrowedToTheMembersThatRemain() throws {
+        // The record is a plain value: two newly retired members that held no decision before the Skip.
+        let (a, b) = (try ItemID(rawValue: "narrow-a"), try ItemID(rawValue: "narrow-b"))
+        let record = SoftSkipRecord(retiredAt: skippedAt, committed: [a, b], alreadyAtTarget: [],
+                                    prior: [a: nil, b: nil])
 
         let narrowed = try XCTUnwrap(record.removing([a]))
         XCTAssertEqual(narrowed.retiredIDs, [b])
