@@ -169,30 +169,29 @@ final class LibrarySettingsFormatTests: XCTestCase {
         XCTAssertEqual(model.syncSummary.detail, "Fetch time reports this iPad’s last successful library read.")
     }
 
-    func testSyncDiagnosticsFormatForZeroRequestsAndNoLimit() {
-        let text = LibrarySettingsFormat.syncDiagnostics(recentRequests: 0, lastThrottleDate: nil)
-        XCTAssertEqual(text, "iCloud: 0 requests in the last 5 minutes · no limits since launch")
-        assertNoConvergenceClaim([text])
-    }
-
-    func testSyncDiagnosticsFormatForRecentLimit() {
+    func testSyncDiagnosticsFormatForRequestCountsAndLimitDates() {
         let utc = TimeZone(identifier: "UTC")!
         let throttleDate = Date(timeIntervalSince1970: 1_700_000_000)
         let formattedTime = throttleDate.formatted(Date.FormatStyle(time: .shortened, timeZone: utc))
-        let text = LibrarySettingsFormat.syncDiagnostics(
-            recentRequests: 3, lastThrottleDate: throttleDate, timeZone: utc)
-        XCTAssertEqual(text, "iCloud: 3 requests in the last 5 minutes · last limit \(formattedTime)")
-        assertNoConvergenceClaim([text])
-    }
-
-    func testSyncDiagnosticsFormatForNoLimitWithRequests() {
-        let text = LibrarySettingsFormat.syncDiagnostics(recentRequests: 12, lastThrottleDate: nil)
-        XCTAssertEqual(text, "iCloud: 12 requests in the last 5 minutes · no limits since launch")
-        assertNoConvergenceClaim([text])
-
-        let single = LibrarySettingsFormat.syncDiagnostics(recentRequests: 1, lastThrottleDate: nil)
-        XCTAssertEqual(single, "iCloud: 1 request in the last 5 minutes · no limits since launch")
-        assertNoConvergenceClaim([single])
+        // Pure formatter: each case is a request count and an optional limit date.
+        let cases: [(label: String, requests: Int, limit: Date?, expected: String)] = [
+            ("zero requests, no limit", 0, nil,
+             "iCloud: 0 requests in the last 5 minutes · no limits since launch"),
+            ("recent limit", 3, throttleDate,
+             "iCloud: 3 requests in the last 5 minutes · last limit \(formattedTime)"),
+            ("no limit with requests", 12, nil,
+             "iCloud: 12 requests in the last 5 minutes · no limits since launch"),
+            ("single request, no limit", 1, nil,
+             "iCloud: 1 request in the last 5 minutes · no limits since launch"),
+        ]
+        for testCase in cases {
+            // Only the dated case passes a zone; the others use the default, as they did before.
+            let text = LibrarySettingsFormat.syncDiagnostics(
+                recentRequests: testCase.requests, lastThrottleDate: testCase.limit,
+                timeZone: testCase.limit == nil ? nil : utc)
+            XCTAssertEqual(text, testCase.expected, testCase.label)
+            assertNoConvergenceClaim([text])
+        }
     }
 
     func testSyncDiagnosticsWithCloudKitOperationCounters() {
