@@ -179,6 +179,13 @@ extension PlaybackController {
         }
     }
 
+    /// Moves the listening clock forward by `seconds`, so the app's quit fixture can
+    /// have listened for a known time without waiting for it. Never called outside it.
+    public func advanceListeningClockForFixture(by seconds: TimeInterval) {
+        let base = listeningClock
+        listeningClock = { base() + seconds }
+    }
+
     /// Brings elapsed listening up to now, then re-arms the meter from the
     /// current play state. Call it after every change to `isPlaying`: the time
     /// since the previous call belongs to the state that held until now.
