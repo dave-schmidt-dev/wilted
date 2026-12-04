@@ -56,10 +56,7 @@ extension WiltedMacModelTests {
         let episode = try XCTUnwrap(model.episodes.first(where: { $0.id == episodeID.rawValue }))
         model.downloadEpisode(episode)
 
-        for _ in 0..<200 {
-            if model.episodes.first(where: { $0.id == episodeID.rawValue })?.downloadState == .completed { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await model.waitForPodcastOperations()
 
         let downloaded = try XCTUnwrap(model.episodes.first(where: { $0.id == episodeID.rawValue }))
         XCTAssertEqual(downloaded.downloadState, .completed)
