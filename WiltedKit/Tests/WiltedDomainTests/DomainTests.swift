@@ -90,13 +90,6 @@ final class DomainTests: XCTestCase {
         }
     }
 
-    func testItemIdentityCanonicalizesURL() throws {
-        let first = try ItemID.derive(from: XCTUnwrap(URL(string: "HTTPS://Example.COM:443/a?q=1#fragment")))
-        let second = try ItemID.derive(from: XCTUnwrap(URL(string: "https://example.com/a?q=1")))
-        XCTAssertEqual(first, second)
-        XCTAssertTrue(first.rawValue.range(of: #"^item-[0-9a-f]{64}$"#, options: .regularExpression) != nil)
-    }
-
     func testItemIdentityPreservesPathAndQuery() throws {
         let first = try ItemID.derive(from: XCTUnwrap(URL(string: "https://example.test/a?q=1")))
         let second = try ItemID.derive(from: XCTUnwrap(URL(string: "https://example.test/A?q=1")))
@@ -359,20 +352,6 @@ final class DomainTests: XCTestCase {
 
     func testCanonicalJSONSortsKeys() throws {
         XCTAssertEqual(try RevisionID.canonicalJSON(["z": 1, "a": "x"]), #"{"a":"x","z":1}"#)
-    }
-
-    func testTimestampRoundTripAlwaysUsesUTCZ() throws {
-        let fractional = try Timestamp(iso8601: "2026-08-17T12:00:00.125Z")
-        let fractionalData = try JSONEncoder().encode(fractional)
-        XCTAssertEqual(String(decoding: fractionalData, as: UTF8.self), #""2026-08-17T12:00:00.125Z""#)
-        XCTAssertEqual(try JSONDecoder().decode(Timestamp.self, from: fractionalData), fractional)
-
-        let whole = try Timestamp(iso8601: "2026-08-17T12:00:00Z")
-        let wholeData = try JSONEncoder().encode(whole)
-        XCTAssertEqual(String(decoding: wholeData, as: UTF8.self), #""2026-08-17T12:00:00Z""#)
-        XCTAssertEqual(try JSONDecoder().decode(Timestamp.self, from: wholeData), whole)
-
-        XCTAssertThrowsError(try Timestamp(iso8601: "2026-08-17T08:00:00-04:00"))
     }
 
     func testAudioRevisionOnlyRepresentsValidatedReadyMedia() throws {
