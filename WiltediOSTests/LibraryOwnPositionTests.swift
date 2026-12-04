@@ -119,9 +119,12 @@ final class LibraryOwnPositionTests: XCTestCase {
         store.save(.init(positions: [entryID: try saved(42)], unpublished: [entryID: (position: 42, savedAt: Date(timeIntervalSince1970: 5))]))
         XCTAssertEqual(store.load().positions[entryID]?.record.positionSeconds, 42)
         XCTAssertEqual(store.load().unpublished[entryID]?.position, 42)
-        let source = try String(
-            contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-                .appendingPathComponent("WiltediOS/Library/LibraryOwnPositionStore.swift"), encoding: .utf8)
-        XCTAssertTrue(source.contains("LibraryFileProtection.writingOption"), "positions must read while the phone is locked")
+        let protection = try FileManager.default.attributesOfItem(atPath: positionsURL.path)[.protectionKey]
+        #if targetEnvironment(simulator)
+        _ = protection // the simulator keeps no file protection class; a device run checks it
+        #else
+        XCTAssertEqual(protection as? FileProtectionType, LibraryFileProtection.readableWhileLocked,
+                       "positions must read while the phone is locked")
+        #endif
     }
 }
