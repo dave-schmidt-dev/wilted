@@ -15,11 +15,20 @@ final class DecisionClock: @unchecked Sendable {
 /// publishes state and answers intents. No CloudKit and no real waiting.
 @MainActor
 final class LibraryDecisionModelTests: XCTestCase {
-    private let server = InMemoryLibraryServer(writerDeviceID: "mac")
+    private var server = InMemoryLibraryServer(writerDeviceID: "mac")
     private lazy var mac = InMemoryLibraryTransport(deviceID: "mac", server: server, verifiedOwnerToken: "fixture-owner")
-    private let clock = DecisionClock()
+    private var clock = DecisionClock()
     private var versions: [LibraryRecordKey: UInt64] = [:]
     private var localSeq: UInt64 = 0
+
+    /// Starts the next case of a table-driven test from an empty fixture: a new server, Mac and clock.
+    private func freshFixture() {
+        server = InMemoryLibraryServer(writerDeviceID: "mac")
+        mac = InMemoryLibraryTransport(deviceID: "mac", server: server, verifiedOwnerToken: "fixture-owner")
+        clock = DecisionClock()
+        versions = [:]
+        localSeq = 0
+    }
 
     private func id(_ raw: String) -> ItemID { try! ItemID(rawValue: raw) }
 
@@ -207,8 +216,12 @@ final class LibraryDecisionModelTests: XCTestCase {
         XCTAssertNil(model.newEpisodeConflictStates[notice.entryID])
     }
 
-    func testNewEpisodeConflictNoticeIsClearedWhenLibraryAccountChanges() {
+    /// A library account change clears the decisions, their notices and the new-episode conflict maps together.
+    func testNewEpisodeConflictNoticeIsClearedWhenLibraryAccountChanges() async throws {
+        try await seed()
         let model = makeModel()
+        await model.refresh()
+        await model.decide(.removeFromLarder, entryID: id("b"))
         let entryID = id("fresh")
         model.newEpisodeConflictStates[entryID] = .skipped
         model.newEpisodeConflictNotices[entryID] = LibraryNewEpisodeConflictNotice(
@@ -218,6 +231,8 @@ final class LibraryDecisionModelTests: XCTestCase {
 
         XCTAssertTrue(model.newEpisodeConflictStates.isEmpty)
         XCTAssertTrue(model.newEpisodeConflictNotices.isEmpty)
+        XCTAssertTrue(model.decisions.isEmpty)
+        XCTAssertTrue(model.decisionNotices.isEmpty)
     }
 
     func testRemoveAndMarkDoneAreOfferedOnStartedAndUnstartedPodcasts() async throws {
@@ -427,49 +442,46 @@ final class LibraryDecisionModelTests: XCTestCase {
         XCTAssertEqual(ids(model.queued), ["a", "c", "b"])
     }
 
+    /// An unanswered decision reverts after sixty seconds and stays queued; cancelling then only drops local
+    /// tracking, whether the Mac never answered or answered late.
     func testUnansweredDecisionRevertsAfterSixtySecondsStaysQueuedAndCanBeCancelled() async throws {
-        try await seed()
-        let model = makeModel()
-        await model.refresh()
-        await model.decide(.removeFromLarder, entryID: id("b"))
-        clock.advance(59)
-        await model.refresh()
-        XCTAssertEqual(model.decisionStatus(for: id("b")), .waiting)
-        XCTAssertEqual(ids(model.queued), ["a", "c"])
+        for lateAnswer in [false, true] {
+            let label = lateAnswer ? "cancel after a late answer" : "cancel while pending on the Mac"
+            freshFixture()
+            try await seed()
+            let model = makeModel()
+            await model.refresh()
+            await model.decide(.removeFromLarder, entryID: id("b"))
+            clock.advance(59)
+            await model.refresh()
+            XCTAssertEqual(model.decisionStatus(for: id("b")), .waiting, "[\(label)]")
+            XCTAssertEqual(ids(model.queued), ["a", "c"], "[\(label)]")
 
-        clock.advance(2)
-        await model.refresh()
-        XCTAssertEqual(model.decisionStatus(for: id("b")), .pendingOnMac)
-        XCTAssertTrue(LibraryDecisionStatus.pendingOnMac.text.hasPrefix("Pending on Mac"))
-        XCTAssertEqual(ids(model.queued), ["a", "b", "c"], "the display reverts")
-        XCTAssertEqual(model.decisionActions(for: try XCTUnwrap(model.queued.first { $0.id == id("b") })), [], "no second decision on top of a pending one")
-        let stillQueued = try await intents().count
-        XCTAssertEqual(stillQueued, 1)
+            clock.advance(2)
+            await model.refresh()
+            XCTAssertEqual(model.decisionStatus(for: id("b")), .pendingOnMac, "[\(label)]")
+            XCTAssertTrue(LibraryDecisionStatus.pendingOnMac.text.hasPrefix("Pending on Mac"), "[\(label)]")
+            XCTAssertEqual(ids(model.queued), ["a", "b", "c"], "[\(label)] the display reverts")
+            XCTAssertEqual(model.decisionActions(for: try XCTUnwrap(model.queued.first { $0.id == id("b") })), [],
+                           "[\(label)] no second decision on top of a pending one")
+            let stillQueued = try await intents().count
+            XCTAssertEqual(stillQueued, 1, "[\(label)]")
 
-        // A late answer resumes the confirmed display.
-        try await macAnswers(try await firstIntent(), applied: true)
-        await model.refresh()
-        XCTAssertEqual(model.decisionStatus(for: id("b")), .confirming)
-        XCTAssertEqual(ids(model.queued), ["a", "c"])
+            if lateAnswer {
+                // A late answer resumes the confirmed display.
+                try await macAnswers(try await firstIntent(), applied: true)
+                await model.refresh()
+                XCTAssertEqual(model.decisionStatus(for: id("b")), .confirming, "[\(label)]")
+                XCTAssertEqual(ids(model.queued), ["a", "c"], "[\(label)]")
+            }
 
-        // Cancelling only drops local tracking.
-        model.cancelDecision(entryID: id("b"))
-        XCTAssertNil(model.decisionStatus(for: id("b")))
-        XCTAssertEqual(ids(model.queued), ["a", "b", "c"])
-    }
-
-    func testCancelFromPendingOnMacDropsTracking() async throws {
-        try await seed()
-        let model = makeModel()
-        await model.refresh()
-        await model.decide(.removeFromLarder, entryID: id("b"))
-        clock.advance(61)
-        await model.refresh()
-        XCTAssertEqual(model.decisionStatus(for: id("b")), .pendingOnMac)
-        model.cancelDecision(entryID: id("b"))
-        XCTAssertTrue(model.decisions.isEmpty)
-        XCTAssertNil(model.undoableCompletion)
-        XCTAssertEqual(ids(model.queued), ["a", "b", "c"])
+            // Cancelling only drops local tracking.
+            model.cancelDecision(entryID: id("b"))
+            XCTAssertNil(model.decisionStatus(for: id("b")), "[\(label)]")
+            XCTAssertTrue(model.decisions.isEmpty, "[\(label)]")
+            XCTAssertNil(model.undoableCompletion, "[\(label)] no restore affordance")
+            XCTAssertEqual(ids(model.queued), ["a", "b", "c"], "[\(label)]")
+        }
     }
 
     func testConfirmedCompletionRestoreRemainsDurableUntilMacRestoresEpisode() async throws {
@@ -514,15 +526,5 @@ final class LibraryDecisionModelTests: XCTestCase {
         try await macAnswers(foreign, applied: false)
         await model.refresh()
         XCTAssertEqual(model.decisionStatus(for: id("b")), .waiting)
-    }
-
-    func testAccountRecoveryClearsDecisions() async throws {
-        try await seed()
-        let model = makeModel()
-        await model.refresh()
-        await model.decide(.removeFromLarder, entryID: id("b"))
-        model.discardDecisionsAfterAccountChange()
-        XCTAssertTrue(model.decisions.isEmpty)
-        XCTAssertTrue(model.decisionNotices.isEmpty)
     }
 }
