@@ -40,21 +40,26 @@ class SimulatorLaneTests(fixture.XcodeFixture, unittest.TestCase):
         lock_dir=self.root / '.build/simulator-locks'; lock_dir.mkdir(parents=True, exist_ok=True)
         lock_file=(lock_dir / (hashlib.sha256(RUNTIME.encode()).hexdigest()[:16] + '.lock')).open('a+')
         fcntl.flock(lock_file, fcntl.LOCK_EX)
-        process=subprocess.Popen(['bash', str(script), str(self.root)],
-                                 env=dict(self.env, FAKE_BUILD_DELAY='.2', FAKE_TEST_DELAY='.1'),
-                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        err_file=self.root / 'leg.stderr'
+        with open(err_file, 'w') as err_handle:
+            process=subprocess.Popen(['bash', str(script), str(self.root)],
+                                     env=dict(self.env, FAKE_BUILD_DELAY='.2', FAKE_TEST_DELAY='.1'),
+                                     text=True, stdout=subprocess.PIPE, stderr=err_handle)
         released=False
         try:
             deadline=time.monotonic()+20
             while 'build end' not in self.events.read_text() and time.monotonic()<deadline: time.sleep(.02)
             self.assertIn('build end', self.events.read_text())
-            time.sleep(1)
+            # The lane-wait message proves the leg is queued behind the held lock, so nothing past it has started.
+            self.wait_for(lambda: 'native.simulator.wait' in err_file.read_text() or process.poll() is not None, 'lane wait', time.monotonic()+20)
+            self.assertIn('native.simulator.wait', err_file.read_text())
             events=self.events.read_text()
             self.assertNotIn('test start', events)
             self.assertNotIn('ui-lock acquired', events)
             self.assertNotIn('simctl boot', events)
             fcntl.flock(lock_file, fcntl.LOCK_UN); released=True
-            out,err=process.communicate(timeout=60)
+            out,_=process.communicate(timeout=60)
+            err=err_file.read_text()
             self.assertEqual(process.returncode, 0, err)
             events=self.events.read_text().splitlines()
             order=['build start', 'build end', 'ui-lock acquired', 'test start', 'test end']
@@ -73,19 +78,31 @@ class SimulatorLaneTests(fixture.XcodeFixture, unittest.TestCase):
         command=lambda root: ['bash', str(root / 'scripts/lib/native-gate-simulator.sh'), 'run', str(root), UDID,
                               sys.executable, str(root / 'scripts/build-with-cache.py'), 'run', 'xcode', 'native-ios-unit-tests',
                               '--', 'xcodebuild', 'test-without-building']
-        first=subprocess.Popen(command(self.root), env=dict(env, FAKE_TEST_DELAY='2'), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        gate=self.root / 'release-first-test'
+        second_err=self.root / 'second.stderr'
+        first=subprocess.Popen(command(self.root), env=dict(env, FAKE_TEST_GATE=str(gate)), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        second=None
         try:
             deadline=time.monotonic()+20
             while 'test start' not in self.events.read_text() and time.monotonic()<deadline: time.sleep(.02)
-            second=self.invoke(*command(self.root / 'wt'), env=env)
-            self.assertEqual(second.returncode, 0, second.stderr)
-            self.assertIn('native.simulator.wait', second.stderr)
+            self.assertIn('test start', self.events.read_text())
+            with open(second_err, 'w') as err_handle:
+                second=subprocess.Popen(command(self.root / 'wt'), env=env, stdout=subprocess.DEVNULL, stderr=err_handle, text=True)
+            # The second worktree must queue on the shared lane while the first test is still held mid-run.
+            self.wait_for(lambda: 'native.simulator.wait' in second_err.read_text() or second.poll() is not None, 'second lane wait', time.monotonic()+20)
+            self.assertIn('native.simulator.wait', second_err.read_text())
+            self.assertEqual([e for e in self.events.read_text().splitlines() if e.startswith('test ')], ['test start'])
+            gate.touch()
+            second.wait(timeout=60)
+            self.assertEqual(second.returncode, 0, second_err.read_text())
             first.communicate(timeout=60); self.assertEqual(first.returncode, 0)
             events=[e for e in self.events.read_text().splitlines() if e.startswith('test ')]
             self.assertEqual(events, ['test start', 'test end', 'test start', 'test end'])
             self.assertTrue(list((self.root / '.git/wilted-simulator-locks').glob('*.lock')))
             self.assertFalse((self.root / 'wt/.build/simulator-locks').exists())
         finally:
+            gate.touch()
+            if second is not None and second.poll() is None: second.terminate(); second.wait(timeout=60)
             if first.poll() is None: first.terminate(); first.communicate(timeout=60)
 
 unittest.main(argv=['simulator-lane-tests'], verbosity=2)
