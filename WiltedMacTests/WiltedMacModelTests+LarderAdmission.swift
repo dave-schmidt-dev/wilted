@@ -8,26 +8,8 @@ import WiltedProducer
 extension WiltedMacModelTests {
     // MARK: Phase 1 — Larder admission, removal, ordering, drops
 
-    /// 1.2: an admission that raises is named instead of swallowed.
-    func testAFailedAutoAddNamesTheFailureInTheStatusLine() async throws {
-        let directory = temporaryDirectory("auto-add-failure")
-
-        let model = preparedAdmissionModel(in: directory, suffix: "failure")
-        model.startStoreBootstrap()
-        await model.waitForStoreBootstrap()
-        let episode = try XCTUnwrap(model.episodes.first { $0.preparationState.isPrepared })
-        XCTAssertFalse(model.podcastQueueIDs.contains(episode.id))
-
-        model.installLarderAdmissionForTesting { _ in throw StartupTestError.expectedFailure }
-        await model.performAutoAddPreparedEpisodesToLarder([episode.id])
-
-        XCTAssertTrue(
-            model.podcastOperationMessage?.contains("could not be added to Larder") == true,
-            "a raised admission must reach the status line: \(model.podcastOperationMessage ?? "nil")"
-        )
-    }
-
-    /// 1.2: the failed admission is held and retried on the next reload.
+    /// 1.2: an admission that raises is named instead of swallowed, and the
+    /// failed admission is held and retried on the next reload.
     func testAutoAddRetriesAFailedLarderAdmissionOnTheNextReload() async throws {
         let directory = temporaryDirectory("auto-add-retry")
 
@@ -39,6 +21,10 @@ extension WiltedMacModelTests {
 
         model.installLarderAdmissionForTesting { _ in throw StartupTestError.expectedFailure }
         await model.performAutoAddPreparedEpisodesToLarder([episode.id])
+        XCTAssertTrue(
+            model.podcastOperationMessage?.contains("could not be added to Larder") == true,
+            "a raised admission must reach the status line: \(model.podcastOperationMessage ?? "nil")"
+        )
         XCTAssertFalse(model.podcastQueueIDs.contains(episode.id),
                        "a write that raised leaves no durable Larder entry")
 
@@ -253,23 +239,6 @@ extension WiltedMacModelTests {
                        "the playing episode keeps its prior position")
     }
 
-    /// 1.4: the selection is written and read back.
-    func testOldestLarderSortSurvivesARebuild() throws {
-        let suite = WiltedMacTestPreferences.suiteName("larder-sort-oldest-tests")
-        guard let preferences = UserDefaults(suiteName: suite) else {
-            return XCTFail("Unable to open a preferences suite for the test")
-        }
-        preferences.removePersistentDomain(forName: suite)
-        defer { preferences.removePersistentDomain(forName: suite) }
-
-        let first = WiltedMacModel(arguments: [], preferences: preferences)
-        first.larderSort = .oldest
-
-        let rebuilt = WiltedMacModel(arguments: [], preferences: preferences)
-        XCTAssertEqual(rebuilt.larderSort, .age)
-        XCTAssertEqual(rebuilt.larderSortDirection, .descending)
-    }
-
     func testLarderSortModesDirectionsUnknownsAndDeterministicTies() {
         let model = WiltedMacModel(arguments: [], preferences: WiltedMacTestPreferences.ephemeral())
         func episode(_ id: String, _ title: String, _ duration: Double?, _ publication: Double?) -> WiltedMacEpisode {
@@ -310,6 +279,16 @@ extension WiltedMacModelTests {
             XCTAssertEqual(model.larderSort.canonical, mode)
             XCTAssertEqual(model.larderSortDirection, direction)
         }
+        // 1.4: the selection is written and read back. The retired Oldest mode
+        // written through the setter reads back as the canonical age sort,
+        // descending, on a fresh model over the same preferences.
+        let oldestPreferences = WiltedMacTestPreferences.ephemeral()
+        let oldestWriter = WiltedMacModel(arguments: [], preferences: oldestPreferences)
+        oldestWriter.larderSort = .oldest
+        let oldestRebuilt = WiltedMacModel(arguments: [], preferences: oldestPreferences)
+        XCTAssertEqual(oldestRebuilt.larderSort, .age)
+        XCTAssertEqual(oldestRebuilt.larderSortDirection, .descending)
+
         let first = WiltedMacModel(arguments: [], preferences: preferences)
         first.larderSort = .length
         first.larderSortDirection = .descending
@@ -338,28 +317,44 @@ extension WiltedMacModelTests {
     /// 1.5: a drop past the last row appends. The index the helper answers
     /// with is the count of the queue the dragged row leaves behind.
     func testTailInsertionIndexAppendsPastTheLastRow() async throws {
-        let root = wiltedTemporaryDirectory("model-state")
+        // Each case drags the first row to a destination on a fresh store: past
+        // the last row (the tail) and to the slot before the last row, where the
+        // index is the post-removal position.
+        let cases: [(label: String, destination: Int?, expected: [Int])] = [
+            ("tail", nil, [1, 2, 0]),
+            ("downward before the last row", 2, [1, 0, 2]),
+        ]
+        for (label, destination, expected) in cases {
+            do {
+                let root = wiltedTemporaryDirectory("model-state")
+                try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+                let storeURL = root.appendingPathComponent("library.sqlite")
+                var store = try LocalLibraryStore(url: storeURL)
+                let first = try ItemID(rawValue: "item-" + String(repeating: "1", count: 64))
+                let second = try ItemID(rawValue: "item-" + String(repeating: "2", count: 64))
+                let third = try ItemID(rawValue: "item-" + String(repeating: "3", count: 64))
+                try await store.addPodcastQueueEpisode(first)
+                try await store.addPodcastQueueEpisode(second)
+                try await store.addPodcastQueueEpisode(third)
+                let queue = [first, second, third]
 
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let storeURL = root.appendingPathComponent("library.sqlite")
-        var store = try LocalLibraryStore(url: storeURL)
-        let first = try ItemID(rawValue: "item-" + String(repeating: "1", count: 64))
-        let second = try ItemID(rawValue: "item-" + String(repeating: "2", count: 64))
-        let third = try ItemID(rawValue: "item-" + String(repeating: "3", count: 64))
-        try await store.addPodcastQueueEpisode(first)
-        try await store.addPodcastQueueEpisode(second)
-        try await store.addPodcastQueueEpisode(third)
-        let queue = [first, second, third]
+                let insertion = WiltedMacModel.larderInsertionIndex(
+                    source: 0, destination: destination ?? queue.count
+                )
+                try await store.movePodcastQueueEpisode(from: 0, to: insertion)
+                store = try LocalLibraryStore(url: storeURL)
+                let reopened = try await store.podcastQueueState()
 
-        let insertion = WiltedMacModel.larderInsertionIndex(source: 0, destination: queue.count)
-        try await store.movePodcastQueueEpisode(from: 0, to: insertion)
-        store = try LocalLibraryStore(url: storeURL)
-        let reopened = try await store.podcastQueueState()
-
-        XCTAssertEqual(reopened.episodeIDs, [second, third, first],
-                       "a drop past the last row lands last")
-        XCTAssertEqual(insertion, queue.filter { $0 != first }.count,
-                       "the tail index equals the count of the queue it leaves behind")
+                XCTAssertEqual(reopened.episodeIDs, expected.map { queue[$0] },
+                               "[\(label)] the dropped row lands where the drop said")
+                if destination == nil {
+                    XCTAssertEqual(insertion, queue.filter { $0 != first }.count,
+                                   "[\(label)] the tail index equals the count of the queue it leaves behind")
+                }
+            } catch {
+                XCTFail("[\(label)] threw \(error)")
+            }
+        }
     }
 
     /// 1.5: a payload that is not one of the Larder's episodes is refused and
