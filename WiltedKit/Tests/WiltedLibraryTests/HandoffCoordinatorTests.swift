@@ -138,19 +138,6 @@ final class HandoffCoordinatorTests: XCTestCase {
         XCTAssertEqual([macDecision, phoneDecision], [.relinquish(to: "phone"), .keepPlaying])
     }
 
-    func testLaterTakeoverRelinquishesEarlierDevice() async throws {
-        let env = await makeEnv()
-        let mac = env.coordinator("mac")
-        try await mac.takeover(entryID: entry, revision: revisionA, positionSeconds: 10)
-        let stillPlaying = try await mac.observe()
-        XCTAssertEqual(stillPlaying, .keepPlaying)
-        await env.advance(to: 1_003)
-        let phoneEpoch = try await env.coordinator("phone").takeover(entryID: entry, revision: revisionA, positionSeconds: 12)
-        XCTAssertEqual(phoneEpoch, 2)
-        let macDecision = try await mac.observe()
-        XCTAssertEqual(macDecision, .relinquish(to: "phone"))
-    }
-
     func testStaleEpochRecordIsIgnored() async throws {
         let env = await makeEnv()
         let mac = env.coordinator("mac")
