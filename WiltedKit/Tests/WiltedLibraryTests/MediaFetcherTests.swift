@@ -323,13 +323,15 @@ final class MediaFetcherTests: XCTestCase {
         XCTAssertEqual(try MediaHash.sha256(fileAt: makeFile([])), MediaHash.prefix + SHA256.hash(data: Data()).map { String(format: "%02x", $0) }.joined())
     }
 
-    func testHashing250MBStaysUnderMemoryBound() throws {
+    /// A 64 MB file with a 16 MB growth bound: the same one-to-four ratio as 250 MB against 64 MB, and a
+    /// hash that read the whole file into memory would still grow the footprint by the file size.
+    func testHashing64MBStaysUnderMemoryBound() throws {
         let file = scratch.appendingPathComponent("big.bin")
         XCTAssertTrue(FileManager.default.createFile(atPath: file.path, contents: nil))
         let chunk = Data((0..<(1 << 20)).map { UInt8($0 & 0xFF) })
         var expected = SHA256()
         let writer = try FileHandle(forWritingTo: file)
-        for _ in 0..<250 {
+        for _ in 0..<64 {
             try writer.write(contentsOf: chunk)
             expected.update(data: chunk)
         }
@@ -342,7 +344,7 @@ final class MediaFetcherTests: XCTestCase {
         let actual = try MediaHash.sha256(fileAt: file)
         peak.stop()
         XCTAssertEqual(actual, expectedHash)
-        XCTAssertLessThan(peak.growth, 64 * 1024 * 1024, "hash of a 250 MB file grew footprint by \(peak.growth) bytes")
+        XCTAssertLessThan(peak.growth, 16 * 1024 * 1024, "hash of a 64 MB file grew footprint by \(peak.growth) bytes")
     }
 
     // MARK: fetcher
@@ -398,7 +400,7 @@ final class MediaFetcherTests: XCTestCase {
         let ready = try offer(for: source)
         let log = StateLog()
         let started = ContinuousClock.now
-        let outcome = try await MediaFetcher(cache: cache, watchdog: .milliseconds(300))
+        let outcome = try await MediaFetcher(cache: cache, watchdog: .milliseconds(20))
             .fetch(ready, from: StalledTransport(), admission: await cache.admission(for: ready)) { log.append($0) }
         XCTAssertEqual(outcome, .failed(.timedOut))
         XCTAssertEqual(log.states.last, .failed(.timedOut))
