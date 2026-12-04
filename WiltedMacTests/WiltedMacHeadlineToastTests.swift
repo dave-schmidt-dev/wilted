@@ -167,42 +167,82 @@ final class WiltedMacHeadlineToastTests: XCTestCase {
         XCTAssertEqual(state.currentStory(in: projection), saved)
     }
 
-    @MainActor
-    func testTimerFadesAfterItsDeadline() async throws {
-        let timer = WiltedMacHeadlineToastTimer()
-        var didFade = false
-
-        timer.start(after: 0.02) { didFade = true }
-        try await Task.sleep(for: .milliseconds(300))
-
-        XCTAssertTrue(didFade)
-    }
-
+    /// A plain start fades once its wait ends. A pause keeps the wait that was left, and resuming sleeps
+    /// for no more than the first wait, then fades.
     @MainActor
     func testTimerPausesOnHoverAndResumesWithRemainingTime() async throws {
-        let timer = WiltedMacHeadlineToastTimer()
+        let plainClock = ManualToastSleep()
+        let plain = WiltedMacHeadlineToastTimer(sleep: plainClock.sleep)
+        var plainFaded = false
+        plain.start(after: 0.02) { plainFaded = true }
+        await plainClock.waitForRequests(1)
+        XCTAssertFalse(plainFaded, "plain start: nothing fades before its wait ends")
+        plainClock.fire()
+        await WiltedMacHeadless.eventually("plain start: the timer fades after its deadline") { plainFaded }
+
+        let clock = ManualToastSleep()
+        let timer = WiltedMacHeadlineToastTimer(sleep: clock.sleep)
         var didFade = false
 
         timer.start(after: 0.3) { didFade = true }
-        try await Task.sleep(for: .milliseconds(20))
+        await clock.waitForRequests(1)
         timer.pause()
-        try await Task.sleep(for: .milliseconds(350))
-        XCTAssertFalse(didFade)
+        clock.fire()
+        await clock.drain()
+        XCTAssertFalse(didFade, "a paused timer does not fade when its first wait would have ended")
 
         timer.resume()
-        try await Task.sleep(for: .milliseconds(350))
-        XCTAssertTrue(didFade)
+        await clock.waitForRequests(2)
+        XCTAssertEqual(clock.requested.count, 2)
+        guard clock.requested.count == 2 else { return }
+        XCTAssertGreaterThan(clock.requested[1], .zero)
+        XCTAssertLessThanOrEqual(clock.requested[1], clock.requested[0], "resume sleeps for the remaining time only")
+        XCTAssertFalse(didFade)
+        clock.fire()
+        await WiltedMacHeadless.eventually("the resumed timer fades") { didFade }
     }
 
     @MainActor
     func testDismissalCancelsTimerWithoutRunningItsFadeAction() async throws {
-        let timer = WiltedMacHeadlineToastTimer()
+        let clock = ManualToastSleep()
+        let timer = WiltedMacHeadlineToastTimer(sleep: clock.sleep)
         var didFade = false
 
         timer.start(after: 0.02) { didFade = true }
+        await clock.waitForRequests(1)
         timer.cancel()
-        try await Task.sleep(for: .milliseconds(300))
+        clock.fire()
+        await clock.drain()
 
         XCTAssertFalse(didFade)
+    }
+}
+
+/// A sleep the test fires by hand: each request waits until `fire()` or until its task is cancelled.
+@MainActor
+private final class ManualToastSleep {
+    private(set) var requested: [Duration] = []
+    private var firedThrough = 0
+
+    var sleep: WiltedMacHeadlineToastTimer.SleepOperation {
+        { [self] duration in
+            requested.append(duration)
+            let ticket = requested.count
+            while ticket > firedThrough {
+                try Task.checkCancellation()
+                await Task.yield()
+            }
+        }
+    }
+
+    func fire() { firedThrough = requested.count }
+
+    func waitForRequests(_ count: Int) async {
+        await WiltedMacHeadless.eventually("the timer asks to sleep \(count) time(s)") { requested.count >= count }
+    }
+
+    /// Gives a fired or cancelled sleep's task room to run to its end.
+    func drain() async {
+        for _ in 0..<100 { await Task.yield() }
     }
 }
