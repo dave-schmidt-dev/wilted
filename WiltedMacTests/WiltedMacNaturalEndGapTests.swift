@@ -30,37 +30,12 @@ final class WiltedMacNaturalEndGapTests: XCTestCase {
         }
     }
 
-    // MARK: - Measurement
-
-    /// Every library reload is made slow. The successor must start sooner than
-    /// one reload takes: nothing the natural end owes the library may run
-    /// ahead of the audio.
-    func testNaturalEndStartsTheNextEpisodeSoonerThanOneSlowReload() async throws {
-        let rig = try await makeRig("gap-measure")
-        try await startLarder(rig, at: 19)
-        rig.model.librarySnapshotReadBarrierForTesting = { try? await Task.sleep(for: Self.reloadDelay) }
-        defer { rig.model.librarySnapshotReadBarrierForTesting = nil }
-
-        let startsBefore = rig.backend.starts.count
-        let reachedEnd = endOfFile(rig)
-        let started = await waitForStart(rig, after: startsBefore, timeout: .seconds(10))
-        let gap = try XCTUnwrap(started, "the successor never started") - reachedEnd
-        print("natural-end.gap ms=\(gap.components.seconds * 1_000 + gap.components.attoseconds / 1_000_000_000_000_000)"
-              + " reload_delay_ms=300")
-        XCTAssertLessThan(gap, Self.reloadDelay, "end of file to the successor's start waited on a library reload")
-
-        await rig.model.waitForPlaybackOperationForTesting()
-        try await settle(rig)
-        XCTAssertEqual(rig.model.currentPodcastEpisodeID, rig.id(20))
-        let finished = try await rig.store.removalKind(for: try XCTUnwrap(rig.ids[19]))
-        XCTAssertEqual(finished, .retired, "the finished episode is still retired, after the start")
-        await rig.model.close()
-    }
-
     // MARK: - Regression
 
     /// Every library reload blocks until the test releases it. The successor
-    /// starts while they are held, and no reload began before it started.
+    /// starts while they are held, and no reload began before it started. It
+    /// also starts sooner than one slow reload (`reloadDelay`) would have let
+    /// it: nothing the natural end owes the library may run ahead of the audio.
     func testNaturalEndStartsTheSuccessorWhileEveryLibraryReloadIsHeld() async throws {
         let rig = try await makeRig("gap-held-reload")
         try await startLarder(rig, at: 19)
@@ -71,13 +46,19 @@ final class WiltedMacNaturalEndGapTests: XCTestCase {
         rig.model.librarySnapshotReadBarrierForTesting = { await gate.hold() }
 
         let startsBefore = rig.backend.starts.count
-        _ = endOfFile(rig)
+        let reachedEnd = endOfFile(rig)
         let started = await waitForStart(rig, after: startsBefore, timeout: .seconds(3))
         let reloadsBeforeStart = await gate.arrivalsBefore(started)
         await gate.releaseAll()
         rig.model.librarySnapshotReadBarrierForTesting = nil
 
         XCTAssertNotNil(started, "the successor must start while library reloads are held")
+        if let started {
+            let gap = started - reachedEnd
+            print("natural-end.gap ms=\(gap.components.seconds * 1_000 + gap.components.attoseconds / 1_000_000_000_000_000)"
+                  + " reload_delay_ms=300")
+            XCTAssertLessThan(gap, Self.reloadDelay, "end of file to the successor's start waited on a library reload")
+        }
         XCTAssertEqual(reloadsBeforeStart, 0, "no library reload may begin ahead of the successor's start")
         await rig.model.waitForPlaybackOperationForTesting()
         try await settle(rig)
