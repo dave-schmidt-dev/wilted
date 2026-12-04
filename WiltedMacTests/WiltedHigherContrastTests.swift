@@ -166,10 +166,15 @@ final class WiltedHigherContrastTests: XCTestCase {
 
         let before = sampleCenter(of: hosting)
         harness.contrast = .higher
-        RunLoop.current.run(until: Date().addingTimeInterval(0.25))
-        hosting.needsDisplay = true
-        hosting.displayIfNeeded()
-        let after = sampleCenter(of: hosting)
+        // Poll the sampled pixel until the repaint lands, rather than spinning for a fixed time.
+        let deadline = Date().addingTimeInterval(5)
+        var after = before
+        repeat {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+            hosting.needsDisplay = true
+            hosting.displayIfNeeded()
+            after = sampleCenter(of: hosting)
+        } while after == before && Date() < deadline
 
         XCTAssertEqual(before, WiltedTheme.hex(for: .page, scheme: .light))
         XCTAssertEqual(after, WiltedTheme.hex(for: .page, scheme: .light, contrast: .higher),
@@ -317,7 +322,6 @@ final class WiltedHigherContrastTests: XCTestCase {
             XCTAssertGreaterThan(
                 WiltedMacHeadless.distinctColorCount(in: bitmap), 8,
                 "\(name) must paint the selection, the highlight and the surrounding chrome")
-            attach(bitmap, name: name)
         }
 
         // Both states stay distinguishable under the stronger palette.
