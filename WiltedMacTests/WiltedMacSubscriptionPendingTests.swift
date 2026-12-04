@@ -200,38 +200,39 @@ final class WiltedMacSubscriptionPendingTests: XCTestCase {
         XCTAssertEqual(durable, false)
     }
 
-    func testADifferentValueAskedForWhileSavingIsWrittenOnceAfterwards() async throws {
-        let model = try await model(loader: PendingLoader(documents: documents(), held: false), feeds: 1)
-        let subscription = try XCTUnwrap(model.subscriptions.first)
-        let gate = WriteGate()
-        model.subscriptionWriteHookForTesting = { await gate.arrive() }
-
-        model.setSubscription(subscription, enabled: false)
-        model.setSubscription(subscription, enabled: true)
-        model.setSubscription(subscription, enabled: false)
-        model.setSubscription(subscription, enabled: true)
-        await gate.open()
-        await WiltedMacHeadless.eventually("both writes settle") { model.pendingFeedWrites.isEmpty }
-
-        let writes = await gate.writes
-        XCTAssertEqual(writes, 2, "the one in flight, then the newest request")
-        XCTAssertEqual(model.subscriptions.first?.enabled, true)
-        let durable = try await XCTUnwrap(model.store).subscriptions().first?.enabled
-        XCTAssertEqual(durable, true)
-    }
-
+    /// A failing write settles the row, says so, and restores the toggle. "flip and flip back" sends two
+    /// taps; "disable with a stored episode" also checks the projection before the write fails and that the
+    /// rows the disable hid come back.
     func testAFailedWriteSettlesTheRowAndSaysSo() async throws {
         struct Failure: Error {}
-        let model = try await model(loader: PendingLoader(documents: documents(), held: false), feeds: 1)
-        let subscription = try XCTUnwrap(model.subscriptions.first)
-        model.subscriptionWriteHookForTesting = { throw Failure() }
+        let cases: [(label: String, taps: [Bool], seeded: Bool)] = [
+            ("flip and flip back", [false, true], false),
+            ("disable with a stored episode", [false], true),
+        ]
+        for test in cases {
+            let model = try await model(
+                loader: PendingLoader(documents: documents(), held: false), feeds: 1,
+                seededEpisodesInFeedIndexes: test.seeded ? [0] : []
+            )
+            let subscription = try XCTUnwrap(model.subscriptions.first, test.label)
+            let episodeID = test.seeded ? try seededEpisodeID(0) : nil
+            model.subscriptionWriteHookForTesting = { throw Failure() }
 
-        model.setSubscription(subscription, enabled: false)
-        model.setSubscription(subscription, enabled: true)
-        await WiltedMacHeadless.eventually("the failed write settles") { model.pendingFeedWrites.isEmpty }
-        XCTAssertEqual(model.podcastOperationMessage, "One could not be updated.")
-        XCTAssertTrue(model.queuedFeedEnabled.isEmpty)
-        XCTAssertEqual(model.subscriptions.first?.enabled, true)
+            for enabled in test.taps { model.setSubscription(subscription, enabled: enabled) }
+            if let episodeID {
+                XCTAssertEqual(model.subscriptions.first?.enabled, false, test.label)
+                XCTAssertFalse(model.episodes.contains { $0.id == episodeID }, test.label)
+            }
+
+            await WiltedMacHeadless.eventually("\(test.label): the failed write settles") { model.pendingFeedWrites.isEmpty }
+            XCTAssertEqual(model.podcastOperationMessage, "One could not be updated.", test.label)
+            XCTAssertTrue(model.queuedFeedEnabled.isEmpty, test.label)
+            XCTAssertEqual(model.subscriptions.first?.enabled, true, "\(test.label): rollback restores only the enabled field")
+            if let episodeID {
+                XCTAssertTrue(model.episodes.contains { $0.id == episodeID }, "\(test.label): the withheld rows come back")
+                XCTAssertNil(model.feedRowStatus(subscription.id), test.label)
+            }
+        }
     }
 
     func testDisablingAFeedProjectsTheToggleAndHidesItsEpisodesBeforeTheWriteCommits() async throws {
@@ -257,27 +258,6 @@ final class WiltedMacSubscriptionPendingTests: XCTestCase {
         XCTAssertFalse(model.episodes.contains { $0.id == episodeID })
         let durable = try await XCTUnwrap(model.store).subscriptions().first?.enabled
         XCTAssertEqual(durable, false)
-    }
-
-    func testADisableThatFailsRestoresTheToggleAndTheRowsItHid() async throws {
-        struct Failure: Error {}
-        let model = try await model(
-            loader: PendingLoader(documents: documents(), held: false), feeds: 1, seededEpisodesInFeedIndexes: [0]
-        )
-        let subscription = try XCTUnwrap(model.subscriptions.first)
-        let episodeID = try seededEpisodeID(0)
-        model.subscriptionWriteHookForTesting = { throw Failure() }
-
-        model.setSubscription(subscription, enabled: false)
-        XCTAssertEqual(model.subscriptions.first?.enabled, false)
-        XCTAssertFalse(model.episodes.contains { $0.id == episodeID })
-
-        await WiltedMacHeadless.eventually("the failed disable settles") { model.pendingFeedWrites.isEmpty }
-        XCTAssertEqual(model.podcastOperationMessage, "One could not be updated.")
-        XCTAssertEqual(model.subscriptions.first?.enabled, true, "rollback restores only the enabled field")
-        XCTAssertTrue(model.episodes.contains { $0.id == episodeID }, "the withheld rows come back")
-        XCTAssertTrue(model.queuedFeedEnabled.isEmpty)
-        XCTAssertNil(model.feedRowStatus(subscription.id))
     }
 
     func testAQueuedFlipWritesTheNewestValueOnceAndFollowsItImmediately() async throws {
@@ -454,28 +434,28 @@ final class WiltedMacSubscriptionPendingTests: XCTestCase {
         XCTAssertNotNil(model.lastPodcastRefreshAt)
     }
 
-    func testAFailedFeedStaysMarkedAndNoRowIsLeftRefreshingAfterAPartialFailure() async throws {
-        let loader = PendingLoader(documents: documents(), failing: [urls[1]], held: false)
-        let model = try await model(loader: loader)
-        model.refreshPodcastFeeds()
-        await model.waitForPodcastOperations()
+    /// One failing feed stays marked and the other refreshes, so Last refreshed moves; when every feed
+    /// fails, every feed is marked and Last refreshed does not move. No row is left mid-refresh either way.
+    func testAFailedFeedStaysMarkedAndNoRowIsLeftRefreshingAfterAPartialOrTotalFailure() async throws {
+        for allFail in [false, true] {
+            let label = allFail ? "all feeds fail" : "one feed fails"
+            let loader = PendingLoader(
+                documents: documents(), failing: allFail ? Set(urls) : [urls[1]], held: false)
+            let model = try await model(loader: loader)
+            model.refreshPodcastFeeds()
+            await model.waitForPodcastOperations()
 
-        assertNoRowIsMidRefresh(model, "after partial failure")
-        XCTAssertEqual(model.feedRefreshStates, [try feedID(1): .failed])
-        XCTAssertEqual(model.feedRowStatus(try feedID(1)), "Could not refresh. Retry Refresh.")
-        XCTAssertNil(model.feedRowStatus(try feedID(0)))
-        XCTAssertNotNil(model.lastPodcastRefreshAt, "one feed refreshed")
-    }
-
-    func testAnAllFailedRefreshMarksEveryFeedAndDoesNotMoveLastRefreshed() async throws {
-        let loader = PendingLoader(documents: documents(), failing: Set(urls), held: false)
-        let model = try await model(loader: loader)
-        model.refreshPodcastFeeds()
-        await model.waitForPodcastOperations()
-
-        assertNoRowIsMidRefresh(model, "after failure")
-        XCTAssertEqual(Set(model.feedRefreshStates.keys), [try feedID(0), try feedID(1)])
-        XCTAssertNil(model.lastPodcastRefreshAt)
+            assertNoRowIsMidRefresh(model, label)
+            if allFail {
+                XCTAssertEqual(Set(model.feedRefreshStates.keys), [try feedID(0), try feedID(1)], label)
+                XCTAssertNil(model.lastPodcastRefreshAt, label)
+            } else {
+                XCTAssertEqual(model.feedRefreshStates, [try feedID(1): .failed], label)
+                XCTAssertEqual(model.feedRowStatus(try feedID(1)), "Could not refresh. Retry Refresh.", label)
+                XCTAssertNil(model.feedRowStatus(try feedID(0)), label)
+                XCTAssertNotNil(model.lastPodcastRefreshAt, "\(label): one feed refreshed")
+            }
+        }
     }
 
     func testCancellingSettlesEveryRowAndLeavesLastRefreshedAlone() async throws {
