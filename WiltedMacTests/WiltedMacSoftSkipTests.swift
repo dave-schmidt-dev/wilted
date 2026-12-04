@@ -241,8 +241,9 @@ extension WiltedMacFeedDecisionTests {
         fixture.model.restoreSkippedFeedEpisode(try XCTUnwrap(fixture.model.skippedFeedEpisodes.first))
         await drainDecisionWriters(fixture.model)
         let restored = try XCTUnwrap(fixture.model.episodes.first { $0.id == itemID.rawValue })
-        try await Task.sleep(nanoseconds: 20_000_000)
-        fixture.model.skipFeedEpisode(restored, offerUndo: true)
+        // An explicit later decision time makes this Skip newer than the first without waiting for the clock.
+        fixture.model.decideFeedEpisodes(
+            .skip, episodes: [restored], at: Timestamp(Date().addingTimeInterval(60)), offerUndo: true)
         await drainDecisionWriters(fixture.model)
 
         fixture.model.undoToast.undo(first.id)
@@ -268,7 +269,8 @@ extension WiltedMacPlaylistTests {
         WiltedMacModel.playlistWriteHookForTesting = { try await gate.wait() }
         defer { WiltedMacModel.playlistWriteHookForTesting = nil }
         let rename = Task { await model.renamePlaylist(playlist.id, to: "Renamed") }
-        for _ in 0..<600 where gate.entered < 1 { try await Task.sleep(nanoseconds: 5_000_000) }
+        let enteredBy = Date().addingTimeInterval(3)
+        while gate.entered < 1, Date() < enteredBy { await Task.yield() }
         XCTAssertEqual(gate.entered, 1)
 
         model.undoToast.undoCurrent()
@@ -278,9 +280,8 @@ extension WiltedMacPlaylistTests {
         gate.release()
         await rename.value
         model.undoToast.undoCurrent()
-        for _ in 0..<600 where model.playlists.entryIDs[playlist.id] != raw {
-            try await Task.sleep(nanoseconds: 5_000_000)
-        }
+        let restoredBy = Date().addingTimeInterval(3)
+        while model.playlists.entryIDs[playlist.id] != raw, Date() < restoredBy { await Task.yield() }
         XCTAssertEqual(model.playlists.entryIDs[playlist.id], raw)
         XCTAssertNil(model.undoToast.current)
     }
