@@ -468,7 +468,7 @@ extension WiltedMacAppDelegate {
         )
         onLaunch = { [weak model] in
             Task { @MainActor in
-                // Ready once the fixture is actually playing, plus a moment,
+                // Ready once the fixture is actually playing and has seeked,
                 // so the quit has a position and listening time to save.
                 for _ in 0..<400 where !(model?.playback?.liveIsPlaying ?? false) {
                     try? await Task.sleep(for: .milliseconds(25))
@@ -479,7 +479,9 @@ extension WiltedMacAppDelegate {
                 for _ in 0..<200 where (model?.playback?.livePositionSeconds ?? 0) < 37 {
                     try? await Task.sleep(for: .milliseconds(25))
                 }
-                try? await Task.sleep(for: .milliseconds(1_500))
+                // The listening the quit must save: the playback clock moves on
+                // now, so ready needs no wait.
+                model?.playback?.advanceListeningClockForFixture(by: 1.5)
                 journal.record("ready", values: [
                     "pid": String(ProcessInfo.processInfo.processIdentifier),
                     "playing": String(model?.playback?.liveIsPlaying ?? false),
