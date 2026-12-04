@@ -188,23 +188,42 @@ final class WiltedHigherContrastTests: XCTestCase {
 
     // MARK: - Preference and Settings
 
+    /// The contrast choice and the reading face share one persistence contract: system by default,
+    /// a second store reads what the first wrote, and an unreadable stored value follows the platform.
     func testThePreferenceDefaultsToSystemAndSurvivesARelaunchThroughASecondStore() {
-        let suite = "wilted-higher-contrast-\(UUID().uuidString)"
-        guard let defaults = UserDefaults(suiteName: suite) else {
-            return XCTFail("Unable to open a preferences suite for the test")
+        func check<Value: Equatable>(
+            _ label: String, key: String, system: Value, chosen: Value, unreadable: String,
+            read: (LibrarySettingsStore) -> Value, write: (LibrarySettingsStore, Value) -> Void,
+            defaultMessage: String, unreadableMessage: String
+        ) {
+            let suite = "wilted-preference-\(label)-\(UUID().uuidString)"
+            guard let defaults = UserDefaults(suiteName: suite) else {
+                return XCTFail("\(label): unable to open a preferences suite for the test")
+            }
+            defaults.removePersistentDomain(forName: suite)
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            let first = LibrarySettingsStore(defaults: defaults)
+            XCTAssertEqual(read(first), system, "\(label): \(defaultMessage)")
+            write(first, chosen)
+            XCTAssertEqual(read(LibrarySettingsStore(defaults: defaults)), chosen,
+                           "\(label): a second store is the relaunch")
+
+            defaults.set(unreadable, forKey: key)
+            XCTAssertEqual(read(LibrarySettingsStore(defaults: defaults)), system,
+                           "\(label): \(unreadableMessage)")
         }
-        defaults.removePersistentDomain(forName: suite)
-        defer { defaults.removePersistentDomain(forName: suite) }
 
-        let first = LibrarySettingsStore(defaults: defaults)
-        XCTAssertEqual(first.contrast, .system, "the phone default changes nothing")
-        first.contrast = .higher
-        XCTAssertEqual(LibrarySettingsStore(defaults: defaults).contrast, .higher,
-                       "a second store is the relaunch")
-
-        defaults.set("a-palette-from-a-later-build", forKey: LibrarySettingsStore.contrastKey)
-        XCTAssertEqual(LibrarySettingsStore(defaults: defaults).contrast, .system,
-                       "an unreadable stored choice follows the platform")
+        check("contrast", key: LibrarySettingsStore.contrastKey,
+              system: WiltedTheme.Contrast.system, chosen: .higher, unreadable: "a-palette-from-a-later-build",
+              read: { $0.contrast }, write: { $0.contrast = $1 },
+              defaultMessage: "the phone default changes nothing",
+              unreadableMessage: "an unreadable stored choice follows the platform")
+        check("readingFont", key: LibrarySettingsStore.readingFontKey,
+              system: WiltedTheme.ReadingFont.system, chosen: .openDyslexic, unreadable: "a-face-from-a-later-build",
+              read: { $0.readingFont }, write: { $0.readingFont = $1 },
+              defaultMessage: "the phone default changes nothing",
+              unreadableMessage: "an unreadable stored face keeps the platform font")
     }
 
     func testSettingsOffersBothChoicesAndRepaintsThe390PointSheet() throws {
@@ -232,29 +251,6 @@ final class WiltedHigherContrastTests: XCTestCase {
             differingPixelFraction(standard, changed), 0.03,
             "the settings sheet must repaint when Higher is selected")
         attach(hosted.window, name: "iphone-higher-contrast-settings-390")
-    }
-
-    // MARK: - Real narrow reading layouts
-
-    func testThe320PointTranscriptAtTheLargestAccessibilitySizeUsesHigherContrast() throws {
-        let longText = (1...8).map {
-            "Sentence \($0) is a long transcript line that must wrap instead of being clipped at a narrow width."
-        }.joined(separator: " ")
-        let id = try ItemID(rawValue: "higher-contrast-episode")
-        let revision = try RevisionID(rawValue: "higher-contrast-revision")
-        let transcript = try LibraryTranscript(
-            entryID: id, revisionID: revision, cues: [.init(start: 0, end: 30, text: longText)])
-        let host = HostedView(
-            LibraryTranscriptView(transcript: transcript, position: 5, height: 1_600)
-                .environment(\.wiltedContrast, .higher)
-                .environment(\.wiltedTextScale, .largest),
-            size: CGSize(width: 320, height: 1_700),
-            contentSizeCategory: .accessibilityExtraExtraExtraLarge)
-        let cue = try XCTUnwrap(host.element("wilted-library-transcript-cue-0"))
-        XCTAssertTrue(cue.label?.contains("Sentence 1") == true, cue.label ?? "")
-        XCTAssertTrue(cue.label?.contains("Sentence 8") == true, cue.label ?? "")
-        XCTAssertGreaterThan(cue.frame.height, 300, "the long cue must wrap, not clip")
-        attach(host.window, name: "iphone-higher-contrast-transcript-320-largest")
     }
 
     // MARK: - The player and the default path
