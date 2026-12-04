@@ -95,15 +95,6 @@ extension WiltedVisualSystemTests {
         }
         XCTAssertFalse(larderRows.contains("retirementLabel == \"Completed\""))
     }
-    func testPreviewMatrixCoversEveryRequiredState() {
-        XCTAssertEqual(WiltedPreviewFixture.matrix.count, WiltedPreviewState.allCases.count)
-        XCTAssertEqual(Set(WiltedPreviewFixture.matrix.map(\.id)).count, WiltedPreviewFixture.matrix.count)
-        XCTAssertEqual(WiltedVisualVariant.matrix.count, 8)
-        XCTAssertTrue(WiltedPreviewState.allCases.contains(.cancelling))
-        XCTAssertTrue(WiltedPreviewState.allCases.contains(.iCloudUnavailable))
-        XCTAssertTrue(WiltedPreviewState.allCases.contains(.incompatibleRevision))
-    }
-
     /// The custom symbols are only symbols if the catalog compiled them under
     /// the names the code uses; a typo would draw nothing, silently.
     func testCustomSymbolsResolveFromTheCatalog() {

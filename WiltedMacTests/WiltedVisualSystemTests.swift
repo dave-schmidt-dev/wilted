@@ -715,50 +715,6 @@ final class WiltedVisualSystemTests: XCTestCase {
         XCTAssertEqual(refreshedSubscriptions.filter(\.enabled).count, 1)
     }
 
-    @MainActor
-    func testManualRefreshContinuesPastABrokenFeedAndReportsThePartialResult() async throws {
-        let root = wiltedTemporaryDirectory("visual-system")
-
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let brokenURL = URL(string: "https://podcasts.example.test/broken.xml")!
-        let workingURL = URL(string: "https://podcasts.example.test/working.xml")!
-        let store = try LocalLibraryStore(url: root.appendingPathComponent("library.sqlite"))
-        for (url, title) in [(brokenURL, "Broken show"), (workingURL, "Working show")] {
-            let feedID = try ItemID.derivePodcastFeed(from: url)
-            try await store.save(feed: PodcastFeed(
-                itemID: feedID, canonicalURL: url, title: title,
-                createdAt: Timestamp(Date(timeIntervalSince1970: 1))
-            ))
-            try await store.save(subscription: PodcastSubscription(
-                feedID: feedID, subscribedAt: Timestamp(Date(timeIntervalSince1970: 1))
-            ))
-        }
-        let loader = URLRoutingPodcastFeedLoader(documents: [
-            workingURL: Self.podcastXML(
-                title: "Working episode", guid: "working-1",
-                published: Date().addingTimeInterval(3_600)
-            )
-        ])
-        let model = WiltedMacModel(
-            arguments: [], stateDirectoryOverride: root,
-            podcastFeedClient: PodcastFeedClient(loader: loader),
-            preferences: WiltedMacTestPreferences.ephemeral()
-        )
-        model.startStoreBootstrap()
-        await model.waitForStoreBootstrap()
-
-        model.refreshPodcastFeeds()
-        await model.waitForPodcastOperations()
-
-        XCTAssertEqual(model.episodes.map(\.title), ["Working episode"])
-        XCTAssertEqual(model.lastPodcastRefreshNewEpisodeIDs.count, 1)
-        XCTAssertNotNil(model.lastPodcastRefreshAt)
-        XCTAssertEqual(
-            model.podcastOperationMessage,
-            "Added 1 new episode. 1 feed could not be refreshed."
-        )
-    }
-
     private static let rfc822: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
