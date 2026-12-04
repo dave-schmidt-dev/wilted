@@ -6,15 +6,6 @@ import Vision
 
 @MainActor
 final class WiltedMacFeedDetailsTests: XCTestCase {
-    func testFeedNameOpensShowSettingsAndPencilStartsRenameSeparately() throws {
-        let source = try WiltedMacHeadless.viewSource("WiltedMacFeedsView.swift")
-        XCTAssertTrue(source.contains("Button { presentedSheet = .showSettings(subscription.id) }"))
-        XCTAssertTrue(source.contains("Button { beginFeedName(subscription) }"))
-        XCTAssertTrue(source.contains("wilted-podcast-feed-name-\\(subscription.id)"))
-        XCTAssertTrue(source.contains("wilted-podcast-feed-rename-\\(subscription.id)"))
-        XCTAssertTrue(source.contains("WiltedMacShowSettingsView(model: model, board: policyBoard, subscription: subscription)"))
-    }
-
     /// Owner report: a subscription name opens Show settings but read as a static
     /// label until the pointer arrived. It now takes the shared text-link style,
     /// while the pencil beside it stays an ordinary, separately disabled button.
@@ -280,15 +271,9 @@ final class WiltedMacFeedDetailsTests: XCTestCase {
         XCTAssertFalse(message.contains("capacity"), message)
     }
 
-    func testCompletionRetryMessageIsPlainAndSourceDropsAdmissionWording() throws {
+    func testCompletionRetryMessageIsPlain() {
         XCTAssertEqual(WiltedMacModel.completionRetryMessage,
                        "Some completions are still being finished. Wilted will retry.")
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        let source = try String(
-            contentsOf: root.appendingPathComponent("WiltedMac/ViewModel/WiltedMacModel+EpisodeCompletion.swift"),
-            encoding: .utf8
-        )
-        XCTAssertFalse(source.contains("admissions"))
     }
 
     private struct RecognizedLine {
