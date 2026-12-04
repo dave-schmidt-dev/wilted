@@ -93,10 +93,14 @@ final class WiltedMacAdFeedbackTests: XCTestCase {
                 model: model, presentation: .constant(.transcript), onSelect: { _ in }, onCollapse: { _ in })), 700),
         ]
         for (name, player, height) in players {
-            let words = try WiltedMacHeadless.recognizedText(player, size: CGSize(width: width, height: height))
+            // One render feeds both the text check and the attachment; the margin keeps Vision off the edge.
+            let size = CGSize(width: width, height: height)
+            let bitmap = try WiltedMacHeadless.render(
+                player.padding(24).frame(width: size.width, height: size.height, alignment: .topLeading)
+                    .background(Color.white), size: size, scale: 2)
+            let words = try WiltedMacHeadless.recognizedLines(in: bitmap).map(\.text)
                 .joined(separator: " ").lowercased()
             XCTAssertTrue(words.contains("ad here"), "\(name): \(words)")
-            let bitmap = try WiltedMacHeadless.render(player, size: CGSize(width: width, height: height))
             let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
             let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
             attachment.name = "ad-here-narrow-\(name)"
