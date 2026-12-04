@@ -65,136 +65,55 @@ final class WiltedMacActivitySummaryTests: XCTestCase {
         ])
     }
 
-    // 2. Uploaded ahead: Waiting for library sync when media is nil or preupload is nil
+    // 2-10. Uploaded ahead, one case per preupload state: waiting, stopped, paused for storage,
+    // retrying, sending with and without a title, nothing to upload, N of M, and set aside appended.
     func testUploadedAheadWaitingForLibrarySync() {
-        let inputNilMedia = makeInput(media: nil)
-        let summary1 = WiltedMacActivitySummary.make(inputNilMedia, time: mockTime)
-        let row1 = summary1.groups[0].rows.first { $0.id == "uploaded-ahead" }
-        XCTAssertEqual(row1?.value, "Waiting for library sync")
-        XCTAssertEqual(row1?.tone, .neutral)
-
-        let inputNilPreupload = makeInput(media: WiltedMacMediaActivity(preupload: nil, requestsQueued: 0))
-        let summary2 = WiltedMacActivitySummary.make(inputNilPreupload, time: mockTime)
-        let row2 = summary2.groups[0].rows.first { $0.id == "uploaded-ahead" }
-        XCTAssertEqual(row2?.value, "Waiting for library sync")
-        XCTAssertEqual(row2?.tone, .neutral)
-    }
-
-    // 3. Uploaded ahead: Stopped until library sync restarts (preupload.isStopped)
-    func testUploadedAheadStoppedUntilLibrarySyncRestarts() {
-        let preupload = WiltedMacMediaActivity.Preupload(
-            targetCount: 10,
-            uploadedCount: 5,
-            isStopped: true
-        )
-        let input = makeInput(media: WiltedMacMediaActivity(preupload: preupload, requestsQueued: 0))
-        let summary = WiltedMacActivitySummary.make(input, time: mockTime)
-        let row = summary.groups[0].rows.first { $0.id == "uploaded-ahead" }
-        XCTAssertEqual(row?.value, "Stopped until library sync restarts")
-        XCTAssertEqual(row?.tone, .neutral)
-    }
-
-    // 4. Uploaded ahead: Paused until TIME: iCloud storage is full (caution tone)
-    func testUploadedAheadPausedStorageFullCarriesCautionTone() {
-        let preupload = WiltedMacMediaActivity.Preupload(
-            targetCount: 10,
-            uploadedCount: 3,
-            pausedUntil: fixedDate,
-            pauseReason: .storageFull
-        )
-        let input = makeInput(media: WiltedMacMediaActivity(preupload: preupload, requestsQueued: 0))
-        let summary = WiltedMacActivitySummary.make(input) { _ in "10:22 PM" }
-        let row = summary.groups[0].rows.first { $0.id == "uploaded-ahead" }
-        XCTAssertEqual(row?.value, "Paused until 10:22 PM: iCloud storage is full")
-        XCTAssertEqual(row?.tone, .caution)
-    }
-
-    // 5. Uploaded ahead: Retrying at TIME (preupload.pauseReason == .retrying)
-    func testUploadedAheadRetryingAtTime() {
-        let preupload = WiltedMacMediaActivity.Preupload(
-            targetCount: 10,
-            uploadedCount: 3,
-            pausedUntil: fixedDate,
-            pauseReason: .retrying
-        )
-        let input = makeInput(media: WiltedMacMediaActivity(preupload: preupload, requestsQueued: 0))
-        let summary = WiltedMacActivitySummary.make(input) { _ in "4:31 PM" }
-        let row = summary.groups[0].rows.first { $0.id == "uploaded-ahead" }
-        XCTAssertEqual(row?.value, "Retrying at 4:31 PM")
-        XCTAssertEqual(row?.tone, .neutral)
-    }
-
-    // 6. Uploaded ahead: Sending K of M: Title (uploadingID present with non-nil title)
-    func testUploadedAheadSendingWithTitle() {
-        let preupload = WiltedMacMediaActivity.Preupload(
-            targetCount: 10,
-            uploadedCount: 3,
-            uploadingID: "ep-4"
-        )
-        let input = makeInput(
-            media: WiltedMacMediaActivity(preupload: preupload, requestsQueued: 0),
-            uploadingTitle: "Episode Four"
-        )
-        let summary = WiltedMacActivitySummary.make(input, time: mockTime)
-        let row = summary.groups[0].rows.first { $0.id == "uploaded-ahead" }
-        XCTAssertEqual(row?.value, "Sending 4 of 10: Episode Four")
-        XCTAssertEqual(row?.tone, .neutral)
-    }
-
-    // 7. Uploaded ahead: Sending K of M without title fallback
-    func testUploadedAheadSendingWithoutTitleFallback() {
-        let preupload = WiltedMacMediaActivity.Preupload(
-            targetCount: 10,
-            uploadedCount: 0,
-            uploadingID: "ep-1"
-        )
-        let input = makeInput(
-            media: WiltedMacMediaActivity(preupload: preupload, requestsQueued: 0),
-            uploadingTitle: nil
-        )
-        let summary = WiltedMacActivitySummary.make(input, time: mockTime)
-        let row = summary.groups[0].rows.first { $0.id == "uploaded-ahead" }
-        XCTAssertEqual(row?.value, "Sending 1 of 10")
-        XCTAssertEqual(row?.tone, .neutral)
-    }
-
-    // 8. Uploaded ahead: Nothing to upload (targetCount == 0)
-    func testUploadedAheadNothingToUpload() {
-        let preupload = WiltedMacMediaActivity.Preupload(
-            targetCount: 0,
-            uploadedCount: 0
-        )
-        let input = makeInput(media: WiltedMacMediaActivity(preupload: preupload, requestsQueued: 0))
-        let summary = WiltedMacActivitySummary.make(input, time: mockTime)
-        let row = summary.groups[0].rows.first { $0.id == "uploaded-ahead" }
-        XCTAssertEqual(row?.value, "Nothing to upload")
-        XCTAssertEqual(row?.tone, .neutral)
-    }
-
-    // 9. Uploaded ahead: N of M in iCloud (normal completed or idle state)
-    func testUploadedAheadNOfMInICloud() {
-        let preupload = WiltedMacMediaActivity.Preupload(
-            targetCount: 10,
-            uploadedCount: 7
-        )
-        let input = makeInput(media: WiltedMacMediaActivity(preupload: preupload, requestsQueued: 0))
-        let summary = WiltedMacActivitySummary.make(input, time: mockTime)
-        let row = summary.groups[0].rows.first { $0.id == "uploaded-ahead" }
-        XCTAssertEqual(row?.value, "7 of 10 in iCloud")
-        XCTAssertEqual(row?.tone, .neutral)
-    }
-
-    // 10. Uploaded ahead: Set aside count appended (", N set aside")
-    func testUploadedAheadSetAsideAppended() {
-        let preupload = WiltedMacMediaActivity.Preupload(
-            targetCount: 10,
-            uploadedCount: 7,
-            setAsideCount: 2
-        )
-        let input = makeInput(media: WiltedMacMediaActivity(preupload: preupload, requestsQueued: 0))
-        let summary = WiltedMacActivitySummary.make(input, time: mockTime)
-        let row = summary.groups[0].rows.first { $0.id == "uploaded-ahead" }
-        XCTAssertEqual(row?.value, "7 of 10 in iCloud, 2 set aside")
+        struct Case {
+            let label: String
+            let media: WiltedMacMediaActivity?
+            var uploadingTitle: String?
+            var time = "4:31 PM"
+            let value: String
+            /// Nil when the original case did not assert the tone.
+            var tone: WiltedStatusTone? = .neutral
+        }
+        func preupload(
+            _ target: Int, _ uploaded: Int, uploadingID: String? = nil, pausedUntil: Date? = nil,
+            pauseReason: WiltedMacMediaActivity.Preupload.PauseReason? = nil, setAside: Int = 0,
+            stopped: Bool = false
+        ) -> WiltedMacMediaActivity {
+            WiltedMacMediaActivity(preupload: .init(
+                targetCount: target, uploadedCount: uploaded, uploadingID: uploadingID, pausedUntil: pausedUntil,
+                pauseReason: pauseReason, setAsideCount: setAside, isStopped: stopped), requestsQueued: 0)
+        }
+        let cases = [
+            Case(label: "media is nil", media: nil, value: "Waiting for library sync"),
+            Case(label: "preupload is nil", media: WiltedMacMediaActivity(preupload: nil, requestsQueued: 0),
+                 value: "Waiting for library sync"),
+            Case(label: "stopped", media: preupload(10, 5, stopped: true),
+                 value: "Stopped until library sync restarts"),
+            Case(label: "paused because storage is full",
+                 media: preupload(10, 3, pausedUntil: fixedDate, pauseReason: .storageFull), time: "10:22 PM",
+                 value: "Paused until 10:22 PM: iCloud storage is full", tone: .caution),
+            Case(label: "retrying", media: preupload(10, 3, pausedUntil: fixedDate, pauseReason: .retrying),
+                 value: "Retrying at 4:31 PM"),
+            Case(label: "sending with a title", media: preupload(10, 3, uploadingID: "ep-4"),
+                 uploadingTitle: "Episode Four", value: "Sending 4 of 10: Episode Four"),
+            Case(label: "sending without a title", media: preupload(10, 0, uploadingID: "ep-1"),
+                 uploadingTitle: nil, value: "Sending 1 of 10"),
+            Case(label: "nothing to upload", media: preupload(0, 0), value: "Nothing to upload"),
+            Case(label: "N of M in iCloud", media: preupload(10, 7), value: "7 of 10 in iCloud"),
+            Case(label: "all ten uploaded", media: preupload(10, 10), value: "10 of 10 in iCloud"),
+            Case(label: "set aside appended", media: preupload(10, 7, setAside: 2),
+                 value: "7 of 10 in iCloud, 2 set aside", tone: nil),
+        ]
+        for c in cases {
+            let input = makeInput(media: c.media, uploadingTitle: c.uploadingTitle)
+            let summary = WiltedMacActivitySummary.make(input) { _ in c.time }
+            let row = summary.groups[0].rows.first { $0.id == "uploaded-ahead" }
+            XCTAssertEqual(row?.value, c.value, "[\(c.label)]")
+            if let tone = c.tone { XCTAssertEqual(row?.tone, tone, "[\(c.label)]") }
+        }
     }
 
     // 11. Uploaded ahead: Precedence check (isStopped outranks storageFull pause, uploadingID, and targetCount)
@@ -346,28 +265,6 @@ final class WiltedMacActivitySummaryTests: XCTestCase {
             )
             XCTAssertNotEqual(row.tone, .failure, "Row \(row.id) carries failure tone")
         }
-    }
-
-    // 17. Headless model with media set to ten targets all uploaded returns "10 of 10 in iCloud"
-    @MainActor
-    func testHeadlessModelAllUploadedReturns10Of10InICloud() async {
-        let model = await WiltedMacHeadless.model(self, ["--wilted-ui-fixture-ready"])
-        model.librarySyncActivity.media = WiltedMacMediaActivity(
-            preupload: WiltedMacMediaActivity.Preupload(
-                targetCount: 10,
-                uploadedCount: 10
-            ),
-            requestsQueued: 0
-        )
-
-        let summary = model.activitySummary
-        let uploadedRow = summary.groups
-            .first { $0.title == "iCloud" }?
-            .rows
-            .first { $0.id == "uploaded-ahead" }
-
-        XCTAssertEqual(uploadedRow?.value, "10 of 10 in iCloud")
-        XCTAssertEqual(uploadedRow?.tone, .neutral)
     }
 
     // 18. The model names the entry being sent by its Larder title
