@@ -22,6 +22,9 @@ extension WiltedMacModelTests {
         let feedCount = 12
         let perFeed = 30
         let queuedCount = 180
+        let shouldPrint = ProcessInfo.processInfo.environment["WILTED_MEASURE"] == "1"
+        let statuses: [PreparationStage] = shouldPrint
+            ? [.preparing, .fetching, .assembling, .completed] : [.completed]
 
         let model = WiltedMacModel(
             arguments: [], stateDirectoryOverride: directory,
@@ -62,11 +65,12 @@ extension WiltedMacModelTests {
                         }
                     }
                 }
-                // 200 preparation runs of four statuses each, the journal the
-                // Prep poll reads.
+                // 200 preparation runs, the journal the Prep poll reads: four
+                // statuses each when printing figures, only the terminal one
+                // otherwise (the 200-run cap the poll publishes is the same).
                 for run in 0..<200 {
                     let itemID = try ItemID(rawValue: "measure-run-\(run)")
-                    for (step, stage) in [PreparationStage.preparing, .fetching, .assembling, .completed].enumerated() {
+                    for (step, stage) in statuses.enumerated() {
                         let terminal = stage == .completed
                             ? try PreparationTerminalResult(
                                 outcome: .succeeded, revisionID: RevisionID(rawValue: "rev-measure-\(run)")
@@ -92,7 +96,6 @@ extension WiltedMacModelTests {
         XCTAssertEqual(model.startupState, .ready)
         XCTAssertEqual(model.episodes.count, feedCount * perFeed)
 
-        let shouldPrint = ProcessInfo.processInfo.environment["WILTED_MEASURE"] == "1"
         func measure(_ label: String, _ body: () -> Int) -> (seconds: Double, rows: Int) {
             _ = body()  // warm the caches; the first call pays for page-in
             let started = DispatchTime.now().uptimeNanoseconds
@@ -128,17 +131,14 @@ extension WiltedMacModelTests {
         // Off-main cost: the Prep poll's store reads.
         let pollStarted = DispatchTime.now().uptimeNanoseconds
         model.refreshProcessorRuns()
-        var polledRuns = 0
-        for _ in 0..<600 {
-            if !model.processorRuns.isEmpty { polledRuns = model.processorRuns.count; break }
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
+        await model.processorRunsRefreshTask?.value
+        let polledRuns = model.processorRuns.count
         let pollSeconds = Double(DispatchTime.now().uptimeNanoseconds - pollStarted) / 1e9
         XCTAssertEqual(polledRuns, 200, "the poll publishes the journal's capped run list")
         if shouldPrint {
             print("measure.refreshProcessorRuns seconds=\(String(format: "%.4f", pollSeconds)) rows=\(polledRuns)")
             print("measure.fixture feeds=\(feedCount) episodes=\(model.episodes.count) "
-                  + "queued=\(queuedCount) preparationRuns=\(polledRuns) journalRows=\(200 * 4)")
+                  + "queued=\(queuedCount) preparationRuns=\(polledRuns) journalRows=\(200 * statuses.count)")
         }
     }
 
@@ -164,5 +164,17 @@ extension WiltedMacModelTests {
         )
         XCTAssertFalse(model.articles.isEmpty)
         XCTAssertFalse(model.articles.contains { $0.isReady })
+
+        // The guard itself: opening an article that is still being read changes
+        // nothing about the player, whether or not it asks to autoplay.
+        let selectedBefore = model.selectedArticleID
+        let reading = try XCTUnwrap(model.articles.first)
+        for autoplay in [false, true] {
+            model.openNowPlaying(for: reading, autoplay: autoplay)
+            XCTAssertFalse(model.isNowPlaying, "a not-ready article must not open the player (autoplay \(autoplay))")
+            XCTAssertFalse(model.isPlaying, "and must not start playback (autoplay \(autoplay))")
+            XCTAssertEqual(model.selectedArticleID, selectedBefore,
+                           "and must not become the selected article (autoplay \(autoplay))")
+        }
     }
 }
