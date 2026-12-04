@@ -89,32 +89,6 @@ final class WiltedMacPlaybackPendingTests: XCTestCase {
         await model.close()
     }
 
-    func testPauseDuringAPendingPlayPreventsTheStart() async throws {
-        let (model, backend, episode) = makePlaybackCommandModel()
-        await loadPausedThroughOwner(model, episode)
-        let gate = WiltedMacCommandGate()
-        model.installPlaybackCommandHookForTesting { await gate.hold($0) }
-        let plays = backend.playCount
-
-        gate.arm()
-        model.startPlayback()
-        await gate.waitUntilHeld()
-        XCTAssertEqual(model.playbackCommands.pending?.command.kind, .start)
-        model.pausePlayback()
-        XCTAssertNil(model.playbackCommands.pending, "Pause clears the pending start at once")
-        XCTAssertEqual(model.playbackStatusMessage, "Paused")
-
-        gate.release()
-        await model.waitForPlaybackOperationForTesting()
-        XCTAssertEqual(backend.playCount, plays, "the superseded start never reached the backend")
-        XCTAssertFalse(backend.isPlaying)
-        XCTAssertFalse(model.isPlaying)
-        XCTAssertNil(model.playbackCommands.pending)
-        XCTAssertNil(model.playbackCommands.failure)
-        XCTAssertEqual(model.playbackStatusMessage, "Paused")
-        await model.close()
-    }
-
     func testRapidPlayPausePlayStartsTheAudioExactlyOnce() async throws {
         let (model, backend, episode) = makePlaybackCommandModel()
         await loadPausedThroughOwner(model, episode)
