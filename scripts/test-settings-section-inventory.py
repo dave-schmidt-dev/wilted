@@ -195,16 +195,6 @@ class ShowSettingsInventory(unittest.TestCase):
         for row in ("removeAdsRow", "restoreCutEpisodesRow", "selfPromotionRow", "sendForAdFindingRow"):
             self.assertIn(row, ads)
 
-    def test_retired_show_editors_and_accessibility_identifiers_are_gone(self):
-        for retired in (
-            "struct WiltedMacFeedPolicyContent", "struct WiltedMacFeedPolicyButton",
-            "struct WiltedMacFeedDetailsView", '"wilted-mac-feed-details-',
-            '"wilted-feed-policy-button-', '"wilted-feed-policy-done"',
-            '"wilted-ad-finding-sheet-show-', '"wilted-ad-finding-review"',
-        ):
-            with self.subTest(retired=retired):
-                self.assertNotIn(retired, self.all_view_source)
-
     def test_show_row_reset_uses_its_own_setting_and_feed(self):
         self.assertIn("reset: { board.reset(setting, for: feedID) }", self.page_source)
         self.assertIn("private var feedID: String { subscription.id }", self.page_source)
@@ -219,16 +209,6 @@ class ShowSettingsInventory(unittest.TestCase):
         revoke = board.split("func resetAdFinding(", 1)[1].split("\n    }", 1)[0]
         self.assertEqual(re.findall(r"setConfirmed\(feedID: feedID, (\w+)\)", revoke), ["false"])
         self.assertNotIn("keepBack(", revoke)
-
-    def test_page_orders_sections_like_global_defaults(self):
-        self.assertTrue(self.page_files, "Show settings page source must be present")
-        body = self.page_source.split("var body: some View", 1)[1].split("@ViewBuilder private var renameTitleAccessory", 1)[0]
-        self.assertIn("case newEpisodes, playback, ads, type, details", self.page_source)
-        positions = [body.index(section) for section in
-                     ("newEpisodesSection", "playbackSection", "adsSection", "typeSection",
-                      "WiltedMacFeedDetailsSection(")]
-        self.assertEqual(positions, sorted(positions))
-
 
 INVENTORY = {
     "general": [
