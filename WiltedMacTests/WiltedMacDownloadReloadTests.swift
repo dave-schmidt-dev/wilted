@@ -16,80 +16,81 @@ import WiltedProducer
 final class WiltedMacDownloadReloadTests: XCTestCase {
     // MARK: - Surviving a library reload
 
+    /// One reload applied over the rows the clicks painted. `ids` and `preparation` are checked only where
+    /// a case sets them; every case checks the resulting download states.
+    private struct ReloadCase {
+        let label: String
+        let loaded: [WiltedMacEpisode]
+        let prior: [WiltedMacEpisode]
+        let inFlight: Set<String>
+        let states: [WiltedMacEpisodeDownloadState]
+        var ids: [String]?
+        var firstPreparation: WiltedMacEpisodePreparationState?
+    }
+
+    /// A queued row survives a reload with no record yet, a retry survives the settled record it replaces,
+    /// a loaded completed or in-flight record wins, only a live task is carried over, and everything but
+    /// the in-flight download comes from the reload.
     func testAQueuedRowSurvivesAReloadThatHasNoDownloadRecordYet() {
-        let applied = WiltedMacModel.applyingInFlightDownloads(
-            to: [episode("clicked", download: .notDownloaded)],
-            from: [episode("clicked", download: .queued)], inFlight: ["clicked"]
-        )
-
-        XCTAssertEqual(applied.first?.downloadState, .queued)
-    }
-
-    /// A retry's row still carries the settled record it is replacing until the
-    /// claim is written, so that record must not repaint it either.
-    func testAQueuedRetrySurvivesTheFailedOrCancelledRecordItReplaces() {
-        for settled in [WiltedMacEpisodeDownloadState.failed, .cancelled] {
-            let applied = WiltedMacModel.applyingInFlightDownloads(
-                to: [episode("retry", download: settled)],
-                from: [episode("retry", download: .queued)], inFlight: ["retry"]
-            )
-
-            XCTAssertEqual(applied.first?.downloadState, .queued, "loaded \(settled)")
-        }
-        let transferring = WiltedMacModel.applyingInFlightDownloads(
-            to: [episode("retry", download: .failed)],
-            from: [episode("retry", download: .downloading(received: 5, expected: 10))], inFlight: ["retry"]
-        )
-        XCTAssertEqual(transferring.first?.downloadState, .downloading(received: 5, expected: 10))
-    }
-
-    /// The task's own reload is how a finished download reaches the row, and a
-    /// durable in-flight record is the store's newer word on the transfer.
-    func testALoadedCompletedOrInFlightRecordWins() {
-        for loaded in [WiltedMacEpisodeDownloadState.completed, .queued,
-                       .downloading(received: 7, expected: 10)] {
-            let applied = WiltedMacModel.applyingInFlightDownloads(
-                to: [episode("landing", download: loaded)],
-                from: [episode("landing", download: .downloading(received: 3, expected: 10))],
-                inFlight: ["landing"]
-            )
-
-            XCTAssertEqual(applied.first?.downloadState, loaded)
-        }
-    }
-
-    /// Only a task this process is running is carried over, and a row its task
-    /// already settled is handed back: a real failure is never hidden.
-    func testARowWithNoLiveTaskOrASettledRowTakesTheLoadedState() {
-        let noTask = WiltedMacModel.applyingInFlightDownloads(
-            to: [episode("stale", download: .failed)],
-            from: [episode("stale", download: .queued)], inFlight: []
-        )
-        XCTAssertEqual(noTask.first?.downloadState, .failed)
-
-        let settled = WiltedMacModel.applyingInFlightDownloads(
-            to: [episode("settled", download: .notDownloaded)],
-            from: [episode("settled", download: .failed)], inFlight: ["settled"]
-        )
-        XCTAssertEqual(settled.first?.downloadState, .notDownloaded)
-    }
-
-    func testEverythingButTheInFlightDownloadComesFromTheReload() {
-        let before = [
-            episode("clicked", download: .queued, preparation: .notPrepared),
-            episode("other", download: .queued)
+        typealias State = WiltedMacEpisodeDownloadState
+        var cases = [
+            ReloadCase(label: "a queued row survives a reload with no download record yet",
+                       loaded: [episode("clicked", download: .notDownloaded)],
+                       prior: [episode("clicked", download: .queued)], inFlight: ["clicked"], states: [.queued]),
         ]
-        let loaded = [
-            episode("clicked", download: .notDownloaded, preparation: .prepared(summary: "Ready")),
-            episode("other", download: .notDownloaded),
-            episode("new", download: .completed)
-        ]
-
-        let applied = WiltedMacModel.applyingInFlightDownloads(to: loaded, from: before, inFlight: ["clicked"])
-
-        XCTAssertEqual(applied.map(\.id), ["clicked", "other", "new"])
-        XCTAssertEqual(applied.map(\.downloadState), [.queued, .notDownloaded, .completed])
-        XCTAssertEqual(applied.first?.preparationState, .prepared(summary: "Ready"))
+        // A retry's row still carries the settled record it is replacing until the
+        // claim is written, so that record must not repaint it either.
+        for settled in [State.failed, .cancelled] {
+            cases.append(ReloadCase(
+                label: "a queued retry survives the \(settled) record it replaces",
+                loaded: [episode("retry", download: settled)],
+                prior: [episode("retry", download: .queued)], inFlight: ["retry"], states: [.queued]))
+        }
+        cases.append(ReloadCase(
+            label: "a retry that is already transferring shows its transfer",
+            loaded: [episode("retry", download: .failed)],
+            prior: [episode("retry", download: .downloading(received: 5, expected: 10))], inFlight: ["retry"],
+            states: [.downloading(received: 5, expected: 10)]))
+        // The task's own reload is how a finished download reaches the row, and a
+        // durable in-flight record is the store's newer word on the transfer.
+        for loaded in [State.completed, .queued, .downloading(received: 7, expected: 10)] {
+            cases.append(ReloadCase(
+                label: "a loaded \(loaded) record wins",
+                loaded: [episode("landing", download: loaded)],
+                prior: [episode("landing", download: .downloading(received: 3, expected: 10))],
+                inFlight: ["landing"], states: [loaded]))
+        }
+        // Only a task this process is running is carried over, and a row its task
+        // already settled is handed back: a real failure is never hidden.
+        cases.append(ReloadCase(
+            label: "a row with no live task takes the loaded state",
+            loaded: [episode("stale", download: .failed)], prior: [episode("stale", download: .queued)],
+            inFlight: [], states: [.failed]))
+        cases.append(ReloadCase(
+            label: "a settled row takes the loaded state",
+            loaded: [episode("settled", download: .notDownloaded)],
+            prior: [episode("settled", download: .failed)], inFlight: ["settled"], states: [.notDownloaded]))
+        cases.append(ReloadCase(
+            label: "everything but the in-flight download comes from the reload",
+            loaded: [
+                episode("clicked", download: .notDownloaded, preparation: .prepared(summary: "Ready")),
+                episode("other", download: .notDownloaded),
+                episode("new", download: .completed),
+            ],
+            prior: [
+                episode("clicked", download: .queued, preparation: .notPrepared),
+                episode("other", download: .queued),
+            ],
+            inFlight: ["clicked"], states: [.queued, .notDownloaded, .completed],
+            ids: ["clicked", "other", "new"], firstPreparation: .prepared(summary: "Ready")))
+        for c in cases {
+            let applied = WiltedMacModel.applyingInFlightDownloads(to: c.loaded, from: c.prior, inFlight: c.inFlight)
+            XCTAssertEqual(applied.map(\.downloadState), c.states, "[\(c.label)]")
+            if let ids = c.ids { XCTAssertEqual(applied.map(\.id), ids, "[\(c.label)]") }
+            if let preparation = c.firstPreparation {
+                XCTAssertEqual(applied.first?.preparationState, preparation, "[\(c.label)]")
+            }
+        }
     }
 
     // MARK: - The real click
@@ -170,16 +171,25 @@ final class WiltedMacDownloadReloadTests: XCTestCase {
     // MARK: - Progress throttle
 
     /// A second of chunks, one every 5 ms, reaches the row about four times,
-    /// and the last report it sees is the newest one.
+    /// and the last report it sees is the newest one. A feed's declared size can
+    /// undercount the file: bytes past it must not read as the end of the
+    /// transfer and reopen the flood.
     func testTheThrottleSendsAFewReportsASecondEndingOnTheNewest() {
-        let reports = (0..<200).map { step in
-            (progress(.transferring, Int64(step + 1) * 400, 80_000), Double(step) * 0.005)
+        for (label, expected, endsOnNewest) in [
+            ("declared size matches the transfer", Int64(80_000), true),
+            ("declared size undercounts the transfer", Int64(1), false),
+        ] {
+            let reports = (0..<200).map { step in
+                (progress(.transferring, Int64(step + 1) * 400, expected), Double(step) * 0.005)
+            }
+
+            let sent = delivered(reports, through: WiltedMacDownloadProgressThrottle())
+
+            XCTAssertTrue((4...6).contains(sent.count), "[\(label)] about four a second, sent \(sent.count)")
+            if endsOnNewest {
+                XCTAssertEqual(sent.last, reports.last?.0, "[\(label)] the bytes the transfer reached are shown")
+            }
         }
-
-        let sent = delivered(reports, through: WiltedMacDownloadProgressThrottle())
-
-        XCTAssertTrue((4...6).contains(sent.count), "about four a second, sent \(sent.count)")
-        XCTAssertEqual(sent.last, reports.last?.0, "the bytes the transfer reached are shown")
     }
 
     /// The quit tests caught this: a transfer that sends one chunk and then
@@ -211,18 +221,6 @@ final class WiltedMacDownloadReloadTests: XCTestCase {
         XCTAssertNil(throttle.takeHeld(at: start.addingTimeInterval(0.26)), "the held report was overtaken")
         XCTAssertEqual(throttle.admit(progress(.completed, 30, nil), at: start.addingTimeInterval(0.27)), .now)
         XCTAssertEqual(throttle.admit(progress(.completed, 30, nil), at: start.addingTimeInterval(0.28)), .now)
-    }
-
-    /// A feed's declared size can undercount the file. Bytes past it must not
-    /// read as the end of the transfer and reopen the flood.
-    func testAnUndercountedTransferIsHeldToTheSameRate() {
-        let reports = (0..<200).map { step in
-            (progress(.transferring, Int64(step + 1) * 400, 1), Double(step) * 0.005)
-        }
-
-        let sent = delivered(reports, through: WiltedMacDownloadProgressThrottle())
-
-        XCTAssertTrue((4...6).contains(sent.count), "sent \(sent.count)")
     }
 
     // MARK: - Fixtures
