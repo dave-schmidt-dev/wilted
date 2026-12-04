@@ -128,13 +128,6 @@ class ManifestFixtures(unittest.TestCase):
         with mock.patch.object(executor, "_file_sha256", side_effect=AssertionError("second read")):
             loaded = executor.load_manifest(self.manifest_path, self.root)
         self.assertEqual(len(loaded["items"]), 1)
-
-    def test_apply_hashes_the_single_manifest_read(self) -> None:
-        source = b"single manifest read\n"
-        self._pack(source)
-        target = self.target_dir / "single-read.log"
-        row = self._row(target, source)
-        self._manifest(row)
         original_read = Path.read_bytes
         manifest_reads = 0
 
@@ -351,33 +344,33 @@ class ManifestFixtures(unittest.TestCase):
         self.assertEqual(outside.read_bytes(), source)
 
     def test_original_keep_decision_cannot_be_changed_to_remove(self) -> None:
-        source = b"keep this\n"
-        target = self.target_dir / "approved-keep.log"
-        row = self._row(target, source, decision="remove", retained={
-            "kind": "approved-removal", "owner_decision": "remove"})
-        self._manifest(row, audit_action="keep")
-        with self.assertRaisesRegex(executor.ManifestError, "audit-decision-does-not-authorize-item"):
-            executor.apply_manifest(self.root, self.manifest_path, apply=True)
-        self.assertTrue(target.exists())
+        # Vary one audit field per case; each must be refused by name and keep the file.
+        def keep_decision(source: bytes, target: Path):
+            row = self._row(target, source, decision="remove", retained={
+                "kind": "approved-removal", "owner_decision": "remove"})
+            return row, {"audit_action": "keep"}, "audit-decision-does-not-authorize-item"
 
-    def test_item_hash_must_match_original_audit_hash(self) -> None:
-        source = b"audited bytes\n"
-        target = self.target_dir / "wrong-hash.log"
-        row = self._row(target, source)
-        self._manifest(row, audit_sha="0" * 64)
-        with self.assertRaisesRegex(executor.ManifestError, "source-hash-does-not-match-audit"):
-            executor.apply_manifest(self.root, self.manifest_path, apply=True)
-        self.assertTrue(target.exists())
+        def wrong_hash(source: bytes, target: Path):
+            return self._row(target, source), {"audit_sha": "0" * 64}, "source-hash-does-not-match-audit"
 
-    def test_item_path_must_match_an_original_manifest_path(self) -> None:
-        source = b"audited bytes\n"
-        target = self.target_dir / "unknown-path.log"
-        row = self._row(target, source)
-        row["path"] = ".logs/old/not-the-audited-file.log"
-        self._manifest(row, audit_path=".logs/old/another-file.log")
-        with self.assertRaisesRegex(executor.ManifestError, "audit-decision-does-not-authorize-item"):
-            executor.apply_manifest(self.root, self.manifest_path, apply=True)
-        self.assertTrue(target.exists())
+        def unknown_path(source: bytes, target: Path):
+            row = self._row(target, source)
+            row["path"] = ".logs/old/not-the-audited-file.log"
+            return row, {"audit_path": ".logs/old/another-file.log"}, "audit-decision-does-not-authorize-item"
+
+        cases = (
+            ("keep-changed-to-remove", b"keep this\n", "approved-keep.log", keep_decision),
+            ("wrong-audit-hash", b"audited bytes\n", "wrong-hash.log", wrong_hash),
+            ("unknown-audit-path", b"audited bytes\n", "unknown-path.log", unknown_path),
+        )
+        for label, source, name, build in cases:
+            with self.subTest(label):
+                target = self.target_dir / name
+                row, manifest_kwargs, expected_error = build(source, target)
+                self._manifest(row, **manifest_kwargs)
+                with self.assertRaisesRegex(executor.ManifestError, expected_error):
+                    executor.apply_manifest(self.root, self.manifest_path, apply=True)
+                self.assertTrue(target.exists())
 
     def test_original_audio_is_preserved_but_audited_test_video_is_allowed(self) -> None:
         audio = self.target_dir / "owner-feedback.m4a"

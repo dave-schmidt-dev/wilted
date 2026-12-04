@@ -352,14 +352,20 @@ class IncompleteExpiryTests(unittest.TestCase):
         self.assertFalse(self.archive.parent.exists())
 
     def test_directory_citation_is_retained(self):
-        (self.root / "README.md").write_text("Evidence: `.logs/old.xcresult/`.")
-        self.assertEqual(self.run_policy()["selected"], [])
-        self.assertTrue(self.source.exists())
-
-    def test_descendant_citation_is_retained(self):
-        (self.root / "TASKS.md").write_text("Evidence: `.logs/old.xcresult/raw.bin`.")
-        self.assertEqual(self.run_policy()["removed"], [])
-        self.assertTrue(self.source.exists())
+        # One case per citation form. The report differs by form: a directory
+        # citation stops selection, a descendant citation selects then skips
+        # removal, so each case asserts its own key. The document is removed
+        # after each case so it cannot satisfy the next one.
+        cases = (
+            ("directory", "README.md", "Evidence: `.logs/old.xcresult/`.", "selected"),
+            ("descendant", "TASKS.md", "Evidence: `.logs/old.xcresult/raw.bin`.", "removed"),
+        )
+        for label, document, text, empty_key in cases:
+            with self.subTest(label):
+                (self.root / document).write_text(text)
+                self.assertEqual(self.run_policy()[empty_key], [])
+                self.assertTrue(self.source.exists())
+                (self.root / document).unlink()
 
     def test_busy_bundle_is_retained(self):
         with patch.object(evidence, "_open_reference", return_value=(True, "busy")):
