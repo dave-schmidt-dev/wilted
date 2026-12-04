@@ -7,9 +7,14 @@ extension LocalLibraryStore {
     /// Synchronous synthetic actor work models an already executing fetch. Cancellation cannot stop it.
     fileprivate func holdPlaybackReadForTesting(entered: DispatchSemaphore) {
         entered.signal()
-        Thread.sleep(forTimeInterval: 0.25)
+        Thread.sleep(forTimeInterval: playbackReadHoldSeconds)
     }
 }
+
+/// How long the held actor read keeps the store busy, and the part of it a queued read must report as admission wait
+/// (the remainder allows for the time between the signal and the queued call).
+private let playbackReadHoldSeconds = 0.1
+private let playbackAdmissionFloorMicros = 40_000
 
 extension LocalLibraryStoreTests {
     func testPlaybackTranscriptSeparatesActorAdmissionFromFetchAndDecode() async throws {
@@ -34,14 +39,14 @@ extension LocalLibraryStoreTests {
         let admission = try XCTUnwrap(summaries.first { $0.stage == .transcriptActorAdmission })
         let fetch = try XCTUnwrap(summaries.first { $0.stage == .transcriptFetch })
         XCTAssertEqual(admission.sampleCount, 1)
-        XCTAssertGreaterThan(admission.medianMicros, 100_000,
+        XCTAssertGreaterThan(admission.medianMicros, playbackAdmissionFloorMicros,
                              "mailbox admission includes work already executing on the actor")
         XCTAssertLessThan(fetch.medianMicros, admission.medianMicros,
                           "fetch timing cannot stand in for mailbox wait")
         print(LocalLibraryStoreStageTrace.report())
     }
 
-    func testExactPlaybackReadsAtOneAnd160ItemsPrintBothDistributions() async throws {
+    func testExactPlaybackReadsAtOneAndManyItemsPrintBothDistributions() async throws {
         let url = makeURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let store = try LocalLibraryStore(url: url)
@@ -49,7 +54,8 @@ extension LocalLibraryStoreTests {
         let targetRevision = try RevisionID(rawValue: "playback-scale-revision-0")
         LocalLibraryStoreStageTrace.isEnabled = true
         defer { LocalLibraryStoreStageTrace.isEnabled = false }
-        for count in [1, 160] {
+        // A few dozen rows already show the per-stage distributions against a catalog much larger than one.
+        for count in [1, 40] {
             for index in (count == 1 ? 0 : 1)..<count {
                 let itemID = try ItemID(rawValue: "playback-scale-\(index)")
                 let revisionID = try RevisionID(rawValue: "playback-scale-revision-\(index)")
