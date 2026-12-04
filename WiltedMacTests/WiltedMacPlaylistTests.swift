@@ -86,15 +86,13 @@ final class WiltedMacPlaylistTests: XCTestCase {
 
         model.playPlaylist(playlist)
         await model.waitForPlaybackOperationForTesting()
-        try await settle()
         XCTAssertEqual(model.playback?.itemID, ids[2], "the playlist starts at its own first entry")
         XCTAssertTrue(model.playlistSessionIsCurrent)
 
         await model.simulatePodcastPlaybackReachedEndForTesting()
-        try await settle()
+        await model.waitForPlaybackOperationForTesting()
         model.simulatePodcastPlaybackFinishedForTesting()
         await model.waitForPlaybackOperationForTesting()
-        try await settle()
         XCTAssertEqual(model.playback?.itemID, ids[1], "it advances in playlist order")
 
         let queueAfter = try await store.podcastQueueState()
@@ -229,11 +227,10 @@ final class WiltedMacPlaylistTests: XCTestCase {
 
         model.playPlaylist(playlist)
         await model.waitForPlaybackOperationForTesting()
-        try await settle()
         await model.simulatePodcastPlaybackReachedEndForTesting()
-        try await settle()
+        await model.waitForPlaybackOperationForTesting()
         model.simulatePodcastPlaybackFinishedForTesting()
-        try await settle()
+        await model.waitForPlaybackOperationForTesting()
 
         XCTAssertNil(model.playlists.session, "the session ends with the last entry")
         XCTAssertEqual(model.playlists.message, "Finished the playlist.")

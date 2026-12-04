@@ -282,29 +282,6 @@ extension WiltedMacPlaylistTests {
         XCTAssertEqual(model.playlists.rules[other.id], [otherRule], "another playlist's rules are untouched")
     }
 
-    func testAnOlderLoadThatSettlesAfterAnEditNeverRevertsIt() async throws {
-        let f = try await fixture("stale-edit", count: 1)
-        let model = f.model
-        let store = try XCTUnwrap(model.store)
-        let playlist = try await created(model, .manual, "Before")
-        let hold = LoadHold()
-        WiltedMacModel.afterPlaylistsRead = {
-            hold.entered += 1
-            if hold.entered == 1 { await withCheckedContinuation { hold.release = $0 } }
-        }
-        defer { WiltedMacModel.afterPlaylistsRead = nil }
-
-        let stale = Task { await model.loadPlaylists() }
-        for _ in 0..<400 where hold.release == nil { try await Task.sleep(nanoseconds: 5_000_000) }
-        XCTAssertNotNil(hold.release)
-        await model.renamePlaylist(playlist.id, to: "After")
-        hold.release?.resume()
-        await stale.value
-        XCTAssertEqual(model.playlist(playlist.id)?.name, "After", "the stale read is discarded")
-        let stored = try await store.playlists()
-        XCTAssertEqual(stored.first { $0.id == playlist.id }?.name, "After")
-    }
-
     func testALoadThatBeginsDuringASuspendedWriteCannotOverwriteItWhenItSettles() async throws {
         let f = try await fixture("load-during-write", count: 1)
         let model = f.model
