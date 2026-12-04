@@ -6,14 +6,15 @@ import XCTest
 /// The pure parts of the episode detail screen.
 final class LibraryEpisodeDetailTests: XCTestCase {
     func testNotesSplitIntoTrimmedParagraphs() {
-        XCTAssertEqual(
-            LibraryNotes.paragraphs("First line.\n\n  Second paragraph.  \r\nThird."),
-            ["First line.", "Second paragraph.", "Third."])
-    }
-
-    func testEmptyOrWhitespaceNotesGiveNoParagraphs() {
-        XCTAssertEqual(LibraryNotes.paragraphs(""), [])
-        XCTAssertEqual(LibraryNotes.paragraphs("  \n \n"), [])
+        let cases: [(label: String, notes: String, paragraphs: [String])] = [
+            ("lines and paragraphs", "First line.\n\n  Second paragraph.  \r\nThird.",
+             ["First line.", "Second paragraph.", "Third."]),
+            ("empty", "", []),
+            ("whitespace only", "  \n \n", []),
+        ]
+        for testCase in cases {
+            XCTAssertEqual(LibraryNotes.paragraphs(testCase.notes), testCase.paragraphs, testCase.label)
+        }
     }
 
     // MARK: - Row order
@@ -93,35 +94,28 @@ final class LibraryEpisodeDetailTests: XCTestCase {
         XCTAssertEqual(LibraryEpisodeShare(row), .page(page, message: "The Cost of Everything · Waveform"))
     }
 
+    /// A row whose link is missing, not a web address, or one the podcast episode would refuse falls back to
+    /// sharing title and show text only. The payload is decoded without the episode's own validation, so the
+    /// row applies it again: credentials, a missing host or an over-long address fall back to text sharing.
     func testAnEpisodeWithNoPageSharesTitleAndShowAndSaysNoEpisodePage() throws {
-        let row = try row(link: nil)
-        XCTAssertNil(row.episodeLink)
-        XCTAssertEqual(
-            LibraryEpisodeShare(row),
-            .text("The Cost of Everything - Waveform", note: "Only title and show text is shared."))
-        if case let .text(text, note) = LibraryEpisodeShare(row) {
-            XCTAssertFalse(text.contains(note), "the shared title/show payload excludes control guidance")
-            XCTAssertFalse(text.contains("feeds.example.test"), "never the feed address")
-        }
-    }
-
-    func testOnlyWebAddressesBecomeAPage() throws {
-        let row = try row(link: URL(string: "ftp://waveform.example.test/episode"))
-        XCTAssertNil(row.episodeLink)
-        XCTAssertEqual(LibraryEpisodeShare(row), .text("The Cost of Everything - Waveform", note: "Only title and show text is shared."))
-    }
-
-    /// The payload is decoded without the episode's own validation, so the row applies it again:
-    /// credentials, a missing host or an over-long address fall back to text sharing.
-    func testAnAddressThePodcastEpisodeWouldRefuseIsNotShareable() throws {
-        let unusable = [
-            "https://user:password@example.test/episode", "https:episode", "https:///nohost",
-            "https://example.test/" + String(repeating: "a", count: 2_100),
+        let unusable: [(label: String, link: URL?)] = [
+            ("no link", nil),
+            ("ftp link", URL(string: "ftp://waveform.example.test/episode")),
+            ("credentials", URL(string: "https://user:password@example.test/episode")),
+            ("no slashes", URL(string: "https:episode")),
+            ("no host", URL(string: "https:///nohost")),
+            ("over-long", URL(string: "https://example.test/" + String(repeating: "a", count: 2_100))),
         ]
-        for link in unusable {
-            let row = try row(link: URL(string: link))
-            XCTAssertNil(row.episodeLink, link)
-            XCTAssertEqual(LibraryEpisodeShare(row), .text("The Cost of Everything - Waveform", note: "Only title and show text is shared."), link)
+        for testCase in unusable {
+            let row = try row(link: testCase.link)
+            XCTAssertNil(row.episodeLink, testCase.label)
+            XCTAssertEqual(
+                LibraryEpisodeShare(row),
+                .text("The Cost of Everything - Waveform", note: "Only title and show text is shared."), testCase.label)
+            if case let .text(text, note) = LibraryEpisodeShare(row) {
+                XCTAssertFalse(text.contains(note), "\(testCase.label): the shared title/show payload excludes control guidance")
+                XCTAssertFalse(text.contains("feeds.example.test"), "\(testCase.label): never the feed address")
+            }
         }
     }
 }
