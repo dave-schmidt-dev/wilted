@@ -126,6 +126,7 @@ extension WiltedMacModelTests {
         XCTAssertNotNil(completion.manualCompletionOperationID)
         XCTAssertTrue(model.dismissedEpisodes.isEmpty)
         model.undoSkipEpisode(completion)
+        XCTAssertNil(model.undoableSkip, "Undo must clear the record it just used")
         await model.waitForPodcastOperations()
 
         let restoredQueue = try await store.podcastQueueState()
@@ -236,65 +237,6 @@ extension WiltedMacModelTests {
         XCTAssertEqual(restored.downloadState, .notDownloaded)
         XCTAssertEqual(restored.preparationState, .notPrepared)
         XCTAssertNil(restored.preparationState.label)
-    }
-
-    /// Receipt Undo beside a manual completion clears the record it
-    /// used, so the button does not linger offering to restore an episode a
-    /// second time, and must actually bring the episode back to the Larder.
-    func testUndoingARemovalClearsTheRecordAndRestoresTheEpisode() async throws {
-        let directory = temporaryDirectory("restore-same-session-undo")
-        let libraryURL = directory.appendingPathComponent("library.sqlite")
-        let store = try LocalLibraryStore(url: libraryURL)
-        let feedURL = URL(string: "https://podcasts.example.test/waveform.xml")!
-        let feedID = try ItemID.derivePodcastFeed(from: feedURL)
-        let targetURL = URL(string: "https://cdn.example.test/waveform.mp3")!
-        let targetID = try ItemID.derivePodcastEpisode(feedURL: feedURL, rssGUID: "wave", enclosureURL: targetURL)
-        let feed = try PodcastFeed(
-            itemID: feedID, canonicalURL: feedURL, title: "Waveform",
-            createdAt: Timestamp(Date(timeIntervalSince1970: 1_700_000_000))
-        )
-        let target = try PodcastEpisode(
-            itemID: targetID, feedID: feedID, feedURL: feedURL, rssGUID: "wave", title: "Wave episode",
-            publishedTime: Timestamp(Date(timeIntervalSince1970: 1_600_000_000)),
-            enclosureURL: targetURL, enclosureMediaType: "audio/mpeg",
-            createdAt: Timestamp(Date(timeIntervalSince1970: 1_600_000_000))
-        )
-        try await store.save(feed: feed)
-        try await store.save(subscription: PodcastSubscription(
-            feedID: feedID, subscribedAt: Timestamp(Date(timeIntervalSince1970: 1_700_000_000))
-        ))
-        try await store.save(episode: target)
-        let xml = """
-        <rss><channel><title>Waveform</title>
-        <item><title>Wave episode</title><guid>wave</guid><pubDate>Sun, 13 Sep 2020 12:26:40 GMT</pubDate><enclosure url="https://cdn.example.test/waveform.mp3" type="audio/mpeg" /></item>
-        </channel></rss>
-        """
-        let model = WiltedMacModel(
-            arguments: [], stateDirectoryOverride: directory,
-            podcastFeedClient: PodcastFeedClient(
-                loader: FixedBodyLoader(body: Data(xml.utf8)), now: { Date(timeIntervalSince1970: 1_700_000_100) }
-            ), preferences: WiltedMacTestPreferences.ephemeral()
-        )
-        model.startStoreBootstrap()
-        await model.waitForStoreBootstrap()
-
-        let episode = try XCTUnwrap(model.episodes.first { $0.id == targetID.rawValue })
-        let priorQueue = try await store.podcastQueueState()
-        model.removeEpisode(episode)
-        try await settle(model)
-
-        let undoable = try XCTUnwrap(model.undoableSkip)
-        XCTAssertEqual(undoable.id, episode.id)
-        XCTAssertNotNil(undoable.manualCompletionOperationID)
-
-        model.undoSkipEpisode(undoable)
-        XCTAssertNil(model.undoableSkip, "Undo must clear the record it just used")
-        await model.waitForPodcastOperations()
-
-        let restoredQueue = try await store.podcastQueueState()
-        XCTAssertEqual(restoredQueue, priorQueue)
-        XCTAssertTrue(model.larderVisibleEpisodes.contains { $0.id == episode.id },
-                       "Undo must actually bring the episode back to the Larder")
     }
 
     /// A legacy or never-admitted dismissal -- an id with no episode row at
