@@ -68,6 +68,34 @@ private struct HeldPublisherTransport: LibraryTransport {
     func commitSentState(_ token: LibraryChangeToken?) async throws { try await inner.commitSentState(token) }
 }
 
+/// The coordinator's budget timer, expired by the test instead of by the clock. Each call waits until
+/// `expireAll` and records the duration it was asked for.
+private final class BudgetSleeps: @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiters: [CheckedContinuation<Void, any Error>] = []
+    private var durations: [Duration] = []
+
+    func sleep(_ duration: Duration) async throws {
+        try await withCheckedThrowingContinuation { continuation in
+            lock.withLock {
+                waiters.append(continuation)
+                durations.append(duration)
+            }
+        }
+    }
+
+    /// The durations the coordinator asked to sleep, in the order it asked.
+    var requested: [Duration] { lock.withLock { durations } }
+
+    func expireAll() {
+        let expired = lock.withLock { () -> [CheckedContinuation<Void, any Error>] in
+            defer { waiters.removeAll() }
+            return waiters
+        }
+        expired.forEach { $0.resume() }
+    }
+}
+
 /// What the quit path looked like at the moments the assertions care about.
 @MainActor
 private final class LibraryJoinProbe {
@@ -137,12 +165,25 @@ final class WiltedMacTerminationLibraryJoinTests: XCTestCase {
 
     func testQuitProceedsWhenPublisherPassNeverFinishesBecauseTheJoinIsBounded() async throws {
         let rig = try await makeRig("termination-library-abandon")
-        // Long enough for the local drain to leave time for the network step, short enough to stay fast.
+        // Long enough for the local drain to leave time for the network step. The budget timers are
+        // virtual: the test expires them once the join is waiting on the held pass.
         let budget: Duration = .milliseconds(900)
-        let coordinator = makeCoordinator(rig, budget: budget)
+        let sleeps = BudgetSleeps()
+        addTeardownBlock { sleeps.expireAll() }
+        let coordinator = makeCoordinator(rig, budget: budget, sleep: sleeps.sleep)
 
         let started = ContinuousClock.now
         XCTAssertEqual(coordinator.shouldTerminate(), .terminateLater)
+        try await waitFor("the local drain and the network join each started their budget timer") {
+            sleeps.requested.count == 2 && rig.probe.closeBegan
+        }
+        XCTAssertEqual(sleeps.requested.first, budget, "the local drain is bounded by the whole budget")
+        let joinBudget = try XCTUnwrap(sleeps.requested.last)
+        XCTAssertGreaterThan(joinBudget, .zero)
+        XCTAssertLessThanOrEqual(joinBudget, budget, "the network join gets only the budget that remains")
+        XCTAssertTrue(rig.replies.values.isEmpty, "the quit waits while the join is inside its budget")
+
+        sleeps.expireAll()
         try await waitFor("the quit replied without the pass finishing") { !rig.replies.values.isEmpty }
 
         XCTAssertEqual(rig.replies.values, [true], "an unfinished network join does not cancel the quit")
@@ -208,7 +249,10 @@ final class WiltedMacTerminationLibraryJoinTests: XCTestCase {
     }
 
     /// The real model is the owner, so the quit runs the production local drain and network step.
-    private func makeCoordinator(_ rig: Rig, budget: Duration) -> WiltedMacTerminationCoordinator {
+    private func makeCoordinator(
+        _ rig: Rig, budget: Duration,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) -> WiltedMacTerminationCoordinator {
         WiltedMacTerminationCoordinator(
             owner: rig.model, budget: budget, journal: rig.journal,
             reply: { [replies = rig.replies, probe = rig.probe, controller = rig.controller, calls = rig.calls] answer in
@@ -217,7 +261,8 @@ final class WiltedMacTerminationLibraryJoinTests: XCTestCase {
                 probe.callsAtReply = calls.total
                 probe.repliedAt = .now
             },
-            presentFailure: { failure in XCTFail("the quit was cancelled: \(failure.message)") }
+            presentFailure: { failure in XCTFail("the quit was cancelled: \(failure.message)") },
+            sleep: sleep
         )
     }
 
