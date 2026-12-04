@@ -674,10 +674,19 @@ final class WiltedMacPreparationPublicationTests: XCTestCase {
 
     @MainActor
     func testNotSentStageReturnsItsOwnStatusTextNotGenericPreparing() {
-        let progress = PodcastPreparationProgress(stage: "ads.not-sent", detail: "Online ad finding is off.")
-        let label = WiltedMacModel.preparationLabel(for: progress)
-        XCTAssertEqual(label, "Ad check skipped")
-        XCTAssertNotEqual(label, "Preparing…")
+        let cases: [(stage: String, detail: String?, label: String)] = [
+            ("ads.not-sent", "Online ad finding is off.", "Ad check skipped"),
+            ("ads.detect.complete", nil, "Finding advertisements…"),
+            ("ads.label.start", nil, "Finding advertisements…"),
+            ("ads.label.complete", nil, "Finding advertisements…")
+        ]
+        for (stage, detail, expected) in cases {
+            let progress = detail.map { PodcastPreparationProgress(stage: stage, detail: $0) }
+                ?? PodcastPreparationProgress(stage: stage)
+            let label = WiltedMacModel.preparationLabel(for: progress)
+            XCTAssertEqual(label, expected, "stage: \(stage)")
+            XCTAssertNotEqual(label, "Preparing…", "stage: \(stage)")
+        }
     }
 
     func testWorkerResultHeartbeatReportsTheAdCheckOutcome() throws {
@@ -708,14 +717,6 @@ final class WiltedMacPreparationPublicationTests: XCTestCase {
             requestSequence: 1, attemptCount: 1, state: .running, updatedAt: now, status: journal)))
         XCTAssertEqual(published.stage, "ads.not-sent")
         XCTAssertEqual(published.detail, "Ad check skipped")
-    }
-
-    func testDetectStageNamesEmittedByLabelledPathMatchStatusText() {
-        let detectStages = ["ads.detect.complete", "ads.label.start", "ads.label.complete"]
-        for stage in detectStages {
-            let label = WiltedMacModel.preparationLabel(for: PodcastPreparationProgress(stage: stage))
-            XCTAssertEqual(label, "Finding advertisements…", "stage: \(stage)")
-        }
     }
 
     func testRemovedDetectStagesLoadAndShowGenericStatusWithoutCrashOrRefusal() throws {
