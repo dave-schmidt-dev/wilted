@@ -61,6 +61,7 @@ final class WiltedMacTerminationCoordinator {
     private let dismissForPendingTermination: @MainActor () -> Void
     private let restoreAfterCancelledTermination: @MainActor () -> Void
     private let journal: WiltedMacTerminationJournal?
+    private let sleep: @Sendable (Duration) async throws -> Void
     private var attempt: UInt64 = 0
 
     init(
@@ -70,7 +71,8 @@ final class WiltedMacTerminationCoordinator {
         reply: @escaping @MainActor (Bool) -> Void = { NSApplication.shared.reply(toApplicationShouldTerminate: $0) },
         dismissForPendingTermination: @escaping @MainActor () -> Void = {},
         restoreAfterCancelledTermination: @escaping @MainActor () -> Void = {},
-        presentFailure: @escaping @MainActor (WiltedMacTerminationFailure) -> Void = WiltedMacTerminationAlert.present
+        presentFailure: @escaping @MainActor (WiltedMacTerminationFailure) -> Void = WiltedMacTerminationAlert.present,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.owner = owner
         self.budget = budget
@@ -79,6 +81,7 @@ final class WiltedMacTerminationCoordinator {
         self.dismissForPendingTermination = dismissForPendingTermination
         self.restoreAfterCancelledTermination = restoreAfterCancelledTermination
         self.presentFailure = presentFailure
+        self.sleep = sleep
     }
 
     /// The delegate's answer. Starts at most one drain at a time. A repeated
@@ -105,7 +108,7 @@ final class WiltedMacTerminationCoordinator {
 
     private func drain(attempt current: UInt64) async {
         let started = ContinuousClock.now
-        let local = await Self.withinBudget(budget) { [weak owner] in
+        let local = await Self.withinBudget(budget, sleep: sleep) { [weak owner] in
             try await owner?.drainLocalWorkForTermination()
         }
         guard current == attempt, state == .draining else { return }
@@ -121,7 +124,7 @@ final class WiltedMacTerminationCoordinator {
         journal?.record("local-drained")
         let remaining = budget - (ContinuousClock.now - started)
         if remaining > .zero {
-            let network = await Self.withinBudget(remaining) { [weak owner] in
+            let network = await Self.withinBudget(remaining, sleep: sleep) { [weak owner] in
                 await owner?.closeNetworkWorkForTermination()
             }
             if case .failure = network { journal?.record("network-join-abandoned") }
@@ -139,8 +142,10 @@ final class WiltedMacTerminationCoordinator {
 
     /// Runs `work`, giving up after `budget`. On timeout the work is
     /// cancelled, and its late completion can no longer change the answer.
+    /// `sleep` is the timer, so a test can expire the budget without waiting for it.
     static func withinBudget(
         _ budget: Duration,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         _ work: @escaping @MainActor () async throws -> Void
     ) async -> Result<Void, WiltedMacTerminationFailure> {
         let box = WiltedMacTerminationOutcome()
@@ -155,7 +160,7 @@ final class WiltedMacTerminationCoordinator {
                 }
             }
             Task { @MainActor in
-                try? await Task.sleep(for: budget)
+                try? await sleep(budget)
                 if box.resolve(.failure(.timedOut)) { worker.cancel() }
             }
         }
