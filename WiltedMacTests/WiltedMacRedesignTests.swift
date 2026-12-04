@@ -180,39 +180,32 @@ final class WiltedMacRedesignTests: XCTestCase {
         }
     }
 
-    func testFixtureFrameFitContainsTheRecordedWideWindow() {
-        let visible = CGRect(x: 0, y: 0, width: 1728, height: 1084)
-        let proposed = CGRect(x: 414, y: 200, width: 1400, height: 640)
-        let fitted = WiltedMacFixtureWindowWidth.fittedFrame(proposed, inside: visible)
-        XCTAssertEqual(fitted, CGRect(x: 328, y: 200, width: 1400, height: 640),
-                       "the retained UI failure overflowed the primary screen by 86 pixels")
-        XCTAssertTrue(visible.contains(fitted), "the whole fixture, including its player controls, remains visible")
-    }
-
-    func testFixtureFrameFitPreservesAlreadyVisibleWidthsAndHeight() {
-        let visible = CGRect(x: 0, y: 0, width: 1728, height: 1084)
-        for width in [CGFloat(900), 1200] {
-            let frame = CGRect(x: 414, y: 60, width: width, height: 844)
-            XCTAssertEqual(WiltedMacFixtureWindowWidth.fittedFrame(frame, inside: visible), frame)
-        }
-    }
-
-    func testFixtureFrameFitHandlesOversizeAndOffsetVisibleAreas() {
-        let cases: [(CGRect, CGRect, CGRect)] = [
-            (CGRect(x: -1600, y: -450, width: 2000, height: 1400),
+    /// Frames already visible stay as they are; a recorded overflow, an oversize frame and offset visible
+    /// areas are moved or shrunk inside. Every case also stays fully inside its visible area.
+    func testFixtureFrameFitKeepsVisibleFramesAndMovesOrShrinksOthersInside() {
+        let primary = CGRect(x: 0, y: 0, width: 1728, height: 1084)
+        let offset = CGRect(x: 100, y: 50, width: 1728, height: 1084)
+        let cases: [(label: String, proposed: CGRect, visible: CGRect, expected: CGRect)] = [
+            ("recorded wide window overflowed the primary screen by 86 pixels",
+             CGRect(x: 414, y: 200, width: 1400, height: 640), primary,
+             CGRect(x: 328, y: 200, width: 1400, height: 640)),
+            ("visible 900 wide frame is kept", CGRect(x: 414, y: 60, width: 900, height: 844), primary,
+             CGRect(x: 414, y: 60, width: 900, height: 844)),
+            ("visible 1200 wide frame is kept", CGRect(x: 414, y: 60, width: 1200, height: 844), primary,
+             CGRect(x: 414, y: 60, width: 1200, height: 844)),
+            ("oversize frame shrinks to a visible area left of the origin",
+             CGRect(x: -1600, y: -450, width: 2000, height: 1400),
              CGRect(x: -1440, y: -300, width: 1440, height: 1000),
              CGRect(x: -1440, y: -300, width: 1440, height: 1000)),
-            (CGRect(x: 1430, y: 900, width: 400, height: 200),
-             CGRect(x: 100, y: 50, width: 1728, height: 1084),
+            ("frame past the right edge moves in", CGRect(x: 1430, y: 900, width: 400, height: 200), offset,
              CGRect(x: 1428, y: 900, width: 400, height: 200)),
-            (CGRect(x: -5, y: -20, width: 900, height: 640),
-             CGRect(x: 100, y: 50, width: 1728, height: 1084),
-             CGRect(x: 100, y: 50, width: 900, height: 640))
+            ("frame before the left and bottom edges moves in", CGRect(x: -5, y: -20, width: 900, height: 640), offset,
+             CGRect(x: 100, y: 50, width: 900, height: 640)),
         ]
-        for (proposed, visible, expected) in cases {
-            let fitted = WiltedMacFixtureWindowWidth.fittedFrame(proposed, inside: visible)
-            XCTAssertEqual(fitted, expected)
-            XCTAssertTrue(visible.contains(fitted))
+        for test in cases {
+            let fitted = WiltedMacFixtureWindowWidth.fittedFrame(test.proposed, inside: test.visible)
+            XCTAssertEqual(fitted, test.expected, test.label)
+            XCTAssertTrue(test.visible.contains(fitted), "\(test.label): the whole fixture remains visible")
         }
     }
 
