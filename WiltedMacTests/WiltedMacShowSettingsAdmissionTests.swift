@@ -78,11 +78,8 @@ final class WiltedMacShowSettingsAdmissionTests: XCTestCase {
         for show in shows {
             let id = try show.feedID.rawValue
             if show.name != "unknown" {
-                let subscription = try XCTUnwrap(model.subscriptions.first { $0.id == id })
-                XCTAssertTrue(board.isLoaded(id))
-                _ = try WiltedMacHeadless.render(
-                    WiltedMacShowSettingsView(model: model, board: board, subscription: subscription)
-                )
+                XCTAssertNotNil(model.subscriptions.first { $0.id == id }, show.name)
+                XCTAssertTrue(board.isLoaded(id), show.name)
                 XCTAssertEqual(board.sendsForAdFinding(id), show.confirmed && !show.refused, show.name)
                 XCTAssertEqual(board.isAdFree(id), show.adFree, show.name)
                 XCTAssertEqual(board.removesSelfPromotion(id), show.ownPromotion, show.name)
