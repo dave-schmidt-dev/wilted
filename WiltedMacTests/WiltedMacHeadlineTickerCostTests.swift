@@ -53,9 +53,9 @@ final class WiltedMacHeadlineTickerCostTests: XCTestCase {
         return seconds(usage.ru_utime) + seconds(usage.ru_stime)
     }
 
-    func testLogIdleCrawlCpuCost() async throws { try await measure(paused: false) }
-
-    func testLogPausedControlCpuCost() async throws { try await measure(paused: true) }
+    func testLogIdleCrawlAndPausedControlCpuCost() async throws {
+        for paused in [false, true] { try await measure(paused: paused) }
+    }
 
     private func measure(paused: Bool) async throws {
         let model = await WiltedMacHeadless.model(self, ["--wilted-ui-fixture-ready"])
