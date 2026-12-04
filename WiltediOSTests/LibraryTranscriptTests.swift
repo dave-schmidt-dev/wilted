@@ -284,26 +284,28 @@ final class LibraryTranscriptTests: XCTestCase {
 
     // MARK: cache
 
+    /// A timed transcript and a plain-text one, each stored beside its own cached audio and read back.
     func testCacheStoresAndLoadsATranscriptBesideItsAudio() async throws {
         let cache = makeCache()
-        try await cacheEpisode(cache, "a")
-        let transcript = try timed("a")
-        await cache.storeTranscript(transcript)
-        let loaded = await cache.cachedTranscript(entryID: id("a"), revisionID: revision("rev-a"))
-        XCTAssertEqual(loaded, transcript)
-        let other = await cache.cachedTranscript(entryID: id("a"), revisionID: revision("rev-b"))
-        XCTAssertNil(other)
-        let entries = await cache.cachedEntries()
-        XCTAssertEqual(entries[id("a")]?.revisionID, revision("rev-a"), "the transcript file is not mistaken for audio")
-    }
-
-    func testCacheKeepsAPlainTextTranscript() async throws {
-        let cache = makeCache()
-        try await cacheEpisode(cache, "a")
-        let prose = try LibraryTranscript(entryID: id("a"), revisionID: revision("rev-a"), plainText: "Hello there.", isTruncated: true)
-        await cache.storeTranscript(prose)
-        let loaded = await cache.cachedTranscript(entryID: id("a"), revisionID: revision("rev-a"))
-        XCTAssertEqual(loaded, prose)
+        let cases: [(label: String, raw: String, transcript: () throws -> LibraryTranscript, timed: Bool)] = [
+            ("timed transcript", "a", { try self.timed("a") }, true),
+            ("plain text transcript", "p", {
+                try LibraryTranscript(entryID: self.id("p"), revisionID: self.revision("rev-a"), plainText: "Hello there.", isTruncated: true)
+            }, false),
+        ]
+        for testCase in cases {
+            try await cacheEpisode(cache, testCase.raw)
+            let transcript = try testCase.transcript()
+            await cache.storeTranscript(transcript)
+            let loaded = await cache.cachedTranscript(entryID: id(testCase.raw), revisionID: revision("rev-a"))
+            XCTAssertEqual(loaded, transcript, testCase.label)
+            guard testCase.timed else { continue }
+            let other = await cache.cachedTranscript(entryID: id(testCase.raw), revisionID: revision("rev-b"))
+            XCTAssertNil(other, testCase.label)
+            let entries = await cache.cachedEntries()
+            XCTAssertEqual(entries[id(testCase.raw)]?.revisionID, revision("rev-a"),
+                           "\(testCase.label): the transcript file is not mistaken for audio")
+        }
     }
 
     func testCacheIgnoresATranscriptWhoseAudioIsNotCached() async throws {
