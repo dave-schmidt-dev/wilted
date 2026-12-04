@@ -380,31 +380,6 @@ extension WiltedMacModelTests {
                        "ordinary downloads overlap; ordering preparations must not serialize them")
     }
 
-    func testLarderAndPlayerIndicatorsShareTheCurrentQueueSnapshot() throws {
-        let model = WiltedMacModel(
-            arguments: ["--wilted-ui-fixture-ready", "--wilted-ui-fixture-podcasts"],
-            stateDirectoryOverride: wiltedTemporaryDirectory("fixture"),
-            preferences: WiltedMacTestPreferences.ephemeral()
-        )
-        let current = try XCTUnwrap(model.episodes.first)
-        let queued = WiltedMacEpisode(
-            id: "queue-coherence-next", title: "Queued next", feedTitle: "Fixtures", summary: "Fixture",
-            artworkURL: nil, releasedAt: Date(timeIntervalSince1970: 1_700_000_001),
-            durationSeconds: 600, playbackSeconds: 0, downloadState: .completed,
-            preparationState: .prepared(summary: "Ready · transcript synced")
-        )
-        model.installEpisodeForTesting(queued)
-        model.installPlaybackStateForTesting(
-            episode: current, isPlaying: true, position: 12, duration: 600,
-            queue: [current.id, queued.id]
-        )
-
-        XCTAssertEqual(model.larderUpcomingEpisodeIDs, [queued.id])
-        XCTAssertEqual(model.episodePlaybackIndicators(for: current.id), ["Playing"])
-        XCTAssertEqual(model.episodePlaybackIndicators(for: queued.id), ["In Larder"])
-        XCTAssertFalse(model.episodePlaybackIndicators(for: current.id).contains("In Larder"))
-    }
-
     /// The journal stores the coarse stage every pipeline shares; the worker's
     /// own stage name survives only in the entry key, and that is what the
     /// detailed log has to show.

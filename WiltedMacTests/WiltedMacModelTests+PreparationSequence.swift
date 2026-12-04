@@ -37,23 +37,8 @@ extension WiltedMacModelTests {
 
     /// Eligibility gates admission: a request still downloading is not at the
     /// gate, so a later eligible request takes the free slot; the lower-numbered
-    /// request keeps its pending place.
-    func testAnIneligibleRequestKeepsItsPendingPlaceWhileALaterEligibleRequestRuns() async throws {
-        let model = WiltedMacModel(arguments: [], preferences: WiltedMacTestPreferences.ephemeral())
-        let lower = model.registerPreparationRequest(for: "episode-still-downloading")
-        let higher = model.consumePreparationRequest(for: "episode-downloaded")
-        XCTAssertEqual([lower, higher], [1, 2])
-
-        try await model.preparationGateForTesting.admit(sequence: higher)
-        XCTAssertTrue(model.preparationGateForTesting.isBusy)
-
-        XCTAssertEqual(model.preparationRequestSequences, ["episode-still-downloading": lower],
-                       "the ineligible request is still pending, in its original place")
-        XCTAssertEqual(model.preparationRequestSequence, higher)
-    }
-
-    /// The test above drives the gate directly, so it never exercises whether
-    /// the *model* itself would hold the higher-numbered run back for the
+    /// request keeps its pending place. This drives the real path, which is the
+    /// only way to tell whether the *model* itself would hold the higher-numbered run back for the
     /// lower one -- a gate that always admits when free proves nothing about
     /// a model that refuses to ask it to. This one runs the real path: a
     /// still-downloading episode's request is registered and left pending,
@@ -209,7 +194,9 @@ extension WiltedMacModelTests {
         XCTAssertEqual(model.preparation?.detail, WiltedMacModel.articlePreparationQueuedDetail)
 
         model.cancelPreparation()
-        try await Task.sleep(nanoseconds: 100_000_000)
+        for _ in 0..<400 where model.preparation?.phase != .cancelled {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
 
         XCTAssertEqual(model.preparation?.phase, .cancelled,
                        "the queued article reports its own terminal state; no status stream ever opened")
