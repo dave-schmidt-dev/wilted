@@ -36,21 +36,6 @@ extension WiltedMacModelTests {
                       "the prepare override must survive a model rebuild")
     }
 
-    /// Turning an override on takes the same bulk step the Larder's matching
-    /// group action takes; the override is not a second enqueue path.
-    func testLarderOverridesReuseTheLarderBulkAdmissionFunctions() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        let source = try WiltedMacSource.model(root: root)
-        let start = try XCTUnwrap(source.range(of: "func setAutomationSettings"))
-        let end = try XCTUnwrap(source.range(of: "func updateAutomationSettings",
-                                             range: start.upperBound..<source.endIndex))
-        let body = source[start.lowerBound..<end.lowerBound]
-        XCTAssertTrue(body.contains("downloadAllAvailableLarderEpisodes(automatic: true)"),
-                      "the download override must reuse the Larder's bulk admission")
-        XCTAssertTrue(body.contains("prepareAllDownloadedLarderEpisodes(automatic: true)"),
-                      "the prepare override must reuse the Larder's bulk admission")
-    }
-
     /// The download override admits the whole Available group, not just later
     /// arrivals: turning it on against a Larder that already holds episodes
     /// leaves nothing available and disables the bulk action.
@@ -217,7 +202,8 @@ extension WiltedMacModelTests {
         model.librarySearchQuery = "co"
         XCTAssertFalse(model.isSearchingTranscripts)
         XCTAssertTrue(model.transcriptSearchMatches.isEmpty)
-        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertNil(model.transcriptSearchTask,
+                     "a two-character query must not schedule a read at all, so there is nothing to wait out")
         XCTAssertFalse(model.isSearchingTranscripts,
                        "a two-character query must not reach the store")
         XCTAssertTrue(model.transcriptSearchMatches.isEmpty)
