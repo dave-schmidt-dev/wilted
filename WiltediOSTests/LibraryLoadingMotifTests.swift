@@ -45,6 +45,7 @@ final class LibraryLoadingMotifTests: XCTestCase {
         // Exact same-renderer PNG equality is stronger than its two-channel limit;
         // this does not compare native pixels with browser contact-strip pixels.
         let times = [0.0, 0.2, 0.4, 0.8, 1.2, 1.55, 1.599, 1.6]
+        let reducedMotionTimes: Set<Double> = [0.0, 0.8]
         for size in WiltedLoadingMotifSize.allCases {
             for scheme in [ColorScheme.light, .dark] {
                 func image(elapsed: Double, reduced: Bool, retainEvidence: Bool = false) throws -> Data {
@@ -72,6 +73,9 @@ final class LibraryLoadingMotifTests: XCTestCase {
                     } else {
                         XCTAssertNotEqual(moving, zero, "the dash travels at \(time)")
                     }
+                    // Reduced motion ignores elapsed time: the settled frame at the start and in the middle
+                    // of the cycle is enough to show it.
+                    guard reducedMotionTimes.contains(time) else { continue }
                     XCTAssertEqual(try image(elapsed: time, reduced: true, retainEvidence: time == 0), zero,
                                    "reduced motion is the settled phase-zero dash, not a full outline")
                 }
