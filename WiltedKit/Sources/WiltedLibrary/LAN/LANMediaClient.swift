@@ -233,7 +233,7 @@ public final class LANMediaClient: DirectMediaSource {
         }
         // Exactly the requested bytes have arrived. Anything after them is a protocol violation, and the
         // file cannot be trusted.
-        if !finished, let extra = try? await connection.receive(minimum: 1, maximum: 1, idle: 2), !extra.data.isEmpty {
+        if !finished, let extra = try? await connection.receive(minimum: 1, maximum: 1, idle: deadlines.trailingByte), !extra.data.isEmpty {
             partial.discard()
             throw LANMediaError.protocolViolation
         }

@@ -29,11 +29,17 @@ public struct LANDeadlines: Sendable, Equatable {
     public var idle: TimeInterval
     /// The whole connection, handshake to last byte.
     public var overall: TimeInterval
+    /// Client side: how long to wait, after the last expected audio byte, to see whether the Mac sends
+    /// more. A byte past the end is a protocol violation, so the wait is what makes the check possible.
+    public var trailingByte: TimeInterval
 
-    public init(handshake: TimeInterval = 10, idle: TimeInterval = 15, overall: TimeInterval = 600) {
+    public init(
+        handshake: TimeInterval = 10, idle: TimeInterval = 15, overall: TimeInterval = 600, trailingByte: TimeInterval = 2
+    ) {
         self.handshake = handshake
         self.idle = idle
         self.overall = overall
+        self.trailingByte = trailingByte
     }
 
     public static let standard = LANDeadlines()
