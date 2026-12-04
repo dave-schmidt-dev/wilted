@@ -264,31 +264,25 @@ final class LibraryReconcilerTests: XCTestCase {
         XCTAssertEqual(converged.content.queue.map(\.entryID), [id("a"), id("b")])
         XCTAssertEqual(converged.content.slots[id("b")], slot("b", 0.5))
     }
+
+    /// A batch whose provenance does not match the captured operation or the current observed owner
+    /// fails and leaves the store's cursor unset. Each case runs on its own transport and store.
     func testVerifiedBatchGenerationMustMatchCapturedOperation() async throws {
-        let transport = ReconcilerContextTransport(owner: "owner", proofOwner: "owner", proofGeneration: 9)
-        let store = InMemoryLibraryStore()
-        let result = await LibraryReconciler(transport: transport, store: store).synchronize()
-        guard case .failure = result else { return XCTFail("mismatched proof generation committed") }
-        let state = await store.state()
-        XCTAssertNil(state.cursor)
-    }
-
-    func testVerifiedBatchOwnerMustMatchCurrentObservedOwner() async throws {
-        let transport = ReconcilerContextTransport(owner: "current", proofOwner: "different")
-        let store = InMemoryLibraryStore()
-        let result = await LibraryReconciler(transport: transport, store: store).synchronize()
-        guard case .failure = result else { return XCTFail("mismatched proof owner committed") }
-        let state = await store.state()
-        XCTAssertNil(state.cursor)
-    }
-
-    func testStoredBatchOwnerWithoutCurrentVerificationCannotCommit() async throws {
-        let transport = ReconcilerContextTransport(owner: nil, proofOwner: "stored")
-        let store = InMemoryLibraryStore()
-        let result = await LibraryReconciler(transport: transport, store: store).synchronize()
-        guard case .failure = result else { return XCTFail("unverified current identity committed") }
-        let state = await store.state()
-        XCTAssertNil(state.cursor)
+        let cases: [(label: String, transport: ReconcilerContextTransport)] = [
+            ("proof generation differs from the captured operation",
+             ReconcilerContextTransport(owner: "owner", proofOwner: "owner", proofGeneration: 9)),
+            ("proof owner differs from the current observed owner",
+             ReconcilerContextTransport(owner: "current", proofOwner: "different")),
+            ("stored batch owner without a current verified identity",
+             ReconcilerContextTransport(owner: nil, proofOwner: "stored")),
+        ]
+        for (label, transport) in cases {
+            let store = InMemoryLibraryStore()
+            let result = await LibraryReconciler(transport: transport, store: store).synchronize()
+            if case .failure = result {} else { XCTFail("\(label): the batch committed") }
+            let state = await store.state()
+            XCTAssertNil(state.cursor, label)
+        }
     }
 
     func testTokenAcknowledgementFailureKeepsTheAlreadyCommittedBatch() async throws {
