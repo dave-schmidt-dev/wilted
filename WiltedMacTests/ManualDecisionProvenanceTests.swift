@@ -39,21 +39,65 @@ final class ManualDecisionProvenanceTests: XCTestCase {
         try await assertAutomationLeavesUnchanged(rig)
     }
 
-    func testRestoreSkippedFeedEpisodeWritesManualKeep() async throws {
-        let rig = try await makeRig(.retired, title: Self.sponsored)
-        try await assertNoRecord(rig)
-        rig.model.restoreSkippedFeedEpisode(try rig.episode())
-        await rig.drain()
-        try await assertManual(.keep, rig)
-        try await assertAutomationLeavesUnchanged(rig)
+    /// One owner decision made through a Mac entry point on a seeded episode.
+    private struct EntryCase {
+        let label: String
+        let seed: Seed
+        let title: String
+        let decision: EpisodeDecision
+        /// The control: no record exists until the entry point writes one.
+        let startsWithoutRecord: Bool
+        let act: @MainActor (Rig) async throws -> Void
+    }
+
+    /// Runs every case on its own rig. A case that throws fails under its own label and the rest still run.
+    private func run(_ cases: [EntryCase]) async {
+        for c in cases {
+            do {
+                let rig = try await makeRig(c.seed, title: c.title)
+                if c.startsWithoutRecord { try await assertNoRecord(rig, label: c.label) }
+                try await c.act(rig)
+                try await assertManual(c.decision, rig, label: c.label)
+                try await assertAutomationLeavesUnchanged(rig, label: c.label)
+            } catch {
+                XCTFail("[\(c.label)] threw \(error)")
+            }
+        }
     }
 
     func testSkipEpisodeWritesManualSkip() async throws {
-        let rig = try await makeRig(.kept, title: Self.bonus)
-        rig.model.skipEpisode(try rig.episode(), requireStarted: false)
-        await rig.drain()
-        try await assertManual(.skip, rig)
-        try await assertAutomationLeavesUnchanged(rig)
+        await run([
+            .init(label: "skipEpisode on kept", seed: .kept, title: Self.bonus, decision: .skip,
+                  startsWithoutRecord: false) { rig in
+                rig.model.skipEpisode(try rig.episode(), requireStarted: false)
+                await rig.drain()
+            },
+            .init(label: "restoreSkippedFeedEpisode on retired", seed: .retired, title: Self.sponsored,
+                  decision: .keep, startsWithoutRecord: true) { rig in
+                rig.model.restoreSkippedFeedEpisode(try rig.episode())
+                await rig.drain()
+            },
+            .init(label: "restoreEpisode from dismissal", seed: .dismissed, title: Self.sponsored,
+                  decision: .keep, startsWithoutRecord: true) { rig in
+                rig.model.restoreEpisode(try rig.dismissal())
+                await rig.drain()
+            },
+            .init(label: "store-level restoreEpisode on dismissed", seed: .dismissed, title: Self.sponsored,
+                  decision: .keep, startsWithoutRecord: false) { rig in
+                await rig.model.restoreEpisode(try rig.dismissal(), episodeID: rig.itemID, store: rig.store)
+            },
+            .init(label: "removeEpisode on live", seed: .live, title: Self.bonus, decision: .skip,
+                  startsWithoutRecord: false) { rig in
+                rig.model.removeEpisode(try rig.episode())
+                await rig.drain()
+            },
+            .init(label: "restoreEpisode after an earlier restore", seed: .dismissed, title: Self.sponsored,
+                  decision: .keep, startsWithoutRecord: false) { rig in
+                let dismissal = try rig.dismissal()
+                _ = try await rig.store.restoreEpisode(rig.itemID)
+                await rig.model.restoreEpisode(dismissal, episodeID: rig.itemID, store: rig.store)
+            },
+        ])
     }
 
     func testUndoSkipRestoresExactPriorPolicyDecisionWithoutPlaying() async throws {
@@ -70,29 +114,32 @@ final class ManualDecisionProvenanceTests: XCTestCase {
         XCTAssertFalse(rig.model.isPlaying)
     }
 
-    func testRestoreEpisodeFromDismissalWritesManualKeep() async throws {
-        let rig = try await makeRig(.dismissed, title: Self.sponsored)
-        try await assertNoRecord(rig)
-        rig.model.restoreEpisode(try rig.dismissal())
-        await rig.drain()
-        try await assertManual(.keep, rig)
-        try await assertAutomationLeavesUnchanged(rig)
-    }
-
-    func testStoreLevelRestoreEpisodeWritesManualKeep() async throws {
-        let rig = try await makeRig(.dismissed, title: Self.sponsored)
-        await rig.model.restoreEpisode(try rig.dismissal(), episodeID: rig.itemID, store: rig.store)
-        try await assertManual(.keep, rig)
-        try await assertAutomationLeavesUnchanged(rig)
-    }
-
     // MARK: Phone intents
 
     func testPhoneKeepOfANewEpisodeWritesManualKeep() async throws {
-        let rig = try await makeRig(.live, title: Self.sponsored)
-        try await rig.phone(.keep(entryID: rig.itemID, deviceID: Self.phone))
-        try await assertManual(.keep, rig)
-        try await assertAutomationLeavesUnchanged(rig)
+        func phone(_ intent: @escaping @MainActor (ItemID) throws -> LibraryIntent) -> @MainActor (Rig) async throws -> Void {
+            { rig in try await rig.phone(try intent(rig.itemID)) }
+        }
+        await run([
+            .init(label: "keep on live", seed: .live, title: Self.sponsored, decision: .keep,
+                  startsWithoutRecord: false, act: phone { try .keep(entryID: $0, deviceID: Self.phone) }),
+            .init(label: "markDone on kept", seed: .kept, title: Self.bonus, decision: .skip,
+                  startsWithoutRecord: false, act: phone { try .markDone(entryID: $0, deviceID: Self.phone) }),
+            .init(label: "restore on dismissed", seed: .dismissed, title: Self.sponsored, decision: .keep,
+                  startsWithoutRecord: true, act: phone { try .restore(entryID: $0, deviceID: Self.phone) }),
+            .init(label: "removeFromLarder on kept", seed: .kept, title: Self.bonus, decision: .skip,
+                  startsWithoutRecord: false, act: phone { try .removeFromLarder(entryID: $0, deviceID: Self.phone) }),
+            .init(label: "removeFromLarder on live", seed: .live, title: Self.bonus, decision: .skip,
+                  startsWithoutRecord: false, act: phone { try .removeFromLarder(entryID: $0, deviceID: Self.phone) }),
+            .init(label: "removeFromLarder on retired", seed: .retired, title: Self.bonus, decision: .skip,
+                  startsWithoutRecord: false, act: phone { try .removeFromLarder(entryID: $0, deviceID: Self.phone) }),
+            .init(label: "restore on live", seed: .live, title: Self.sponsored, decision: .keep,
+                  startsWithoutRecord: false, act: phone { try .restore(entryID: $0, deviceID: Self.phone) }),
+            .init(label: "skip on retired", seed: .retired, title: Self.bonus, decision: .skip,
+                  startsWithoutRecord: false, act: phone { try .skip(entryID: $0, deviceID: Self.phone) }),
+            .init(label: "markDone on retired", seed: .retired, title: Self.bonus, decision: .skip,
+                  startsWithoutRecord: false, act: phone { try .markDone(entryID: $0, deviceID: Self.phone) }),
+        ])
     }
 
     func testPhoneKeepOfAnEpisodeThePolicyKeptConvertsItToManual() async throws {
@@ -111,53 +158,12 @@ final class ManualDecisionProvenanceTests: XCTestCase {
         try await assertAutomationLeavesUnchanged(rig)
     }
 
-    func testPhoneMarkDoneWritesManualSkip() async throws {
-        let rig = try await makeRig(.kept, title: Self.bonus)
-        try await rig.phone(.markDone(entryID: rig.itemID, deviceID: Self.phone))
-        try await assertManual(.skip, rig)
-        try await assertAutomationLeavesUnchanged(rig)
-    }
-
     func testPhoneRestoreOfASkippedEpisodeWritesManualKeep() async throws {
         let rig = try await makeRig(.retired, title: Self.sponsored)
         try await assertNoRecord(rig)
         try await rig.phone(.restore(entryID: rig.itemID, deviceID: Self.phone))
         try await assertManual(.keep, rig)
         try await assertAutomationLeavesUnchanged(rig)
-    }
-
-    func testPhoneRestoreOfARemovedEpisodeWritesManualKeep() async throws {
-        let rig = try await makeRig(.dismissed, title: Self.sponsored)
-        try await assertNoRecord(rig)
-        try await rig.phone(.restore(entryID: rig.itemID, deviceID: Self.phone))
-        try await assertManual(.keep, rig)
-        try await assertAutomationLeavesUnchanged(rig)
-    }
-
-    func testDismissWritesManualSkipAndSurvivesAutomation() async throws {
-        let rig = try await makeRig(.live, title: Self.bonus)
-        rig.model.removeEpisode(try rig.episode())
-        await rig.drain()
-        try await assertManual(.skip, rig)
-        try await assertAutomationLeavesUnchanged(rig)
-    }
-
-    func testAlreadyRestoredDismissalWritesManualKeep() async throws {
-        let rig = try await makeRig(.dismissed, title: Self.sponsored)
-        let dismissal = try rig.dismissal()
-        _ = try await rig.store.restoreEpisode(rig.itemID)
-        await rig.model.restoreEpisode(dismissal, episodeID: rig.itemID, store: rig.store)
-        try await assertManual(.keep, rig)
-        try await assertAutomationLeavesUnchanged(rig)
-    }
-
-    func testPhoneRemoveWritesManualSkipIncludingAlreadyOffLarder() async throws {
-        for seed in [Seed.kept, .live, .retired] {
-            let rig = try await makeRig(seed, title: Self.bonus)
-            try await rig.phone(.removeFromLarder(entryID: rig.itemID, deviceID: Self.phone))
-            try await assertManual(.skip, rig)
-            try await assertAutomationLeavesUnchanged(rig)
-        }
     }
 
     func testPhoneUnchangedReorderConvertsPolicyKeepToManual() async throws {
@@ -209,24 +215,6 @@ final class ManualDecisionProvenanceTests: XCTestCase {
         try await assertAutomationLeavesUnchanged(rig)
     }
 
-    func testPhoneLiveRestoreWritesManualKeep() async throws {
-        let rig = try await makeRig(.live, title: Self.sponsored)
-        try await rig.phone(.restore(entryID: rig.itemID, deviceID: Self.phone))
-        try await assertManual(.keep, rig)
-        try await assertAutomationLeavesUnchanged(rig)
-    }
-
-    func testPhoneRetiredSkipAndMarkDoneWriteManualSkip() async throws {
-        for done in [false, true] {
-            let rig = try await makeRig(.retired, title: Self.bonus)
-            try await rig.phone(done
-                ? .markDone(entryID: rig.itemID, deviceID: Self.phone)
-                : .skip(entryID: rig.itemID, deviceID: Self.phone))
-            try await assertManual(.skip, rig)
-            try await assertAutomationLeavesUnchanged(rig)
-        }
-    }
-
     func testMissingProvenanceStoreRejectsLiveRestoreAndRetainsOutcomeOnReplay() async throws {
         let rig = try await makeRig(.live, title: Self.sponsored)
         let intent = try LibraryIntent.restore(entryID: rig.itemID, deviceID: Self.phone)
@@ -269,21 +257,54 @@ final class ManualDecisionProvenanceTests: XCTestCase {
     }
 
     func testSkipUIFailureRollsBackAbsentDecisionAndEveryDurableCompletionField() async throws {
-        let rig = try await makeRig(.kept, title: Self.bonus)
-        await rig.drain()
-        let before = try await completionState(rig)
-        rig.model.subscriptionWriteHookForTesting = { throw UICompletionFailure() }
-        rig.model.skipEpisode(try rig.episode(), requireStarted: false)
-        await rig.drain()
-        let after = try await completionState(rig)
-        XCTAssertEqual(after, before)
-        XCTAssertEqual(after.receiptCount, 0)
-        XCTAssertTrue(after.reservations.isEmpty)
-        XCTAssertTrue(rig.model.episodeCompletionProjections.isEmpty)
-        XCTAssertNil(rig.model.undoableSkip)
-        XCTAssertTrue(rig.model.podcastQueueIDs.contains(rig.itemID.rawValue))
-        XCTAssertEqual(rig.model.podcastOperationMessage, "\(Self.bonus) could not be marked completed.")
-        try await assertNoRecord(rig)
+        struct Case {
+            let label: String
+            let seed: Seed
+            let title: String
+            let requireStarted: Bool
+            /// The policy-kept case also seeds genuine history, a playhead and totals.
+            let seedsHistory: Bool
+        }
+        let cases = [
+            Case(label: "absent decision on a kept episode", seed: .kept, title: Self.bonus,
+                 requireStarted: false, seedsHistory: false),
+            Case(label: "policy decision with history, position and totals", seed: .policyKept,
+                 title: Self.sponsored, requireStarted: true, seedsHistory: true),
+        ]
+        for c in cases {
+            do {
+                let rig = try await makeRig(c.seed, title: c.title)
+                if c.seedsHistory {
+                    let stamp = Timestamp(Date(timeIntervalSince1970: 1_700_000_000))
+                    try await rig.store.saveListening(PodcastListeningState(episodeID: rig.itemID,
+                        completedAt: stamp, lastRevisionID: Self.rollbackRevisionID, updatedAt: stamp))
+                    try await rig.store.save(playback: PlaybackState(itemID: rig.itemID,
+                        revisionID: Self.rollbackRevisionID, sessionID: "prior-progress", sequence: 1,
+                        positionSeconds: 123, durationSeconds: 600, completed: false, intent: .progress,
+                        deviceID: "fixture-mac", updatedAt: stamp))
+                    await rig.model.reloadLibraryRows()
+                }
+                await rig.drain()
+                let before = try await completionState(rig)
+                rig.model.subscriptionWriteHookForTesting = { throw UICompletionFailure() }
+                rig.model.skipEpisode(try rig.episode(), requireStarted: c.requireStarted)
+                await rig.drain()
+                let after = try await completionState(rig)
+                let label = "[\(c.label)]"
+                XCTAssertEqual(after, before, "\(label) the UI hook leaves history, playhead, provenance and totals exact")
+                XCTAssertEqual(after.receiptCount, 0, label)
+                XCTAssertTrue(after.reservations.isEmpty, label)
+                XCTAssertTrue(rig.model.episodeCompletionProjections.isEmpty, label)
+                XCTAssertNil(rig.model.undoableSkip, label)
+                XCTAssertEqual(rig.model.podcastOperationMessage, "\(c.title) could not be marked completed.", label)
+                if !c.seedsHistory {
+                    XCTAssertTrue(rig.model.podcastQueueIDs.contains(rig.itemID.rawValue), label)
+                    try await assertNoRecord(rig, label: c.label)
+                }
+            } catch {
+                XCTFail("[\(c.label)] threw \(error)")
+            }
+        }
     }
 
     func testUnknownLegacyCompletionUndoRefusesWithoutRewritingHistory() async throws {
@@ -297,29 +318,6 @@ final class ManualDecisionProvenanceTests: XCTestCase {
         XCTAssertEqual(after, before, "No receipt identifies a completion the Undo can safely clear")
         XCTAssertNil(rig.model.undoableSkip)
         try await assertNoRecord(rig)
-    }
-
-    func testSkipUIFailureKeepsPriorPolicyHistoryPositionAndTotalsExact() async throws {
-        let rig = try await makeRig(.policyKept, title: Self.sponsored)
-        let stamp = Timestamp(Date(timeIntervalSince1970: 1_700_000_000))
-        try await rig.store.saveListening(PodcastListeningState(episodeID: rig.itemID,
-            completedAt: stamp, lastRevisionID: Self.rollbackRevisionID, updatedAt: stamp))
-        try await rig.store.save(playback: PlaybackState(itemID: rig.itemID, revisionID: Self.rollbackRevisionID,
-            sessionID: "prior-progress", sequence: 1, positionSeconds: 123, durationSeconds: 600,
-            completed: false, intent: .progress, deviceID: "fixture-mac", updatedAt: stamp))
-        await rig.model.reloadLibraryRows()
-        await rig.drain()
-        let before = try await completionState(rig)
-        rig.model.subscriptionWriteHookForTesting = { throw UICompletionFailure() }
-        rig.model.skipEpisode(try rig.episode())
-        await rig.drain()
-        let after = try await completionState(rig)
-        XCTAssertEqual(after, before, "The UI hook leaves genuine history, playhead, provenance and totals exact")
-        XCTAssertEqual(after.receiptCount, 0)
-        XCTAssertTrue(after.reservations.isEmpty)
-        XCTAssertTrue(rig.model.episodeCompletionProjections.isEmpty)
-        XCTAssertNil(rig.model.undoableSkip)
-        XCTAssertEqual(rig.model.podcastOperationMessage, "\(Self.sponsored) could not be marked completed.")
     }
 
     func testRestoreAfterUnsubscribeCannotCreateAnOrphanManualKeep() async throws {
@@ -436,29 +434,34 @@ final class ManualDecisionProvenanceTests: XCTestCase {
 
     // MARK: Assertions
 
-    private func assertNoRecord(_ rig: Rig, file: StaticString = #filePath, line: UInt = #line) async throws {
+    private func assertNoRecord(
+        _ rig: Rig, label: String = "", file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
         let record = try await rig.record()
-        XCTAssertNil(record, "the control: nothing but the entry point may write the record", file: file, line: line)
+        XCTAssertNil(record, "[\(label)] the control: nothing but the entry point may write the record",
+                     file: file, line: line)
     }
 
     private func assertManual(
-        _ decision: EpisodeDecision, _ rig: Rig, file: StaticString = #filePath, line: UInt = #line
+        _ decision: EpisodeDecision, _ rig: Rig, label: String = "",
+        file: StaticString = #filePath, line: UInt = #line
     ) async throws {
         let record = try await rig.record()
-        XCTAssertEqual(record?.decision, decision, file: file, line: line)
-        XCTAssertEqual(record?.source, .manual, file: file, line: line)
-        XCTAssertNil(record?.ruleID, file: file, line: line)
+        XCTAssertEqual(record?.decision, decision, "[\(label)]", file: file, line: line)
+        XCTAssertEqual(record?.source, .manual, "[\(label)]", file: file, line: line)
+        XCTAssertNil(record?.ruleID, "[\(label)]", file: file, line: line)
     }
 
     /// Stands in for Apply to existing: an automatic refresh and the service's
     /// re-evaluation must leave the episode's record, removal state and Larder
     /// place exactly as the owner left them, while still admitting a fresh one.
     private func assertAutomationLeavesUnchanged(
-        _ rig: Rig, file: StaticString = #filePath, line: UInt = #line
+        _ rig: Rig, label: String = "", file: StaticString = #filePath, line: UInt = #line
     ) async throws {
+        let l = "[\(label)] "
         let before = try await rig.snapshot()
         let claimed = try await rig.model.automaticRefresh(rig.feedURL, claimingNewest: 0)
-        XCTAssertTrue(claimed.isEmpty, "Auto download is off, so no claim", file: file, line: line)
+        XCTAssertTrue(claimed.isEmpty, l + "Auto download is off, so no claim", file: file, line: line)
         await rig.model.releaseWaitingEpisodes(feedIDs: [rig.feedID.rawValue])
         await rig.drain()
 
@@ -471,18 +474,18 @@ final class ManualDecisionProvenanceTests: XCTestCase {
             candidates: [target], keptEpisodeIDs: [], manualDecisions: manual, rules: Self.rules,
             policy: .init(autoKeep: true, autoDownload: false, autoPrepare: false, keptLimit: nil)
         )
-        XCTAssertTrue(planned.isEmpty, "the planner and rules must not re-decide a manual one", file: file, line: line)
+        XCTAssertTrue(planned.isEmpty, l + "the planner and rules must not re-decide a manual one", file: file, line: line)
         // The control: the same planner does reverse an episode with no manual record.
         let uncontrolled = EpisodeAdmissionService.plan(
             candidates: [target], keptEpisodeIDs: [], manualDecisions: [:], rules: Self.rules,
             policy: .init(autoKeep: true, autoDownload: false, autoPrepare: false, keptLimit: nil)
         )
-        XCTAssertEqual(uncontrolled.count, 1, "rules do contradict this episode", file: file, line: line)
+        XCTAssertEqual(uncontrolled.count, 1, l + "rules do contradict this episode", file: file, line: line)
 
         let after = try await rig.snapshot()
-        XCTAssertEqual(after, before, file: file, line: line)
+        XCTAssertEqual(after, before, l, file: file, line: line)
         let fresh = try await rig.store.episodeDecision(for: rig.freshID)
-        XCTAssertEqual(fresh?.source, .policy, "the refresh did run and admit the fresh episode", file: file, line: line)
+        XCTAssertEqual(fresh?.source, .policy, l + "the refresh did run and admit the fresh episode", file: file, line: line)
     }
 
     private struct UICompletionFailure: Error {}
