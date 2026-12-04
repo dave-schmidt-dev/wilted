@@ -203,23 +203,24 @@ extension WiltedPixelSnapshotTests {
 
     /// The Reports section with interruptions on, the daily report on and typed coordinates in use.
     func testReportsSettingsPixelBaselines() async throws {
-        for appearance in WiltedAppearance.allCases {
-            let model = WiltedMacModel(
-                arguments: ["--wilted-ui-fixture-ready"], stateDirectoryOverride: wiltedTemporaryDirectory("reports-pixel"),
-                preferences: WiltedMacTestPreferences.ephemeral())
-            model.updateAutomationSettings { current in
-                current.updatingReports {
-                    $0.interruptionsEnabled = true
-                    $0.reportEnabled = true
-                    $0.typedLatitude = 38.9
-                    $0.typedLongitude = -77.04
-                    $0.nwsContact = "listener@example.test"
-                }
+        // One model and one readiness settle serve both appearances; each appearance still renders and compares its own baseline.
+        let model = WiltedMacModel(
+            arguments: ["--wilted-ui-fixture-ready"], stateDirectoryOverride: wiltedTemporaryDirectory("reports-pixel"),
+            preferences: WiltedMacTestPreferences.ephemeral())
+        model.updateAutomationSettings { current in
+            current.updatingReports {
+                $0.interruptionsEnabled = true
+                $0.reportEnabled = true
+                $0.typedLatitude = 38.9
+                $0.typedLongitude = -77.04
+                $0.nwsContact = "listener@example.test"
             }
-            let readiness = await settledReadiness(model.bulletinHub)
-            let location = WiltedLocationProvider(
-                manager: PixelFakeLocationManager(), wifi: PixelFakeWiFi(),
-                typedCoordinates: model.automationSettings.typedCoordinates)
+        }
+        let readiness = await settledReadiness(model.bulletinHub)
+        let location = WiltedLocationProvider(
+            manager: PixelFakeLocationManager(), wifi: PixelFakeWiFi(),
+            typedCoordinates: model.automationSettings.typedCoordinates)
+        for appearance in WiltedAppearance.allCases {
             let content = WiltedMacReportsCard(
                 model: model, location: location, readinessOverride: readiness)
                 .padding(WiltedTheme.Spacing.large)
@@ -235,6 +236,7 @@ extension WiltedPixelSnapshotTests {
                 image, named: WiltedSnapshotContract.shellName(kind: "settings-reports", appearance: appearance),
                 testName: "testReportsSettingsPixelBaselines")
         }
+        await model.close()
 
         for state in ["not-ready", "ready"] {
             let library = try await AccountingLibrary.make(
@@ -298,19 +300,20 @@ extension WiltedPixelSnapshotTests {
     /// guards against the automation card collapsing the destination to a
     /// blank surface without requiring a new unreviewed pixel baseline.
     func testSettingsAutomationSurfaceRendersAtWindowScale() throws {
+        // One model serves both appearances; each appearance still renders the whole root and is checked.
+        let model = WiltedMacModel(
+            arguments: ["--wilted-ui-fixture-ready"],
+            stateDirectoryOverride: wiltedTemporaryDirectory("fixture"),
+            preferences: WiltedMacTestPreferences.ephemeral()
+        )
+        model.selectedNavigation = .settings
+        model.settingsSection = .newEpisodes
         for appearance in WiltedAppearance.allCases {
             let variant = WiltedVisualVariant(
                 appearance: appearance,
                 dynamicType: .standard,
                 reduceMotion: false
             )
-            let model = WiltedMacModel(
-                arguments: ["--wilted-ui-fixture-ready"],
-                stateDirectoryOverride: wiltedTemporaryDirectory("fixture"),
-                preferences: WiltedMacTestPreferences.ephemeral()
-            )
-            model.selectedNavigation = .settings
-            model.settingsSection = .newEpisodes
             let image = render(WiltedMacRootView(model: model), variant: variant, size: windowCanvas)
             let bitmap = try XCTUnwrap(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
             let detail = NSRect(x: 260, y: 0, width: bitmap.pixelsWide - 260, height: bitmap.pixelsHigh)
