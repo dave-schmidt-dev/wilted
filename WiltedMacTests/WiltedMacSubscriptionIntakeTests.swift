@@ -267,7 +267,8 @@ final class WiltedMacSubscriptionIntakeTests: XCTestCase {
 
         XCTAssertEqual(model.episodes.map(\.title), ["Fresh"])
         XCTAssertNotNil(model.lastAutomationRefreshAt)
-        XCTAssertTrue(try XCTUnwrap(model.podcastOperationMessage).contains("1 feed could not be refreshed."))
+        XCTAssertEqual(model.lastPodcastRefreshNewEpisodeIDs.count, 1)
+        XCTAssertEqual(model.podcastOperationMessage, "Added 1 new episode. 1 feed could not be refreshed.")
         XCTAssertNil(model.podcastRefreshTask, "the finite refresh writer must drain before its test root closes")
     }
 
