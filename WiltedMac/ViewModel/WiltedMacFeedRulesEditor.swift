@@ -50,6 +50,8 @@ final class WiltedMacFeedRulesEditor {
     private var hasLoaded = false
     /// Test seam: runs after each episode's evaluation, off the main actor.
     @ObservationIgnored var stepHookForTesting: (@Sendable (Int) async -> Void)?
+    /// Test seam: how a delayed preview waits out its delay. Nil sleeps for real.
+    @ObservationIgnored var previewDelaySleepForTesting: (@MainActor @Sendable (Duration) async throws -> Void)?
 
     init(board: WiltedMacFeedPolicyBoard, feedID: String) {
         self.board = board
@@ -223,11 +225,14 @@ final class WiltedMacFeedRulesEditor {
         cancelPreview()
         let generation = previewGeneration
         let model = board.model
+        let sleep = previewDelaySleepForTesting
         // An edit already cleared the message; a delayed preview keeps a newer one.
         if delay == nil { message = nil; beginPreview() }
         let preview = Task { [weak self] in
             if let delay {
-                do { try await Task.sleep(for: delay) } catch { return }
+                do {
+                    if let sleep { try await sleep(delay) } else { try await Task.sleep(for: delay) }
+                } catch { return }
                 await self?.commitTask?.value
             }
             await self?.runPreview(generation: generation, model: model)
