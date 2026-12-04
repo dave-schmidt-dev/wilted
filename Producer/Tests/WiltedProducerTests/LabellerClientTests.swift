@@ -148,28 +148,21 @@ struct LabellerClientTests {
         #expect(LabellerClient.failure(status: 302, headers: [:], body: Data(), now: now) == .temporary)
     }
 
-    @Test func refusesCrossHostRedirects() async throws {
-        LabellerStubProtocol.reset([
-            .redirect(URL(string: "https://evil.example.test/collect")!),
-        ])
+    @Test(arguments: [
+        "https://evil.example.test/collect",
+        "https://opencode.ai/elsewhere",
+        "http://opencode.ai/inference",
+    ])
+    func refusesCrossHostRedirects(target: String) async throws {
+        LabellerStubProtocol.reset([.redirect(URL(string: target)!)])
         do {
             _ = try await client().send(request(), onRequestStarted: {}, onProgress: { _ in })
-            Issue.record("expected redirect refusal")
-        } catch { #expect(error as? LabellerFailure == .temporary) }
+            Issue.record("expected redirect refusal for \(target)")
+        } catch { #expect(error as? LabellerFailure == .temporary, "redirect to \(target)") }
         let requests = LabellerStubProtocol.requests
-        #expect(requests.count == 1, "the second host received no request")
-        #expect(requests.allSatisfy { $0.url?.host == "opencode.ai" })
-    }
-
-    @Test func refusesSameHostAndPlainHTTPRedirects() async throws {
-        for target in ["https://opencode.ai/elsewhere", "http://opencode.ai/inference"] {
-            LabellerStubProtocol.reset([.redirect(URL(string: target)!)])
-            do {
-                _ = try await client().send(request(), onRequestStarted: {}, onProgress: { _ in })
-                Issue.record("expected redirect refusal for \(target)")
-            } catch { #expect(error as? LabellerFailure == .temporary) }
-            #expect(LabellerStubProtocol.requests.count == 1, "the redirect target received no request")
-        }
+        #expect(requests.count == 1, "the redirect target \(target) received no request")
+        #expect(requests.allSatisfy { $0.url?.host == "opencode.ai" && $0.url?.scheme == "https" },
+                "only the original https opencode.ai request was made for \(target)")
     }
 
     @Test func aReplyPastTheSizeCapIsRefusedAsUnusable() async throws {
