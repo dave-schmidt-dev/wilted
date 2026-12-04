@@ -440,8 +440,11 @@ final class CloudKitLibraryTransportTests: XCTestCase {
         let driver = ScriptedDriver()
         let transport = try makeTransport(first: driver)
         let generation = await transport.operationGeneration()
+        var signals = transport.accountChanges.makeAsyncIterator()
         await driver.emit(.accountChanged(.signOut))
-        for _ in 0..<100 where !(await transport.isQuarantined()) { try await Task.sleep(nanoseconds: 20_000_000) }
+        // The signal is yielded after the quarantine is applied, so it is the cadence: no polling.
+        let signal = await signals.next()
+        XCTAssertEqual(signal, .quarantineRequired(.signOut))
         let quarantined = await transport.isQuarantined()
         XCTAssertTrue(quarantined)
         let bumped = await transport.operationGeneration()
