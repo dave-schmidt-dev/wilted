@@ -103,26 +103,6 @@ extension WiltedMacModelTests {
         XCTAssertNil(model.prepareAgainCandidates[episode.id], "the engine ran, so it is not offered again")
     }
 
-    func testAnOriginalThatCannotBeDownloadedLeavesTheCutAndStaysOffered() async throws {
-        let fixture = try await cutFixture(
-            "download-fails",
-            transport: { FailingPodcastDownloadTransport(enclosureURL: $0, statusCode: 503) },
-            runner: CancellingPodcastPipelineRunner()
-        )
-        let model = fixture.model
-        let episode = try XCTUnwrap(model.episodes.first { $0.id == fixture.episodeID.rawValue })
-
-        model.prepareAgain(episode)
-        await model.waitForPodcastPreparationOperationsForTesting()
-
-        XCTAssertEqual(model.prepareAgainRows[episode.id]?.phase,
-                       .note("Could not download the original (HTTP 503), so nothing changed"))
-        let after = try XCTUnwrap(model.episodes.first { $0.id == episode.id })
-        XCTAssertEqual(WiltedMacModel.larderGroup(for: after), .playable)
-        XCTAssertTrue(stagedFiles(under: fixture.directory).isEmpty)
-        XCTAssertTrue(model.canPrepareAgain(after), "nothing was decided, so the offer stands")
-    }
-
     func testARunThatCannotCarryThePlaceShowsItsReasonAndNoRetry() async throws {
         let attempts = DownloadAttemptCounter()
         let fixture = try await cutFixture(
@@ -174,183 +154,150 @@ extension WiltedMacModelTests {
         XCTAssertTrue(stagedFiles(under: fixture.directory).isEmpty)
     }
 
+    /// A transient failure on the original (a server error or a timeout) is
+    /// tried again after a wait and the run goes on from the second download.
     func testAServerErrorOnTheOriginalIsTriedAgainAndTheRunGoesOn() async throws {
-        let attempts = DownloadAttemptCounter()
-        let runner = BlockingPodcastPipelineRunner()
-        let body = Data("the original, second time lucky".utf8)
-        let fixture = try await cutFixture("server-error-once", transport: { enclosure in
-            ServerErrorThenPodcastDownloadTransport(
-                enclosureURL: enclosure, statusCode: 500, failures: 1, counter: attempts,
-                events: [
-                    .response(.init(url: enclosure, statusCode: 200, mediaType: "audio/mpeg",
-                                    expectedByteCount: Int64(body.count))),
-                    .data(body),
-                ])
-        }, runner: runner)
-        let model = fixture.model
-        var waits: [TimeInterval] = []
-        model.prepareAgainRetrySleep = { waits.append($0) }
-        let episode = try XCTUnwrap(model.episodes.first { $0.id == fixture.episodeID.rawValue })
+        let cases: [(label: String, suffix: String, body: String,
+                     failure: @Sendable (URL, [PodcastDownloadEvent], DownloadAttemptCounter) -> any PodcastDownloadTransporting)] = [
+            ("server error", "server-error-once", "the original, second time lucky",
+             { enclosure, events, attempts in
+                 ServerErrorThenPodcastDownloadTransport(
+                     enclosureURL: enclosure, statusCode: 500, failures: 1, counter: attempts, events: events)
+             }),
+            ("timeout", "timeout-once", "the original, recovered from timeout",
+             { _, events, attempts in
+                 ErrorThenPodcastDownloadTransport(
+                     error: URLError(.timedOut), failures: 1, counter: attempts, events: events)
+             }),
+        ]
+        for (label, suffix, bodyText, failure) in cases {
+            do {
+                let attempts = DownloadAttemptCounter()
+                let runner = BlockingPodcastPipelineRunner()
+                let body = Data(bodyText.utf8)
+                let fixture = try await cutFixture(suffix, transport: { enclosure in
+                    failure(enclosure, [
+                        .response(.init(url: enclosure, statusCode: 200, mediaType: "audio/mpeg",
+                                        expectedByteCount: Int64(body.count))),
+                        .data(body),
+                    ], attempts)
+                }, runner: runner)
+                let model = fixture.model
+                var waits: [TimeInterval] = []
+                model.prepareAgainRetrySleep = { waits.append($0) }
+                let episode = try XCTUnwrap(model.episodes.first { $0.id == fixture.episodeID.rawValue })
 
-        model.prepareAgain(episode)
-        try await eventually("the second download to stage the original") {
-            model.prepareAgainRows[episode.id]?.phase == .preparing
+                model.prepareAgain(episode)
+                try await eventually("[\(label)] the second download to stage the original") {
+                    model.prepareAgainRows[episode.id]?.phase == .preparing
+                }
+
+                XCTAssertEqual(attempts.count, 2, "[\(label)] one failure, one good download")
+                XCTAssertEqual(waits, [2], "[\(label)] one wait before the retry")
+                await runner.resume(throwing: PodcastPreparationError.workerUnavailable("test worker refused the run"))
+                await model.waitForPodcastPreparationOperationsForTesting()
+            } catch {
+                XCTFail("[\(label)] threw \(error)")
+            }
         }
-
-        XCTAssertEqual(attempts.count, 2, "one server error, one good download")
-        XCTAssertEqual(waits, [2])
-        await runner.resume(throwing: PodcastPreparationError.workerUnavailable("test worker refused the run"))
-        await model.waitForPodcastPreparationOperationsForTesting()
     }
 
+    /// A download failure on the original leaves the cut as it was and keeps
+    /// the offer: a persistent server error and a timeout stop after three
+    /// retries, a missing original is not tried again, and the note never
+    /// carries private URL details.
     func testAServerErrorThatPersistsStopsAfterThreeRetriesAndStaysOffered() async throws {
-        let attempts = DownloadAttemptCounter()
-        let fixture = try await cutFixture(
-            "server-error-persists",
-            transport: { CountingFailingPodcastDownloadTransport(enclosureURL: $0, statusCode: 503, counter: attempts) },
-            runner: CancellingPodcastPipelineRunner()
-        )
-        let model = fixture.model
-        var waits: [TimeInterval] = []
-        model.prepareAgainRetrySleep = { waits.append($0) }
-        let episode = try XCTUnwrap(model.episodes.first { $0.id == fixture.episodeID.rawValue })
-
-        model.prepareAgain(episode)
-        await model.waitForPodcastPreparationOperationsForTesting()
-
-        XCTAssertEqual(attempts.count, 4, "the first download and three retries")
-        XCTAssertEqual(waits, [2, 4, 8])
-        XCTAssertEqual(model.prepareAgainRows[episode.id]?.phase,
-                       .note("Could not download the original (HTTP 503), so nothing changed"))
-        let after = try XCTUnwrap(model.episodes.first { $0.id == episode.id })
-        XCTAssertTrue(stagedFiles(under: fixture.directory).isEmpty)
-        XCTAssertTrue(model.canPrepareAgain(after), "nothing was decided, so the offer stands")
-    }
-
-    func testAMissingOriginalIsNotTriedAgain() async throws {
-        let attempts = DownloadAttemptCounter()
-        let fixture = try await cutFixture(
-            "not-found",
-            transport: { CountingFailingPodcastDownloadTransport(enclosureURL: $0, statusCode: 404, counter: attempts) },
-            runner: CancellingPodcastPipelineRunner()
-        )
-        let model = fixture.model
-        var waits: [TimeInterval] = []
-        model.prepareAgainRetrySleep = { waits.append($0) }
-        let episode = try XCTUnwrap(model.episodes.first { $0.id == fixture.episodeID.rawValue })
-
-        model.prepareAgain(episode)
-        await model.waitForPodcastPreparationOperationsForTesting()
-
-        XCTAssertEqual(attempts.count, 1, "the server answered that the file is not there")
-        XCTAssertEqual(waits, [])
-        XCTAssertEqual(model.prepareAgainRows[episode.id]?.phase,
-                       .note("Could not download the original (HTTP 404), so nothing changed"))
-    }
-
-    func testATimeoutOnTheOriginalIsRetriedAndTheRunContinues() async throws {
-        let attempts = DownloadAttemptCounter()
-        let runner = BlockingPodcastPipelineRunner()
-        let body = Data("the original, recovered from timeout".utf8)
-        let fixture = try await cutFixture("timeout-once", transport: { enclosure in
-            ErrorThenPodcastDownloadTransport(
-                error: URLError(.timedOut), failures: 1, counter: attempts,
-                events: [
-                    .response(.init(url: enclosure, statusCode: 200, mediaType: "audio/mpeg",
-                                    expectedByteCount: Int64(body.count))),
-                    .data(body),
-                ])
-        }, runner: runner)
-        let model = fixture.model
-        var waits: [TimeInterval] = []
-        model.prepareAgainRetrySleep = { waits.append($0) }
-        let episode = try XCTUnwrap(model.episodes.first { $0.id == fixture.episodeID.rawValue })
-
-        model.prepareAgain(episode)
-        try await eventually("the second download to stage the original after timeout") {
-            model.prepareAgainRows[episode.id]?.phase == .preparing
-        }
-
-        XCTAssertEqual(attempts.count, 2)
-        XCTAssertEqual(waits, [2])
-        await runner.resume(throwing: PodcastPreparationError.workerUnavailable("test worker refused the run"))
-        await model.waitForPodcastPreparationOperationsForTesting()
-    }
-
-    func testTimeoutExhaustionReportsCauseWithoutPrivateURLDetails() async throws {
-        let attempts = DownloadAttemptCounter()
         let privateURL = try XCTUnwrap(URL(string: "https://192.168.1.12:8443/ep.mp3?token=SECRET"))
-        let fixture = try await cutFixture(
-            "timeout-persists",
-            transport: { _ in
-                FailingURLErrorPodcastDownloadTransport(
-                    error: URLError(.timedOut, userInfo: [
-                        NSURLErrorFailingURLErrorKey: privateURL,
-                        NSURLErrorFailingURLStringErrorKey: privateURL.absoluteString,
-                    ]),
-                    counter: attempts
+        let cases: [(label: String, suffix: String, attempts: Int, waits: [TimeInterval], note: String,
+                     transport: @Sendable (URL, DownloadAttemptCounter) -> any PodcastDownloadTransporting)] = [
+            ("503 persists", "server-error-persists", 4, [2, 4, 8],
+             "Could not download the original (HTTP 503), so nothing changed",
+             { CountingFailingPodcastDownloadTransport(enclosureURL: $0, statusCode: 503, counter: $1) }),
+            ("404 is final", "not-found", 1, [],
+             "Could not download the original (HTTP 404), so nothing changed",
+             { CountingFailingPodcastDownloadTransport(enclosureURL: $0, statusCode: 404, counter: $1) }),
+            ("timeout exhaustion", "timeout-persists", 4, [2, 4, 8],
+             "Could not download the original (timed out), so nothing changed",
+             { _, attempts in
+                 FailingURLErrorPodcastDownloadTransport(
+                     error: URLError(.timedOut, userInfo: [
+                         NSURLErrorFailingURLErrorKey: privateURL,
+                         NSURLErrorFailingURLStringErrorKey: privateURL.absoluteString,
+                     ]),
+                     counter: attempts
+                 )
+             }),
+        ]
+        for (label, suffix, expectedAttempts, expectedWaits, note, transport) in cases {
+            do {
+                let attempts = DownloadAttemptCounter()
+                let fixture = try await cutFixture(
+                    suffix, transport: { transport($0, attempts) }, runner: CancellingPodcastPipelineRunner()
                 )
-            },
-            runner: CancellingPodcastPipelineRunner()
-        )
-        let model = fixture.model
-        var waits: [TimeInterval] = []
-        model.prepareAgainRetrySleep = { waits.append($0) }
-        let episode = try XCTUnwrap(model.episodes.first { $0.id == fixture.episodeID.rawValue })
+                let model = fixture.model
+                var waits: [TimeInterval] = []
+                model.prepareAgainRetrySleep = { waits.append($0) }
+                let episode = try XCTUnwrap(model.episodes.first { $0.id == fixture.episodeID.rawValue })
 
-        model.prepareAgain(episode)
-        await model.waitForPodcastPreparationOperationsForTesting()
+                model.prepareAgain(episode)
+                await model.waitForPodcastPreparationOperationsForTesting()
 
-        XCTAssertEqual(attempts.count, 4)
-        XCTAssertEqual(waits, [2, 4, 8])
-        let expectedNote = "Could not download the original (timed out), so nothing changed"
-        XCTAssertEqual(model.prepareAgainRows[episode.id]?.phase, .note(expectedNote))
-        XCTAssertFalse(model.podcastOperationMessage?.contains("192.168") ?? false)
-        XCTAssertFalse(model.podcastOperationMessage?.contains("SECRET") ?? false)
-        XCTAssertTrue(stagedFiles(under: fixture.directory).isEmpty)
+                XCTAssertEqual(attempts.count, expectedAttempts, "[\(label)] attempts")
+                XCTAssertEqual(waits, expectedWaits, "[\(label)] waits")
+                XCTAssertEqual(model.prepareAgainRows[episode.id]?.phase, .note(note), "[\(label)] note")
+                let after = try XCTUnwrap(model.episodes.first { $0.id == episode.id })
+                XCTAssertEqual(WiltedMacModel.larderGroup(for: after), .playable,
+                               "[\(label)] the cut stays where it was")
+                XCTAssertTrue(stagedFiles(under: fixture.directory).isEmpty, "[\(label)] nothing staged is left")
+                XCTAssertTrue(model.canPrepareAgain(after), "[\(label)] nothing was decided, so the offer stands")
+                XCTAssertFalse(model.podcastOperationMessage?.contains("192.168") ?? false,
+                               "[\(label)] no private address in the message")
+                XCTAssertFalse(model.podcastOperationMessage?.contains("SECRET") ?? false,
+                               "[\(label)] no private token in the message")
+            } catch {
+                XCTFail("[\(label)] threw \(error)")
+            }
+        }
     }
 
+    /// A cancellation, from the staging itself or from a stop during the wait
+    /// before a retry, is a stop: one attempt, no note, the cancelled message,
+    /// and the offer stands.
     func testCancelledStagingIsNotRetriedOrReportedAsFailure() async throws {
-        let attempts = DownloadAttemptCounter()
-        let fixture = try await cutFixture(
-            "cancelled-staging",
-            transport: { _ in
-                FailingURLErrorPodcastDownloadTransport(error: URLError(.cancelled), counter: attempts)
-            },
-            runner: CancellingPodcastPipelineRunner()
-        )
-        let model = fixture.model
-        let episode = try XCTUnwrap(model.episodes.first { $0.id == fixture.episodeID.rawValue })
+        let cases: [(label: String, suffix: String, stopsInWait: Bool)] = [
+            ("cancelled staging", "cancelled-staging", false),
+            ("stop during the wait", "stopped-waiting", true),
+        ]
+        for (label, suffix, stopsInWait) in cases {
+            do {
+                let attempts = DownloadAttemptCounter()
+                let fixture = try await cutFixture(
+                    suffix,
+                    transport: { (enclosure: URL) -> any PodcastDownloadTransporting in
+                        if stopsInWait {
+                            return CountingFailingPodcastDownloadTransport(
+                                enclosureURL: enclosure, statusCode: 500, counter: attempts)
+                        }
+                        return FailingURLErrorPodcastDownloadTransport(error: URLError(.cancelled), counter: attempts)
+                    },
+                    runner: CancellingPodcastPipelineRunner()
+                )
+                let model = fixture.model
+                if stopsInWait { model.prepareAgainRetrySleep = { _ in throw CancellationError() } }
+                let episode = try XCTUnwrap(model.episodes.first { $0.id == fixture.episodeID.rawValue })
 
-        model.prepareAgain(episode)
-        await model.waitForPodcastPreparationOperationsForTesting()
+                model.prepareAgain(episode)
+                await model.waitForPodcastPreparationOperationsForTesting()
 
-        XCTAssertEqual(attempts.count, 1)
-        XCTAssertNil(model.prepareAgainRows[episode.id])
-        XCTAssertEqual(model.podcastOperationMessage, "Preparation cancelled.")
-        let after = try XCTUnwrap(model.episodes.first { $0.id == episode.id })
-        XCTAssertTrue(model.canPrepareAgain(after))
-    }
-
-    func testAStopDuringTheWaitBeforeARetryIsAStopNotAFailure() async throws {
-        let attempts = DownloadAttemptCounter()
-        let fixture = try await cutFixture(
-            "stopped-waiting",
-            transport: { CountingFailingPodcastDownloadTransport(enclosureURL: $0, statusCode: 500, counter: attempts) },
-            runner: CancellingPodcastPipelineRunner()
-        )
-        let model = fixture.model
-        model.prepareAgainRetrySleep = { _ in throw CancellationError() }
-        let episode = try XCTUnwrap(model.episodes.first { $0.id == fixture.episodeID.rawValue })
-
-        model.prepareAgain(episode)
-        await model.waitForPodcastPreparationOperationsForTesting()
-
-        XCTAssertEqual(attempts.count, 1)
-        XCTAssertNil(model.prepareAgainRows[episode.id], "a stopped run leaves no note")
-        XCTAssertEqual(model.podcastOperationMessage, "Preparation cancelled.")
-        let after = try XCTUnwrap(model.episodes.first { $0.id == episode.id })
-        XCTAssertTrue(model.canPrepareAgain(after))
+                XCTAssertEqual(attempts.count, 1, "[\(label)] not retried")
+                XCTAssertNil(model.prepareAgainRows[episode.id], "[\(label)] a stopped run leaves no note")
+                XCTAssertEqual(model.podcastOperationMessage, "Preparation cancelled.", "[\(label)] message")
+                let after = try XCTUnwrap(model.episodes.first { $0.id == episode.id })
+                XCTAssertTrue(model.canPrepareAgain(after), "[\(label)] the offer stands")
+            } catch {
+                XCTFail("[\(label)] threw \(error)")
+            }
+        }
     }
 
     func testDownloadProgressShowsOnTheRowUntilTheOriginalIsHere() throws {
