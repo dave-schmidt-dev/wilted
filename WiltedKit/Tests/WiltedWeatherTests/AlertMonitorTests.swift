@@ -53,15 +53,15 @@ struct AlertMonitorTests {
         let source = StubSource([response([warning("a1")])])
         let monitor = monitor(source, Collector())
         await monitor.setCoordinates(lat: 39.74, lon: -97.09)
-        try await Task.sleep(for: .milliseconds(100))
+        await settle(monitor)
         #expect(source.callCount == 0)
         await monitor.start()
         await monitor.stop()
         await monitor.setCoordinates(lat: 40, lon: -97)
-        try await Task.sleep(for: .milliseconds(100))
+        await settle(monitor)
         #expect(source.callCount == 0)
         let after = source.callCount
-        try await Task.sleep(for: .milliseconds(100))
+        await settle(monitor)
         #expect(source.callCount == after)
     }
 
@@ -69,7 +69,7 @@ struct AlertMonitorTests {
         let source = StubSource([response([warning("a1")])])
         let monitor = monitor(source, Collector())
         await monitor.start()
-        try await Task.sleep(for: .milliseconds(100))
+        await settle(monitor)
         #expect(source.callCount == 0)
         await monitor.stop()
     }
@@ -77,13 +77,17 @@ struct AlertMonitorTests {
     @Test func stopAfterStartHaltsPolling() async throws {
         let source = StubSource([response([])])
         let ticks = Ticker()
-        let monitor = monitor(source, Collector()) { _ in await ticks.wait() }
+        let resumed = Counter()
+        let monitor = monitor(source, Collector()) { _ in await ticks.wait(); resumed.bump() }
         await monitor.setCoordinates(lat: 39.74, lon: -97.09)
         await monitor.start()
         try await waitUntil { source.callCount == 1 }
+        try await waitUntil { ticks.isWaiting }
         await monitor.stop()
-        await ticks.release()
-        try await Task.sleep(for: .milliseconds(100))
+        ticks.release()
+        // The released sleep returning is the point where a still-running loop would poll again.
+        try await waitUntil { resumed.value == 1 }
+        await settle(monitor)
         #expect(source.callCount == 1)
     }
 
@@ -91,10 +95,13 @@ struct AlertMonitorTests {
         final class Gated: NWSAlertSource, @unchecked Sendable {
             private let lock = NSLock()
             private var started = 0
+            private var finished = 0
             private var gate: CheckedContinuation<Void, Never>?
             var requests: Int { lock.withLock { started } }
+            var completed: Int { lock.withLock { finished } }
             func activeAlerts(lat: Double, lon: Double) async throws -> NWSAlertsResponse {
                 await withCheckedContinuation { continuation in lock.withLock { started += 1; gate = continuation } }
+                lock.withLock { finished += 1 }
                 return response([warning("a1")])
             }
             func release() { lock.withLock { let held = gate; gate = nil; return held }?.resume() }
@@ -108,7 +115,9 @@ struct AlertMonitorTests {
         try await waitUntil { source.requests == 1 }
         await monitor.stop()
         source.release()
-        try await Task.sleep(for: .milliseconds(150))
+        // The held request returns, then the monitor must discard it.
+        try await waitUntil { source.completed == 1 }
+        await settle(monitor)
         #expect(sink.bulletins.isEmpty)
         #expect(await monitor.activeAlertIDs.isEmpty)
         #expect(await monitor.status.lastPollAt == nil)
@@ -402,10 +411,22 @@ struct AlertMonitorTests {
     }
 }
 
-private actor Ticker {
+private final class Ticker: @unchecked Sendable {
+    private let lock = NSLock()
     private var waiting: [CheckedContinuation<Void, Never>] = []
-    func wait() async { await withCheckedContinuation { waiting.append($0) } }
-    func release() { waiting.forEach { $0.resume() }; waiting = [] }
+    var isWaiting: Bool { lock.withLock { !waiting.isEmpty } }
+    func wait() async { await withCheckedContinuation { continuation in lock.withLock { waiting.append(continuation) } } }
+    func release() {
+        let held = lock.withLock { let all = waiting; waiting = []; return all }
+        held.forEach { $0.resume() }
+    }
+}
+
+/// Lets every task the monitor already started run to its next suspension, in place of a real wait
+/// to prove nothing happens: yields hand the executor to them, and the actor call queues behind them.
+private func settle(_ monitor: AlertMonitor) async {
+    for _ in 0..<50 { await Task.yield() }
+    _ = await monitor.status
 }
 
 private func waitForFirstPoll(_ monitor: AlertMonitor) async throws {
