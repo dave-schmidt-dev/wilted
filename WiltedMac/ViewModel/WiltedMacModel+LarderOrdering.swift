@@ -327,9 +327,14 @@ extension WiltedMacModel {
         pendingSeamMarkerForTesting = marker.seam
         seamMarkerScheduleCountForTesting += 1
         let episodeID = episode.id
+        let sleepForTesting = seamMarkerSleepForTesting
         seamMarkerTask = Task { [weak self] in
             do {
-                try await Task.sleep(for: .seconds(marker.delay))
+                if let sleepForTesting {
+                    try await sleepForTesting(marker.delay)
+                } else {
+                    try await Task.sleep(for: .seconds(marker.delay))
+                }
             } catch {
                 return
             }

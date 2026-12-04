@@ -366,6 +366,8 @@ final class WiltedMacModel {
     /// One readout clock shared by whichever player surfaces are mounted.
     @ObservationIgnored var playbackReadoutClock: WiltedMacPlaybackReadoutClock?
     @ObservationIgnored var seamMarkerScheduleCountForTesting = 0
+    @ObservationIgnored var subscribeSlotWaitCountForTesting = 0 // phone subscribes parked on a refresh
+    @ObservationIgnored var seamMarkerSleepForTesting: (@Sendable (TimeInterval) async throws -> Void)? // nil: really sleep
     @ObservationIgnored var playbackProjectionWriteCountForTesting = 0
     /// Why and until when CloudKit calls are paused (library sync gate, Sync card); nil while they run.
     var libraryThrottle: TransportGateState?

@@ -239,6 +239,7 @@ extension WiltedMacModel: WiltedMacDecisionHost {
         while let running = podcastRefreshTask {
             waits += 1
             guard waits <= Self.subscribeSlotWaitLimit else { return .failed }
+            subscribeSlotWaitCountForTesting += 1
             await running.value
         }
         // A competing request may have followed this feed while we waited.
