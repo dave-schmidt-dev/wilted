@@ -408,67 +408,47 @@ final class WiltedMacMediaDurabilityTests: XCTestCase {
         XCTAssertEqual(queued, 0)
     }
 
-    func testCrashAfterQueueWriteBeforeLedgerWriteServesRequestExactlyOnceAfterRelaunch() async throws {
-        let rig = rig("media-crash-before-ledger")
-        let entry = try id("episode-crash-before-ledger")
-        rig.source.set(entry, try makeAudio(rig.directory, revision: "rev-1"))
-        let mediaRequest = try request(rig, entry, from: phoneID, intentID: "crash-1")
-        try seedQueueFile(rig, intents: [mediaRequest])
-        let transport = FlakyCountingMediaTransport(rig.mac)
-
-        let runtime = makeRuntime(rig, transport: transport)
-        await runtime.resumeQueuedRequests()
-        await runtime.service.drain()
-
-        XCTAssertEqual(transport.readyUploads, 1, "served from the queue")
-        let ledgerHasIt = await runtime.ledger.contains("crash-1")
-        XCTAssertTrue(ledgerHasIt, "the replay records what the crash left out of the ledger")
-        let redelivered = await runtime.admit(mediaRequest)
-        XCTAssertNil(redelivered)
-        XCTAssertEqual(transport.readyUploads, 1, "handed over again, it is not served again")
-        let offers = try await rig.phone.mediaOffers()
-        XCTAssertEqual(offers.first?.state, .ready)
+    /// A crash can leave the queue file without the ledger entry, with both, or the request can be handed
+    /// over again before the replay runs. In every state the request is served once and recorded.
+    func testCrashReplayServesRequestExactlyOnceAfterRelaunch() async {
+        let cases: [(label: String, seedLedger: Bool, handedOverFirst: Bool)] = [
+            ("crash after queue write, before ledger write", false, false),
+            ("request handed over before the replay", false, true),
+            ("crash after both queue write and ledger write", true, true),
+        ]
+        for (index, state) in cases.enumerated() {
+            do {
+                try await assertCrashReplayServesOnce(
+                    label: state.label, intentID: "crash-\(index + 1)",
+                    seedLedger: state.seedLedger, handedOverFirst: state.handedOverFirst)
+            } catch { XCTFail("\(state.label): threw \(error)") }
+        }
     }
 
-    func testARequestHandedOverBeforeTheReplayIsServedOnceNotTwice() async throws {
-        let rig = rig("media-crash-redelivered")
-        let entry = try id("episode-crash-redelivered")
+    private func assertCrashReplayServesOnce(
+        label: String, intentID: String, seedLedger: Bool, handedOverFirst: Bool
+    ) async throws {
+        let rig = rig("media-crash-replay-\(intentID)")
+        let entry = try id("episode-\(intentID)")
         rig.source.set(entry, try makeAudio(rig.directory, revision: "rev-1"))
-        let mediaRequest = try request(rig, entry, from: phoneID, intentID: "crash-3")
+        let mediaRequest = try request(rig, entry, from: phoneID, intentID: intentID)
         try seedQueueFile(rig, intents: [mediaRequest])
+        if seedLedger { try seedLedgerFile(rig, ids: [intentID]) }
         let transport = FlakyCountingMediaTransport(rig.mac)
 
         let runtime = makeRuntime(rig, transport: transport)
-        await runtime.consume(mediaRequest)
+        if handedOverFirst { await runtime.consume(mediaRequest) }
         await runtime.resumeQueuedRequests()
         await runtime.service.drain()
 
-        XCTAssertEqual(transport.readyUploads, 1, "queued once, served once")
-        let ledgerHasIt = await runtime.ledger.contains("crash-3")
-        XCTAssertTrue(ledgerHasIt)
-    }
-
-    func testCrashAfterBothQueueWriteAndLedgerWriteServesRequestExactlyOnceAfterRelaunch() async throws {
-        let rig = rig("media-crash-after-both")
-        let entry = try id("episode-crash-after-both")
-        rig.source.set(entry, try makeAudio(rig.directory, revision: "rev-1"))
-        let mediaRequest = try request(rig, entry, from: phoneID, intentID: "crash-2")
-        try seedQueueFile(rig, intents: [mediaRequest])
-        try seedLedgerFile(rig, ids: ["crash-2"])
-        let transport = FlakyCountingMediaTransport(rig.mac)
-
-        let runtime = makeRuntime(rig, transport: transport)
-        // The ledger has the id, but the queue still holds it, so the request is served.
-        await runtime.consume(mediaRequest)
-        await runtime.resumeQueuedRequests()
-        await runtime.service.drain()
-
-        XCTAssertEqual(transport.readyUploads, 1, "served exactly once from the replayed queue")
-        let offers = try await rig.phone.mediaOffers()
-        XCTAssertEqual(offers.first?.state, .ready)
+        XCTAssertEqual(transport.readyUploads, 1, "\(label): served exactly once from the replayed queue")
+        let ledgerHasIt = await runtime.ledger.contains(intentID)
+        XCTAssertTrue(ledgerHasIt, "\(label): the replay records what the crash left out of the ledger")
         let redelivered = await runtime.admit(mediaRequest)
-        XCTAssertNil(redelivered)
-        XCTAssertEqual(transport.readyUploads, 1)
+        XCTAssertNil(redelivered, "\(label): handed over again, it is not served again")
+        XCTAssertEqual(transport.readyUploads, 1, "\(label): handed over again, it is not served again")
+        let offers = try await rig.phone.mediaOffers()
+        XCTAssertEqual(offers.first?.state, .ready, label)
     }
 
     func testIntentOlderThanMaximumIntentAgeFails() async throws {
