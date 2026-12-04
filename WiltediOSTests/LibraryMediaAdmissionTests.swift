@@ -16,13 +16,14 @@ final class LibraryMediaAdmissionTests: XCTestCase {
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
     }
     override func tearDown() async throws { try? FileManager.default.removeItem(at: scratch) }
-    private func fixture() async throws -> (FileMediaCache, LibraryMediaOffer, URL) {
+    /// `root` names the cache folder, so a table test can build one isolated cache per case.
+    private func fixture(root: String = "cache") async throws -> (FileMediaCache, LibraryMediaOffer, URL) {
         let input = scratch.appendingPathComponent(UUID().uuidString)
         try Data([1, 2, 3, 4]).write(to: input)
         let offer = try LibraryMediaOffer(entryID: entry, revisionID: revision,
             contentHash: MediaHash.sha256(fileAt: input), byteCount: 4, mediaType: "audio/mp4",
             preparation: .init(preparedAt: Timestamp(Date(timeIntervalSince1970: 1_700_000_000))))
-        let cache = FileMediaCache(rootURL: scratch.appendingPathComponent("cache"))
+        let cache = FileMediaCache(rootURL: scratch.appendingPathComponent(root))
         try await cache.bindOwner(ownerToken: "owner", libraryScope: LibraryAppModel.mediaLibraryScope, held: false)
         return (cache, offer, try await cache.adopt(verifiedFile: input, for: offer, admission: try await cacheAdmission(cache)))
     }
@@ -104,33 +105,36 @@ final class LibraryMediaAdmissionTests: XCTestCase {
         return try XCTUnwrap(token)
     }
 
+    /// Each damage to the one cached file must drop it from the inventory; every case gets its own cache.
     func testInventoryRejectsArbitraryFileName() async throws {
-        let (cache, _, file) = try await fixture()
-        try FileManager.default.moveItem(at: file, to: file.deletingLastPathComponent().appendingPathComponent("wrong.m4a"))
-        let entries = await cache.cachedEntries()
-        XCTAssertNil(entries[entry])
-    }
-    func testInventoryRejectsUnsupportedExtension() async throws {
-        let (cache, _, file) = try await fixture()
-        try FileManager.default.moveItem(at: file, to: file.deletingPathExtension().appendingPathExtension("txt"))
-        let entries = await cache.cachedEntries()
-        XCTAssertNil(entries[entry])
-    }
-    func testInventoryRejectsSymlinkFile() async throws {
-        let (cache, _, file) = try await fixture()
-        let outside = scratch.appendingPathComponent("outside")
-        try FileManager.default.moveItem(at: file, to: outside)
-        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: outside)
-        let entries = await cache.cachedEntries()
-        XCTAssertNil(entries[entry])
-    }
-    func testInventoryRejectsSymlinkRevisionDirectory() async throws {
-        let (cache, _, file) = try await fixture()
-        let directory = file.deletingLastPathComponent(), outside = scratch.appendingPathComponent("outside")
-        try FileManager.default.moveItem(at: directory, to: outside)
-        try FileManager.default.createSymbolicLink(at: directory, withDestinationURL: outside)
-        let entries = await cache.cachedEntries()
-        XCTAssertNil(entries[entry])
+        let damages: [(label: String, apply: (_ file: URL, _ outside: URL) throws -> Void)] = [
+            ("arbitrary file name", { file, _ in
+                try FileManager.default.moveItem(at: file, to: file.deletingLastPathComponent().appendingPathComponent("wrong.m4a"))
+            }),
+            ("unsupported extension", { file, _ in
+                try FileManager.default.moveItem(at: file, to: file.deletingPathExtension().appendingPathExtension("txt"))
+            }),
+            ("symlink file", { file, outside in
+                try FileManager.default.moveItem(at: file, to: outside)
+                try FileManager.default.createSymbolicLink(at: file, withDestinationURL: outside)
+            }),
+            ("symlink revision directory", { file, outside in
+                let directory = file.deletingLastPathComponent()
+                try FileManager.default.moveItem(at: directory, to: outside)
+                try FileManager.default.createSymbolicLink(at: directory, withDestinationURL: outside)
+            }),
+        ]
+        for damage in damages {
+            do {
+                let slug = damage.label.replacingOccurrences(of: " ", with: "-")
+                let (cache, _, file) = try await fixture(root: "cache-\(slug)")
+                try damage.apply(file, scratch.appendingPathComponent("outside-\(slug)"))
+                let entries = await cache.cachedEntries()
+                XCTAssertNil(entries[entry], damage.label)
+            } catch {
+                XCTFail("\(damage.label): the case could not run: \(error)")
+            }
+        }
     }
     func testExactReuseRejectsSameSizeCorruption() async throws {
         let (cache, offer, file) = try await fixture()
@@ -147,20 +151,25 @@ final class LibraryMediaAdmissionTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: adopted), Data([1, 2, 3, 4]))
         XCTAssertFalse(FileManager.default.fileExists(atPath: delivery.path))
     }
+    /// A selected play suspended in its hash check must not load when the row loses its right to play meanwhile.
     func testEligibilityLostWhileSelectedHashAwaitsCannotLoad() async throws {
-        try await heldVerification { model in model.media[self.entry] = .available }
-    }
-    func testNewCommandWhileSelectedHashAwaitsCannotLoad() async throws {
-        try await heldVerification { model in _ = model.beginExternalStart() }
-    }
-    func testEntryDisappearingWhileSelectedHashAwaitsCannotLoad() async throws {
-        try await heldVerification { model in
-            model.decisionContent.entries[self.entry] = nil
-            model.rebuildRows()
+        let interventions: [(label: String, changeGeneration: Bool, intervene: @MainActor (LibraryAppModel) -> Void)] = [
+            ("eligibility lost", false, { model in model.media[self.entry] = .available }),
+            ("new command", false, { model in _ = model.beginExternalStart() }),
+            ("entry disappearing", false, { model in
+                model.decisionContent.entries[self.entry] = nil
+                model.rebuildRows()
+            }),
+            ("account generation changing", true, { _ in }),
+        ]
+        for intervention in interventions {
+            do {
+                try await heldVerification(
+                    label: intervention.label, changeGeneration: intervention.changeGeneration, intervention.intervene)
+            } catch {
+                XCTFail("\(intervention.label): the case could not run: \(error)")
+            }
         }
-    }
-    func testAccountGenerationChangingWhileSelectedHashAwaitsCannotLoad() async throws {
-        try await heldVerification(changeGeneration: true) { _ in }
     }
     private func admissionModel(cache: any LibraryMediaCache, transport: AdmissionTransport) async throws -> LibraryAppModel {
         let store = FileLibraryStore(url: scratch.appendingPathComponent("mirror-\(UUID()).json"))
@@ -185,15 +194,17 @@ final class LibraryMediaAdmissionTests: XCTestCase {
         return model
     }
 
-    private func heldVerification(changeGeneration: Bool = false, _ intervene: @MainActor (LibraryAppModel) -> Void) async throws {
-        let (files, _, _) = try await fixture()
+    private func heldVerification(
+        label: String, changeGeneration: Bool = false, _ intervene: @MainActor (LibraryAppModel) -> Void
+    ) async throws {
+        let (files, _, _) = try await fixture(root: "cache-\(label.replacingOccurrences(of: " ", with: "-"))")
         let gate = AdmissionCache(files)
         let transport = AdmissionTransport()
         let model = try await admissionModel(cache: gate, transport: transport)
         let accepted = await model.mediaStoreState()
-        XCTAssertEqual(accepted.ownerToken, "owner")
-        XCTAssertEqual(model.decisionContent.entries[entry], accepted.content.entries[entry])
-        XCTAssertEqual(model.queued.map(\.id), [entry])
+        XCTAssertEqual(accepted.ownerToken, "owner", label)
+        XCTAssertEqual(model.decisionContent.entries[entry], accepted.content.entries[entry], label)
+        XCTAssertEqual(model.queued.map(\.id), [entry], label)
         model.media[entry] = .onPhone
         let player = LibraryPlayer(engine: RuntimeFakeEngine(), session: RuntimeFakeSession(),
             nowPlaying: RuntimeFakeNowPlaying(), remoteCommands: RuntimeFakeRemote(), sessionEvents: RuntimeFakeEvents())
@@ -203,13 +214,13 @@ final class LibraryMediaAdmissionTests: XCTestCase {
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
         while !(await gate.isHeld), ContinuousClock.now < deadline { await Task.yield() }
         let held = await gate.isHeld
-        XCTAssertTrue(held, "the actual selected verifier must be suspended")
+        XCTAssertTrue(held, "\(label): the actual selected verifier must be suspended")
         intervene(model)
         if changeGeneration { await transport.advanceGeneration() }
         await gate.release()
         _ = await pending.value
-        XCTAssertNil(player.item)
-        XCTAssertFalse(player.isPlaying)
+        XCTAssertNil(player.item, label)
+        XCTAssertFalse(player.isPlaying, label)
     }
     func testProductionEngineIsReleasedWhenPlayerIsStopped() throws {
         let file = try toneFile()
