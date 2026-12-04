@@ -146,8 +146,10 @@ final class WiltedMacStatisticsStartupTests: XCTestCase {
         model.startStoreBootstrap()
         await model.waitForStoreBootstrap()
         XCTAssertEqual(model.startupState, .ready, "a rebuild never holds the larder closed")
-        for _ in 0..<200 where model.statisticsState != .rebuilding(WiltedMacStatisticsProgress(processedEvents: 50, totalEvents: 200)) {
-            try await Task.sleep(for: .milliseconds(10))
+        let progressBy = Date().addingTimeInterval(2)
+        while model.statisticsState != .rebuilding(WiltedMacStatisticsProgress(processedEvents: 50, totalEvents: 200)),
+              Date() < progressBy {
+            await Task.yield()
         }
         XCTAssertEqual(model.statisticsState, .rebuilding(WiltedMacStatisticsProgress(processedEvents: 50, totalEvents: 200)))
         XCTAssertEqual(WiltedMacStatisticsProgress(processedEvents: 50, totalEvents: 200).fraction, 0.25)
