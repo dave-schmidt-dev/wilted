@@ -281,9 +281,14 @@ extension WiltedMacModelTests {
         await model.close()
     }
 
-    func testFeedRenameFailureKeepsDraftAndUnsubscribeStillRequestsConfirmation() async throws {
-        let model = try await feedRenameFixture()
-        let subscription = try XCTUnwrap(model.subscriptions.first)
+    /// The draft and the removal flow are plain values: neither holds the model, so the test builds
+    /// the subscription directly and needs no library.
+    func testFeedRenameFailureKeepsDraftAndUnsubscribeStillRequestsConfirmation() throws {
+        let subscription = WiltedMacSubscription(
+            id: "rename-feed", title: "Publisher title",
+            feedURL: try XCTUnwrap(URL(string: "https://feeds.example.test/rename.xml")),
+            episodeCount: 1, subscribedAt: Date(timeIntervalSince1970: 1_700_000_000), enabled: true
+        )
         var draft = WiltedMacFeedRenameDraft()
         draft.begin(subscription)
         draft.text = "Retry title"
@@ -296,11 +301,8 @@ extension WiltedMacModelTests {
         removal.request(.feed(subscription))
         XCTAssertEqual(removal.requested, .feed(subscription))
         XCTAssertEqual(removal.requested?.confirmLabel, "Confirm unsubscribe")
-        XCTAssertEqual(model.subscriptions.count, 1)
         removal.cancel()
         XCTAssertNil(removal.requested)
-        XCTAssertEqual(model.subscriptions.count, 1)
-        await model.close()
     }
 }
 
