@@ -529,34 +529,36 @@ extension WiltedMacFeedRulesTests {
 
     // MARK: Hosted sheet, accessibility, minimum and wide sizes
 
-    func testRulesSheetShowsEditorErrorsPreviewAndSeparateCountsAtMinimumAndWideSizes() async throws {
+    func testRulesSheetShowsEditorErrorsPreviewAndSeparateCountsAtTheWideSize() async throws {
         let fixture = try await makeFixture(mixed)
         fixture.editor.loadIfNeeded()
         let subscription = try XCTUnwrap(fixture.model.subscriptions.first)
         let sheet = WiltedMacFeedRulesView(
             editor: fixture.editor, subscription: subscription, resolved: fixture.board.resolved(for: fixture.feed)
         )
-        let minimum = CGSize(width: WiltedMacFeedRulesView.width, height: WiltedMacFeedRulesView.height)
-        var host = WiltedMacRulesSheetCapture.host(sheet, size: minimum)
-        for size in [minimum, CGSize(width: 1_100, height: 900)] {
-            if size != minimum { host = WiltedMacRulesSheetCapture.host(sheet, size: size) }
-            await fixture.editor.task?.value  // the preview the sheet runs as it opens
-            let shown = try WiltedMacRulesSheetCapture.text(host, name: "rules-sheet-\(Int(size.width))", in: self)
-            for text in ["Match rules for Rules Feed", "Add rule", "Apply to existing", "Undecided episodes", "Automatic decisions"] {
-                XCTAssertTrue(shown.contains(text), "\(text) at \(size): \(shown)")
-            }
-            XCTAssertTrue(shown.contains("2 to keep, 1 to skip"), "\(size): \(shown)")
-            XCTAssertTrue(shown.contains("1 Keep to Skip, 1 Skip to Keep"), "\(size): \(shown)")
-            // The minimum sheet scrolls the last group into view; the wide one shows it at once.
-            if size != minimum { XCTAssertTrue(shown.contains("2 yours, 1 started"), shown) }
+        // The title-editor test reads this sheet's text at the minimum and the wide size, so the
+        // counts are asserted from the plan and the wide sheet is read once for their wording.
+        let wide = CGSize(width: 1_100, height: 900)
+        let host = WiltedMacRulesSheetCapture.host(sheet, size: wide)
+        await fixture.editor.task?.value  // the preview the sheet runs as it opens
+        let counts = try XCTUnwrap(fixture.editor.plan).counts
+        XCTAssertEqual([counts.keeps, counts.skips], [2, 1], "to keep, to skip")
+        XCTAssertEqual([counts.keepToSkip, counts.skipToKeep], [1, 1], "Keep to Skip, Skip to Keep")
+        XCTAssertEqual([counts.protectedManual, counts.heldStarted], [2, 1], "yours, started")
+        let shown = try WiltedMacRulesSheetCapture.text(host, name: "rules-sheet-\(Int(wide.width))", in: self)
+        for text in ["Match rules for Rules Feed", "Add rule", "Apply to existing", "Undecided episodes", "Automatic decisions"] {
+            XCTAssertTrue(shown.contains(text), "\(text) at \(wide): \(shown)")
         }
+        XCTAssertTrue(shown.contains("2 to keep, 1 to skip"), "\(wide): \(shown)")
+        XCTAssertTrue(shown.contains("1 Keep to Skip, 1 Skip to Keep"), "\(wide): \(shown)")
+        XCTAssertTrue(shown.contains("2 yours, 1 started"), "\(wide): \(shown)")
 
         let bad = fixture.editor.addRule()
         fixture.editor.update(bad) { $0.include = "(" }
-        let shown = try WiltedMacRulesSheetCapture.text(host, name: "rules-invalid-warning", in: self)
-        XCTAssertTrue(shown.contains("not a valid pattern"), shown)
-        XCTAssertTrue(shown.contains("Fix the rules marked below"), shown)
-        XCTAssertTrue(shown.contains("Results appear when every rule is valid"), shown)
+        let invalid = try WiltedMacRulesSheetCapture.text(host, name: "rules-invalid-warning", in: self)
+        XCTAssertTrue(invalid.contains("not a valid pattern"), invalid)
+        XCTAssertTrue(invalid.contains("Fix the rules marked below"), invalid)
+        XCTAssertTrue(invalid.contains("Results appear when every rule is valid"), invalid)
 
         fixture.editor.update(bad) { $0.include = "valid" }
         XCTAssertFalse(fixture.editor.hasProblems)
