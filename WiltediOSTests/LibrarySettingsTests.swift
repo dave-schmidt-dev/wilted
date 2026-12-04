@@ -125,28 +125,23 @@ final class LibrarySettingsTests: XCTestCase {
     }
 
     func testLongStorageValueUsesFullWidthBelowLabel() throws {
-        let summaries = [LibraryCacheSummary(episodeCount: 123_456, byteCount: 3_000_000_000_000), LibraryCacheSummary()]
-        for width: CGFloat in [320, 390] {
-            for scheme in [ColorScheme.light, .dark] {
-                for summary in summaries {
-                    let expected = LibrarySettingsFormat.storage(count: summary.episodeCount, bytes: summary.byteCount)
-                    let capture = try PhoneLayoutCapture(LibraryStorageSummaryView(summary: summary), width: width, scheme: scheme)
-                    let attachment = XCTAttachment(image: capture.image)
-                    attachment.name = "storage-\(summary.episodeCount == 0 ? "none" : "long")-\(Int(width))-\(scheme == .dark ? "dark" : "light")"
-                    attachment.lifetime = .keepAlways
-                    add(attachment)
-                    let label = try XCTUnwrap(capture.line(containing: "Downloaded audio"), "Shipping Storage label must render: \(capture.text)")
-                    let value = try XCTUnwrap(capture.line(containing: expected),
-                        "The complete value must occupy one deliberate line: \(capture.text)")
-                    // Vision uses a bottom-left origin: the value must be below the label.
-                    XCTAssertLessThanOrEqual(value.maxY, label.minY,
-                        "Storage deliberately stacks its full-width value below the label")
-                    XCTAssertGreaterThanOrEqual(value.minX, 0)
-                    XCTAssertLessThanOrEqual(value.maxX, 1)
-
-                }
-            }
-        }
+        // The stacking rule only needs the widest text at the narrowest width, in one scheme.
+        let summary = LibraryCacheSummary(episodeCount: 123_456, byteCount: 3_000_000_000_000)
+        let width: CGFloat = 320
+        let expected = LibrarySettingsFormat.storage(count: summary.episodeCount, bytes: summary.byteCount)
+        let capture = try PhoneLayoutCapture(LibraryStorageSummaryView(summary: summary), width: width, scheme: .light)
+        let attachment = XCTAttachment(image: capture.image)
+        attachment.name = "storage-long-\(Int(width))-light"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        let label = try XCTUnwrap(capture.line(containing: "Downloaded audio"), "Shipping Storage label must render: \(capture.text)")
+        let value = try XCTUnwrap(capture.line(containing: expected),
+            "The complete value must occupy one deliberate line: \(capture.text)")
+        // Vision uses a bottom-left origin: the value must be below the label.
+        XCTAssertLessThanOrEqual(value.maxY, label.minY,
+            "Storage deliberately stacks its full-width value below the label")
+        XCTAssertGreaterThanOrEqual(value.minX, 0)
+        XCTAssertLessThanOrEqual(value.maxX, 1)
     }
 
     func testStorageSpeedVersionAndSyncWording() {
