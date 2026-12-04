@@ -75,7 +75,7 @@ final class WiltedMacHeadlineTickerMarqueeTests: XCTestCase {
         let (host, window) = mount(
             WiltedMacHeadlineTicker(model: model, stories: try stories(20)), size: CGSize(width: 1_200, height: 60))
         addTeardownBlock { window.orderOut(nil) }
-        await settle(1)
+        await WiltedMacHeadless.eventually("the crawl animation starts") { track(in: host)?.runningAnimation != nil }
 
         let layerHost = try XCTUnwrap(track(in: host))
         let animation = try XCTUnwrap(layerHost.runningAnimation, "the crawl must run as a layer animation")
@@ -116,16 +116,14 @@ final class WiltedMacHeadlineTickerMarqueeTests: XCTestCase {
                 model: model, stories: items, motionPausedForTesting: true, plainLayerOnlyForTesting: true),
             size: size)
         addTeardownBlock { interactiveWindow.orderOut(nil); plainWindow.orderOut(nil) }
-        await settle(1)
-
-        let interactive = try WiltedMacHeadless.snapshot(of: interactiveHost)
-        let plain = try WiltedMacHeadless.snapshot(of: plainHost)
-        for (name, bitmap) in [("interactive", interactive), ("plain", plain)] {
-            let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])),
-                                           uniformTypeIdentifier: "public.png")
-            attachment.name = "ticker-\(name)"
-            attachment.lifetime = .keepAlways
-            add(attachment)
+        // Poll until both tickers have drawn something besides their background, then compare.
+        var interactive = try WiltedMacHeadless.snapshot(of: interactiveHost)
+        var plain = try WiltedMacHeadless.snapshot(of: plainHost)
+        await WiltedMacHeadless.eventually("both tickers draw their first frame") {
+            interactive = (try? WiltedMacHeadless.snapshot(of: interactiveHost)) ?? interactive
+            plain = (try? WiltedMacHeadless.snapshot(of: plainHost)) ?? plain
+            return WiltedMacHeadless.distinctColorCount(in: interactive) > 1
+                && WiltedMacHeadless.distinctColorCount(in: plain) > 1
         }
         let first = try XCTUnwrap(WiltedMacHeadless.rawRGBA8(of: interactive))
         let second = try XCTUnwrap(WiltedMacHeadless.rawRGBA8(of: plain))
