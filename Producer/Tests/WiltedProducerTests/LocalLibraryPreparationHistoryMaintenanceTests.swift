@@ -270,7 +270,10 @@ extension LocalLibraryStoreTests {
     }
 
     func testMeasurePreparationStatusAndRunReadsAcrossSyntheticHistoryDepths() async throws {
-        for depth in [100, 800] {
+        // Depth 800 only feeds the opt-in timing printout: the displayed-runs test already
+        // asserts the depth-800 history, so the unconditional checks run at depth 100.
+        let measuring = ProcessInfo.processInfo.environment["WILTED_MEASURE"] == "1"
+        for depth in measuring ? [100, 800] : [100] {
             let fixture = try await makeBuriedPreparationHistory(
                 depth: depth, name: "preparation-read-timing-\(depth)")
             defer { try? FileManager.default.removeItem(at: fixture.url.deletingLastPathComponent()) }
@@ -286,7 +289,7 @@ extension LocalLibraryStoreTests {
             XCTAssertEqual(runs.count, expectedRunCount)
 
             // The timing loops only feed the printout, so they run only when asked for.
-            guard ProcessInfo.processInfo.environment["WILTED_MEASURE"] == "1" else { continue }
+            guard measuring else { continue }
             // Warm both paths, then record elapsed time without a machine-specific threshold.
             _ = try await fixture.store.currentPreparationStatuses(for: [fixture.itemID])
             let statusStart = DispatchTime.now().uptimeNanoseconds
