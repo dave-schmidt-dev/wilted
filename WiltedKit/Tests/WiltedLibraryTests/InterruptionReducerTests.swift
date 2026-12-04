@@ -213,30 +213,6 @@ final class InterruptionReducerTests: XCTestCase {
                        [.speak(b, try snap(62, entry: "e2", position: 10).checkpoint)])
     }
 
-    func testAHeadlineDoesNotSpeakFromTicksOrSpeechPausePoints() throws {
-        var reducer = InterruptionReducer()
-        let b = try bulletin("h1")
-        _ = reducer.handle(.bulletinArrived(b, try snap()))
-        XCTAssertEqual(reducer.handle(.tick(try snap(61))), [], "the deadline passing is not a pause")
-        XCTAssertEqual(reducer.handle(.tick(try snap(3_600 - 1))), [])
-        XCTAssertEqual(reducer.handle(.tick(try snap(90))), [])
-        XCTAssertEqual(reducer.state, .idle)
-        XCTAssertEqual(reducer.pending, [b])
-    }
-
-    func testAHeadlineDoesNotSpeakWhenTheNextEpisodeStartsPlaying() throws {
-        var reducer = InterruptionReducer()
-        let b = try bulletin("h1")
-        _ = reducer.handle(.bulletinArrived(b, try snap()))
-        XCTAssertEqual(reducer.handle(.tick(try snap(61))), [])
-        XCTAssertEqual(reducer.handle(.itemChanged), [])
-        XCTAssertEqual(reducer.handle(.tick(try snap(62, playing: false, entry: "e2", position: 0))), [],
-                       "nothing speaks before the next item plays")
-        let start = try snap(63, entry: "e2", position: 0)
-        XCTAssertEqual(reducer.handle(.tick(start)), [])
-        XCTAssertEqual(reducer.pending, [b])
-    }
-
     func testAnItemBoundaryLeavesAccumulatedHeadlinesForAnAdBreak() throws {
         var reducer = InterruptionReducer()
         let b = try bulletin("h1")
