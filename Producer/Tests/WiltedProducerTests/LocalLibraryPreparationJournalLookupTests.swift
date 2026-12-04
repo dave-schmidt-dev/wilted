@@ -112,12 +112,9 @@ struct LocalLibraryPreparationJournalLookupTests {
         #expect(await store.preparationRunMaximumBatchRows <= 256)
     }
 
-    @Test func keptCutFindsTimelineBeyond64LaterRows() async throws {
-        try await Self.checkKeptCutLookup(sameRevision: true)
-    }
-
-    @Test func keptCutRejectsTimelineFromDifferentRevision() async throws {
-        try await Self.checkKeptCutLookup(sameRevision: false)
+    @Test(arguments: [true, false])
+    func keptCutFindsTimelineBeyond64LaterRows(sameRevision: Bool) async throws {
+        try await Self.checkKeptCutLookup(sameRevision: sameRevision)
     }
 
     private static func checkKeptCutLookup(sameRevision: Bool) async throws {
@@ -147,7 +144,9 @@ struct LocalLibraryPreparationJournalLookupTests {
         try context.save()
 
         let found = try await store.latestPreparationTimeline(for: item, revisionID: revision)
-        #expect(found == (sameRevision ? timeline : nil))
+        #expect(found == (sameRevision ? timeline : nil),
+                sameRevision ? "kept cut for the same revision is found past 65 newer rows"
+                    : "kept cut from a different revision is refused")
     }
 
     private static func seedHistory(
