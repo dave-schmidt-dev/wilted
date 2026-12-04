@@ -180,3 +180,22 @@ xcode_test_leg ios-unit-tests "$repo_root" WiltediOS "platform=iOS Simulator,id=
         out, err = process.communicate(timeout=60)
         self.assertEqual(list(self.root.glob('testmanagerd-sample.*')), [], err)
         return process.returncode, err, self.events.read_text().splitlines() if self.events.exists() else []
+
+
+def run_in_parallel(case_class, workers):
+    """Run each case in its own worker thread; every case owns its temp root, fake tools and process patterns."""
+    import concurrent.futures, io, threading, unittest
+    cases = list(unittest.defaultTestLoader.loadTestsFromTestCase(case_class))
+    lock = threading.Lock()
+    def one(case):
+        stream = io.StringIO()
+        result = unittest.TextTestRunner(stream=stream, verbosity=2).run(case)
+        with lock:
+            sys.stderr.write(stream.getvalue().split('\nRan ')[0].strip() + '\n'); sys.stderr.flush()
+        return result.wasSuccessful()
+    started = time.monotonic()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        outcomes = list(pool.map(one, cases))
+    sys.stderr.write('\nRan %d tests in %.1fs with %d workers\n%s\n' % (
+        len(cases), time.monotonic() - started, workers, 'OK' if all(outcomes) else 'FAILED'))
+    return all(outcomes)

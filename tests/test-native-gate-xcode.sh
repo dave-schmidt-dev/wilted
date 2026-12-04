@@ -25,7 +25,6 @@ spec.loader.exec_module(fixture)
 RUNTIME, TYPE, UDID = fixture.RUNTIME, fixture.TYPE, fixture.UDID
 
 DEVICE_NAME = "wilted-persistent-" + RUNTIME.rsplit(".", 1)[1]
-
 class XcodeLifecycleTests(fixture.XcodeFixture, unittest.TestCase):
     repository_root = ROOT
     def managed_root(self, host=None):
@@ -636,32 +635,34 @@ exit "$result"
         self.assertNotIn('simctl create',self.events.read_text())
 
     def test_watch_owned_lifecycle_preserves_boot_state_and_rejects_wrong_type(self):
-        watch_runtime='com.apple.CoreSimulator.SimRuntime.watchOS-27-0'
-        watch_type='com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-9-45mm'
-        self.state.write_text(json.dumps({'devices': {watch_runtime: []}}))
-        selected=self.invoke('bash', str(self.root / 'scripts/lib/native-gate-simulator.sh'),
-                             'select', str(self.root), watch_runtime, watch_type)
-        self.assertEqual(selected.returncode,0,selected.stderr)
-        result=self.session()
-        self.assertEqual(result.returncode,0,result.stderr)
-        self.assertIn('simctl shutdown '+UDID,self.events.read_text())
-        state=json.loads(self.state.read_text()); device=state['devices'][watch_runtime][0]
-        self.assertEqual(device['state'],'Shutdown')
-        device['state']='Booted'; self.state.write_text(json.dumps(state)); self.events.write_text('')
-        result=self.session()
-        self.assertEqual(result.returncode,0,result.stderr)
-        self.assertNotIn('simctl shutdown',self.events.read_text())
-        device['deviceTypeIdentifier']=TYPE; self.state.write_text(json.dumps(state)); self.events.write_text('')
-        result=self.session()
-        self.assertNotEqual(result.returncode,0)
-        self.assertIn('unowned destination',result.stderr)
-        self.assertNotIn('simctl boot',self.events.read_text())
+        watch_runtime, watch_type='com.apple.CoreSimulator.SimRuntime.watchOS-27-0', 'com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-9-45mm'
+        with self.subTest(runtime='watch'):
+            self.state.write_text(json.dumps({'devices': {watch_runtime: []}}))
+            selected=self.invoke('bash', str(self.root / 'scripts/lib/native-gate-simulator.sh'), 'select', str(self.root), watch_runtime, watch_type)
+            self.assertEqual(selected.returncode,0,selected.stderr)
+            result=self.session()
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertIn('simctl shutdown '+UDID,self.events.read_text())
+            state=json.loads(self.state.read_text()); device=state['devices'][watch_runtime][0]
+            self.assertEqual(device['state'],'Shutdown')
+            device['state']='Booted'; self.state.write_text(json.dumps(state)); self.events.write_text('')
+            result=self.session()
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertNotIn('simctl shutdown',self.events.read_text())
+            device['deviceTypeIdentifier']=TYPE; self.state.write_text(json.dumps(state)); self.events.write_text('')
+            result=self.session()
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn('unowned destination',result.stderr)
+            self.assertNotIn('simctl boot',self.events.read_text())
+        # Merged from test_originally_booted_device_preserved: the phone runtime keeps an already-booted device booted.
+        with self.subTest(runtime='phone'):
+            self.state.write_text(json.dumps({'devices': {RUNTIME: []}}))
+            self.select(); state=json.loads(self.state.read_text()); state['devices'][RUNTIME][0]['state']='Booted'
+            self.state.write_text(json.dumps(state)); self.events.write_text('')
+            result=self.session()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn('simctl shutdown', self.events.read_text())
 
-    def test_originally_booted_device_preserved(self):
-        self.select(); state=json.loads(self.state.read_text()); state['devices'][RUNTIME][0]['state']='Booted'; self.state.write_text(json.dumps(state))
-        result=self.session()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn('simctl shutdown', self.events.read_text())
     def test_hung_test_diagnostics_and_cleanup(self):
         self.select()
         result=self.session(dict(self.env, WILTED_TEST_TIMEOUT_SECONDS='1', FAKE_TEST_DELAY='5'))
@@ -686,27 +687,27 @@ exit "$result"
     def test_ios_build_precedes_lane_and_test_follows_readiness(self):
         self.select()
         script=self.write_ios_leg_script()
-        result=self.invoke('bash', str(script), str(self.root), '2', env=dict(self.env, FAKE_BUILD_DELAY='1', FAKE_TEST_DELAY='.1', FAKE_READY_DELAY='3'))
+        result=self.invoke('bash', str(script), str(self.root), '1', env=dict(self.env, FAKE_BUILD_DELAY='.3', FAKE_TEST_DELAY='.1', FAKE_READY_DELAY='1.6'))
         self.assertEqual(result.returncode, 0, result.stderr)
         events=self.events.read_text().splitlines()
         lane=next(i for i,x in enumerate(events) if 'simctl boot' in x or 'bootstatus' in x)
         self.assertLess(events.index('build end'), lane)
         self.assertLess(next(i for i,x in enumerate(events) if 'bootstatus' in x), events.index('test start'))
         self.events.write_text('')
-        timed=self.invoke('bash',str(script),str(self.root),'2','2',env=dict(self.env,FAKE_BUILD_DELAY='10',FAKE_READY_DELAY='3'))
+        timed=self.invoke('bash',str(script),str(self.root),'1','1',env=dict(self.env,FAKE_BUILD_DELAY='10',FAKE_READY_DELAY='3'))
         self.assertEqual(timed.returncode,124,timed.stderr)
         self.assertIn('phase=build',timed.stderr)
         self.assertNotIn('simctl boot',self.events.read_text())
-        # A ready simulator holds the test timeout only; a hung test still cleans up the owned boot.
+        # A hung test through the leg still times out and cleans up the owned boot (readiness exclusion is the first run above).
         self.events.write_text('')
-        hung=self.invoke('bash',str(script),str(self.root),'1',env=dict(self.env,FAKE_TEST_DELAY='5',FAKE_READY_DELAY='1'))
+        hung=self.invoke('bash',str(script),str(self.root),'1',env=dict(self.env,FAKE_TEST_DELAY='5',FAKE_READY_DELAY='0'))
         self.assertEqual(hung.returncode,124,hung.stderr)
         self.assertIn('phase=test',hung.stderr)
         self.assertIn('simctl shutdown',self.events.read_text())
-        # A build longer than the 2 s test budget passes because the build has its own budget.
+        # A build longer than the 1 s test budget passes because the build has its own budget.
         self.events.write_text('')
-        slow=self.invoke('bash',str(script),str(self.root),'2','8',env=dict(self.env,FAKE_BUILD_DELAY='3',FAKE_TEST_DELAY='.1',
-                         FAKE_READY_DELAY='1'))
+        slow=self.invoke('bash',str(script),str(self.root),'1','8',env=dict(self.env,FAKE_BUILD_DELAY='1.6',FAKE_TEST_DELAY='.1',
+                         FAKE_READY_DELAY='0'))
         self.assertEqual(slow.returncode,0,slow.stderr)
         self.assertIn('test end',self.events.read_text().splitlines())
 
@@ -795,6 +796,5 @@ _gate_lib_reap_new_clones "$2" "$3" 10
             first.communicate(timeout=5); self.assertEqual(first.returncode, 0)
         finally:
             if first.poll() is None: first.terminate(); first.communicate(timeout=5)
-
-unittest.main(argv=['xcode-lifecycle-tests'], verbosity=2)
-PY
+# Independent cases run on worker threads: wall time follows the slowest cases, not their sum.
+raise SystemExit(0 if fixture.run_in_parallel(XcodeLifecycleTests, int(os.environ.get('WILTED_XCODE_TEST_WORKERS', '6'))) else 1)
