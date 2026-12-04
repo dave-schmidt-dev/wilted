@@ -80,8 +80,8 @@ final class WiltedMacPossibleDuplicateFlagTests: XCTestCase {
         XCTAssertNotNil(flagged.possibleDuplicateOf)
 
         model.removePossibleDuplicate(flagged)
-        for _ in 0..<100 where !model.dismissedEpisodes.contains(where: { $0.id == second.rawValue }) {
-            try await Task.sleep(for: .milliseconds(50))
+        await WiltedMacHeadless.eventually("the newcomer is dismissed") {
+            model.dismissedEpisodes.contains { $0.id == second.rawValue }
         }
 
         XCTAssertTrue(model.dismissedEpisodes.contains { $0.id == second.rawValue })
@@ -96,8 +96,8 @@ final class WiltedMacPossibleDuplicateFlagTests: XCTestCase {
         let (model, _, second) = try await flaggedModel()
         let flagged = try XCTUnwrap(model.episodes.first { $0.id == second.rawValue })
         model.clearPossibleDuplicateFlag(flagged)
-        for _ in 0..<100 where model.episodes.first(where: { $0.id == second.rawValue })?.possibleDuplicateOf != nil {
-            try await Task.sleep(nanoseconds: 50_000_000)
+        await WiltedMacHeadless.eventually("the flag is cleared on the row") {
+            model.episodes.first(where: { $0.id == second.rawValue })?.possibleDuplicateOf == nil
         }
         let cleared = try XCTUnwrap(model.episodes.first { $0.id == second.rawValue })
         XCTAssertNil(cleared.possibleDuplicateOf)
@@ -209,8 +209,8 @@ final class WiltedMacPossibleDuplicateFlagTests: XCTestCase {
         XCTAssertTrue(heldBefore.contains(second), "the flag survived the quit")
 
         model.resumePossibleDuplicateCatchUps()
-        for _ in 0..<100 where !(model.preferences.stringArray(forKey: WiltedMacModel.possibleDuplicateCatchUpKey) ?? []).isEmpty {
-            try await Task.sleep(nanoseconds: 50_000_000)
+        await WiltedMacHeadless.eventually("the noted answer is struck off") {
+            (model.preferences.stringArray(forKey: WiltedMacModel.possibleDuplicateCatchUpKey) ?? []).isEmpty
         }
         let heldAfter = try await store.podcastEpisodeIdentityReviewHeldIDs()
         XCTAssertFalse(heldAfter.contains(second), "the owner's answer is honoured, not discarded")
