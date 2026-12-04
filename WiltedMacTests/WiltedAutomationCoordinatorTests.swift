@@ -150,10 +150,10 @@ final class WiltedAutomationCoordinatorTests: XCTestCase {
         addTeardownBlock { await model.close() }
         let policy = settings(refresh: .onLaunch)
         let url = URL(string: "https://example.test/feed.xml")!
-        for (failure, expected, attachmentName): (URLError?, String?, String) in [
-            (URLError(.notConnectedToInternet), "Automatic refresh could not finish (no internet connection)", "last-refreshed-offline"),
-            (URLError(.badServerResponse), "Automatic refresh could not finish (a feed could not be read)", "last-refreshed-feed-unreadable"),
-            (nil, nil, "last-refreshed-ok")
+        for (failure, expected): (URLError?, String?) in [
+            (URLError(.notConnectedToInternet), "Automatic refresh could not finish (no internet connection)"),
+            (URLError(.badServerResponse), "Automatic refresh could not finish (a feed could not be read)"),
+            (nil, nil)
         ] {
             let coordinator = WiltedAutomationCoordinator(
                 operations: .init(enabledFeedURLs: { [url] }, refreshFeed: { _, _ in
@@ -172,21 +172,7 @@ final class WiltedAutomationCoordinatorTests: XCTestCase {
             let shown = try WiltedMacHeadless.recognizedText(label).joined(separator: " ")
             XCTAssertEqual(shown.contains("Try again"), failure != nil, shown)
             if let expected { XCTAssertTrue(shown.contains(expected), shown) }
-            try attachLastRefreshedLabel(label, name: attachmentName)
         }
-    }
-
-    @MainActor
-    private func attachLastRefreshedLabel(_ label: WiltedMacLastRefreshedLabel, name: String) throws {
-        let renderer = ImageRenderer(content: label
-            .frame(width: 760, height: 60)
-            .background(Color.white)
-            .environment(\.colorScheme, .light))
-        let image: NSImage = try XCTUnwrap(renderer.nsImage)
-        let attachment = XCTAttachment(image: image)
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
     }
 
     // MARK: - Scheduling
@@ -280,49 +266,71 @@ final class WiltedAutomationCoordinatorTests: XCTestCase {
 
     // MARK: - Running
 
-    /// Refresh may admit metadata from every enabled feed but cannot claim it.
+    /// Refresh may admit metadata from every enabled feed but cannot claim it. Every legacy or manual
+    /// download policy, and every download failure, ends in the same empty-download outcome.
     func testAPerFeedPolicyClaimsFromEveryEnabledFeed() async {
-        let spy = AutomationSpy(claimsByFeed: [
-            "one.example.test": ["a", "b", "c"],
-            "two.example.test": ["d"],
-            "three.example.test": []
-        ])
-        let subject = coordinator(spy: spy, settings: settings(refresh: .onLaunch, download: .newestOnePerEnabledFeed))
-        await subject.run(trigger: .launch)
+        struct Case {
+            let label: String
+            let spy: AutomationSpy
+            let download: WiltedAutomationDownloadPolicy
+            /// Every feed is refreshed with a claim limit of zero.
+            var checksLimits = false
+            /// No backoff sleeps and no start attempt for episode "a".
+            var checksNoBackoff = false
+            var finalStatus: WiltedAutomationStatus?
+        }
+        let cases = [
+            Case(label: "newest-one policy over three feeds",
+                 spy: AutomationSpy(claimsByFeed: [
+                    "one.example.test": ["a", "b", "c"], "two.example.test": ["d"], "three.example.test": []]),
+                 download: .newestOnePerEnabledFeed, checksLimits: true),
+            Case(label: "up-to-twenty policy spends nothing across feeds",
+                 spy: AutomationSpy(claimsByFeed: [
+                    "one.example.test": (1...18).map { "one-\($0)" },
+                    "two.example.test": (1...5).map { "two-\($0)" },
+                    "three.example.test": (1...5).map { "three-\($0)" }]),
+                 download: .allNewlyAdmittedUpToTwenty, checksLimits: true),
+            Case(label: "manual policy refreshes without downloading",
+                 spy: AutomationSpy(claimsByFeed: ["one.example.test": ["a"]]),
+                 download: .manual, checksLimits: true),
+            Case(label: "non-retryable download failure",
+                 spy: AutomationSpy(claimsByFeed: ["one.example.test": ["a", "b"]],
+                                    nonRetryableDownloadFailures: ["a"]),
+                 download: .newestThreePerEnabledFeed, checksNoBackoff: true,
+                 finalStatus: .finished(refreshed: 3, downloaded: 0, failed: 0)),
+            Case(label: "failed download leaves its claim",
+                 spy: AutomationSpy(claimsByFeed: ["one.example.test": ["a"], "two.example.test": ["b"]],
+                                    downloadFailures: ["a"]),
+                 download: .newestOnePerEnabledFeed,
+                 finalStatus: .finished(refreshed: 3, downloaded: 0, failed: 0)),
+            Case(label: "download that recovers after two failures",
+                 spy: AutomationSpy(claimsByFeed: ["one.example.test": ["a"]], transientDownloadFailures: ["a": 2]),
+                 download: .newestOnePerEnabledFeed, checksNoBackoff: true),
+            Case(label: "download that never recovers",
+                 spy: AutomationSpy(claimsByFeed: ["one.example.test": ["a"]], transientDownloadFailures: ["a": 99]),
+                 download: .newestOnePerEnabledFeed, checksNoBackoff: true),
+        ]
+        for c in cases {
+            let subject = coordinator(spy: c.spy, settings: settings(refresh: .onLaunch, download: c.download))
+            await subject.run(trigger: .launch)
 
-        let refreshed = await spy.refreshedFeeds
-        XCTAssertEqual(refreshed.map(\.limit), [0, 0, 0])
-        let started = await spy.startedDownloads
-        XCTAssertTrue(started.isEmpty, "undecided Feeds rows never start downloads")
-    }
-
-    /// A stored old twenty-episode policy no longer claims any Feeds rows.
-    func testTheRefreshBudgetIsSpentAcrossFeedsNotPerFeed() async {
-        let spy = AutomationSpy(claimsByFeed: [
-            "one.example.test": (1...18).map { "one-\($0)" },
-            "two.example.test": (1...5).map { "two-\($0)" },
-            "three.example.test": (1...5).map { "three-\($0)" }
-        ])
-        let subject = coordinator(spy: spy, settings: settings(refresh: .onLaunch, download: .allNewlyAdmittedUpToTwenty))
-        await subject.run(trigger: .launch)
-
-        let refreshed = await spy.refreshedFeeds
-        XCTAssertEqual(refreshed.map(\.limit), [0, 0, 0])
-        let started = await spy.startedDownloads
-        XCTAssertTrue(started.isEmpty)
-    }
-
-    /// A manual download policy refreshes and claims nothing, so turning
-    /// automatic downloads off cannot start a transfer.
-    func testAManualDownloadPolicyRefreshesWithoutDownloading() async {
-        let spy = AutomationSpy(claimsByFeed: ["one.example.test": ["a"]])
-        let subject = coordinator(spy: spy, settings: settings(refresh: .onLaunch, download: .manual))
-        await subject.run(trigger: .launch)
-
-        let refreshed = await spy.refreshedFeeds
-        XCTAssertEqual(refreshed.map(\.limit), [0, 0, 0])
-        let started = await spy.startedDownloads
-        XCTAssertTrue(started.isEmpty)
+            let started = await c.spy.startedDownloads
+            XCTAssertTrue(started.isEmpty, "[\(c.label)] undecided Feeds rows never start downloads")
+            if c.checksLimits {
+                let refreshed = await c.spy.refreshedFeeds
+                XCTAssertEqual(refreshed.map(\.limit), [0, 0, 0], "[\(c.label)]")
+            }
+            if c.checksNoBackoff {
+                let sleeps = await c.spy.sleeps
+                XCTAssertTrue(sleeps.isEmpty, "[\(c.label)] there is no automatic download work to retry")
+                let attempts = await c.spy.attempts(for: "a")
+                XCTAssertEqual(attempts, 0, "[\(c.label)]")
+            }
+            if let finalStatus = c.finalStatus {
+                let statuses = await c.spy.statuses
+                XCTAssertEqual(statuses.last, finalStatus, "[\(c.label)]")
+            }
+        }
     }
 
     /// A policy that is not due does no work and says so.
@@ -402,59 +410,6 @@ final class WiltedAutomationCoordinatorTests: XCTestCase {
         XCTAssertTrue(neverStarted.isEmpty)
     }
 
-    /// `drain`'s `withRetries` around `startDownload` is the same bounded
-    /// exponential backoff as `refreshFeed`'s, exercised here directly rather
-    /// than assumed from the feed-refresh coverage above: a download that
-    /// recovers retries exactly as many times as it failed, and one that
-    /// never recovers stops at the ceiling rather than looping forever.
-    func testDownloadFailuresRetryWithBoundedBackoffThenGiveUpAtTheCeiling() async {
-        let spy = AutomationSpy(claimsByFeed: ["one.example.test": ["a"]],
-                                transientDownloadFailures: ["a": 2])
-        let subject = coordinator(spy: spy, settings: settings(refresh: .onLaunch, download: .newestOnePerEnabledFeed))
-        await subject.run(trigger: .launch)
-
-        let sleeps = await spy.sleeps
-        XCTAssertTrue(sleeps.isEmpty, "there is no automatic download work to retry")
-        let started = await spy.startedDownloads
-        XCTAssertTrue(started.isEmpty)
-        let attempts = await spy.attempts(for: "a")
-        XCTAssertEqual(attempts, 0)
-
-        let exhausted = AutomationSpy(claimsByFeed: ["one.example.test": ["a"]],
-                                      transientDownloadFailures: ["a": 99])
-        let giveUp = coordinator(spy: exhausted, settings: settings(refresh: .onLaunch, download: .newestOnePerEnabledFeed))
-        await giveUp.run(trigger: .launch)
-        let boundedSleeps = await exhausted.sleeps
-        XCTAssertTrue(boundedSleeps.isEmpty)
-        let neverStarted = await exhausted.startedDownloads
-        XCTAssertTrue(neverStarted.isEmpty)
-        let exhaustedAttempts = await exhausted.attempts(for: "a")
-        XCTAssertEqual(exhaustedAttempts, 0)
-    }
-
-    /// A claim-lost or user-cancel outcome (`WiltedAutomationNonRetryable`)
-    /// must not be treated like the whole pass being cancelled: `withRetries`
-    /// never retries it, and `drain` moves on to the next claim in the same
-    /// pass rather than stopping. This is the regression the Phase 3 bug fix
-    /// closes -- previously both outcomes threw `CancellationError`, which
-    /// `drain`'s `catch is CancellationError` reads as "the whole automation
-    /// pass stopped," abandoning every claim after the one that failed.
-    func testNonRetryableDownloadFailureSkipsOnlyItsClaimAndDrainContinues() async {
-        let spy = AutomationSpy(claimsByFeed: ["one.example.test": ["a", "b"]],
-                                nonRetryableDownloadFailures: ["a"])
-        let subject = coordinator(spy: spy, settings: settings(refresh: .onLaunch, download: .newestThreePerEnabledFeed))
-        await subject.run(trigger: .launch)
-
-        let started = await spy.startedDownloads
-        XCTAssertTrue(started.isEmpty)
-        let attemptsForA = await spy.attempts(for: "a")
-        XCTAssertEqual(attemptsForA, 0)
-        let sleeps = await spy.sleeps
-        XCTAssertTrue(sleeps.isEmpty, "no backoff for a non-retryable failure")
-        let statuses = await spy.statuses
-        XCTAssertEqual(statuses.last, .finished(refreshed: 3, downloaded: 0, failed: 0))
-    }
-
     /// One feed being unreachable is not a reason to abandon the others, and a
     /// refresh where nothing succeeded must stay eligible next time.
     func testOneUnreachableFeedDoesNotAbandonTheRest() async {
@@ -475,20 +430,6 @@ final class WiltedAutomationCoordinatorTests: XCTestCase {
         await outage.run(trigger: .launch)
         let noSuccess = await allDown.recordedSuccesses
         XCTAssertTrue(noSuccess.isEmpty, "a total outage must not look like a successful refresh")
-    }
-
-    /// A download that will not start leaves its claim behind rather than
-    /// blocking the rest of the pass. The next launch reconciles it.
-    func testAFailedDownloadLeavesItsClaimForTheNextLaunch() async {
-        let spy = AutomationSpy(claimsByFeed: ["one.example.test": ["a"], "two.example.test": ["b"]],
-                                downloadFailures: ["a"])
-        let subject = coordinator(spy: spy, settings: settings(refresh: .onLaunch, download: .newestOnePerEnabledFeed))
-        await subject.run(trigger: .launch)
-
-        let started = await spy.startedDownloads
-        XCTAssertTrue(started.isEmpty)
-        let statuses = await spy.statuses
-        XCTAssertEqual(statuses.last, .finished(refreshed: 3, downloaded: 0, failed: 0))
     }
 
     /// A refresh where every feed fails must not read as "Finished: 0 refreshed,
