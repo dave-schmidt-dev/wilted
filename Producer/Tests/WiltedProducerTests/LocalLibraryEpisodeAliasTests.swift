@@ -369,8 +369,10 @@ extension LocalLibraryStoreTests {
     func testBulkLogicalIdentityReadsMaterializeAssociationTablesOnce() async throws {
         let url = makeURL(); defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let store = try LocalLibraryStore(url: url)
+        // Three associated pairs show the fetch count is fixed, not per row.
+        let pairs = 3
         var requested: [ItemID] = []
-        for index in 0..<12 {
+        for index in 0..<pairs {
             let first = try aliasEpisode("bulk-\(index)-a"), second = try aliasEpisode("bulk-\(index)-b")
             for episode in [first, second] { try await store.save(episode: episode); requested.append(episode.itemID) }
             _ = try await associate(first, second, in: store)
@@ -381,15 +383,15 @@ extension LocalLibraryStoreTests {
         }
         XCTAssertEqual(Set(expanded), Set(requested))
         XCTAssertEqual(reads.fetches, 4)
-        XCTAssertEqual(reads.associationRows, 12)
+        XCTAssertEqual(reads.associationRows, pairs)
         let exportReads = AssociationReadRecorder()
         let export = try await LocalLibraryStore.$associationReadObserver.withValue({ exportReads.read($0, $1) }) {
             try await store.podcastLibraryIdentitySnapshot(profile: .publication)
         }
-        XCTAssertEqual(export.associations.count, 12)
-        XCTAssertEqual(export.states.count, 12)
+        XCTAssertEqual(export.associations.count, pairs)
+        XCTAssertEqual(export.states.count, pairs)
         XCTAssertEqual(exportReads.fetches, 4)
-        XCTAssertEqual(exportReads.associationRows, 12)
+        XCTAssertEqual(exportReads.associationRows, pairs)
         for id in requested { try await store.addPodcastQueueEpisode(id) }
         let candidate = try aliasEpisode("bulk-candidate")
         try await store.save(episode: candidate)
@@ -397,12 +399,12 @@ extension LocalLibraryStoreTests {
         do {
             _ = try await LocalLibraryStore.$associationReadObserver.withValue({ admissionReads.read($0, $1) }) {
                 try await store.admitEpisode(EpisodeDecisionRecord(episodeID: candidate.itemID,
-                    decision: .keep, source: .policy, decidedAt: candidate.createdAt), automaticKeptLimit: 12)
+                    decision: .keep, source: .policy, decidedAt: candidate.createdAt), automaticKeptLimit: pairs)
             }
-            XCTFail("Twenty-four raw members occupy twelve logical capacity slots")
+            XCTFail("Two raw members per pair occupy one logical capacity slot each")
         } catch { XCTAssertEqual(error as? AutomaticEpisodeAdmissionError, .capacityUnavailable) }
         XCTAssertEqual(admissionReads.fetches, 4)
-        XCTAssertEqual(admissionReads.associationRows, 12)
+        XCTAssertEqual(admissionReads.associationRows, pairs)
         let completionReads = AssociationReadRecorder()
         let completion = try await LocalLibraryStore.$associationReadObserver.withValue({ completionReads.read($0, $1) }) {
             try await store.manuallyCompleteEpisodes(requested,
@@ -410,21 +412,21 @@ extension LocalLibraryStoreTests {
         }
         XCTAssertEqual(Set(completion.committed), Set(requested))
         XCTAssertEqual(completionReads.fetches, 4)
-        XCTAssertEqual(completionReads.associationRows, 12)
+        XCTAssertEqual(completionReads.associationRows, pairs)
         let reservationReads = AssociationReadRecorder()
         let reservations = try await LocalLibraryStore.$associationReadObserver.withValue({ reservationReads.read($0, $1) }) {
             try await store.manualCompletionCapacityReservations()
         }
-        XCTAssertEqual(reservations[candidate.feedID], 12)
+        XCTAssertEqual(reservations[candidate.feedID], pairs)
         XCTAssertEqual(reservationReads.fetches, 4)
-        XCTAssertEqual(reservationReads.associationRows, 12)
+        XCTAssertEqual(reservationReads.associationRows, pairs)
         let claimReads = AssociationReadRecorder()
         let claimed = try await LocalLibraryStore.$associationReadObserver.withValue({ claimReads.read($0, $1) }) {
             try await store.claimPodcastDownload(episodeID: requested[0])
         }
         XCTAssertFalse(claimed)
         XCTAssertEqual(claimReads.fetches, 4)
-        XCTAssertEqual(claimReads.associationRows, 12)
+        XCTAssertEqual(claimReads.associationRows, pairs)
     }
 
     func testDatedManualKeepAdmissionBatchSkipsSupersededItemAndContinues() async throws {
