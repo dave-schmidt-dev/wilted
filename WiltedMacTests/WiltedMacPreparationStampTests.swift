@@ -19,49 +19,34 @@ final class WiltedMacPreparationStampTests: XCTestCase {
     func testStampedSuccessfulRunNamesTheBuildAndEngine() throws {
         let itemID = try makeItemID()
         let revisionID = try makeRevisionID("7")
-        let run = try succeededRun(
-            itemID: itemID, revisionID: revisionID,
-            stamp: (appVersion: "0.7.0 (12, abc1234567)", engineVersion: "podcast-preparation-v8",
-                    codeRevision: "d9e8fb14de"))
+        let cases: [(label: String, stamp: BuildStamp?, semanticVersion: String, expected: String)] = [
+            ("full stamp",
+             (appVersion: "0.7.0 (12, abc1234567)", engineVersion: "podcast-preparation-v8",
+              codeRevision: "d9e8fb14de"),
+             "podcast-preparation-v8",
+             "Prepared by Wilted 0.7.0 (12, abc1234567) · ad engine v8 (d9e8fb14de)"),
+            ("no code revision",
+             (appVersion: "0.7.0 (12, abc1234567)", engineVersion: "podcast-preparation-v8",
+              codeRevision: nil),
+             "podcast-preparation-v8",
+             "Prepared by Wilted 0.7.0 (12, abc1234567) · ad engine v8"),
+            ("unstamped run",
+             nil, "podcast-preparation-v9",
+             "Prepared with ad engine v9 · app build not recorded")
+        ]
+        for (label, buildStamp, semanticVersion, expected) in cases {
+            let run = try succeededRun(itemID: itemID, revisionID: revisionID, stamp: buildStamp)
 
-        let stamp = try XCTUnwrap(WiltedMacPreparationStamp.make(
-            outcome: makeOutcome(itemID: itemID, revisionID: revisionID),
-            readyRevisionID: revisionID,
-            runs: [run]))
+            let stamp = try XCTUnwrap(WiltedMacPreparationStamp.make(
+                outcome: makeOutcome(
+                    itemID: itemID, revisionID: revisionID, semanticVersion: semanticVersion),
+                readyRevisionID: revisionID,
+                runs: [run]), label)
 
-        XCTAssertEqual(stamp.prepared, "Prepared by Wilted 0.7.0 (12, abc1234567) · ad engine v8 (d9e8fb14de)")
-        XCTAssertNil(stamp.lastFailure)
-        XCTAssertNil(stamp.failureDetail)
-    }
-
-    func testStampedSuccessfulRunWithoutCodeRevisionOmitsIt() throws {
-        let itemID = try makeItemID()
-        let revisionID = try makeRevisionID("7")
-        let run = try succeededRun(
-            itemID: itemID, revisionID: revisionID,
-            stamp: (appVersion: "0.7.0 (12, abc1234567)", engineVersion: "podcast-preparation-v8",
-                    codeRevision: nil))
-
-        let stamp = try XCTUnwrap(WiltedMacPreparationStamp.make(
-            outcome: makeOutcome(itemID: itemID, revisionID: revisionID),
-            readyRevisionID: revisionID,
-            runs: [run]))
-
-        XCTAssertEqual(stamp.prepared, "Prepared by Wilted 0.7.0 (12, abc1234567) · ad engine v8")
-    }
-
-    func testUnstampedSuccessfulRunFallsBackToTheSemanticVersion() throws {
-        let itemID = try makeItemID()
-        let revisionID = try makeRevisionID("7")
-        let run = try succeededRun(itemID: itemID, revisionID: revisionID, stamp: nil)
-
-        let stamp = try XCTUnwrap(WiltedMacPreparationStamp.make(
-            outcome: makeOutcome(
-                itemID: itemID, revisionID: revisionID, semanticVersion: "podcast-preparation-v9"),
-            readyRevisionID: revisionID,
-            runs: [run]))
-
-        XCTAssertEqual(stamp.prepared, "Prepared with ad engine v9 · app build not recorded")
+            XCTAssertEqual(stamp.prepared, expected, label)
+            XCTAssertNil(stamp.lastFailure, label)
+            XCTAssertNil(stamp.failureDetail, label)
+        }
     }
 
     // MARK: Failure line
@@ -112,48 +97,41 @@ final class WiltedMacPreparationStampTests: XCTestCase {
         XCTAssertEqual(stamp.preparedRevisionID, revisionID.rawValue)
         XCTAssertEqual(stamp.timeSavedSummary(for: revisionID.rawValue), stamp.timeSavedSummary)
         XCTAssertNil(stamp.timeSavedSummary(for: "rev-older"), "the player names only its loaded revision")
-    }
 
-    func testSavedTimeSummarySupportsAdsOnlyAndPausesOnly() throws {
-        let itemID = try makeItemID()
-        let revisionID = try makeRevisionID("7")
-        let adsOnly = try succeededRun(
-            itemID: itemID, revisionID: revisionID, stamp: nil,
-            workerResult: ["removedSeconds": "300.000"])
-        let pausesOnly = try succeededRun(
-            itemID: itemID, revisionID: revisionID, stamp: nil,
-            workerResult: ["removedSeconds": "0.000", "silenceRemovedSeconds": "120.000"])
-
-        let adsStamp = try XCTUnwrap(WiltedMacPreparationStamp.make(
-            outcome: makeOutcome(itemID: itemID, revisionID: revisionID),
-            readyRevisionID: revisionID, runs: [adsOnly]))
-        let pausesStamp = try XCTUnwrap(WiltedMacPreparationStamp.make(
-            outcome: makeOutcome(itemID: itemID, revisionID: revisionID),
-            readyRevisionID: revisionID, runs: [pausesOnly]))
-
-        XCTAssertEqual(adsStamp.timeSavedSummary, "Saved 5 min: 5 of ads")
-        XCTAssertEqual(pausesStamp.timeSavedSummary, "Saved 2 min: 2 of pauses")
-    }
-
-    func testSavedTimeSummaryRejectsZeroMalformedAndMismatchedEvidence() throws {
-        let itemID = try makeItemID()
-        let revisionID = try makeRevisionID("7")
-        let zero = try succeededRun(
-            itemID: itemID, revisionID: revisionID, stamp: nil,
-            workerResult: ["removedSeconds": "0.000"])
-        let malformed = try succeededRun(
-            itemID: itemID, revisionID: revisionID, stamp: nil,
-            workerResult: ["removedSeconds": "NaN", "silenceRemovedSeconds": "120"])
-        let otherRevision = try succeededRun(
-            itemID: itemID, revisionID: makeRevisionID("8"), stamp: nil,
-            workerResult: ["removedSeconds": "300", "silenceRemovedSeconds": "120"])
-
-        for run in [zero, malformed, otherRevision] {
-            let stamp = WiltedMacPreparationStamp.make(
+        // One lone run per case: what the worker measured decides the summary.
+        let otherRevision = try makeRevisionID("8")
+        let cases: [(label: String, run: PreparationRunSummary, expected: String?)] = [
+            ("ads only", try succeededRun(
+                itemID: itemID, revisionID: revisionID, stamp: nil,
+                workerResult: ["removedSeconds": "300.000"]),
+             "Saved 5 min: 5 of ads"),
+            ("pauses only", try succeededRun(
+                itemID: itemID, revisionID: revisionID, stamp: nil,
+                workerResult: ["removedSeconds": "0.000", "silenceRemovedSeconds": "120.000"]),
+             "Saved 2 min: 2 of pauses"),
+            ("zero", try succeededRun(
+                itemID: itemID, revisionID: revisionID, stamp: nil,
+                workerResult: ["removedSeconds": "0.000"]),
+             nil),
+            ("malformed", try succeededRun(
+                itemID: itemID, revisionID: revisionID, stamp: nil,
+                workerResult: ["removedSeconds": "NaN", "silenceRemovedSeconds": "120"]),
+             nil),
+            ("another revision", try succeededRun(
+                itemID: itemID, revisionID: otherRevision, stamp: nil,
+                workerResult: ["removedSeconds": "300", "silenceRemovedSeconds": "120"]),
+             nil)
+        ]
+        for (label, run, expected) in cases {
+            let single = WiltedMacPreparationStamp.make(
                 outcome: makeOutcome(itemID: itemID, revisionID: revisionID),
                 readyRevisionID: revisionID,
                 runs: [run])
-            XCTAssertNil(stamp?.timeSavedSummary)
+            if let expected {
+                XCTAssertEqual(single?.timeSavedSummary, expected, label)
+            } else {
+                XCTAssertNil(single?.timeSavedSummary, label)
+            }
         }
     }
 
@@ -178,35 +156,25 @@ final class WiltedMacPreparationStampTests: XCTestCase {
 
     func testInvalidOutcomeShowsNoPreparedLine() throws {
         let itemID = try makeItemID()
-        let revisionID = try makeRevisionID("7")
-        let run = try succeededRun(
-            itemID: itemID, revisionID: revisionID,
-            stamp: (appVersion: "0.7.0 (12, abc1234567)", engineVersion: "podcast-preparation-v8",
-                    codeRevision: "d9e8fb14de"))
-
-        let stamp = WiltedMacPreparationStamp.make(
-            outcome: makeOutcome(itemID: itemID, revisionID: revisionID, eligibility: .invalid),
-            readyRevisionID: revisionID,
-            runs: [run])
-
-        XCTAssertNil(stamp?.prepared)
-    }
-
-    func testOutcomeForAnotherRevisionShowsNoPreparedLine() throws {
-        let itemID = try makeItemID()
         let readyRevisionID = try makeRevisionID("7")
         let staleRevisionID = try makeRevisionID("8")
-        let staleRun = try succeededRun(
-            itemID: itemID, revisionID: staleRevisionID,
-            stamp: (appVersion: "0.7.0 (12, abc1234567)", engineVersion: "podcast-preparation-v8",
-                    codeRevision: "d9e8fb14de"))
+        let buildStamp: BuildStamp = (
+            appVersion: "0.7.0 (12, abc1234567)", engineVersion: "podcast-preparation-v8",
+            codeRevision: "d9e8fb14de")
+        let ready = try succeededRun(itemID: itemID, revisionID: readyRevisionID, stamp: buildStamp)
+        let stale = try succeededRun(itemID: itemID, revisionID: staleRevisionID, stamp: buildStamp)
+        let cases: [(label: String, outcome: PodcastPreparationOutcome, run: PreparationRunSummary)] = [
+            ("invalid eligibility",
+             makeOutcome(itemID: itemID, revisionID: readyRevisionID, eligibility: .invalid), ready),
+            ("outcome for another revision",
+             makeOutcome(itemID: itemID, revisionID: staleRevisionID), stale)
+        ]
+        for (label, outcome, run) in cases {
+            let stamp = WiltedMacPreparationStamp.make(
+                outcome: outcome, readyRevisionID: readyRevisionID, runs: [run])
 
-        let stamp = WiltedMacPreparationStamp.make(
-            outcome: makeOutcome(itemID: itemID, revisionID: staleRevisionID),
-            readyRevisionID: readyRevisionID,
-            runs: [staleRun])
-
-        XCTAssertNil(stamp?.prepared)
+            XCTAssertNil(stamp?.prepared, label)
+        }
     }
 
     func testNoOutcomeAndNoRunsGivesNil() {
