@@ -190,71 +190,37 @@ final class LibraryMacOrderSurfacesTests: XCTestCase {
 
     // MARK: - Default Order Tests (.playOrder)
 
-    func testCarEpisodeListDefaultModeEqualsToday() async throws {
+    /// One rig serves every surface: building it (server, four cached files, model refresh) dominates the cost.
+    func testEverySurfaceKeepsTodaysOrderInDefaultMode() async throws {
         let rig = try await makeFixtureRig()
         XCTAssertEqual(rig.model.listOrder, .playOrder)
 
         let list = CarEpisodeList.make(model: rig.model, playingID: nil)
-        XCTAssertEqual(episodeIDs(list), ["b2", "a1", "b1", "c0"])
-    }
-
-    func testCarShowListMakeDefaultModeEqualsToday() async throws {
-        let rig = try await makeFixtureRig()
-        XCTAssertEqual(rig.model.listOrder, .playOrder)
+        XCTAssertEqual(episodeIDs(list), ["b2", "a1", "b1", "c0"], "car episode list")
 
         let shows = CarShowList.make(
             rows: rig.model.queued, onPhone: rig.model.preparedIDs.onPhone,
             progress: rig.model.progress, finished: rig.model.finished,
             limit: 12, order: rig.model.listOrder)
-        XCTAssertEqual(shows.map(\.title), ["Show B", "Show A", "Show C"])
-    }
+        XCTAssertEqual(shows.map(\.title), ["Show B", "Show A", "Show C"], "car show list")
 
-    func testCarShowListEpisodesDefaultModeEqualsToday() async throws {
-        let rig = try await makeFixtureRig()
-        XCTAssertEqual(rig.model.listOrder, .playOrder)
-
-        let list = CarShowList.episodes(
+        let showEpisodes = CarShowList.episodes(
             of: .source(id("src-b")), rows: rig.model.queued, onPhone: rig.model.preparedIDs.onPhone,
             playingID: nil, progress: rig.model.progress, finished: rig.model.finished,
             limit: 12, order: rig.model.listOrder)
-        XCTAssertEqual(episodeIDs(list), ["b2", "b1"])
-    }
-
-    func testSiriVoiceSnapshotDefaultModeEqualsToday() async throws {
-        let rig = try await makeFixtureRig()
-        XCTAssertEqual(rig.model.listOrder, .playOrder)
+        XCTAssertEqual(episodeIDs(showEpisodes), ["b2", "b1"], "car show episodes")
 
         let snapshot = await rig.voiceTarget.voiceSnapshot()
-        XCTAssertEqual(snapshot.downloaded.map(\.id.rawValue), ["b2", "a1", "b1", "c0"])
-        XCTAssertEqual(snapshot.downloaded.first?.id.rawValue, "b2")
+        XCTAssertEqual(snapshot.downloaded.map(\.id.rawValue), ["b2", "a1", "b1", "c0"], "Siri downloaded")
+        XCTAssertEqual(snapshot.downloaded.first?.id.rawValue, "b2", "Siri first downloaded")
         // The in-progress show first, then every queued show in queue order (Show C's episode is slot 0).
-        XCTAssertEqual(snapshot.knownShowTitles, ["Show B", "Show C", "Show A"])
-    }
-
-    func testWatchUpNextDefaultModeEqualsToday() async throws {
-        let rig = try await makeFixtureRig()
-        XCTAssertEqual(rig.model.listOrder, .playOrder)
+        XCTAssertEqual(snapshot.knownShowTitles, ["Show B", "Show C", "Show A"], "Siri known shows")
 
         let upNext = rig.watchSource.currentUpNext
-        XCTAssertEqual(upNext.map(\.episodeID), ["b2", "a1", "b1", "c0"])
+        XCTAssertEqual(upNext.map(\.episodeID), ["b2", "a1", "b1", "c0"], "watch up next")
     }
 
     // MARK: - Change Observation & Source Assertions
-
-    func testWatchBridgeChangesEmitsWhenModelListOrderChanges() async throws {
-        let rig = try await makeFixtureRig()
-        let expectation = expectation(description: "changes emits on model.listOrder change")
-        var ready = false
-        let cancellable = rig.watchSource.changes.sink { _ in
-            if ready {
-                expectation.fulfill()
-            }
-        }
-        ready = true
-        rig.model.listOrder = .mac
-        await fulfillment(of: [expectation], timeout: 2.0)
-        _ = cancellable
-    }
 
     func testWatchBridgePublishesWhenModelListOrderChanges() async throws {
         let rig = try await makeFixtureRig()
