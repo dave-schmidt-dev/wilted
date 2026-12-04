@@ -110,14 +110,11 @@ final class WiltedMacLabellerWaitTests: XCTestCase {
         XCTAssertEqual(offPeak.detail, "Waiting to prepare.")
     }
 
-    func testOffPeakDeferralShowsNoWaitingStamp() {
-        let stamp = WiltedMacPreparationStamp.make(
-            outcome: nil, readyRevisionID: nil, runs: [], labellingWait: nil)
-        XCTAssertNil(stamp)
-    }
-
     @MainActor
     func testStaleOrNonDeferredTicketShowsNoWaitingStampLines() throws {
+        XCTAssertNil(WiltedMacPreparationStamp.make(
+            outcome: nil, readyRevisionID: nil, runs: [], labellingWait: nil),
+                     "an off-peak deferral with no run at all shows no waiting stamp")
         let itemID = try ItemID(rawValue: "item-" + String(repeating: "b", count: 64))
         let requestID = WiltedMacModel.podcastRequestPrefix + itemID.rawValue
         let when = Timestamp(retry)
