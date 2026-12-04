@@ -36,22 +36,6 @@ final class WiltedMacRulePreviewParityTests: XCTestCase {
             XCTAssertTrue(feedText.contains(fact), "feed preview draws \(fact): \(feedText)")
         }
         XCTAssertTrue(feedText.contains("02"), "feed preview draws ordinal: \(feedText)")
-        for (appearance, colorScheme) in [("light", ColorScheme.light), ("dark", .dark)] {
-            let playlistCapture = playlistRow
-                .environment(\.colorScheme, colorScheme)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .background(WiltedTheme.color(.page, scheme: colorScheme))
-            let playlistBitmap = try WiltedMacHeadless.render(
-                playlistCapture, size: CGSize(width: 680, height: 150))
-            try retain(playlistBitmap, named: "rule-preview-smart-playlist-\(appearance)")
-            let feedCapture = feedRow
-                .environment(\.colorScheme, colorScheme)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .background(WiltedTheme.color(.page, scheme: colorScheme))
-            let feedBitmap = try WiltedMacHeadless.render(
-                feedCapture, size: CGSize(width: 760, height: 170))
-            try retain(feedBitmap, named: "rule-preview-feed-rules-\(appearance)")
-        }
         await model.close()
     }
 
@@ -200,15 +184,6 @@ final class WiltedMacRulePreviewParityTests: XCTestCase {
 
     private func renderedText<V: View>(_ view: V, size: CGSize) throws -> String {
         try WiltedMacHeadless.recognizedLines(view, size: size).map(\.text).joined(separator: " ")
-    }
-
-    private func retain(_ bitmap: NSBitmapImageRep, named name: String) throws {
-        let attachment = XCTAttachment(
-            data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])),
-            uniformTypeIdentifier: "public.png")
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
     }
 
     private func accessibilitySnapshot<V: View>(
