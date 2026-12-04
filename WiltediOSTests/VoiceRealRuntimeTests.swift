@@ -148,6 +148,11 @@ final class VoiceRealRuntimeTests: XCTestCase {
     func testPlayEpisodeAndPlayLatestPickFromTheDownloadedSet() async throws {
         let rig = try await coldRuntime(episodes: library, onPhone: ["ep-a", "ep-b", "ep-c"])
 
+        // First on the cold runtime, while nothing has started: the play order, not the newest published.
+        _ = try await PlayFirstEpisodeIntent().perform()
+        XCTAssertEqual(rig.runtime.player.item?.entryID.rawValue, "ep-a", "nothing started: the oldest published leads, ep-b is the newest")
+        XCTAssertTrue(rig.engine.isPlaying)
+
         let named = PlayEpisodeIntent()
         named.episode = EpisodeEntity(VoiceEpisode(id: try ItemID(rawValue: "ep-c"), title: "Tide Pools", showTitle: "The Show"))
         _ = try await named.perform()
@@ -158,13 +163,6 @@ final class VoiceRealRuntimeTests: XCTestCase {
         rig.runtime.model.refreshProgress()
         _ = try await PlayFirstEpisodeIntent().perform()
         XCTAssertEqual(rig.runtime.player.item?.entryID.rawValue, "ep-c", "an episode partway through leads the play order")
-        XCTAssertTrue(rig.engine.isPlaying)
-    }
-
-    func testPlayFirstFollowsThePlayOrderNotTheNewestPublished() async throws {
-        let rig = try await coldRuntime(episodes: library, onPhone: ["ep-a", "ep-b", "ep-c"])
-        _ = try await PlayFirstEpisodeIntent().perform()
-        XCTAssertEqual(rig.runtime.player.item?.entryID.rawValue, "ep-a", "nothing started: the oldest published leads, ep-b is the newest")
         XCTAssertTrue(rig.engine.isPlaying)
     }
 
