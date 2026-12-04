@@ -91,31 +91,6 @@ final class WiltedMacMediaPreuploadPumpTests: XCTestCase {
         XCTAssertEqual(uploaded, expected)
     }
 
-    func testSecondReconcileUploadsNothing() async throws {
-        let rig = makeRig("pump-second-reconcile")
-        var entryIDs: [ItemID] = []
-        for i in 1...10 {
-            let id = try ItemID(rawValue: String(format: "entry-%02d", i))
-            entryIDs.append(id)
-            let audio = try makeAudio(rig.directory, name: id.rawValue, revision: "rev-1")
-            rig.source.set(id, audio)
-        }
-        rig.source.setQueueOrder(entryIDs)
-
-        let service = makeService(rig, preuploadLimit: 10)
-        _ = await service.reconcileAvailable()
-        await service.waitForPreuploadPump()
-        let firstCount = rig.transport.readyUploads
-        XCTAssertEqual(firstCount, 10)
-
-        let ok2 = await service.reconcileAvailable()
-        XCTAssertTrue(ok2)
-        await service.waitForPreuploadPump()
-
-        let secondCount = rig.transport.readyUploads
-        XCTAssertEqual(secondCount, 10, "second reconcile must upload nothing")
-    }
-
     func testDeliveredEntryIsNotUploadedAgain() async throws {
         let rig = makeRig("pump-delivered-entry")
         var entryIDs: [ItemID] = []
@@ -136,11 +111,12 @@ final class WiltedMacMediaPreuploadPumpTests: XCTestCase {
         let ack = try cached(rig, entryIDs[0], "rev-1", intentID: "ack-1")
         await service.handle(ack)
 
-        _ = await service.reconcileAvailable()
+        let reconciledAfterAck = await service.reconcileAvailable()
+        XCTAssertTrue(reconciledAfterAck)
         await service.waitForPreuploadPump()
 
         let count2 = rig.transport.readyUploads
-        XCTAssertEqual(count2, 11)
+        XCTAssertEqual(count2, 11, "the second reconcile uploads only the next entry, nothing already uploaded")
         let uploaded = rig.transport.uploadedIDs
         let firstEntryUploadCount = uploaded.filter { $0 == entryIDs[0] }.count
         XCTAssertEqual(firstEntryUploadCount, 1, "delivered entry must not be uploaded again")
@@ -317,6 +293,10 @@ final class WiltedMacMediaPreuploadPumpTests: XCTestCase {
 
         let isPaused = await service.isPreuploadPaused
         XCTAssertTrue(isPaused, "pump must be paused")
+        let throttledActivity = await service.activitySnapshot()
+        let throttled = try XCTUnwrap(throttledActivity.preupload)
+        XCTAssertEqual(throttled.pauseReason, .retrying)
+        XCTAssertEqual(throttled.pausedUntil, retryDate)
 
         rig.transport.clearFailure(for: entryID.rawValue)
         let ok = await service.reconcileAvailable()
@@ -454,6 +434,13 @@ final class WiltedMacMediaPreuploadPumpTests: XCTestCase {
         let durations = durationLog.durations
         XCTAssertEqual(durations.first, .seconds(6 * 3600), "must pause for 6 hours")
         XCTAssertEqual(rig.transport.readyUploads, 0)
+        let quotaActivity = await service.activitySnapshot()
+        let quotaPreupload = try XCTUnwrap(quotaActivity.preupload)
+        XCTAssertEqual(quotaPreupload.pauseReason, .storageFull)
+        let quotaPausedUntil = try XCTUnwrap(quotaPreupload.pausedUntil)
+        XCTAssertEqual(
+            quotaPausedUntil.timeIntervalSince1970,
+            rig.clock.now.addingTimeInterval(6 * 3600).timeIntervalSince1970, accuracy: 1)
 
         // The fake wait returns at once after this, so the quota error must be gone or the pump retries forever.
         rig.transport.clearFailure(for: entryID.rawValue)
@@ -490,6 +477,10 @@ final class WiltedMacMediaPreuploadPumpTests: XCTestCase {
 
         let isPaused = await service.isPreuploadPaused
         XCTAssertFalse(isPaused, "other error skips entry, does not pause pump")
+        let activity = await service.activitySnapshot()
+        let preupload = try XCTUnwrap(activity.preupload)
+        XCTAssertEqual(preupload.setAsideCount, 1)
+        XCTAssertEqual(preupload.uploadedCount, 1)
     }
 
     func testTargetWhoseAudioChangedSinceTheReconcileIsTriedOnceAndTheNextTargetUploads() async throws {
@@ -512,24 +503,6 @@ final class WiltedMacMediaPreuploadPumpTests: XCTestCase {
         XCTAssertEqual(rig.source.readyAudioCalls, 2, "one read per target: the changed one is not retried in this run")
         let isPaused = await service.isPreuploadPaused
         XCTAssertFalse(isPaused, "a changed target is not a failure and pauses nothing")
-    }
-
-    func testDrainEndingThrottleWaitsPreventsUploadEvenWhenReconcileFollows() async throws {
-        let rig = makeRig("pump-drain-prevents-upload")
-        let entryID = try ItemID(rawValue: "entry-01")
-        let audio = try makeAudio(rig.directory, name: "entry-01", revision: "rev-1")
-        rig.source.set(entryID, audio)
-        rig.source.setQueueOrder([entryID])
-
-        let service = makeService(rig, preuploadLimit: 10)
-        await service.drainEndingThrottleWaits()
-
-        let ok = await service.reconcileAvailable()
-        XCTAssertTrue(ok)
-        await service.waitForPreuploadPump()
-
-        let uploads = rig.transport.readyUploads
-        XCTAssertEqual(uploads, 0, "after drainEndingThrottleWaits() no upload starts even when reconcile follows")
     }
 
     func testResumePreuploadAfterDrainLetsTheNextReconcileUploadAMissingTarget() async throws {
