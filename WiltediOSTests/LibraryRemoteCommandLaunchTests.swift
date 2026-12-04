@@ -123,26 +123,25 @@ final class LibraryRemoteCommandLaunchTests: XCTestCase {
 
     // MARK: Registered at launch, kept with nothing loaded
 
+    /// Registering the handlers loads nothing and takes no audio session, from either launch entry point
+    /// (was `testBootstrapRegistersHandlersBeforeAnythingLoads` and `testPrepareRegistersHandlersWithNothingLoaded`).
     func testBootstrapRegistersHandlersBeforeAnythingLoads() async throws {
-        let rig = try await makeRig(queued: ["a"], onPhone: ["a"])
-        XCTAssertNil(rig.remote.handler)
+        for entryPoint in ["bootstrap", "prepare"] {
+            let rig = try await makeRig(queued: ["a"], onPhone: ["a"])
+            if entryPoint == "bootstrap" {
+                XCTAssertNil(rig.remote.handler, "bootstrap: nothing registered before it runs")
+                rig.runtime.bootstrapBackgroundEntryPoints()
+            } else {
+                await rig.runtime.prepare()
+            }
 
-        rig.runtime.bootstrapBackgroundEntryPoints()
-
-        _ = try handler(rig)
-        XCTAssertNil(rig.player.item)
-        XCTAssertFalse(rig.model.localStateLoaded, "registering handlers loads nothing")
-        XCTAssertEqual(rig.session.activations, 0, "registering handlers never takes the audio session")
-    }
-
-    func testPrepareRegistersHandlersWithNothingLoaded() async throws {
-        let rig = try await makeRig(queued: ["a"], onPhone: ["a"])
-
-        await rig.runtime.prepare()
-
-        _ = try handler(rig)
-        XCTAssertNil(rig.player.item, "prepare never loads an episode on its own")
-        XCTAssertEqual(rig.session.activations, 0)
+            XCTAssertNotNil(rig.remote.handler, "\(entryPoint): the system command handlers are registered")
+            XCTAssertNil(rig.player.item, "\(entryPoint): never loads an episode on its own")
+            if entryPoint == "bootstrap" {
+                XCTAssertFalse(rig.model.localStateLoaded, "bootstrap: registering handlers loads nothing")
+            }
+            XCTAssertEqual(rig.session.activations, 0, "\(entryPoint): registering handlers never takes the audio session")
+        }
     }
 
     func testBootstrapThenPrepareKeepsTheLaunchTimeHandler() async throws {
@@ -241,29 +240,25 @@ final class LibraryRemoteCommandLaunchTests: XCTestCase {
         XCTAssertEqual(rig.player.item?.entryID, id("b"))
     }
 
+    /// Play with nothing playable is refused and starts nothing: with no episode on the phone, and with every
+    /// on-phone episode completed (was `testIdlePlayFailsWhenNothingIsOnThePhone` and `testIdlePlayFailsWhenEveryOnPhoneEpisodeIsCompleted`).
     func testIdlePlayFailsWhenNothingIsOnThePhone() async throws {
-        let rig = try await makeRig(queued: ["a", "b"], onPhone: [])
-        await rig.runtime.prepare()
+        for allCompleted in [false, true] {
+            let label = allCompleted ? "every on-phone episode completed" : "nothing on the phone"
+            let rig = try await makeRig(queued: ["a", "b"], onPhone: allCompleted ? ["a", "b"] : [])
+            await rig.runtime.prepare()
+            if allCompleted {
+                try seed("a", position: 1_800, at: 1_000, in: rig.model)
+                try seed("b", position: 1_800, at: 2_000, in: rig.model)
+            }
 
-        XCTAssertFalse(try handler(rig)(.play))
-        XCTAssertFalse(try handler(rig)(.togglePlayPause))
-        await settleOnClock(.milliseconds(50))
+            XCTAssertFalse(try handler(rig)(.play), "\(label): a finished episode is never restarted from the car")
+            if !allCompleted { XCTAssertFalse(try handler(rig)(.togglePlayPause), "\(label): toggle is refused too") }
+            await settleOnClock(.milliseconds(50))
 
-        XCTAssertNil(rig.player.item)
-        XCTAssertEqual(rig.session.activations, 0)
-    }
-
-    func testIdlePlayFailsWhenEveryOnPhoneEpisodeIsCompleted() async throws {
-        let rig = try await makeRig(queued: ["a", "b"], onPhone: ["a", "b"])
-        await rig.runtime.prepare()
-        try seed("a", position: 1_800, at: 1_000, in: rig.model)
-        try seed("b", position: 1_800, at: 2_000, in: rig.model)
-
-        XCTAssertFalse(try handler(rig)(.play), "a finished episode is never restarted from the car")
-        await settleOnClock(.milliseconds(50))
-
-        XCTAssertNil(rig.player.item)
-        XCTAssertEqual(rig.session.activations, 0)
+            XCTAssertNil(rig.player.item, "\(label)")
+            XCTAssertEqual(rig.session.activations, 0, "\(label)")
+        }
     }
 
     func testPlayBeforeTheLibraryLoadsWaitsForPrepareThenResumes() async throws {
