@@ -459,7 +459,8 @@ final class WiltedMacTerminationTests: XCTestCase {
 
         try fixture.sendQuit()
         try await fixture.waitForEvent("failed")
-        try await Task.sleep(for: .milliseconds(500))
+        // The journal writes "failed" after the cancel reply and the restore, so nothing is left to wait for.
+        XCTAssertEqual(try fixture.events().filter { $0["event"] == "reply" }.map { $0["detail"] }, ["cancel"])
         XCTAssertTrue(fixture.isRunning, "a cancelled quit leaves the app open")
 
         try fixture.sendQuit()
@@ -758,7 +759,7 @@ final class TerminationFixtureProcess {
         XCTAssertEqual(summary.state.rawValue, playhead["summaryState"])
         XCTAssertEqual(String(summary.measured.playedMilliseconds), playhead["playedMilliseconds"],
                        "the reopened totals are the drained totals")
-        // The fixture plays for 1.5 s after its seek before reporting ready;
+        // The fixture's listening clock is moved on 1.5 s after its seek before it reports ready;
         // only the quit drain's pause checkpoint can have committed that time.
         XCTAssertGreaterThanOrEqual(summary.measured.playedMilliseconds, 1_400)
     }
