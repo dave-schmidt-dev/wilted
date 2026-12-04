@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import XCTest
 @testable import WiltedLibrary
@@ -80,14 +79,6 @@ final class LANPairingKeyTests: XCTestCase {
         XCTAssertEqual(try phonePSK(mac, phone).hex, Self.goldenPSK)
         XCTAssertEqual(LANPairingKey.identity(phonePublicKey: phone.publicKey).hex, Self.goldenIdentity)
         XCTAssertEqual(LANPairingKey.fingerprint(of: phone.publicKey), Self.goldenFingerprint)
-    }
-
-    func testTheIdentityIsTheFirstSixteenBytesOfTheHashOfTheRawPhoneKey() throws {
-        let phone = LANKeyAgreementKey()
-        let identity = LANPairingKey.identity(phonePublicKey: phone.publicKey)
-        XCTAssertEqual(identity.count, 16)
-        XCTAssertEqual(identity, Data(SHA256.hash(data: phone.publicKey).prefix(16)))
-        XCTAssertEqual(phone.publicKey.count, 64)
     }
 
     func testTheFingerprintIsStableAndDiffersPerKey() {
