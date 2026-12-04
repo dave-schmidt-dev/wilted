@@ -5,15 +5,6 @@ import WiltedProducer
 @testable import WiltedMac
 
 extension WiltedVisualSystemTests {
-    func testEpisodeDownloadPresentationCoversEveryLifecycleState() {
-        let values: [WiltedMacEpisodeDownloadState] = [
-            .notDownloaded, .queued, .downloading(received: 2, expected: 10),
-            .completed, .failed, .cancelled
-        ]
-        XCTAssertEqual(values.count, 6)
-        XCTAssertNotEqual(values[1], values[4])
-    }
-
     func testEpisodeRowsKeepThreeFactualLinesAndLifecycleInTheirAction() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let source = try WiltedMacSource.views(root: root)
@@ -136,33 +127,25 @@ extension WiltedVisualSystemTests {
         }
     }
 
+    /// One loop over both schemes: the leaf colour against page and card, primary and secondary text against
+    /// the page, and every producer-surface token against the card (body and status text sit on `.card`, a
+    /// pairing that shipped untested until the Mac producer screens adopted the token set). A failing
+    /// pairing names its scheme, token and surface.
     func testLightAndDarkLeafPassReadableContrast() {
         XCTAssertEqual(WiltedTheme.lightHex[.wiltedLeaf], 0x4D6B22)
         for scheme in [ColorScheme.light, .dark] {
             let page = WiltedTheme.hex(for: .page, scheme: scheme)
             let card = WiltedTheme.hex(for: .card, scheme: scheme)
             let leaf = WiltedTheme.hex(for: .wiltedLeaf, scheme: scheme)
-            XCTAssertGreaterThanOrEqual(WiltedTheme.contrastRatio(leaf, page), 4.5)
-            XCTAssertGreaterThanOrEqual(WiltedTheme.contrastRatio(leaf, card), 4.5)
-        }
-    }
-
-    func testPrimaryAndSecondaryTextPassReadableContrast() {
-        for scheme in [ColorScheme.light, .dark] {
-            let page = WiltedTheme.hex(for: .page, scheme: scheme)
-            let primary = WiltedTheme.hex(for: .primaryText, scheme: scheme)
-            let secondary = WiltedTheme.hex(for: .secondaryText, scheme: scheme)
-            XCTAssertGreaterThanOrEqual(WiltedTheme.contrastRatio(primary, page), 4.5)
-            XCTAssertGreaterThanOrEqual(WiltedTheme.contrastRatio(secondary, page), 4.5)
-        }
-    }
-
-    /// The producer surfaces put body and status text on `.card`, not just on
-    /// `.page`. That pairing shipped untested until the Mac producer screens
-    /// adopted the token set, so it is asserted here rather than assumed.
-    func testCardTextPairingsPassReadableContrast() {
-        for scheme in [ColorScheme.light, .dark] {
-            let card = WiltedTheme.hex(for: .card, scheme: scheme)
+            XCTAssertGreaterThanOrEqual(WiltedTheme.contrastRatio(leaf, page), 4.5, "leaf on page in \(scheme)")
+            XCTAssertGreaterThanOrEqual(WiltedTheme.contrastRatio(leaf, card), 4.5, "leaf on card in \(scheme)")
+            for token in [WiltedTheme.ColorToken.primaryText, .secondaryText] {
+                let foreground = WiltedTheme.hex(for: token, scheme: scheme)
+                XCTAssertGreaterThanOrEqual(
+                    WiltedTheme.contrastRatio(foreground, page), 4.5,
+                    "\(token) on page fails readable contrast in \(scheme)"
+                )
+            }
             for token in [WiltedTheme.ColorToken.primaryText, .secondaryText, .success, .error, .progress] {
                 let foreground = WiltedTheme.hex(for: token, scheme: scheme)
                 XCTAssertGreaterThanOrEqual(

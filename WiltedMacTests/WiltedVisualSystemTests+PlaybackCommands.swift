@@ -194,8 +194,6 @@ extension WiltedVisualSystemTests {
                     }
                     XCTAssertFalse(anchors.isEmpty, "\(name): player detail/transport anchors must be rendered")
                 }
-                let attachment = XCTAttachment(data: try XCTUnwrap(frame.bitmap.representation(using: .png, properties: [:])), uniformTypeIdentifier: "public.png")
-                attachment.name = "in-button-\(name)-\(phase)"; attachment.lifetime = .keepAlways; add(attachment)
                 return anchors
             }
         }
