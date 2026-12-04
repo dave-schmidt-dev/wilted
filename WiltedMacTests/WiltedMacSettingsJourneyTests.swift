@@ -28,11 +28,6 @@ final class WiltedMacSettingsJourneyTests: XCTestCase {
             }
             else { for value in ["1h 02m", "2m 00s", "45s", "15s", "1h 30m", "59s", "1.23 GB"] { XCTAssertTrue(text.contains(value), text) } }
             XCTAssertFalse(text.contains(" min"), text); XCTAssertFalse(text.contains("seconds"), text)
-            for dark in [false, true] {
-                let bitmap = try WiltedMacHeadless.render(view.environment(\.colorScheme, dark ? .dark : .light), size: size)
-                let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])), uniformTypeIdentifier: "public.png")
-                attachment.name = "formats-statistics-\(zero ? "zero" : "measured")-\(dark ? "dark" : "light")"; attachment.lifetime = .keepAlways; add(attachment)
-            }
         }
     }
 
@@ -47,7 +42,6 @@ final class WiltedMacSettingsJourneyTests: XCTestCase {
             .general, model: model, view: mounted.view, window: mounted.window)
         XCTAssertTrue(appearance.contains("Appearance"), appearance)
         XCTAssertFalse(appearance.contains("Applies to every screen"), appearance)
-        try retainCopyEvidence(WiltedMacHeadless.snapshot(of: mounted.view), name: "settings-inline-light")
         let automation = try await visibleSettingsText(
             .newEpisodes, model: model, view: mounted.view, window: mounted.window)
         XCTAssertTrue(automation.contains("Feed checks"), automation)
@@ -73,18 +67,8 @@ final class WiltedMacSettingsJourneyTests: XCTestCase {
         ] {
             let size = CGSize(width: 400, height: 420)
             let text = try WiltedMacHeadless.recognizedText(help, size: size).joined(separator: " ")
-            XCTAssertTrue(text.localizedCaseInsensitiveContains(marker), text)
-            try retainCopyEvidence(WiltedMacHeadless.render(help, size: size), name: "settings-\(name)-help-light")
-            try retainCopyEvidence(WiltedMacHeadless.render(help.environment(\.colorScheme, .dark), size: size), name: "settings-\(name)-help-dark")
+            XCTAssertTrue(text.localizedCaseInsensitiveContains(marker), "\(name) help: \(text)")
         }
-    }
-
-    private func retainCopyEvidence(_ bitmap: NSBitmapImageRep, name: String) throws {
-        let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])),
-                                       uniformTypeIdentifier: "public.png")
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
     }
 
     private let held = "Account changed. Library changes are held for review"
