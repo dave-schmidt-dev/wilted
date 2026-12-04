@@ -76,68 +76,61 @@ final class LibraryRequestProgressTests: XCTestCase {
 
     // MARK: each stage's limit
 
-    /// Was `testNoStatusFailsAsMacNotAnsweringAfterTheSilenceLimit`: silence is a wait, not a failure.
-    func testNoStatusWaitsForTheMacAfterTheSilenceLimit() async throws {
-        let rig = try await makeRig(timing(silence: .milliseconds(150)))
-        let started = ContinuousClock.now
-        rig.model.performMediaAction(.request, entryID: rig.id(entry))
-        try await waitsOnTheMac(rig)
-        XCTAssertGreaterThanOrEqual(ContinuousClock.now - started, .milliseconds(150))
+    /// Every stage's limit ends in a visible wait for the Mac, never a failure, and never before that limit has
+    /// passed. Run on virtual time. Was `testNoStatusWaitsForTheMacAfterTheSilenceLimit` and the received, sending
+    /// and answered limit tests, each of which slept 150 to 300 ms of real time.
+    func testEachStageWaitsForTheMacAfterItsOwnLimit() async throws {
+        let cases: [(label: String, stage: LibraryMediaRequestStatus.Stage?, limits: LibraryMediaTiming, limit: Double)] = [
+            ("no status, silence limit", nil, timing(silence: .milliseconds(150)), 0.15),
+            ("received, queued limit", .received, timing(queued: .milliseconds(300)), 0.3),
+            ("sending, sending limit", .sending, timing(sending: .milliseconds(300)), 0.3),
+            ("answered, answered limit", .answered, timing(answered: .milliseconds(300)), 0.3)
+        ]
+        for (label, reported, limits, limit) in cases {
+            let time = VirtualTime()
+            let rig = try await makeRig(virtual(limits, time))
+            let started = time.now
+            if let reported {
+                let intent = try await request(rig)
+                try await rig.macReports(reported, intentID: intent, entry: entry)
+            } else {
+                rig.model.performMediaAction(.request, entryID: rig.id(entry))
+            }
+            await advance(time) { self.isWaitingOnTheMac(rig) }
+            XCTAssertTrue(isWaitingOnTheMac(rig), "\(label): the row waits for the Mac")
+            XCTAssertTrue(rig.model.mediaState(for: rig.id(entry)).isInFlight, "\(label): Cancel stays available while waiting")
+            let elapsedMilliseconds = (time.now.timeIntervalSince(started) * 1000).rounded()
+            XCTAssertGreaterThanOrEqual(elapsedMilliseconds, limit * 1000, "\(label): not before the limit has passed")
+        }
     }
 
+    private func isWaitingOnTheMac(_ rig: HandshakeRig) -> Bool {
+        rig.model.mediaState(for: rig.id(entry)).statusText().hasPrefix("Waiting for the Mac, checking again at")
+    }
+
+    /// A request that has reached the Mac keeps waiting past the silence limit, and the offer still completes
+    /// it. Covers the received and sending stages (was `testASendingRequestShowsItAndKeepsWaitingPastTheSilenceLimit` as well).
     func testAReceivedRequestKeepsWaitingPastTheSilenceLimit() async throws {
-        let time = VirtualTime()
-        let rig = try await makeRig(virtual(timing(silence: .milliseconds(300)), time))
-        let intent = try await request(rig)
-        try await rig.macReports(.received, intentID: intent, entry: entry)
-        await advance(time) { self.stage(rig) == .queued }
-        XCTAssertEqual(stage(rig), .queued, "the row says queued")
+        let cases: [(label: String, reported: LibraryMediaRequestStatus.Stage, shown: LibraryMediaRequestStage)] = [
+            ("received", .received, .queued), ("sending", .sending, .sending)
+        ]
+        for (label, reported, shown) in cases {
+            let time = VirtualTime()
+            let rig = try await makeRig(virtual(timing(silence: .milliseconds(300)), time))
+            let intent = try await request(rig)
+            try await rig.macReports(reported, intentID: intent, entry: entry)
+            await advance(time) { self.stage(rig) == shown }
+            XCTAssertEqual(stage(rig), shown, "\(label): the row says \(shown)")
 
-        await time.advance(by: 0.9) // three times the silence limit
-        XCTAssertEqual(stage(rig), .queued, "in line on the Mac is not silence")
-        XCTAssertTrue(rig.model.mediaState(for: rig.id(entry)).isInFlight)
+            await time.advance(by: 0.9) // three times the silence limit
+            XCTAssertEqual(stage(rig), shown, "\(label): being in line or sending on the Mac is not silence")
+            XCTAssertTrue(rig.model.mediaState(for: rig.id(entry)).isInFlight, "\(label): still in flight")
 
-        try await rig.macPublishesAudio(entry)
-        await advance(time) { rig.model.mediaState(for: rig.id(self.entry)) == .onPhone }
-        await rig.model.waitForMedia(entryID: rig.id(entry))
-        XCTAssertEqual(rig.model.mediaState(for: rig.id(entry)), .onPhone, "and the offer still completes it")
-    }
-
-    /// Was `testAReceivedRequestFailsOnlyAfterTheQueuedLimitWithNoStageChange`.
-    func testAReceivedRequestWaitsForTheMacOnlyAfterTheQueuedLimitWithNoStageChange() async throws {
-        let rig = try await makeRig(timing(queued: .milliseconds(300)))
-        let intent = try await request(rig)
-        let started = ContinuousClock.now
-        try await rig.macReports(.received, intentID: intent, entry: entry)
-        try await waitsOnTheMac(rig)
-        XCTAssertGreaterThanOrEqual(ContinuousClock.now - started, .milliseconds(300))
-    }
-
-    func testASendingRequestShowsItAndKeepsWaitingPastTheSilenceLimit() async throws {
-        let time = VirtualTime()
-        let rig = try await makeRig(virtual(timing(silence: .milliseconds(300)), time))
-        let intent = try await request(rig)
-        try await rig.macReports(.sending, intentID: intent, entry: entry)
-        await advance(time) { self.stage(rig) == .sending }
-        XCTAssertEqual(stage(rig), .sending, "the row says the Mac is sending")
-
-        await time.advance(by: 0.9)
-        XCTAssertEqual(stage(rig), .sending)
-
-        try await rig.macPublishesAudio(entry)
-        await advance(time) { rig.model.mediaState(for: rig.id(self.entry)) == .onPhone }
-        await rig.model.waitForMedia(entryID: rig.id(entry))
-        XCTAssertEqual(rig.model.mediaState(for: rig.id(entry)), .onPhone)
-    }
-
-    /// Was `testASendingRequestFailsAfterTheSendingLimit`.
-    func testASendingRequestWaitsForTheMacAfterTheSendingLimit() async throws {
-        let rig = try await makeRig(timing(sending: .milliseconds(300)))
-        let intent = try await request(rig)
-        let started = ContinuousClock.now
-        try await rig.macReports(.sending, intentID: intent, entry: entry)
-        try await waitsOnTheMac(rig)
-        XCTAssertGreaterThanOrEqual(ContinuousClock.now - started, .milliseconds(300))
+            try await rig.macPublishesAudio(entry)
+            await advance(time) { rig.model.mediaState(for: rig.id(self.entry)) == .onPhone }
+            await rig.model.waitForMedia(entryID: rig.id(entry))
+            XCTAssertEqual(rig.model.mediaState(for: rig.id(entry)), .onPhone, "\(label): and the offer still completes it")
+        }
     }
 
     func testAFailedStageEndsAtOnceWithTheMacsOwnWords() async throws {
@@ -157,16 +150,6 @@ final class LibraryRequestProgressTests: XCTestCase {
             await rig.model.waitForMedia(entryID: rig.id(entry))
             XCTAssertEqual(rig.model.mediaState(for: rig.id(entry)), .failed(LibraryAppModel.text(for: MediaFetchFailure.other)))
         }
-    }
-
-    /// Was `testAnAnsweredRequestWaitsForTheOfferThenFailsAfterTheAnsweredLimit`.
-    func testAnAnsweredRequestWaitsForTheOfferThenWaitsForTheMacAfterTheAnsweredLimit() async throws {
-        let rig = try await makeRig(timing(answered: .milliseconds(300)))
-        let intent = try await request(rig)
-        let started = ContinuousClock.now
-        try await rig.macReports(.answered, intentID: intent, entry: entry)
-        try await waitsOnTheMac(rig)
-        XCTAssertGreaterThanOrEqual(ContinuousClock.now - started, .milliseconds(300))
     }
 
     func testAnAnsweredRequestProceedsOnceTheOfferIsSeen() async throws {
