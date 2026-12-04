@@ -84,11 +84,10 @@ final class LibrarySettingsSupportDetailsTests: XCTestCase {
         XCTAssertTrue(hide.perform(customAction: LibrarySettingsFormat.hideSupportDetailsAction))
         hosted.settle()
         assertHidden(hosted)
-    }
 
-    func testDarkDefaultPicture() async {
-        let hosted = await hostedSettings(dark: true)
-        assertHidden(hosted)
-        picture(hosted, named: "iphone-settings-default-dark")
+        // The same hidden-by-default check under the dark scheme, with its picture.
+        let darkHosted = await hostedSettings(dark: true)
+        assertHidden(darkHosted)
+        picture(darkHosted, named: "iphone-settings-default-dark")
     }
 }
