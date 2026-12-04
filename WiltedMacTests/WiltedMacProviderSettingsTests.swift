@@ -3,18 +3,42 @@ import XCTest
 import WiltedProducer
 @testable import WiltedMac
 
+/// Parks a mock at the point where a real check would still be running, until the test lets it go.
+/// It replaces a timed delay: the test waits for the check to arrive, acts, then releases it.
+/// Both waits yield in a loop and give up after ten seconds, so a broken test fails instead of hanging.
+final class ProviderSettingsGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var armed = false
+    private var arrived = false
+    private var released = false
+
+    func arm() { lock.withLock { armed = true } }
+
+    /// Called by the mock. Does nothing unless armed; once armed it parks until `release()`.
+    func pass() async {
+        guard lock.withLock({ if armed { arrived = true }; return armed }) else { return }
+        await wait { released }
+    }
+
+    /// Suspends until the mock has reached `pass()`.
+    func waitForArrival() async { await wait { arrived } }
+
+    func release() { lock.withLock { released = true } }
+
+    private func wait(until flag: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(10)
+        while !lock.withLock(flag), Date() < deadline { await Task.yield() }
+    }
+}
+
 final class ProviderSettingsMockCheckBox: @unchecked Sendable {
     private let lock = NSLock()
     private var _invocations: [AdLabellerProvider] = []
     private var _statusToReturn: [AdLabellerProvider: LabellerCommandLineStatus] = [:]
-    private var _delayNanoseconds: UInt64 = 0
+    let gate = ProviderSettingsGate()
 
     func setStatus(_ status: LabellerCommandLineStatus, for provider: AdLabellerProvider) {
         lock.withLock { _statusToReturn[provider] = status }
-    }
-
-    func setDelay(nanoseconds: UInt64) {
-        lock.withLock { _delayNanoseconds = nanoseconds }
     }
 
     var invocations: [AdLabellerProvider] {
@@ -26,13 +50,8 @@ final class ProviderSettingsMockCheckBox: @unchecked Sendable {
     }
 
     func check(provider: AdLabellerProvider) async -> LabellerCommandLineStatus {
-        let delay: UInt64 = lock.withLock {
-            _invocations.append(provider)
-            return _delayNanoseconds
-        }
-        if delay > 0 {
-            try? await Task.sleep(nanoseconds: delay)
-        }
+        lock.withLock { _invocations.append(provider) }
+        await gate.pass()
         return lock.withLock { _statusToReturn[provider] ?? .ready }
     }
 }
@@ -41,7 +60,7 @@ final class MockKeyCheckSender: LabellerSending, @unchecked Sendable {
     private let lock = NSLock()
     private var _requests: [LabellerRequest] = []
     private var _failure: LabellerFailure?
-    private var _delayNanoseconds: UInt64 = 0
+    let gate = ProviderSettingsGate()
 
     var requests: [LabellerRequest] { lock.withLock { _requests } }
 
@@ -49,21 +68,17 @@ final class MockKeyCheckSender: LabellerSending, @unchecked Sendable {
         lock.withLock { _failure = failure }
     }
 
-    func setDelay(nanoseconds: UInt64) {
-        lock.withLock { _delayNanoseconds = nanoseconds }
-    }
-
     func send(
         _ request: LabellerRequest,
         onRequestStarted: @escaping @Sendable () -> Void,
         onProgress: @escaping @Sendable (LabellerProgress) -> Void
     ) async throws -> LabellerResponse {
-        let (failure, delay) = lock.withLock {
+        let failure = lock.withLock {
             _requests.append(request)
-            return (_failure, _delayNanoseconds)
+            return _failure
         }
         onRequestStarted()
-        if delay > 0 { try? await Task.sleep(nanoseconds: delay) }
+        await gate.pass()
         if let failure { throw failure }
         return LabellerResponse(text: "OK", usage: LabellerUsage())
     }
@@ -147,53 +162,56 @@ final class WiltedMacProviderSettingsTests: XCTestCase {
         }
     }
 
-    func testCommandLineReadinessPersistsForMatchingConfiguration() async throws {
-        let (settings, preferences, keyStore, mockCheck) = makeSettings()
-        settings.setProvider(.openCodeCLI)
-        await settings.check(.openCodeCLI)
-        XCTAssertEqual(settings.rows.first(where: { $0.id == .openCodeCLI })?.status, "Ready")
-
-        let saved = try XCTUnwrap(preferences.data(forKey: "wilted.providerReadiness.v1.openCodeCLI"))
-        let savedText = try XCTUnwrap(String(data: saved, encoding: .utf8))
-        XCTAssertTrue(savedText.contains("commandLineReady"))
-
-        let reopened = WiltedMacProviderSettings(
-            preferences: preferences,
-            keyStore: keyStore,
-            check: { await mockCheck.check(provider: $0) }
-        )
-        XCTAssertEqual(reopened.rows.first(where: { $0.id == .openCodeCLI })?.status, "Ready")
-        XCTAssertEqual(mockCheck.invocationCount, 1, "Restoring readiness must not call the provider again.")
-
-        reopened.setModel("deepseek-v4-pro")
-        XCTAssertEqual(reopened.rows.first(where: { $0.id == .openCodeCLI })?.status, "Not checked")
-        XCTAssertNil(preferences.data(forKey: "wilted.providerReadiness.v1.openCodeCLI"))
-    }
-
-    func testSavedKeyReadinessPersistsOnlyCodesAndClearsWhenKeyChanges() async throws {
-        let (settings, preferences, keyStore, _) = makeSettings()
-        settings.setProvider(.openAIKey)
-        settings.setModel("gpt-4o")
+    /// A checked provider persists only a readiness code, a fresh settings object restores it without
+    /// another provider call, and changing its configuration clears it. The command-line row changes the
+    /// model; the saved-key row replaces the key, and its key text is never persisted.
+    func testReadinessPersistsAsACodeAndClearsWhenItsConfigurationChanges() async throws {
+        struct Case {
+            let label: String
+            let provider: AdLabellerProvider
+            let setUp: @MainActor (WiltedMacProviderSettings) -> Void
+            let code: String
+            let secret: String?
+            let change: @MainActor (WiltedMacProviderSettings) -> Void
+            let expectedProviderCalls: Int
+        }
         let fakeKey = "test-only-fake-provider-key"
-        settings.saveKey(fakeKey, for: .openAIKey)
-        await settings.check(.openAIKey)
-        XCTAssertEqual(settings.rows.first(where: { $0.id == .openAIKey })?.status, "Ready")
+        let cases = [
+            Case(label: "command-line tool", provider: .openCodeCLI,
+                 setUp: { $0.setProvider(.openCodeCLI) }, code: "commandLineReady", secret: nil,
+                 change: { $0.setModel("deepseek-v4-pro") }, expectedProviderCalls: 1),
+            Case(label: "saved key", provider: .openAIKey,
+                 setUp: { settings in
+                     settings.setProvider(.openAIKey)
+                     settings.setModel("gpt-4o")
+                     settings.saveKey(fakeKey, for: .openAIKey)
+                 }, code: "keyReady", secret: fakeKey,
+                 change: { $0.saveKey("another-test-only-fake-key", for: .openAIKey) }, expectedProviderCalls: 0),
+        ]
+        for test in cases {
+            let (settings, preferences, keyStore, mockCheck) = makeSettings()
+            test.setUp(settings)
+            await settings.check(test.provider)
+            XCTAssertEqual(settings.rows.first(where: { $0.id == test.provider })?.status, "Ready", test.label)
 
-        let saved = try XCTUnwrap(preferences.data(forKey: "wilted.providerReadiness.v1.openAIKey"))
-        let savedText = try XCTUnwrap(String(data: saved, encoding: .utf8))
-        XCTAssertTrue(savedText.contains("keyReady"))
-        XCTAssertFalse(savedText.contains(fakeKey))
+            let saved = try XCTUnwrap(preferences.data(forKey: "wilted.providerReadiness.v1.\(test.provider.rawValue)"), test.label)
+            let savedText = try XCTUnwrap(String(data: saved, encoding: .utf8), test.label)
+            XCTAssertTrue(savedText.contains(test.code), test.label)
+            if let secret = test.secret { XCTAssertFalse(savedText.contains(secret), test.label) }
 
-        let reopened = WiltedMacProviderSettings(
-            preferences: preferences,
-            keyStore: keyStore,
-            check: { _ in .notFound }
-        )
-        XCTAssertEqual(reopened.rows.first(where: { $0.id == .openAIKey })?.status, "Ready")
+            let reopened = WiltedMacProviderSettings(
+                preferences: preferences,
+                keyStore: keyStore,
+                check: { await mockCheck.check(provider: $0) }
+            )
+            XCTAssertEqual(reopened.rows.first(where: { $0.id == test.provider })?.status, "Ready", test.label)
+            XCTAssertEqual(mockCheck.invocationCount, test.expectedProviderCalls,
+                           "\(test.label): restoring readiness must not call the provider again.")
 
-        reopened.saveKey("another-test-only-fake-key", for: .openAIKey)
-        XCTAssertEqual(reopened.rows.first(where: { $0.id == .openAIKey })?.status, "Not checked")
-        XCTAssertNil(preferences.data(forKey: "wilted.providerReadiness.v1.openAIKey"))
+            test.change(reopened)
+            XCTAssertEqual(reopened.rows.first(where: { $0.id == test.provider })?.status, "Not checked", test.label)
+            XCTAssertNil(preferences.data(forKey: "wilted.providerReadiness.v1.\(test.provider.rawValue)"), test.label)
+        }
     }
 
     func testNewerEpisodeEvidenceUpdatesReadinessLineWithoutAProviderCheck() async {
@@ -529,35 +547,60 @@ final class WiltedMacProviderSettingsTests: XCTestCase {
         XCTAssertEqual(mockCheck.invocationCount, 0, "Check must never run for key providers")
 
         // 2. Command-line provider concurrency
-        mockCheck.setDelay(nanoseconds: 100_000_000) // 100ms
+        mockCheck.gate.arm()
         let task1 = Task {
             await settings.check(.openCodeCLI)
         }
 
-        // Give task1 a moment to begin and set running state
-        try? await Task.sleep(nanoseconds: 10_000_000)
+        // Wait until task1's check is running, held open by the gate
+        await mockCheck.gate.waitForArrival()
         XCTAssertEqual(settings.rows.first(where: { $0.id == .openCodeCLI })?.status, "Checking...")
 
         // Attempt second concurrent check for openCodeCLI
         await settings.check(.openCodeCLI)
 
+        mockCheck.gate.release()
         _ = await task1.value
 
         XCTAssertEqual(mockCheck.invocationCount, 1, "Concurrent check should have been ignored")
         XCTAssertEqual(settings.rows.first(where: { $0.id == .openCodeCLI })?.status, "Ready")
     }
 
+    /// Case "no saved keys": only the three tools are checked and no key provider is. Case "four saved
+    /// keys": the tools are checked the same way and every key provider sends one request and is ready.
     func testCheckAllChecksEveryCommandLineToolOnceAndNoKeyProvider() async {
-        let (settings, _, _, mockCheck) = makeSettings()
-        mockCheck.setStatus(.notSignedIn, for: .claudeCodeCLI)
+        for (label, withKeys) in [("no saved keys", false), ("four saved keys", true)] {
+            let keys: [AdLabellerProvider: String] = withKeys
+                ? Dictionary(uniqueKeysWithValues: MockKeySenderFactory.providers.map { ($0, "fake-\($0.rawValue)-key") })
+                : [:]
+            let (settings, _, _, mockCheck) = makeSettings(initialKeys: keys)
+            if withKeys {
+                settings.setProvider(.openRouterKey)
+                settings.setModel("anthropic/claude-3.5-sonnet")
+                settings.setProvider(.openAIKey)
+                settings.setModel("gpt-4o")
+            } else {
+                mockCheck.setStatus(.notSignedIn, for: .claudeCodeCLI)
+            }
 
-        await settings.checkAll()
+            await settings.checkAll()
 
-        XCTAssertEqual(Set(mockCheck.invocations), [.openCodeCLI, .claudeCodeCLI, .codexCLI])
-        XCTAssertEqual(mockCheck.invocationCount, 3)
-        XCTAssertFalse(settings.isCheckingAny)
-        XCTAssertEqual(settings.rows.first(where: { $0.id == .openCodeCLI })?.status, "Ready")
-        XCTAssertEqual(settings.rows.first(where: { $0.id == .claudeCodeCLI })?.status, "Not ready")
+            XCTAssertEqual(Set(mockCheck.invocations), [.openCodeCLI, .claudeCodeCLI, .codexCLI], label)
+            XCTAssertEqual(mockCheck.invocationCount, 3, label)
+            XCTAssertFalse(settings.isCheckingAny, label)
+            XCTAssertEqual(settings.rows.first(where: { $0.id == .openCodeCLI })?.status, "Ready", label)
+            if withKeys {
+                XCTAssertEqual(Set(mockKeySenders.invocations), Set(MockKeySenderFactory.providers), label)
+                XCTAssertEqual(mockKeySenders.slotKeys, keys, label)
+                for provider in MockKeySenderFactory.providers {
+                    XCTAssertEqual(mockKeySenders.checkSender(for: provider).requests.count, 1, "\(label) \(provider)")
+                    XCTAssertEqual(settings.rows.first(where: { $0.id == provider })?.status, "Ready", "\(label) \(provider)")
+                    XCTAssertEqual(settings.rows.first(where: { $0.id == provider })?.lastCheckResult, "Passed", "\(label) \(provider)")
+                }
+            } else {
+                XCTAssertEqual(settings.rows.first(where: { $0.id == .claudeCodeCLI })?.status, "Not ready", label)
+            }
+        }
     }
 
     func testKeyCheckWithoutSavedKeyShowsNoKeySetAndSendsNothing() async {
@@ -573,70 +616,63 @@ final class WiltedMacProviderSettingsTests: XCTestCase {
         XCTAssertEqual(mockCheck.invocationCount, 0)
     }
 
-    func testKeyChecksUseTinyRequestAndMapOutcomesWithoutShowingKeys() async {
-        let fakeKeys: [AdLabellerProvider: String] = [
-            .opencodeGoKey: "fake-opencode-key",
-            .openRouterKey: "fake-openrouter-key",
-            .openAIKey: "fake-openai-key",
-            .anthropicKey: "fake-anthropic-key",
+    /// Two failure sets over the same four saved keys. Every case also holds the tiny request (prompt and
+    /// purpose), the key reaching its slot, and no key text in any status.
+    func testKeyChecksUseTinyRequestAndMapOutcomesWithoutShowingKeys() async throws {
+        struct Case {
+            let label: String
+            let openRouterModel: String
+            let failures: [AdLabellerProvider: LabellerFailure]
+            let expected: [AdLabellerProvider: (status: String, result: String?)]
+            let keyFor: (AdLabellerProvider) -> String
+        }
+        let cases = [
+            Case(label: "rejected and temporary", openRouterModel: "anthropic/claude-3.5-sonnet",
+                 failures: [.openAIKey: .keyRejected, .anthropicKey: .temporary],
+                 expected: [.opencodeGoKey: ("Ready", "Passed"), .openRouterKey: ("Ready", nil),
+                            .openAIKey: ("Not ready", "Key rejected"), .anthropicKey: ("Not ready", "Service unavailable")],
+                 keyFor: { [.opencodeGoKey: "fake-opencode-key", .openRouterKey: "fake-openrouter-key",
+                            .openAIKey: "fake-openai-key", .anthropicKey: "fake-anthropic-key"][$0]! }),
+            Case(label: "four other failure kinds", openRouterModel: "example/model",
+                 failures: [.opencodeGoKey: .rateLimited(retryAfter: 30), .openRouterKey: .usageLimit,
+                            .openAIKey: .modelUnavailable, .anthropicKey: .unusableAnswer],
+                 expected: [.opencodeGoKey: ("Not ready", "Too many requests"), .openRouterKey: ("Not ready", "Provider usage limit"),
+                            .openAIKey: ("Not ready", "Model unavailable"), .anthropicKey: ("Not ready", "No usable response")],
+                 keyFor: { "key-\($0.rawValue)" }),
         ]
-        let (settings, _, _, _) = makeSettings(initialKeys: fakeKeys)
-        settings.setProvider(.openRouterKey)
-        settings.setModel("anthropic/claude-3.5-sonnet")
-        settings.setProvider(.openAIKey)
-        settings.setModel("gpt-4o")
-        mockKeySenders.checkSender(for: .openAIKey).setFailure(.keyRejected)
-        mockKeySenders.checkSender(for: .anthropicKey).setFailure(.temporary)
+        for test in cases {
+            let fakeKeys = Dictionary(uniqueKeysWithValues: MockKeySenderFactory.providers.map { ($0, test.keyFor($0)) })
+            let (settings, _, _, _) = makeSettings(initialKeys: fakeKeys)
+            settings.setProvider(.openRouterKey)
+            settings.setModel(test.openRouterModel)
+            settings.setProvider(.openAIKey)
+            settings.setModel("gpt-4o")
+            for (provider, failure) in test.failures {
+                mockKeySenders.checkSender(for: provider).setFailure(failure)
+            }
 
-        for provider in MockKeySenderFactory.providers {
-            await settings.check(provider)
-        }
+            for provider in MockKeySenderFactory.providers {
+                await settings.check(provider)
+            }
 
-        XCTAssertEqual(settings.rows.first(where: { $0.id == .opencodeGoKey })?.status, "Ready")
-        XCTAssertEqual(settings.rows.first(where: { $0.id == .openRouterKey })?.status, "Ready")
-        XCTAssertEqual(settings.rows.first(where: { $0.id == .openAIKey })?.status, "Not ready")
-        XCTAssertEqual(settings.rows.first(where: { $0.id == .anthropicKey })?.status, "Not ready")
-        XCTAssertEqual(settings.rows.first(where: { $0.id == .opencodeGoKey })?.lastCheckResult, "Passed")
-        XCTAssertEqual(settings.rows.first(where: { $0.id == .openAIKey })?.lastCheckResult, "Key rejected")
-        XCTAssertEqual(settings.rows.first(where: { $0.id == .anthropicKey })?.lastCheckResult, "Service unavailable")
-        XCTAssertEqual(mockKeySenders.invocations, MockKeySenderFactory.providers)
-        XCTAssertEqual(mockKeySenders.slotKeys, fakeKeys)
+            for provider in MockKeySenderFactory.providers {
+                let label = "\(test.label): \(provider)"
+                let row = try XCTUnwrap(settings.rows.first(where: { $0.provider == provider }), label)
+                let expected = try XCTUnwrap(test.expected[provider], label)
+                XCTAssertEqual(row.status, expected.status, label)
+                if let result = expected.result { XCTAssertEqual(row.lastCheckResult, result, label) }
+            }
+            XCTAssertEqual(mockKeySenders.invocations, MockKeySenderFactory.providers, test.label)
+            XCTAssertEqual(mockKeySenders.slotKeys, fakeKeys, test.label)
 
-        for provider in MockKeySenderFactory.providers {
-            let requests = mockKeySenders.checkSender(for: provider).requests
-            XCTAssertEqual(requests.count, 1)
-            XCTAssertEqual(requests.first?.prompt, "Reply OK.")
-            XCTAssertEqual(requests.first?.purpose, .providerCheck)
-            XCTAssertFalse(settings.rows.first(where: { $0.id == provider })!.status.contains(fakeKeys[provider]!))
-        }
-    }
-
-    func testKeyCheckFailuresHaveDistinctReadinessAndLastCheckResult() async throws {
-        let keys = Dictionary(uniqueKeysWithValues: MockKeySenderFactory.providers.map { ($0, "key-\($0.rawValue)") })
-        let (settings, _, _, _) = makeSettings(initialKeys: keys)
-        settings.setProvider(.openRouterKey)
-        settings.setModel("example/model")
-        settings.setProvider(.openAIKey)
-        settings.setModel("gpt-4o")
-        mockKeySenders.checkSender(for: .opencodeGoKey).setFailure(.rateLimited(retryAfter: 30))
-        mockKeySenders.checkSender(for: .openRouterKey).setFailure(.usageLimit)
-        mockKeySenders.checkSender(for: .openAIKey).setFailure(.modelUnavailable)
-        mockKeySenders.checkSender(for: .anthropicKey).setFailure(.unusableAnswer)
-
-        for provider in MockKeySenderFactory.providers {
-            await settings.check(provider)
-        }
-
-        let expected: [AdLabellerProvider: String] = [
-            .opencodeGoKey: "Too many requests",
-            .openRouterKey: "Provider usage limit",
-            .openAIKey: "Model unavailable",
-            .anthropicKey: "No usable response",
-        ]
-        for (provider, result) in expected {
-            let row = try XCTUnwrap(settings.rows.first(where: { $0.provider == provider }))
-            XCTAssertEqual(row.status, "Not ready")
-            XCTAssertEqual(row.lastCheckResult, result)
+            for provider in MockKeySenderFactory.providers {
+                let label = "\(test.label): \(provider)"
+                let requests = mockKeySenders.checkSender(for: provider).requests
+                XCTAssertEqual(requests.count, 1, label)
+                XCTAssertEqual(requests.first?.prompt, "Reply OK.", label)
+                XCTAssertEqual(requests.first?.purpose, .providerCheck, label)
+                XCTAssertFalse(settings.rows.first(where: { $0.id == provider })!.status.contains(fakeKeys[provider]!), label)
+            }
         }
     }
 
@@ -658,12 +694,14 @@ final class WiltedMacProviderSettingsTests: XCTestCase {
         let (settings, _, _, _) = makeSettings(initialKeys: [.openAIKey: "fake-openai-key"])
         settings.setProvider(.openAIKey)
         settings.setModel("gpt-4o")
-        mockKeySenders.checkSender(for: .openAIKey).setDelay(nanoseconds: 100_000_000)
+        let gate = mockKeySenders.checkSender(for: .openAIKey).gate
+        gate.arm()
 
         let first = Task { await settings.check(.openAIKey) }
-        try? await Task.sleep(nanoseconds: 10_000_000)
+        await gate.waitForArrival()
         XCTAssertEqual(settings.rows.first(where: { $0.id == .openAIKey })?.status, "Checking...")
         await settings.check(.openAIKey)
+        gate.release()
         await first.value
 
         XCTAssertEqual(mockKeySenders.invocations, [.openAIKey])
@@ -675,11 +713,13 @@ final class WiltedMacProviderSettingsTests: XCTestCase {
         let (settings, _, _, _) = makeSettings(initialKeys: [.openRouterKey: "fake-openrouter-key"])
         settings.setProvider(.openRouterKey)
         settings.setModel("vendor/first-model")
-        mockKeySenders.checkSender(for: .openRouterKey).setDelay(nanoseconds: 100_000_000)
+        let gate = mockKeySenders.checkSender(for: .openRouterKey).gate
+        gate.arm()
 
         let checking = Task { await settings.check(.openRouterKey) }
-        try? await Task.sleep(nanoseconds: 10_000_000)
+        await gate.waitForArrival()
         settings.setModel("vendor/second-model")
+        gate.release()
         let succeeded = await checking.value
 
         let row = settings.rows.first(where: { $0.id == .openRouterKey })
@@ -697,10 +737,12 @@ final class WiltedMacProviderSettingsTests: XCTestCase {
         XCTAssertEqual(settings.rows.first(where: { $0.id == .openAIKey })?.status, "Not ready")
         XCTAssertEqual(settings.rows.first(where: { $0.id == .openAIKey })?.lastCheckResult, "Key rejected")
 
-        mockKeySenders.checkSender(for: .openAIKey).setDelay(nanoseconds: 100_000_000)
+        let gate = mockKeySenders.checkSender(for: .openAIKey).gate
+        gate.arm()
         let staleCheck = Task { await settings.check(.openAIKey) }
-        try? await Task.sleep(nanoseconds: 10_000_000)
+        await gate.waitForArrival()
         settings.saveKey("fake-new-openai-key", for: .openAIKey)
+        gate.release()
         await staleCheck.value
         XCTAssertEqual(settings.rows.first(where: { $0.id == .openAIKey })?.status, "Not checked")
         XCTAssertNil(settings.rows.first(where: { $0.id == .openAIKey })?.lastCheckResult)
@@ -708,29 +750,6 @@ final class WiltedMacProviderSettingsTests: XCTestCase {
         settings.removeKey(for: .openAIKey)
         XCTAssertFalse(keyStore.savedKeyPresent(for: .openAIKey))
         XCTAssertEqual(settings.rows.first(where: { $0.id == .openAIKey })?.status, "No key")
-    }
-
-    func testCheckAllCoversThreeToolsAndFourSavedKeyProviders() async {
-        let keys: [AdLabellerProvider: String] = Dictionary(
-            uniqueKeysWithValues: MockKeySenderFactory.providers.map { ($0, "fake-\($0.rawValue)-key") }
-        )
-        let (settings, _, _, mockCheck) = makeSettings(initialKeys: keys)
-        settings.setProvider(.openRouterKey)
-        settings.setModel("anthropic/claude-3.5-sonnet")
-        settings.setProvider(.openAIKey)
-        settings.setModel("gpt-4o")
-
-        await settings.checkAll()
-
-        XCTAssertEqual(Set(mockCheck.invocations), [.openCodeCLI, .claudeCodeCLI, .codexCLI])
-        XCTAssertEqual(mockCheck.invocationCount, 3)
-        XCTAssertEqual(Set(mockKeySenders.invocations), Set(MockKeySenderFactory.providers))
-        XCTAssertEqual(mockKeySenders.slotKeys, keys)
-        for provider in MockKeySenderFactory.providers {
-            XCTAssertEqual(mockKeySenders.checkSender(for: provider).requests.count, 1)
-            XCTAssertEqual(settings.rows.first(where: { $0.id == provider })?.status, "Ready")
-            XCTAssertEqual(settings.rows.first(where: { $0.id == provider })?.lastCheckResult, "Passed")
-        }
     }
 
     // MARK: - ReadinessLine Priority
