@@ -49,7 +49,9 @@ final class WiltedMacSubscribeFeedInterleavingTests: XCTestCase {
             model.startPodcastSubscriptionIntake(feedB)
             bStarted = model.podcastRefreshTask != nil
         }
-        try await Task.sleep(nanoseconds: 100_000_000)
+        let parkedBy = Date().addingTimeInterval(5)
+        while model.subscribeSlotWaitCountForTesting < 1, Date() < parkedBy { await Task.yield() }
+        XCTAssertGreaterThanOrEqual(model.subscribeSlotWaitCountForTesting, 1, "the phone request parked on the refresh")
         await loader.release()
 
         await local.value
