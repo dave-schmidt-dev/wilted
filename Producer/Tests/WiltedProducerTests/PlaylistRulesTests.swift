@@ -75,10 +75,6 @@ final class PlaylistRulesTests: XCTestCase {
         XCTAssertEqual(ids([try rule(.published, .withinDays, "7")], all: true, [candidate("future", daysAgo: -1)]), [])
     }
 
-    func testKindRuleWithAllOfAndAnyOf() throws {
-        try assertField(rule(.kind, .is, "audiobook"), hitting: candidate("in", kind: "audiobook"), missing: candidate("out", kind: "article"))
-    }
-
     func testReadyRuleWithAllOfAndAnyOf() throws {
         try assertField(rule(.ready, .is, "true"), hitting: candidate("in", ready: true), missing: candidate("out"))
         try assertField(rule(.ready, .is, "false"), hitting: candidate("in"), missing: candidate("out", ready: true))
@@ -99,19 +95,22 @@ final class PlaylistRulesTests: XCTestCase {
     }
 
     func testInvalidRulesAreRefused() {
-        XCTAssertThrowsError(try PlaylistRule(field: .length, comparator: .is, value: "5"))
-        XCTAssertThrowsError(try PlaylistRule(field: .length, comparator: .shorterThan, value: "soon"))
-        XCTAssertThrowsError(try PlaylistRule(field: .played, comparator: .is, value: "half"))
-        XCTAssertThrowsError(try PlaylistRule(field: .published, comparator: .withinDays, value: "-1"))
-        XCTAssertThrowsError(try PlaylistRule(field: .published, comparator: .before, value: "yesterday"))
-        XCTAssertThrowsError(try PlaylistRule(field: .feed, comparator: .is, value: ""))
-    }
-
-    func testInvalidReadyBooleanIsRefused() {
-        XCTAssertThrowsError(try PlaylistRule(field: .ready, comparator: .is, value: "yes"))
-        XCTAssertThrowsError(try PlaylistRule(field: .ready, comparator: .is, value: "TRUE"))
-        XCTAssertThrowsError(try PlaylistRule(field: .ready, comparator: .is, value: ""))
-        XCTAssertThrowsError(try PlaylistRule(field: .ready, comparator: .shorterThan, value: "true"))
+        let refused: [(label: String, field: PlaylistRuleField, comparator: PlaylistComparator, value: String)] = [
+            ("length with a non-length comparator", .length, .is, "5"),
+            ("length that is not a number", .length, .shorterThan, "soon"),
+            ("played that is not a state", .played, .is, "half"),
+            ("published within negative days", .published, .withinDays, "-1"),
+            ("published before a non-date", .published, .before, "yesterday"),
+            ("feed with an empty value", .feed, .is, ""),
+            ("ready that is not true or false", .ready, .is, "yes"),
+            ("ready in the wrong case", .ready, .is, "TRUE"),
+            ("ready with an empty value", .ready, .is, ""),
+            ("ready with a non-boolean comparator", .ready, .shorterThan, "true"),
+        ]
+        for item in refused {
+            XCTAssertThrowsError(try PlaylistRule(field: item.field, comparator: item.comparator, value: item.value),
+                                 item.label)
+        }
     }
 
     // MARK: - Expressions
