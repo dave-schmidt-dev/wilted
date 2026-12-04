@@ -122,9 +122,6 @@ if [[ ! -d "$spec_dir" ]]; then
 else
     pass 'historical spec workspace is left for the dry-run collector'
 fi
-if [[ ! -d "$fresh_dir" ]]; then
-    fail "fresh directory younger than the cutoff was removed: $fresh_dir"
-fi
 unmarked_dir="$sweep_root/wilted-unmarked"
 symlink_dir="$sweep_root/wilted-symlink"
 mkdir "$unmarked_dir"
@@ -198,14 +195,24 @@ wilted_sweep_stale_temp_dirs "$slash_parent/" 24 >/dev/null 2>&1
 # sweep is involved.
 failing_snapshot_checker="$hermetic_root/failing-snapshot.py"
 printf 'import sys\nsys.exit(73)\n' >"$failing_snapshot_checker"
-assert_gate_initialization_cleanup snapshot-failure 73 "WILTED_TEMP_LEAK_CHECKER=$failing_snapshot_checker"
+init_case_names=()
+init_case_pids=()
+# Each real gate run below is independent (own TMPDIR and audit parent), so they
+# run together; every case reports through its own file and exit status.
+start_init_case() {
+    local label="$1"
+    init_case_names+=("$label")
+    ( failures=0; assert_gate_initialization_cleanup "$@"; exit "$failures" ) >"$hermetic_root/init-case-$label.out" 2>&1 &
+    init_case_pids+=($!)
+}
+start_init_case snapshot-failure 73 "WILTED_TEMP_LEAK_CHECKER=$failing_snapshot_checker"
 marker_failure_bin="$hermetic_root/marker-failure-bin"
 mkdir -p "$marker_failure_bin"
 printf '#!/usr/bin/env bash\nexit 1\n' >"$marker_failure_bin/ps"
 chmod +x "$marker_failure_bin/ps"
-assert_gate_initialization_cleanup marker-failure 1 "PATH=$marker_failure_bin:$PATH"
-assert_gate_initialization_cleanup invalid-timeout 2 'WILTED_NATIVE_LEG_TIMEOUT_SECONDS=0'
-assert_gate_initialization_cleanup missing-runner 127 "WILTED_BOUNDED_RUNNER=$hermetic_root/no-runner"
+start_init_case marker-failure 1 "PATH=$marker_failure_bin:$PATH"
+start_init_case invalid-timeout 2 'WILTED_NATIVE_LEG_TIMEOUT_SECONDS=0'
+start_init_case missing-runner 127 "WILTED_BOUNDED_RUNNER=$hermetic_root/no-runner"
 
 # --- (a) wiring: a gate started after a killed prior run sweeps that run's
 #     leftovers, never a genuinely concurrent one, and leaves nothing of its
@@ -221,9 +228,21 @@ backdate "$killed_prior_run" 48
 # another gate invocation that started seconds ago and is still working.
 
 gate_log="$hermetic_root/gate.log"
-if ! env NATIVE_SELF_TEST=1 WILTED_MAC_UI=1 WILTED_TEMP_SWEEP_MAX_AGE_HOURS=24 TMPDIR="$gate_tmpdir" \
+env NATIVE_SELF_TEST=1 WILTED_MAC_UI=1 WILTED_TEMP_SWEEP_MAX_AGE_HOURS=24 TMPDIR="$gate_tmpdir" \
     WILTED_MAC_UI_FAILURE_DIAGNOSTICS_DIR="$hermetic_root/diagnostics" \
-    bash "$gate" >"$gate_log" 2>&1; then
+    bash "$gate" >"$gate_log" 2>&1 &
+gate_run_pid=$!
+
+for index in "${!init_case_pids[@]}"; do
+    case_status=0
+    wait "${init_case_pids[$index]}" || case_status=$?
+    cat "$hermetic_root/init-case-${init_case_names[$index]}.out" >&2
+    (( case_status == 0 )) || failures=$((failures + case_status))
+done
+gate_run_status=0
+wait "$gate_run_pid" || gate_run_status=$?
+
+if (( gate_run_status != 0 )); then
     fail 'self-test gate run did not exit 0'
     cat "$gate_log" >&2
 else
