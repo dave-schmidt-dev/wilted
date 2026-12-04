@@ -49,28 +49,6 @@ extension LibraryAutoContinueTests {
         XCTAssertFalse(afterResume.contains(.markDone(entryID: episodeID)), "neither route loss nor resume sends mark-completed")
     }
 
-    func testMiddle19AdvancesThrough20And21AndStopsWithoutRestartingEarlierUnfinished() async throws {
-        let rig = try await makeRig(entries: ["18", "19", "20", "21"])
-        try await inProgressOnMac("18", position: 50)
-        await rig.model.refresh()
-        for raw in ["18", "19", "20", "21"] { rig.model.media[id(raw)] = .onPhone }
-        let listed = rig.model.playOrderRows.map(\.id.rawValue)
-        XCTAssertEqual(listed, ["18", "19", "20", "21"])
-
-        await start(rig, "19")
-        var played = ["19"]
-        for _ in 0..<5 {
-            let current = try XCTUnwrap(rig.player.item?.entryID)
-            rig.engine.finishNaturally()
-            await settle()
-            guard let next = rig.player.item?.entryID, next != current else { break }
-            played.append(next.rawValue)
-        }
-        XCTAssertEqual(played, ["19", "20", "21"], "walks 19 -> 20 -> 21 and stops at end without restarting 18")
-        XCTAssertEqual(rig.player.status, .ended)
-        XCTAssertEqual(rig.player.item?.entryID, id("21"))
-    }
-
     func testMissingLaterCacheSkipAdvancesPastMissingCandidate() async throws {
         let rig = try await makeRig(entries: ["19", "20", "21"])
         try await rig.model.mediaCache.remove(entryID: id("20"))
@@ -175,19 +153,26 @@ extension LibraryAutoContinueTests {
     }
 
     func testRemovedCachedCandidateDuringStartLookupIsSkippedForTheNextOne() async throws {
-        try await assertDecisionDuringCandidateLookupSkipsToNext(.removeFromLarder)
+        let cases: [(label: String, action: LibraryDecisionAction)] = [
+            ("removed from the Larder", .removeFromLarder),
+            ("marked completed", .markDone),
+        ]
+        for testCase in cases {
+            do {
+                try freshFixture()
+                try await assertDecisionDuringCandidateLookupSkipsToNext(testCase.action, label: testCase.label)
+            } catch {
+                XCTFail("[\(testCase.label)] \(error)")
+            }
+        }
     }
 
-    func testCompletedCachedCandidateDuringStartLookupIsSkippedForTheNextOne() async throws {
-        try await assertDecisionDuringCandidateLookupSkipsToNext(.markDone)
-    }
-
-    private func assertDecisionDuringCandidateLookupSkipsToNext(_ action: LibraryDecisionAction) async throws {
+    private func assertDecisionDuringCandidateLookupSkipsToNext(_ action: LibraryDecisionAction, label: String) async throws {
         let gate = LookupGate()
         let rig = try await makeRig(entries: ["19", "20", "21"], autoPlayNext: false, gate: gate)
         await start(rig, "19")
         rig.engine.finishNaturally()
-        try await eventually("the completion") {
+        try await eventually("[\(label)] the completion") {
             rig.model.decisions.contains { $0.isSilent && $0.entryID == self.id("19") }
         }
         await rig.model.waitForHandoff()
@@ -203,33 +188,34 @@ extension LibraryAutoContinueTests {
         await advance.value
 
         let cached = await rig.model.mediaCache.cachedEntries()
-        XCTAssertNotNil(cached[id("20")], "the decision does not remove the cached audio")
-        XCTAssertEqual(rig.player.item?.entryID, id("21"), "an ineligible cached candidate is skipped")
-        XCTAssertTrue(rig.player.isPlaying)
+        XCTAssertNotNil(cached[id("20")], "[\(label)] the decision does not remove the cached audio")
+        XCTAssertEqual(rig.player.item?.entryID, id("21"), "[\(label)] an ineligible cached candidate is skipped")
+        XCTAssertTrue(rig.player.isPlaying, "[\(label)]")
     }
 
     func testCachedRequestedCandidateInitiallyAdvancesToNextEligible() async throws {
-        try await assertMediaIneligibleCandidateAdvances(.requested(since: Date()), held: false)
+        let cases: [(label: String, state: LibraryMediaState, held: Bool)] = [
+            ("requested, initially", .requested(since: Date()), false),
+            ("downloading, initially", .downloading(bytes: 10, total: 100, since: Date()), false),
+            ("requested, during the start await", .requested(since: Date()), true),
+            ("downloading, during the start await", .downloading(bytes: 10, total: 100, since: Date()), true),
+        ]
+        for testCase in cases {
+            do {
+                try freshFixture()
+                try await assertMediaIneligibleCandidateAdvances(testCase.state, held: testCase.held, label: testCase.label)
+            } catch {
+                XCTFail("[\(testCase.label)] \(error)")
+            }
+        }
     }
 
-    func testCachedDownloadingCandidateInitiallyAdvancesToNextEligible() async throws {
-        try await assertMediaIneligibleCandidateAdvances(.downloading(bytes: 10, total: 100, since: Date()), held: false)
-    }
-
-    func testCachedRequestedCandidateDuringStartAwaitAdvancesToNextEligible() async throws {
-        try await assertMediaIneligibleCandidateAdvances(.requested(since: Date()), held: true)
-    }
-
-    func testCachedDownloadingCandidateDuringStartAwaitAdvancesToNextEligible() async throws {
-        try await assertMediaIneligibleCandidateAdvances(.downloading(bytes: 10, total: 100, since: Date()), held: true)
-    }
-
-    private func assertMediaIneligibleCandidateAdvances(_ state: LibraryMediaState, held: Bool) async throws {
+    private func assertMediaIneligibleCandidateAdvances(_ state: LibraryMediaState, held: Bool, label: String) async throws {
         let gate = LookupGate()
         let rig = try await makeRig(entries: ["19", "20", "21"], autoPlayNext: false, gate: gate)
         await start(rig, "19")
         rig.engine.finishNaturally()
-        try await eventually("accepted completion") {
+        try await eventually("[\(label)] accepted completion") {
             rig.model.decisions.contains { $0.isSilent && $0.entryID == self.id("19") }
         }
         await rig.model.waitForHandoff()
@@ -240,7 +226,7 @@ extension LibraryAutoContinueTests {
             try await gate.waitForHold()
             await gate.releaseNext()
             try await gate.waitForHold()
-            XCTAssertEqual(rig.model.playbackCommand?.entryID, id("20"))
+            XCTAssertEqual(rig.model.playbackCommand?.entryID, id("20"), "[\(label)]")
             rig.model.media[id("20")] = state
             await gate.disarm()
             await advance.value
@@ -249,9 +235,9 @@ extension LibraryAutoContinueTests {
             await rig.model.autoContinue(after: id("19"))
         }
         let cached = await rig.model.mediaCache.cachedEntries()
-        XCTAssertNotNil(cached[id("20")], "the rejected media state retains verified cache bytes")
-        XCTAssertEqual(rig.player.item?.entryID, id("21"))
-        XCTAssertTrue(rig.player.isPlaying)
+        XCTAssertNotNil(cached[id("20")], "[\(label)] the rejected media state retains verified cache bytes")
+        XCTAssertEqual(rig.player.item?.entryID, id("21"), "[\(label)]")
+        XCTAssertTrue(rig.player.isPlaying, "[\(label)]")
         rig.player.stop()
     }
 

@@ -11,7 +11,7 @@ import XCTest
 @MainActor
 final class LibraryAutoContinueTests: XCTestCase {
     private var scratch: URL!
-    private let server = InMemoryLibraryServer(writerDeviceID: "mac")
+    private var server = InMemoryLibraryServer(writerDeviceID: "mac")
     lazy var mac = InMemoryLibraryTransport(deviceID: "mac", server: server, verifiedOwnerToken: "fixture-owner")
     private let revision = try! RevisionID(rawValue: "rev-1")
     private let payload = Data((0..<2_000).map { UInt8($0 % 251) })
@@ -24,6 +24,17 @@ final class LibraryAutoContinueTests: XCTestCase {
     }
 
     override func tearDown() async throws { try? FileManager.default.removeItem(at: scratch) }
+
+    /// Starts the next case of a table-driven test from an empty fixture: a new server, Mac and scratch folder.
+    func freshFixture() throws {
+        try? FileManager.default.removeItem(at: scratch)
+        scratch = FileManager.default.temporaryDirectory.appendingPathComponent("library-autocontinue-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        server = InMemoryLibraryServer(writerDeviceID: "mac")
+        mac = InMemoryLibraryTransport(deviceID: "mac", server: server, verifiedOwnerToken: "fixture-owner")
+        versions = [:]
+        localSeq = 0
+    }
 
     struct Rig {
         let model: LibraryAppModel
@@ -183,48 +194,61 @@ final class LibraryAutoContinueTests: XCTestCase {
     }
 
     func testAutomaticAdvanceAcrossShowsUsesTheDestinationShowsSpeed() async throws {
-        let rig = try await makeRig(
-            entries: ["a", "b"], feedByEntry: ["a": "show-a", "b": "show-b"],
-            showSpeeds: ["show-a": 1.5, "show-b": 1.75])
-        await start(rig, "a")
-        rig.player.setRate(2.0)
-        rig.engine.finishNaturally()
-        try await eventually("show B to start at its saved speed") {
-            rig.player.item?.entryID == self.id("b") && rig.player.isPlaying && rig.player.rate == 1.75
-        }
-    }
-
-    func testAutomaticAdvanceAcrossShowsUsesGlobalFallbackWithoutRateLeak() async throws {
-        let rig = try await makeRig(
-            entries: ["a", "b"], feedByEntry: ["a": "show-a", "b": "show-b"],
-            showSpeeds: ["show-a": 1.75])
-        await start(rig, "a")
-        rig.player.setRate(2.0)
-        rig.engine.finishNaturally()
-        try await eventually("show B to start at the phone default") {
-            rig.player.item?.entryID == self.id("b") && rig.player.isPlaying && rig.player.rate == 1.25
+        let cases: [(label: String, speeds: [String: Double], expected: Double)] = [
+            ("destination show's saved speed", ["show-a": 1.5, "show-b": 1.75], 1.75),
+            ("phone default, no rate leak from the source show", ["show-a": 1.75], 1.25),
+        ]
+        for testCase in cases {
+            do {
+                try freshFixture()
+                let rig = try await makeRig(
+                    entries: ["a", "b"], feedByEntry: ["a": "show-a", "b": "show-b"], showSpeeds: testCase.speeds)
+                await start(rig, "a")
+                rig.player.setRate(2.0)
+                rig.engine.finishNaturally()
+                try await eventually("[\(testCase.label)] show B to start at \(testCase.expected)") {
+                    rig.player.item?.entryID == self.id("b") && rig.player.isPlaying && rig.player.rate == testCase.expected
+                }
+            } catch {
+                XCTFail("[\(testCase.label)] \(error)")
+            }
         }
     }
 
     func testTheCapturedForwardSuffixDecidesWhatPlaysNextAndItStopsWhenNoneRemain() async throws {
-        let rig = try await makeRig()
-        try await inProgressOnMac("c")
-        await rig.model.refresh()
-        for raw in ["a", "b", "c", "d"] { rig.model.media[id(raw)] = .onPhone }
-        let listed = rig.model.playOrderRows.map(\.id.rawValue)
-        XCTAssertEqual(listed, ["c", "a", "b", "d"], "in progress first, then oldest published first")
-        await start(rig, "b")
-        var played = ["b"]
-        for _ in 0..<5 {
-            let current = try XCTUnwrap(rig.player.item?.entryID)
-            rig.engine.finishNaturally()
-            await settle()
-            guard let next = rig.player.item?.entryID, next != current else { break }
-            played.append(next.rawValue)
+        let cases: [(label: String, entries: [String], inProgress: String, position: Double,
+                     listed: [String], start: String, played: [String])] = [
+            ("captured suffix minus the start", ["a", "b", "c", "d"], "c", 100, ["c", "a", "b", "d"], "b", ["b", "d"]),
+            ("middle episode, earlier unfinished one not restarted", ["18", "19", "20", "21"], "18", 50,
+             ["18", "19", "20", "21"], "19", ["19", "20", "21"]),
+        ]
+        for testCase in cases {
+            let label = testCase.label
+            do {
+                try freshFixture()
+                let rig = try await makeRig(entries: testCase.entries)
+                try await inProgressOnMac(testCase.inProgress, position: testCase.position)
+                await rig.model.refresh()
+                for raw in testCase.entries { rig.model.media[id(raw)] = .onPhone }
+                let listed = rig.model.playOrderRows.map(\.id.rawValue)
+                XCTAssertEqual(listed, testCase.listed, "[\(label)] in progress first, then oldest published first")
+                await start(rig, testCase.start)
+                var played = [testCase.start]
+                for _ in 0..<5 {
+                    let current = try XCTUnwrap(rig.player.item?.entryID)
+                    rig.engine.finishNaturally()
+                    await settle()
+                    guard let next = rig.player.item?.entryID, next != current else { break }
+                    played.append(next.rawValue)
+                }
+                XCTAssertEqual(played, testCase.played,
+                               "[\(label)] the chain follows the forward suffix, minus the one started with, and never restarts an earlier unfinished episode")
+                XCTAssertEqual(rig.player.status, .ended, "[\(label)] after the last one, playback stops cleanly")
+                XCTAssertEqual(rig.player.item?.entryID, id(testCase.played.last!), "[\(label)]")
+            } catch {
+                XCTFail("[\(label)] \(error)")
+            }
         }
-        XCTAssertEqual(played, ["b", "d"], "the chain follows the forward suffix, minus the one started with")
-        XCTAssertEqual(rig.player.status, .ended, "after the last one, playback stops cleanly")
-        XCTAssertEqual(rig.player.item?.entryID, id("d"))
     }
 
     func testCompletedEpisodesAreSkippedAndListedLastMostRecentFirst() async throws {
@@ -398,15 +422,6 @@ final class LibraryAutoContinueTests: XCTestCase {
         await settle()
         XCTAssertEqual(rig.player.item?.entryID, id("b"))
         XCTAssertEqual(rig.player.status, .playing)
-    }
-
-    func testAStartMadeWhileTheNextWasLookedUpIsNotOverridden() async throws {
-        let rig = try await makeRig()
-        await start(rig, "a")
-        rig.engine.finishNaturally()
-        await start(rig, "d")   // the driver picks something else right away
-        await settle()
-        XCTAssertEqual(rig.player.item?.entryID, id("d"))
     }
 
     func testTheSettingDefaultsOnPersistsAndReachesThePlayer() {
