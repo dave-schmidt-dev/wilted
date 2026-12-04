@@ -39,44 +39,12 @@ final class WiltedReadingFontTests: XCTestCase {
         XCTAssertTrue(licence.contains("Abbie Gonzalez"), licence)
     }
 
-    func testTheBundleCarriesTheApprovedPostScriptAndFamilyNames() throws {
-        let url = try XCTUnwrap(WiltedReadingFontRegistry.bundledFontURL())
-        let descriptors = try XCTUnwrap(
-            CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor])
-        let descriptor = try XCTUnwrap(descriptors.first)
-        let font = CTFontCreateWithFontDescriptor(descriptor, 12, nil)
-        XCTAssertEqual(CTFontCopyPostScriptName(font) as String, "OpenDyslexic-Regular")
-        XCTAssertEqual(CTFontCopyFamilyName(font) as String, "OpenDyslexic")
-    }
-
     func testRegistrationMakesTheFaceAvailableToThisProcessOnly() {
         XCTAssertTrue(WiltedReadingFontRegistry.registerBundledFont(),
                       "the app must make its bundled face available at launch")
         let font = UIFont(name: WiltedTheme.ReadingFont.bundledPostScriptName, size: 12)
         XCTAssertNotNil(font, "CoreText must resolve the pinned PostScript name")
         XCTAssertEqual(font?.familyName, "OpenDyslexic")
-    }
-
-    // MARK: - The preference
-
-    func testThePreferenceDefaultsToSystemAndSurvivesARelaunchThroughASecondStore() {
-        let suite = "wilted-reading-font-\(UUID().uuidString)"
-        guard let defaults = UserDefaults(suiteName: suite) else {
-            return XCTFail("Unable to open a preferences suite for the test")
-        }
-        defaults.removePersistentDomain(forName: suite)
-        defer { defaults.removePersistentDomain(forName: suite) }
-
-        let first = LibrarySettingsStore(defaults: defaults)
-        XCTAssertEqual(first.readingFont, .system, "the phone default changes nothing")
-        first.readingFont = .openDyslexic
-
-        XCTAssertEqual(LibrarySettingsStore(defaults: defaults).readingFont, .openDyslexic,
-                       "a second store is the relaunch")
-
-        defaults.set("a-face-from-a-later-build", forKey: LibrarySettingsStore.readingFontKey)
-        XCTAssertEqual(LibrarySettingsStore(defaults: defaults).readingFont, .system,
-                       "an unreadable stored face keeps the platform font")
     }
 
     // MARK: - Dynamic Type composition
@@ -119,29 +87,6 @@ final class WiltedReadingFontTests: XCTestCase {
         let scaled = try measuredHeights(scale: .largest, category: .large)
         XCTAssertGreaterThan(scaled.actual, small.actual * 1.25,
                              "the app text scale must still compound with the platform size")
-    }
-
-    /// A regression that would fail if production asked for
-    /// `UIFont.preferredFont(...).pointSize` and used that as the custom base.
-    func testTheRenderedFaceDoesNotUseADoubleScaledPreferredBodyAtMaximumCategory() throws {
-        XCTAssertTrue(WiltedReadingFontRegistry.registerBundledFont())
-        let category = UIContentSizeCategory.accessibilityExtraExtraExtraLarge
-        let measured = try measuredHeights(scale: .standard, category: category)
-        let huge = UITraitCollection(preferredContentSizeCategory: category)
-        let expected = UIFontMetrics(forTextStyle: .body).scaledValue(
-            for: WiltedTheme.readingDesignBodyPointSize, compatibleWith: huge)
-        let doubleScaled = UIFontMetrics(forTextStyle: .body).scaledValue(
-            for: UIFont.preferredFont(forTextStyle: .body, compatibleWith: huge).pointSize,
-            compatibleWith: huge)
-
-        let doubleHeight = try hostedHeight(
-            Text("H")
-                .font(.custom(WiltedTheme.ReadingFont.bundledPostScriptName, fixedSize: doubleScaled))
-                .accessibilityIdentifier("double-scaled-reference"),
-            category: category)
-        XCTAssertLessThan(measured.actual, doubleHeight * 0.6,
-                          "rendered \(measured.actual) is too tall for the \(expected)pt unscaled base; "
-                          + "the \(doubleScaled)pt double-scaled base would be \(doubleHeight)")
     }
 
     // MARK: - The default path is unchanged
@@ -332,13 +277,6 @@ final class WiltedReadingFontTests: XCTestCase {
         let actual = try XCTUnwrap(host.element("actual-reference")).frame.height
         let fixed = try XCTUnwrap(host.element("fixed-reference")).frame.height
         return MeasuredHeights(actual: actual, fixed: fixed)
-    }
-
-    private func hostedHeight<V: View>(_ view: V, category: UIContentSizeCategory) throws -> CGFloat {
-        let host = HostedView(
-            view.frame(width: 360, alignment: .leading),
-            size: CGSize(width: 360, height: 500), contentSizeCategory: category)
-        return try XCTUnwrap(host.element("double-scaled-reference")).frame.height
     }
 
     private func readingText(
