@@ -240,32 +240,6 @@ final class WiltedMacSettingsSectionTests: XCTestCase {
         XCTAssertEqual(model.settingsTab, .listening)
     }
 
-    func testProviderJumpRendersTheProvidersSection() async throws {
-        let model = settingsModel()
-        model.settingsSection = .providers
-        let size = CGSize(width: 900, height: 800)
-        let host = NSHostingView(rootView: WiltedMacSettingsView(model: model)
-            .environment(\.colorScheme, .light).frame(width: size.width, height: size.height))
-        host.frame = NSRect(origin: .zero, size: size)
-        let window = WiltedMacHeadless.offscreenWindow(hosting: host)
-        defer { withExtendedLifetime(window) {} }
-
-        func visibleText() throws -> [String] {
-            host.layoutSubtreeIfNeeded()
-            window.displayIfNeeded()
-            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-            host.cacheDisplay(in: host.bounds, to: bitmap)
-            return try WiltedMacHeadless.recognizedLines(in: bitmap).map(\.text)
-        }
-
-        XCTAssertEqual(model.settingsTab, .adsAndProviders)
-        let providerControlsVisible = await WiltedMacHeadless.eventually("provider section renders after restoration") {
-            (try? visibleText().contains(where: { $0.localizedCaseInsensitiveContains("Check all") })) ?? false
-        }
-        XCTAssertTrue(providerControlsVisible, "The Providers section did not appear after the section jump")
-        await model.close()
-    }
-
     func testSectionJumpPlacesHeadingImmediatelyBelowTabs() async throws {
         let model = settingsModel()
         model.settingsSection = .providers
@@ -304,6 +278,12 @@ final class WiltedMacSettingsSectionTests: XCTestCase {
         }
 
         try await assertHeading("Providers")
+        // The jump also renders the Providers section itself, not only its heading.
+        XCTAssertEqual(model.settingsTab, .adsAndProviders)
+        let providerControlsVisible = await WiltedMacHeadless.eventually("provider section renders after restoration") {
+            (try? renderedLines().contains(where: { $0.text.localizedCaseInsensitiveContains("Check all") })) ?? false
+        }
+        XCTAssertTrue(providerControlsVisible, "The Providers section did not appear after the section jump")
         model.settingsSection = .preparing
         try await assertHeading("Preparing")
         // Give the tab's first-section request one layout pass, then immediately supersede it.
