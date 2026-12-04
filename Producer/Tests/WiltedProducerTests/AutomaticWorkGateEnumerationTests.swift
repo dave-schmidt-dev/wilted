@@ -34,8 +34,8 @@ final class AutomaticWorkGateEnumerationTests: XCTestCase {
         // The Queued override itself; the bulk pass skips a flagged row before it.
         "WiltedMacModel+Downloads.swift|prepareEpisode": 1,
         "WiltedMacModel+LarderBulkWork.swift|prepareDeferredEpisodeNow": 1,
-        // Retry from the activity list, and Prepare now on a deferred job.
-        "WiltedMacModel+Preparation.swift|prepareEpisode": 2,
+        // Retry from the activity list.
+        "WiltedMacModel+Preparation.swift|prepareEpisode": 1,
         "WiltedMacModel+PrepareAgain.swift|prepareEpisode": 1,
         // Retry and Download again from a row.
         "WiltedMacModel+Subscriptions.swift|downloadEpisode": 2,
