@@ -114,12 +114,11 @@ final class WiltedMacActiveHeadlineCardTests: XCTestCase {
 
         for destination: WiltedMacNavigation in [.feeds, .larder, .settings] {
             model.selectedNavigation = destination
-            let cardVisible = await WiltedMacHeadless.eventually("headline publisher and actions settle on \(destination)") {
-                guard let text = try? hostedText(mainHost) else { return false }
-                return activeCardContentIsVisible(text, publisher: story.publisherName, title: story.title)
+            // The text that satisfied the wait is the text asserted on: one capture per destination.
+            let settled = await settledText("headline publisher and actions settle on \(destination)", mainHost) {
+                activeCardContentIsVisible($0, publisher: story.publisherName, title: story.title)
             }
-            XCTAssertTrue(cardVisible, "publisher and story actions settle on \(destination)")
-            let during = try hostedText(mainHost)
+            let during = try XCTUnwrap(settled, "publisher and story actions settle on \(destination)")
             XCTAssertTrue(during.contains("City Wire"), "publisher remains visible on \(destination): \(during)")
             XCTAssertTrue(during.contains(story.title), "the announced story remains visible on \(destination): \(during)")
             XCTAssertTrue(storyLinkIsVisible(in: during), "article link remains available on \(destination): \(during)")
@@ -133,14 +132,12 @@ final class WiltedMacActiveHeadlineCardTests: XCTestCase {
         let (fullWindowHost, fullWindow) = hostedRoot(
             model: model, size: CGSize(width: 680, height: 760), presentation: .notes)
         _ = fullWindow
-        let fullWindowToastVisible = await WiltedMacHeadless.eventually(
-            "the full-window player shows the active headline") {
-                guard let text = try? hostedText(fullWindowHost) else { return false }
-                return activeCardContentIsVisible(text, publisher: story.publisherName, title: story.title)
-            }
-        XCTAssertTrue(fullWindowToastVisible)
+        let fullWindowText = await settledText("the full-window player shows the active headline", fullWindowHost) {
+            activeCardContentIsVisible($0, publisher: story.publisherName, title: story.title)
+        }
+        XCTAssertNotNil(fullWindowText)
         try assertToastNearBottom(fullWindowHost, story: story)
-        let expanded = try hostedText(fullWindowHost)
+        let expanded = try XCTUnwrap(fullWindowText)
         XCTAssertTrue(expanded.contains("City Wire"), expanded)
         XCTAssertTrue(expanded.contains(story.title), expanded)
         XCTAssertTrue(storyLinkIsVisible(in: expanded), expanded)
@@ -191,6 +188,19 @@ final class WiltedMacActiveHeadlineCardTests: XCTestCase {
         let window = WiltedMacHeadless.offscreenWindow(hosting: host)
         host.layoutSubtreeIfNeeded()
         return (host, window)
+    }
+
+    /// Polls the hosted window's text until `accept` holds and returns that text, or nil after the wait times out.
+    private func settledText(
+        _ what: String, _ host: NSHostingView<AnyView>, accept: @MainActor (String) -> Bool
+    ) async -> String? {
+        var found: String?
+        let reached = await WiltedMacHeadless.eventually(what) {
+            guard let text = try? hostedText(host), accept(text) else { return false }
+            found = text
+            return true
+        }
+        return reached ? found : nil
     }
 
     private func hostedText(_ host: NSHostingView<AnyView>) throws -> String {
