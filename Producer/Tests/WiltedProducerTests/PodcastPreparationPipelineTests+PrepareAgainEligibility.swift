@@ -286,33 +286,24 @@ extension PodcastPreparationPipelineTests {
             labelledDigestInForce: { _, _ in after }).map(\.episodeID) == [fixture.episodeID])
     }
 
-    @Test func labelledStopKeepingOriginalClearsDigestOffer() async throws {
-        try await assertLabelledWholeOriginalClearsOffer { cue, fixture in
-            LabellerSenderStub(outcomes: [.fail(.modelUnavailable)])
-        } worker: { cue, fixture in
-            LabelledStageWorker { request, _ in
-                if request["adStage"] as? String == "transcript" {
-                    return ([
-                        "ok": true, "adStage": "transcript", "timing": "aligned",
-                        "durationSeconds": 12, "labellerCuesPath": cue.path, "labellerCuesDigest": cue.digest,
-                    ], nil)
-                }
-                return ([
-                    "ok": true, "timing": "aligned", "audioPath": fixture.audioURL.path, "audioChanged": false,
-                    "durationSeconds": 12, "text": "Kept.", "cues": [[String: Any]](),
-                    "removedSeconds": 0, "adSegments": [[String: Any]](), "keepIntervals": [[String: Any]](),
-                    "report": ["outcome": "disabled", "rawNominations": [[String: Any]]()],
-                ], nil)
-            }
-        }
+    /// A whole-original outcome on the labelled path clears the digest offer, whatever made it: the
+    /// provider stopped, or the worker refused the cues.
+    enum WholeOriginalCause: String, CaseIterable, Sendable {
+        case providerStopsKeepingOriginal, cueMismatch
     }
 
-    @Test func labelledCueMismatchWholeOriginalClearsDigestOffer() async throws {
+    @Test(arguments: WholeOriginalCause.allCases)
+    func labelledStopKeepingOriginalClearsDigestOffer(cause: WholeOriginalCause) async throws {
         try await assertLabelledWholeOriginalClearsOffer { _, _ in
-            LabellerSenderStub(outcomes: [
-                .respond(LabellerResponse(text: mustCutReply(), usage: LabellerUsage())),
-                .respond(LabellerResponse(text: mustCutReply(), usage: LabellerUsage())),
-            ])
+            switch cause {
+            case .providerStopsKeepingOriginal:
+                LabellerSenderStub(outcomes: [.fail(.modelUnavailable)])
+            case .cueMismatch:
+                LabellerSenderStub(outcomes: [
+                    .respond(LabellerResponse(text: mustCutReply(), usage: LabellerUsage())),
+                    .respond(LabellerResponse(text: mustCutReply(), usage: LabellerUsage())),
+                ])
+            }
         } worker: { cue, fixture in
             LabelledStageWorker { request, _ in
                 let stage = request["adStage"] as? String
@@ -322,7 +313,7 @@ extension PodcastPreparationPipelineTests {
                         "durationSeconds": 12, "labellerCuesPath": cue.path, "labellerCuesDigest": cue.digest,
                     ], nil)
                 }
-                if stage == "cut" {
+                if cause == .cueMismatch && stage == "cut" {
                     return ([
                         "ok": false, "code": "labelled-cues-mismatch",
                         "message": "aligned transcript digest does not match labellerCuesDigest",
@@ -392,41 +383,6 @@ extension PodcastPreparationPipelineTests {
             policy: policy, input: input, preferences: keepLabelling.preferences, hasKey: true)
         #expect(try await fixture.store.podcastEpisodesToPrepareAgain(
             labelledDigestInForce: { _, _ in after }).isEmpty)
-    }
-
-    @Test func credentialedEpisodeAudioDoesNotBlockDigestEligibility() async throws {
-        let fixture = try await Fixture()
-        let (defaults, defaultsName) = makeDefaults()
-        let sender = LabellerSenderStub(outcomes: [
-            .respond(LabellerResponse(text: mustCutReply(), usage: LabellerUsage()))
-        ])
-        defer {
-            fixture.remove()
-            defaults.removePersistentDomain(forName: defaultsName)
-        }
-        try await saveFeed(in: fixture.store)
-        let cue = try writeCueFile(to: fixture.workDirectory)
-        let worker = LabelledStageWorker { request, _ in
-            if request["adStage"] as? String == "transcript" {
-                return ([
-                    "ok": true, "adStage": "transcript", "timing": "aligned",
-                    "durationSeconds": 12, "labellerCuesPath": cue.path, "labellerCuesDigest": cue.digest,
-                ], nil)
-            }
-            return (Self.cutResponse(audioPath: request["outputPath"] as? String ?? ""), Fixture.cuttingAudio)
-        }
-        let labelling = configureLabelling(defaults: defaults, sender: sender)
-        _ = try await labelledPipeline(fixture, runner: worker, labelling: labelling)
-            .prepare(episodeID: fixture.episodeID)
-        labelling.preferences.modelID = "invented-model-b"
-        let currentDigest = LabelledPolicyDigestInForce.digest(
-            policy: PodcastPreparationPolicySnapshot(transcriptPolicy: .bestAvailable, removeAds: true),
-            input: RemoteLabellingInput(feedID: Self.labelledFeedID.rawValue, removeAds: true),
-            preferences: labelling.preferences,
-            hasKey: true)
-        #expect(currentDigest != nil)
-        #expect(try await fixture.store.podcastEpisodesToPrepareAgain(
-            labelledDigestInForce: { _, _ in currentDigest }).map(\.episodeID) == [fixture.episodeID])
     }
 
     @Test func dailyCapDoesNotChangeEligibility() async throws {

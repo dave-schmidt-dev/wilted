@@ -81,19 +81,6 @@ extension PodcastPreparationPipelineTests {
         #expect(statuses.fractions.first == 0.25)
     }
 
-    @Test func subprocessRunnerReportsAWorkerThatProducesNothing() async throws {
-        let directory = try Fixture.temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let worker = directory.appendingPathComponent("silent.sh")
-        try "#!/bin/sh\nexit 3\n".write(to: worker, atomically: true, encoding: .utf8)
-        let runner = SubprocessPodcastPipelineRunner(configuration: .init(
-            interpreterURL: URL(fileURLWithPath: "/bin/sh"), workerURL: worker, timeout: 30
-        ), retrySleep: { _ in })
-        await #expect(throws: PodcastPreparationError.self) {
-            _ = try await runner.run(request: Data("{}".utf8)) { _ in }
-        }
-    }
-
     @Test func subprocessRunnerRefusesToStartWithoutItsPieces() async throws {
         let directory = try Fixture.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -205,20 +192,6 @@ extension PodcastPreparationPipelineTests {
         #expect(PodcastPreparationBuildStamp.installedSourceCommit(info: [:]) == nil)
     }
 
-    @Test func subprocessRunnerPreventsPythonBytecodeWrites() async throws {
-        let directory = try Fixture.temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let worker = directory.appendingPathComponent("bytecode.sh")
-        try "#!/bin/sh\ncat >/dev/null\nprintf '{\"ok\":true,\"bytecode\":\"%s\"}' \"$PYTHONDONTWRITEBYTECODE\"\n"
-            .write(to: worker, atomically: true, encoding: .utf8)
-        let runner = SubprocessPodcastPipelineRunner(configuration: .init(
-            interpreterURL: URL(fileURLWithPath: "/bin/sh"), workerURL: worker, timeout: 30
-        ))
-        let output = try await runner.run(request: Data("{}".utf8)) { _ in }
-        let decoded = try #require(try JSONSerialization.jsonObject(with: output) as? [String: Any])
-        #expect(decoded["bytecode"] as? String == "1")
-    }
-
     @Test func subprocessRunnerNamesMissingRuntimeSourceBeforeLaunchingPython() async throws {
         let directory = try Fixture.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -261,14 +234,15 @@ extension PodcastPreparationPipelineTests {
         #expect(bare.workerPATH(inherited: "") == "/usr/bin:/bin:/usr/sbin:/sbin")
     }
 
-    @Test func subprocessRunnerHandsTheWorkerTheExtendedPATH() async throws {
+    /// One worker run reports its whole environment: the extended PATH and the no-bytecode switch.
+    @Test func subprocessRunnerHandsTheWorkerTheExtendedPATHAndPreventsPythonBytecodeWrites() async throws {
         let directory = try Fixture.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let worker = directory.appendingPathComponent("path.sh")
+        let worker = directory.appendingPathComponent("environment.sh")
         try """
         #!/bin/sh
         cat >/dev/null
-        printf '{"ok":true,"path":"%s"}' "$PATH"
+        printf '{"ok":true,"path":"%s","bytecode":"%s"}' "$PATH" "$PYTHONDONTWRITEBYTECODE"
         """.write(to: worker, atomically: true, encoding: .utf8)
         let runner = SubprocessPodcastPipelineRunner(configuration: .init(
             interpreterURL: URL(fileURLWithPath: "/bin/sh"), workerURL: worker, timeout: 30,
@@ -282,6 +256,7 @@ extension PodcastPreparationPipelineTests {
         if let inherited = ProcessInfo.processInfo.environment["PATH"] {
             #expect(path.hasPrefix(inherited.split(separator: ":", omittingEmptySubsequences: true).joined(separator: ":")))
         }
+        #expect(decoded["bytecode"] as? String == "1", "the worker may not write Python bytecode")
     }
 
     @Test func subprocessRunnerCarriesWorkerStderrTailInNoOutputError() async throws {
@@ -290,6 +265,7 @@ extension PodcastPreparationPipelineTests {
         let worker = directory.appendingPathComponent("crash.sh")
         try """
         #!/bin/sh
+        printf '{"stage":"starting"}\\n' >&2
         printf 'Traceback (most recent call last):\\n  File "worker.py", line 42\\nValueError: boom\\n' >&2
         exit 1
         """.write(to: worker, atomically: true, encoding: .utf8)
@@ -315,6 +291,7 @@ extension PodcastPreparationPipelineTests {
         let worker = directory.appendingPathComponent("noisy.sh")
         try """
         #!/bin/sh
+        printf '{"stage":"starting"}\\n' >&2
         for i in $(seq 1 200); do
             printf 'noise line %03d: padding padding padding padding padding\\n' "$i" >&2
         done

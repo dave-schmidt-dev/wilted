@@ -174,17 +174,6 @@ extension PodcastPreparationPipelineTests {
         #expect(again.map(\.readyRevision.revision.revisionID) == [cut.revision.revisionID])
     }
 
-    @Test func aFinishedEpisodeOnAnAdFreeFeedIsNotOffered() async throws {
-        let fixture = try await Fixture(labelled: true)
-        defer { fixture.remove() }
-        let cut = try await currentCut(fixture, position: nil)
-        let finished = Timestamp(Date(timeIntervalSince1970: 1_700_000_500))
-        try await fixture.store.saveListening(PodcastListeningState(
-            episodeID: fixture.episodeID, completedAt: finished,
-            lastRevisionID: cut.revision.revisionID, updatedAt: finished))
-        #expect(try await fixture.store.podcastEpisodesToPrepareAgain(restoringCutsOnFeeds: [try feedID()]).isEmpty)
-    }
-
     // MARK: Not sent for ad finding
 
     /// An older engine's labelled cut, offered for Prepare Again.

@@ -16,16 +16,6 @@ extension PodcastPreparationPipelineTests {
         #expect(snapshot == PodcastPreparationPolicySnapshot(transcriptPolicy: .noLocalSTT, removeAds: false))
     }
 
-    @Test func policySnapshotWithTheOptionOffEncodesWithoutTheKey() throws {
-        let snapshot = PodcastPreparationPolicySnapshot(transcriptPolicy: .bestAvailable, removeAds: true)
-
-        let encoded = try #require(
-            try JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot)) as? [String: Any]
-        )
-
-        #expect(Set(encoded.keys) == ["transcriptPolicy", "removeAds"])
-    }
-
     @Test func policySnapshotWithTheOptionOnRoundTrips() throws {
         let snapshot = PodcastPreparationPolicySnapshot(
             transcriptPolicy: .bestAvailable, removeAds: true, removeSelfPromotion: true

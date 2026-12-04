@@ -42,11 +42,11 @@ extension PodcastPreparationPipelineTests {
         #expect(PodcastPreparationBuildStamp.hostAppVersion(info: missingVersionKeys) == "? (?, abc1234567)")
     }
 
-    @Test func successfulPreparationRecordsBuildStampAndEvidence() async throws {
+    @Test(arguments: ["0.7.0 (12, abc1234567)", nil] as [String?])
+    func successfulPreparationRecordsTheAppVersionOrNilInBuildStampAndEvidence(appVersion: String?) async throws {
         let fixture = try await Fixture(labelled: true)
         defer { fixture.remove() }
 
-        let appVersion = "0.7.0 (12, abc1234567)"
         let pipeline = fixture.pipeline(Fixture.cuttingStub(), appVersion: appVersion)
         _ = try await pipeline.prepare(episodeID: fixture.episodeID)
 
@@ -57,12 +57,22 @@ extension PodcastPreparationPipelineTests {
             engineVersion: PodcastPreparationPipeline.semanticVersion
         )
         #expect(run.buildStamp == expectedStamp)
+        #expect(run.buildStamp?.appVersion == appVersion)
+        #expect(run.buildStamp?.engineVersion == PodcastPreparationPipeline.semanticVersion)
 
         let terminalEntry = try #require(run.entries.last { $0.status.terminal })
         let terminalEvidence = try #require(terminalEntry.status.evidence)
         #expect(terminalEvidence.kind == LocalLibraryStore.pipelineProvenanceEvidenceKind)
         #expect(terminalEvidence.fields["engineVersion"] == PodcastPreparationPipeline.semanticVersion)
         #expect(terminalEvidence.fields["appVersion"] == appVersion)
+
+        if appVersion == nil {
+            let evidenceEntries = run.entries.compactMap(\.status.evidence)
+            #expect(!evidenceEntries.isEmpty)
+            for evidence in evidenceEntries {
+                #expect(evidence.fields["appVersion"] == nil, "no appVersion key on any evidence")
+            }
+        }
     }
 
     @Test func throwingRunnerStillYieldsRunCarryingBuildStamp() async throws {
@@ -86,30 +96,6 @@ extension PodcastPreparationPipelineTests {
         #expect(run.buildStamp == expectedStamp)
         #expect(run.buildStamp?.appVersion == appVersion)
         #expect(run.buildStamp?.engineVersion == PodcastPreparationPipeline.semanticVersion)
-    }
-
-    @Test func nilAppVersionRecordsNilInBuildStampAndOmitsAppVersionKeyInEvidence() async throws {
-        let fixture = try await Fixture(labelled: true)
-        defer { fixture.remove() }
-
-        let pipeline = fixture.pipeline(Fixture.cuttingStub(), appVersion: nil)
-        _ = try await pipeline.prepare(episodeID: fixture.episodeID)
-
-        let requestID = PodcastPreparationPipeline.requestID(for: fixture.episodeID)
-        let run = try #require(try await fixture.store.preparationRuns().first { $0.requestID == requestID })
-        let expectedStamp = PodcastPreparationBuildStamp(
-            appVersion: nil,
-            engineVersion: PodcastPreparationPipeline.semanticVersion
-        )
-        #expect(run.buildStamp == expectedStamp)
-        #expect(run.buildStamp?.appVersion == nil)
-        #expect(run.buildStamp?.engineVersion == PodcastPreparationPipeline.semanticVersion)
-
-        let evidenceEntries = run.entries.compactMap(\.status.evidence)
-        #expect(!evidenceEntries.isEmpty)
-        for evidence in evidenceEntries {
-            #expect(evidence.fields["appVersion"] == nil)
-        }
     }
 
     @Test func checkoutRevisionScopesDirtyStateAndDetectsCleanAndDirtyRevisions() async throws {
@@ -164,39 +150,28 @@ extension PodcastPreparationPipelineTests {
         #expect(await PodcastPreparationBuildStamp.checkoutRevision(of: [nonGit]) == nil)
     }
 
-    @Test func prepareWithStubCodeRevisionRecordsBuildStampAndEvidence() async throws {
+    @Test(arguments: ["abc1234567-dirty", nil] as [String?])
+    func prepareRecordsOrOmitsTheRunnersCodeRevisionInBuildStampAndEvidence(codeRevision: String?) async throws {
         let fixture = try await Fixture(labelled: true)
         defer { fixture.remove() }
 
-        let stubRevision = "abc1234567-dirty"
-        let stub = Fixture.cuttingStub(codeRevision: stubRevision)
-        let pipeline = fixture.pipeline(stub)
+        let pipeline = fixture.pipeline(Fixture.cuttingStub(codeRevision: codeRevision))
         _ = try await pipeline.prepare(episodeID: fixture.episodeID)
 
         let requestID = PodcastPreparationPipeline.requestID(for: fixture.episodeID)
         let run = try #require(try await fixture.store.preparationRuns().first { $0.requestID == requestID })
-        #expect(run.buildStamp?.codeRevision == stubRevision)
+        #expect(run.buildStamp?.codeRevision == codeRevision)
 
         let terminalEntry = try #require(run.entries.last { $0.status.terminal })
         let terminalEvidence = try #require(terminalEntry.status.evidence)
-        #expect(terminalEvidence.fields["codeRevision"] == stubRevision)
-    }
+        #expect(terminalEvidence.fields["codeRevision"] == codeRevision)
 
-    @Test func prepareWithDefaultRunnerOmitsCodeRevisionInEvidence() async throws {
-        let fixture = try await Fixture(labelled: true)
-        defer { fixture.remove() }
-
-        let pipeline = fixture.pipeline(Fixture.cuttingStub())
-        _ = try await pipeline.prepare(episodeID: fixture.episodeID)
-
-        let requestID = PodcastPreparationPipeline.requestID(for: fixture.episodeID)
-        let run = try #require(try await fixture.store.preparationRuns().first { $0.requestID == requestID })
-        #expect(run.buildStamp?.codeRevision == nil)
-
-        let evidenceEntries = run.entries.compactMap(\.status.evidence)
-        #expect(!evidenceEntries.isEmpty)
-        for evidence in evidenceEntries {
-            #expect(evidence.fields["codeRevision"] == nil)
+        if codeRevision == nil {
+            let evidenceEntries = run.entries.compactMap(\.status.evidence)
+            #expect(!evidenceEntries.isEmpty)
+            for evidence in evidenceEntries {
+                #expect(evidence.fields["codeRevision"] == nil, "no codeRevision key on any evidence")
+            }
         }
     }
 }
