@@ -136,61 +136,47 @@ extension LocalLibraryEpisodeIngestIdentityTests {
         XCTAssertTrue(secondAssociations.isEmpty)
     }
 
+    /// The listed lookalike A and the stored lookalike C are both compared before the newcomer B can
+    /// rebind, whether C matches A's duration exactly or only within the tolerance.
     func testListedAAndStoredCLookalikesAreComparedBeforeBCanRebind() async throws {
-        let listedA = try episode(
-            guid: "unchanged-listed-a", enclosure: "https://cdn.example.test/unchanged-a.mp3",
-            title: "Same episode metadata", duration: 3_600
-        )
-        let storedC = try episode(
-            guid: "unrelated-stored-c", enclosure: "https://cdn.example.test/unrelated-c.mp3",
-            title: "Same episode metadata", duration: 3_600
-        )
-        let incomingB = try episode(
-            guid: "distinct-incoming-b", enclosure: "https://cdn.example.test/incoming-b.mp3",
-            title: "Same episode metadata", duration: 3_600
-        )
-        let store = try makeStore()
-        try seedLegacyEpisodes([listedA, storedC], in: store)
+        let cases: [(label: String, listedGUID: String, listedSlug: String, storedGUID: String, storedSlug: String,
+                     incomingGUID: String, incomingSlug: String, title: String, storedDuration: Double)] = [
+            ("stored C with the same duration", "unchanged-listed-a", "unchanged-a", "unrelated-stored-c",
+             "unrelated-c", "distinct-incoming-b", "incoming-b", "Same episode metadata", 3_600),
+            ("stored C with a different duration", "duration-listed-a", "duration-a", "duration-stored-c",
+             "duration-c", "duration-new-b", "duration-b", "Same title", 3_603),
+        ]
+        for testCase in cases {
+            let label = testCase.label
+            let listedA = try episode(
+                guid: testCase.listedGUID, enclosure: "https://cdn.example.test/\(testCase.listedSlug).mp3",
+                title: testCase.title, duration: 3_600
+            )
+            let storedC = try episode(
+                guid: testCase.storedGUID, enclosure: "https://cdn.example.test/\(testCase.storedSlug).mp3",
+                title: testCase.title, duration: testCase.storedDuration
+            )
+            let incomingB = try episode(
+                guid: testCase.incomingGUID, enclosure: "https://cdn.example.test/\(testCase.incomingSlug).mp3",
+                title: testCase.title, duration: 3_600
+            )
+            let store = try makeStore()
+            try seedLegacyEpisodes([listedA, storedC], in: store)
 
-        let result = try await store.admitPodcastEpisodes(
-            [listedA, incomingB], admission: .incremental, claimingNewest: 5
-        )
-        let stored = try await store.podcastEpisodes(for: listedA.feedID)
-        let reviews = try await store.pendingPodcastEpisodeIdentityReviews(in: listedA.feedID)
+            let result = try await store.admitPodcastEpisodes(
+                [listedA, incomingB], admission: .incremental, claimingNewest: 5
+            )
+            let stored = try await store.podcastEpisodes(for: listedA.feedID)
+            let reviews = try await store.pendingPodcastEpisodeIdentityReviews(in: listedA.feedID)
 
-        XCTAssertEqual(Set(stored.map(\.itemID)), [listedA.itemID, storedC.itemID, incomingB.itemID])
-        XCTAssertEqual(stored.first(where: { $0.itemID == storedC.itemID })?.rssGUID, storedC.rssGUID)
-        XCTAssertEqual(result.admission.newlyAdmitted, [incomingB.itemID])
-        XCTAssertTrue(result.claimed.isEmpty)
-        XCTAssertEqual(reviews.map(\.incomingID), [incomingB.itemID])
-        XCTAssertEqual(Set(reviews.first?.candidateIDs ?? []), [listedA.itemID, storedC.itemID])
-    }
-
-    func testListedLookalikeJoinsEveryEarlierMatchingItem() async throws {
-        let listedA = try episode(
-            guid: "duration-listed-a", enclosure: "https://cdn.example.test/duration-a.mp3",
-            title: "Same title", duration: 3_600
-        )
-        let storedC = try episode(
-            guid: "duration-stored-c", enclosure: "https://cdn.example.test/duration-c.mp3",
-            title: "Same title", duration: 3_603
-        )
-        let incomingB = try episode(
-            guid: "duration-new-b", enclosure: "https://cdn.example.test/duration-b.mp3",
-            title: "Same title", duration: 3_600
-        )
-        let store = try makeStore()
-        try seedLegacyEpisodes([listedA, storedC], in: store)
-
-        let result = try await store.admitPodcastEpisodes(
-            [listedA, incomingB], admission: .incremental, claimingNewest: 5
-        )
-        let review = try await store.pendingPodcastEpisodeIdentityReviews(in: listedA.feedID)
-
-        XCTAssertTrue(result.claimed.isEmpty)
-        XCTAssertEqual(review.map(\.incomingID), [incomingB.itemID])
-        XCTAssertEqual(Set(review.first?.candidateIDs ?? []), [listedA.itemID, storedC.itemID])
-        XCTAssertEqual(Set(review.first?.reasons ?? []), [.multipleMatches])
+            XCTAssertEqual(Set(stored.map(\.itemID)), [listedA.itemID, storedC.itemID, incomingB.itemID], label)
+            XCTAssertEqual(stored.first(where: { $0.itemID == storedC.itemID })?.rssGUID, storedC.rssGUID, label)
+            XCTAssertEqual(result.admission.newlyAdmitted, [incomingB.itemID], label)
+            XCTAssertTrue(result.claimed.isEmpty, label)
+            XCTAssertEqual(reviews.map(\.incomingID), [incomingB.itemID], label)
+            XCTAssertEqual(Set(reviews.first?.candidateIDs ?? []), [listedA.itemID, storedC.itemID], label)
+            XCTAssertEqual(Set(reviews.first?.reasons ?? []), [.multipleMatches], label)
+        }
     }
 
     func testStaleAndCurrentMetadataForOneStorageIDStillHoldTheNewcomer() async throws {

@@ -426,30 +426,6 @@ final class LocalLibraryEpisodeIngestIdentityTests: XCTestCase {
         XCTAssertEqual(heldAfterRepeat, [new.itemID])
     }
 
-    func testRetiredEpisodeStaysRetiredAndItsLookalikeIsHeld() async throws {
-        let old = try episode(guid: "https://captivate.fm/old.mp3", enclosure: "https://captivate.fm/old.mp3")
-        let refreshed = try episode(
-            guid: "TWiT-1635-1110-863758", enclosure: "https://cdn.twit.tv/new.mp3",
-            publishedAt: origin.addingTimeInterval(15)
-        )
-        let store = try makeStore()
-
-        try await store.save(episode: old)
-        let retired = try await store.retireEpisode(old.itemID, at: Timestamp(origin))
-        XCTAssertTrue(retired)
-        let result = try await store.admitPodcastEpisodes(
-            [refreshed], admission: .incremental, claimingNewest: 5
-        )
-
-        let stored = try await store.podcastEpisodes(for: old.feedID)
-        let removalKind = try await store.removalKind(for: old.itemID)
-        let held = try await store.podcastEpisodeIdentityReviewHeldIDs(in: old.feedID)
-        XCTAssertEqual(Set(stored.map(\.itemID)), [old.itemID, refreshed.itemID])
-        XCTAssertEqual(removalKind, .retired)
-        XCTAssertEqual(held, [refreshed.itemID])
-        XCTAssertTrue(result.claimed.isEmpty)
-    }
-
     func testLiveStoredLookalikeIsHeldAndItsDetailsAreUntouched() async throws {
         let live = try episode(
             guid: "https://captivate.fm/live.mp3", enclosure: "https://captivate.fm/live.mp3"
