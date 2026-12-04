@@ -21,13 +21,23 @@ final class FixtureContractTests: XCTestCase {
         }
     }
 
-    func testPublishDecodeFixture() throws { try evaluate("01-publish-decode") }
-    func testRevisionSupersessionFixture() throws { try evaluate("08-revision-supersession") }
-    func testOfflineCacheFixture() throws { try evaluate("12-offline-cache") }
-    func testDelayedDeliveryFixture() throws { try evaluate("13-delayed-delivery") }
-    func testSchemaMismatchFixture() throws { try evaluate("14-schema-version-mismatch") }
-    func testPreparationFailureFixture() throws { try evaluate("15-partial-preparation-failure") }
-    func testTimeoutFixture() throws { try evaluate("16-timeout-terminal-error") }
+    /// One case per fixture. A throw ends only that case, and a case that records failures adds a line
+    /// naming its fixture, so a failure says which fixture broke and the others still run. The method
+    /// name stays: the gate looks for it in the log.
+    func testPublishDecodeFixture() {
+        let names = [
+            "01-publish-decode", "08-revision-supersession", "12-offline-cache", "13-delayed-delivery",
+            "14-schema-version-mismatch", "15-partial-preparation-failure", "16-timeout-terminal-error",
+        ]
+        for name in names {
+            let before = testRun?.totalFailureCount ?? 0
+            var threw = false
+            do { try evaluate(name) } catch { threw = true; XCTFail("fixture \(name) threw: \(error)") }
+            if !threw, (testRun?.totalFailureCount ?? 0) > before {
+                XCTFail("fixture \(name): the assertions above failed for this fixture")
+            }
+        }
+    }
 
     private func evaluate(_ name: String) throws {
         let directory = try fixtureDirectory()
