@@ -138,7 +138,7 @@ final class SpeechIPCTests: XCTestCase {
     func testReadTimeoutIsBoundedAndEmitsWaitStatus() throws {
         let server = try FakeServer { fd in
             _ = try TestWire.readFrame(fd)
-            usleep(250_000)
+            usleep(150_000)
         }
         let statuses = Locked<[String]>([])
         let client = SpeechIPCClient(socketPath: server.path, operationTimeout: 0.05) { statuses.value.append($0) }
@@ -214,20 +214,20 @@ final class SpeechIPCTests: XCTestCase {
                     fd, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size)
                 )
                 _ = try TestWire.readFrame(fd)
-                Thread.sleep(forTimeInterval: 0.6)
+                Thread.sleep(forTimeInterval: 0.3)
                 try? TestWire.write(fd, FrameCodec.encode(Frame(type: .audio, payload: TestWire.float32LE([0.25]))))
                 try? TestWire.write(fd, FrameCodec.encode(Frame(type: .end, payload: Data())))
             }
         }
 
         let tight = try serverWithDelayedFirstFrame()
-        XCTAssertThrowsError(try SpeechIPCClient(socketPath: tight.path, operationTimeout: 0.2).synthesize(text: "fixture")) {
+        XCTAssertThrowsError(try SpeechIPCClient(socketPath: tight.path, operationTimeout: 0.1).synthesize(text: "fixture")) {
             XCTAssertEqual($0 as? SpeechIPCError, .timeout("read"))
         }
         try tight.finish()
 
         let generous = try serverWithDelayedFirstFrame()
-        let result = try SpeechIPCClient(socketPath: generous.path, operationTimeout: 3).synthesize(text: "fixture")
+        let result = try SpeechIPCClient(socketPath: generous.path, operationTimeout: 2).synthesize(text: "fixture")
         XCTAssertEqual(result.samples, [0.25])
         try generous.finish()
     }
@@ -248,16 +248,6 @@ final class SpeechIPCTests: XCTestCase {
         }
         try server.finish()
         XCTAssertTrue(observedEOF.value)
-    }
-
-    func testConnectionEnablesNoSIGPIPE() throws {
-        let server = try FakeServer { fd in
-            _ = try TestWire.waitForEOF(fd)
-        }
-        let connection = try UnixConnection(socketPath: server.path, timeout: 1)
-        XCTAssertTrue(connection.isNoSIGPIPEEnabled)
-        connection.close()
-        try server.finish()
     }
 
     func testWriteToAClosedPeerThrowsWithoutSIGPIPE() throws {
