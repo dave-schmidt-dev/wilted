@@ -25,26 +25,23 @@ final class LibraryRowInfoLinesTests: XCTestCase {
 
     // MARK: the text of lines two and three
 
+    /// Was also `testARowUnderAFeedSectionHeaderLeavesTheShowOutOfLineTwo` and `testAnUnknownShowAndAnUnknownDurationAreNamedAsSuch`.
     func testLineTwoNamesTheShowAndTheDurationAndLineThreeTheDate() {
-        let episode = row()
-        XCTAssertEqual(episode.showAndDurationText(), "The Show - 10:00")
-        XCTAssertEqual(episode.publicationDateText, dateText)
+        let cases: [(label: String, row: LibraryRow, namesShow: Bool, expected: String)] = [
+            ("show and duration", row(), true, "The Show - 10:00"),
+            ("under a feed section header", row(), false, "10:00"),
+            ("blank show", row(show: ""), true, "Show unknown - 10:00"),
+            ("whitespace-only show", row(show: " \n "), true, "Show unknown - 10:00"),
+            ("unknown duration", row(duration: nil), true, "The Show - Unknown"),
+            ("unknown show and duration", row(show: "", duration: nil), true, "Show unknown - Unknown"),
+            ("unknown duration under a feed section header", row(duration: nil), false, "Unknown"),
+            ("padded show, padding is trimmed", row(show: "  Padded  "), true, "Padded - 10:00")
+        ]
+        for (label, episode, namesShow, expected) in cases {
+            XCTAssertEqual(episode.showAndDurationText(namesShow: namesShow), expected, label)
+        }
+        XCTAssertEqual(row().publicationDateText, dateText)
         XCTAssertTrue(dateText.range(of: #"^[A-Z][a-z]{2} \d{1,2}, \d{4}$"#, options: .regularExpression) != nil, dateText)
-    }
-
-    func testARowUnderAFeedSectionHeaderLeavesTheShowOutOfLineTwo() {
-        let episode = row()
-        XCTAssertEqual(episode.showAndDurationText(namesShow: false), "10:00")
-        XCTAssertEqual(episode.publicationDateText, dateText, "the date is unchanged under a section header")
-    }
-
-    func testAnUnknownShowAndAnUnknownDurationAreNamedAsSuch() {
-        XCTAssertEqual(row(show: "").showAndDurationText(), "Show unknown - 10:00")
-        XCTAssertEqual(row(show: " \n ").showAndDurationText(), "Show unknown - 10:00")
-        XCTAssertEqual(row(duration: nil).showAndDurationText(), "The Show - Unknown")
-        XCTAssertEqual(row(show: "", duration: nil).showAndDurationText(), "Show unknown - Unknown")
-        XCTAssertEqual(row(duration: nil).showAndDurationText(namesShow: false), "Unknown")
-        XCTAssertEqual(row(show: "  Padded  ").showAndDurationText(), "Padded - 10:00", "padding is trimmed")
     }
 
     func testTheOneLineDetailOtherCallersUseIsUnchanged() {
@@ -61,15 +58,26 @@ final class LibraryRowInfoLinesTests: XCTestCase {
             size: CGSize(width: width, height: 400))
     }
 
+    /// Was also the feed-section, unknown show and duration, and report row tests, which differed only in the row.
     func testTheRowCarriesTheShowAndDurationLineAndTheDateLineAsTwoElements() throws {
-        let view = hosted(row())
-        let meta = try XCTUnwrap(view.element("wilted-library-meta-a"))
-        let date = try XCTUnwrap(view.element("wilted-library-date-a"))
-        XCTAssertEqual(meta.label, "The Show - 10:00")
-        XCTAssertEqual(date.label, dateText)
-        let spoken = [meta.label, date.label].compactMap { $0 }.joined(separator: " ")
-        for part in ["The Show", "10:00", dateText] {
-            XCTAssertEqual(spoken.components(separatedBy: part).count - 1, 1, "\(part) is read exactly once: \(spoken)")
+        let cases: [(label: String, row: LibraryRow, namesShow: Bool, expected: String)] = [
+            ("show and duration", row(), true, "The Show - 10:00"),
+            ("feed section row drops the show", row(), false, "10:00"),
+            ("unknown show and duration", row(show: "", duration: nil), true, "Show unknown - Unknown"),
+            ("report keeps its icon and the same two lines", row(kind: .report), true, "The Show - 10:00")
+        ]
+        for (label, episode, namesShow, expected) in cases {
+            let view = hosted(episode, namesShow: namesShow)
+            let meta = try XCTUnwrap(view.element("wilted-library-meta-a"), label)
+            let date = try XCTUnwrap(view.element("wilted-library-date-a"), label)
+            XCTAssertEqual(meta.label, expected, label)
+            XCTAssertEqual(date.label, dateText, label)
+            if label == "show and duration" {
+                let spoken = [meta.label, date.label].compactMap { $0 }.joined(separator: " ")
+                for part in ["The Show", "10:00", dateText] {
+                    XCTAssertEqual(spoken.components(separatedBy: part).count - 1, 1, "\(label): \(part) is read exactly once: \(spoken)")
+                }
+            }
         }
     }
 
@@ -81,25 +89,6 @@ final class LibraryRowInfoLinesTests: XCTestCase {
         XCTAssertLessThanOrEqual(title.frame.maxY, meta.frame.minY + 1, "title, then show and duration")
         XCTAssertLessThanOrEqual(meta.frame.maxY, date.frame.minY + 1, "the date is below, not beside")
         XCTAssertEqual(date.frame.minX, meta.frame.minX, accuracy: 1, "both lines start at the same edge")
-    }
-
-    func testAFeedSectionRowDropsTheShowFromTheSecondLine() throws {
-        let view = hosted(row(), namesShow: false)
-        XCTAssertEqual(try XCTUnwrap(view.element("wilted-library-meta-a")).label, "10:00")
-        XCTAssertEqual(try XCTUnwrap(view.element("wilted-library-date-a")).label, dateText)
-    }
-
-    func testAnUnknownShowAndDurationAreReadOnTheSecondLine() throws {
-        let view = hosted(row(show: "", duration: nil))
-        XCTAssertEqual(try XCTUnwrap(view.element("wilted-library-meta-a")).label, "Show unknown - Unknown")
-        XCTAssertEqual(try XCTUnwrap(view.element("wilted-library-date-a")).label, dateText)
-    }
-
-    func testAReportKeepsItsIconAndTheSameTwoLines() throws {
-        let view = hosted(row(kind: .report))
-        XCTAssertEqual(try XCTUnwrap(view.element("wilted-library-meta-a")).label, "The Show - 10:00",
-                       "the newspaper icon is decoration, not part of what is read")
-        XCTAssertEqual(try XCTUnwrap(view.element("wilted-library-date-a")).label, dateText)
     }
 
     func testALongTitleStaysOnOneLine() throws {
