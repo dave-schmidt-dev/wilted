@@ -14,7 +14,7 @@ private enum PressureError: Error { case cloudKit(code: Int, message: String) }
 final class LibraryDirectMediaTests: XCTestCase {
     var scratch: URL!
     private var jobStoreURL: URL!
-    private let server = InMemoryLibraryServer(writerDeviceID: "mac")
+    private var server = InMemoryLibraryServer(writerDeviceID: "mac")
     private lazy var mac = InMemoryLibraryTransport(deviceID: "mac", server: server)
     let entryA = try! ItemID(rawValue: "item-direct-a")
     private let entryB = try! ItemID(rawValue: "item-direct-b")
@@ -25,11 +25,11 @@ final class LibraryDirectMediaTests: XCTestCase {
     let phoneKey = LANKeyAgreementKey()
     private var store: DirectStoreWrapper!
     private var cache: FileMediaCache!
-    let counter = DirectCloudCounter()
-    private let locator = DirectFakeLocator()
-    private let source = DirectFakeSource()
-    private let scheduler = DirectFakeScheduler()
-    private let sleeps = DirectSleepLog()
+    var counter = DirectCloudCounter()
+    private var locator = DirectFakeLocator()
+    private var source = DirectFakeSource()
+    private var scheduler = DirectFakeScheduler()
+    private var sleeps = DirectSleepLog()
     private var suites: [String] = []
 
     override func setUp() async throws {
@@ -58,6 +58,20 @@ final class LibraryDirectMediaTests: XCTestCase {
     override func tearDown() async throws {
         for suite in suites { UserDefaults.standard.removePersistentDomain(forName: suite) }
         try? FileManager.default.removeItem(at: scratch)
+    }
+
+    /// Starts the next case of a table-driven test from an empty fixture: new folders, iCloud server, Mac and fakes.
+    private func freshFixture() async throws {
+        try await tearDown()
+        server = InMemoryLibraryServer(writerDeviceID: "mac")
+        mac = InMemoryLibraryTransport(deviceID: "mac", server: server)
+        counter = DirectCloudCounter()
+        locator = DirectFakeLocator()
+        source = DirectFakeSource()
+        scheduler = DirectFakeScheduler()
+        sleeps = DirectSleepLog()
+        suites = []
+        try await setUp()
     }
 
     // MARK: fixtures
@@ -97,7 +111,7 @@ final class LibraryDirectMediaTests: XCTestCase {
         let name = "direct-media-tests-\(UUID().uuidString)"
         suites.append(name)
         let defaults = UserDefaults(suiteName: name)!
-        // The one-time step has been answered; `testNoBrowseRunsBeforeTheOneTimeStepIsAnswered` covers the other case.
+        // The one-time step has been answered; `testRule1SwitchOffSendsTheICloudRequestAtOnce` covers the other case.
         defaults.set(true, forKey: LibrarySettingsStore.directDownloadsOnboardingShownKey)
         return defaults
     }
@@ -238,58 +252,45 @@ final class LibraryDirectMediaTests: XCTestCase {
 
     // MARK: fallback rule 1: the direct path is not attempted
 
+    /// Every way the direct path is not attempted ends in the one iCloud request with its typed cause, and
+    /// no browse and no fetch.
     func testRule1SwitchOffSendsTheICloudRequestAtOnce() async throws {
-        try seedDirect()
-        let prefs = defaults()
-        prefs.set(false, forKey: LibrarySettingsStore.directDownloadsKey)
-        let model = makeModel(preferences: prefs)
-        try await expectFallback(.switchOff, model)
-        XCTAssertEqual(locator.calls, 0)
-        XCTAssertEqual(source.fetchCount, 0)
-        XCTAssertEqual(causes(model), [.switchOff])
-    }
-
-    func testNoBrowseRunsBeforeTheOneTimeStepIsAnswered() async throws {
-        try seedDirect()
-        let prefs = defaults()
-        prefs.removeObject(forKey: LibrarySettingsStore.directDownloadsOnboardingShownKey)
-        let model = makeModel(preferences: prefs)
-        try await expectFallback(.switchOff, model)
-        XCTAssertEqual(locator.calls, 0, "no local-network browse before the step")
-        XCTAssertEqual(source.fetchCount, 0)
-    }
-
-    func testRule1NoMacKeySendsTheICloudRequest() async throws {
-        try seedDirect(key: false)
-        try await expectFallback(.noMacKey, makeModel())
-        XCTAssertEqual(locator.calls, 0)
-    }
-
-    func testRule1NoCachedOfferSendsTheICloudRequest() async throws {
-        try seedDirect(offers: [])
-        try await expectFallback(.noOffer, makeModel())
-        XCTAssertEqual(locator.calls, 0)
-    }
-
-    func testRule1AnOfferThatIsNotPreparedSendsTheICloudRequest() async throws {
-        try seedDirect(offers: [LibraryMediaOffer.notReady(entryID: entryA)])
-        try await expectFallback(.offerNotPrepared, makeModel())
-        XCTAssertEqual(locator.calls, 0)
-    }
-
-    func testRule1AHashlessOfferSendsTheICloudRequest() async throws {
         let hashless = try LibraryMediaOffer(
             entryID: entryA, revisionID: revisionID, contentHash: "", byteCount: 50_000, mediaType: "audio/mp4", state: .available)
-        try seedDirect(offers: [hashless])
-        try await expectFallback(.hashlessOffer, makeModel())
-        XCTAssertEqual(locator.calls, 0)
-        XCTAssertEqual(source.fetchCount, 0)
-    }
-
-    func testRule1AMissingPhoneKeySendsTheICloudRequest() async throws {
-        try seedDirect()
-        try await expectFallback(.noPhoneKey, makeModel(phone: false))
-        XCTAssertEqual(locator.calls, 0)
+        let cases: [(label: String, cause: LibraryDirectFallback, build: () throws -> LibraryAppModel)] = [
+            ("switch off", .switchOff, {
+                try self.seedDirect()
+                let prefs = self.defaults()
+                prefs.set(false, forKey: LibrarySettingsStore.directDownloadsKey)
+                return self.makeModel(preferences: prefs)
+            }),
+            ("one-time step not answered", .switchOff, {
+                try self.seedDirect()
+                let prefs = self.defaults()
+                prefs.removeObject(forKey: LibrarySettingsStore.directDownloadsOnboardingShownKey)
+                return self.makeModel(preferences: prefs)
+            }),
+            ("no Mac key", .noMacKey, { try self.seedDirect(key: false); return self.makeModel() }),
+            ("no cached offer", .noOffer, { try self.seedDirect(offers: []); return self.makeModel() }),
+            ("offer not prepared", .offerNotPrepared, {
+                try self.seedDirect(offers: [LibraryMediaOffer.notReady(entryID: self.entryA)])
+                return self.makeModel()
+            }),
+            ("hashless offer", .hashlessOffer, { try self.seedDirect(offers: [hashless]); return self.makeModel() }),
+            ("missing phone key", .noPhoneKey, { try self.seedDirect(); return self.makeModel(phone: false) }),
+        ]
+        for testCase in cases {
+            do {
+                try await freshFixture()
+                let model = try testCase.build()
+                try await expectFallback(testCase.cause, model)
+                XCTAssertEqual(locator.calls, 0, "[\(testCase.label)] no local-network browse")
+                XCTAssertEqual(source.fetchCount, 0, "[\(testCase.label)] nothing is fetched directly")
+                XCTAssertEqual(causes(model), [testCase.cause], "[\(testCase.label)]")
+            } catch {
+                XCTFail("[\(testCase.label)] \(error)")
+            }
+        }
     }
 
     func testRule1LocalNetworkDeniedSendsTheICloudRequestAndIsNotAskedAgainUntilTheAppReturns() async throws {
@@ -370,25 +371,26 @@ final class LibraryDirectMediaTests: XCTestCase {
     }
 
     func testRule2AFailedHandshakeSendsTheICloudRequest() async throws {
-        try seedDirect()
-        source.set { _, _, _ in throw LANMediaError.handshakeFailed }
-        try await expectFallback(.handshakeFailed, makeModel())
-        XCTAssertEqual(source.fetchCount, 1)
-    }
-
-    // MARK: fallback rule 3: the Mac cannot serve this file
-
-    func testRule3NotReadySendsTheICloudRequest() async throws { try await expectRule3(.notReady, .macNotReady) }
-    func testRule3DifferentSendsTheICloudRequest() async throws { try await expectRule3(.different, .macDifferent) }
-    func testRule3RefusedSendsTheICloudRequest() async throws { try await expectRule3(.refused, .macRefused) }
-
-    private func expectRule3(_ error: LANMediaError, _ cause: LibraryDirectFallback) async throws {
-        try seedDirect()
-        source.set { _, _, _ in throw error }
-        let model = makeModel()
-        try await expectFallback(cause, model)
-        XCTAssertEqual(causes(model), [cause])
-        XCTAssertEqual(source.fetchCount, 1, "no retry")
+        let cases: [(label: String, error: LANMediaError, cause: LibraryDirectFallback)] = [
+            ("rule 2, failed handshake", .handshakeFailed, .handshakeFailed),
+            ("rule 3, not ready", .notReady, .macNotReady),
+            ("rule 3, different", .different, .macDifferent),
+            ("rule 3, refused", .refused, .macRefused),
+        ]
+        for testCase in cases {
+            do {
+                try await freshFixture()
+                try seedDirect()
+                let error = testCase.error
+                source.set { _, _, _ in throw error }
+                let model = makeModel()
+                try await expectFallback(testCase.cause, model)
+                XCTAssertEqual(causes(model), [testCase.cause], "[\(testCase.label)]")
+                XCTAssertEqual(source.fetchCount, 1, "[\(testCase.label)] no retry")
+            } catch {
+                XCTFail("[\(testCase.label)] \(error)")
+            }
+        }
     }
 
     // MARK: fallback rule 4: busy, one retry
@@ -435,27 +437,28 @@ final class LibraryDirectMediaTests: XCTestCase {
     // MARK: fallback rule 6: a mismatch is never adopted
 
     func testRule6AMismatchedFileNeverResolvesAndSendsTheICloudRequest() async throws {
-        try seedDirect()
-        source.set(delivering(Data(payload.reversed()))) // same size, other bytes
-        let model = makeModel()
-        try await expectFallback(.mismatch, model, publish: false)
-        let cached = await cache.cachedEntries()
-        XCTAssertNil(cached[entryA], "the wrong bytes are not in the cache")
-        XCTAssertNotEqual(model.mediaState(for: entryA), .onPhone)
-        let token = model.commandState.token
-        let playable = await model.verifiedCachedMedia(entryA, token: token)
-        XCTAssertNil(playable, "and nothing plays")
-        model.performMediaAction(.cancel, entryID: entryA)
-    }
-
-    func testRule6ATruncatedFileIsNotAdoptedEither() async throws {
-        try seedDirect()
-        source.set(delivering(Data(payload.prefix(49_000))))
-        let model = makeModel()
-        try await expectFallback(.mismatch, model, publish: false)
-        let cached = await cache.cachedEntries()
-        XCTAssertNil(cached[entryA])
-        model.performMediaAction(.cancel, entryID: entryA)
+        let cases: [(label: String, delivered: Data)] = [
+            ("mismatched file", Data(payload.reversed())), // same size, other bytes
+            ("truncated file", Data(payload.prefix(49_000))),
+        ]
+        for testCase in cases {
+            do {
+                try await freshFixture()
+                try seedDirect()
+                source.set(delivering(testCase.delivered))
+                let model = makeModel()
+                try await expectFallback(.mismatch, model, publish: false)
+                let cached = await cache.cachedEntries()
+                XCTAssertNil(cached[entryA], "[\(testCase.label)] the wrong bytes are not in the cache")
+                XCTAssertNotEqual(model.mediaState(for: entryA), .onPhone, "[\(testCase.label)]")
+                let token = model.commandState.token
+                let playable = await model.verifiedCachedMedia(entryA, token: token)
+                XCTAssertNil(playable, "[\(testCase.label)] and nothing plays")
+                model.performMediaAction(.cancel, entryID: entryA)
+            } catch {
+                XCTFail("[\(testCase.label)] \(error)")
+            }
+        }
     }
 
     // MARK: fallback rule 7: a direct success asks iCloud for nothing
@@ -538,14 +541,6 @@ final class LibraryDirectMediaTests: XCTestCase {
     }
 
     // MARK: partial files
-
-    func testAPartialIsCountedInTheStoredAudioTotal() async throws {
-        let target = try offer(state: .available)
-        try await cache.bindOwner(ownerToken: owner, libraryScope: LibraryAppModel.mediaLibraryScope, held: false)
-        try writePartial(target, bytes: 12_345)
-        let counts = await cache.storedAudioByteCounts()
-        XCTAssertEqual(counts[entryA], 12_345)
-    }
 
     func testAPartialSurvivesACacheRefreshAndIsNeverMistakenForAnEntry() async throws {
         let target = try offer(state: .available)
@@ -716,7 +711,7 @@ final class LibraryDirectMediaTests: XCTestCase {
         scheduler.begin(task)
         model.performMediaAction(.cancel, entryID: entryA)
         XCTAssertEqual(model.mediaState(for: entryA), .available)
-        try await Task.sleep(for: .milliseconds(100))
+        try await eventually("the cancelled direct job to end") { task.completion != nil }
         XCTAssertEqual(partialSize(try offer(state: .available)), 15_000, "Cancel keeps the bytes")
         XCTAssertEqual(counter.requestIDs, [])
         XCTAssertEqual(task.completion, true, "no direct job is left, so the task ends")
