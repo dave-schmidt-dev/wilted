@@ -1,14 +1,19 @@
 """Tests for worker failure modes and termination handling."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import signal
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from worker_test_support import WORKER_PATH
+from worker_test_support import WORKER_PATH, wp
 
 
 class WorkerTerminationTests(unittest.TestCase):
@@ -61,37 +66,25 @@ finally:
         self.assertFalse(temp_path.exists())
 
     def test_main_installs_sigterm_handler(self):
+        # In-process: main() is run with signal.signal, setpgid and faulthandler
+        # patched, so the test neither spawns a child nor changes the runner's
+        # own signal handling or process group.
         work = tempfile.TemporaryDirectory(prefix="wilted-sigterm-handler-")
         self.addCleanup(work.cleanup)
         request = json.dumps({"workDir": work.name})
-        worker_dir = WORKER_PATH.parent
-        child_code = f"""
-import io
-import signal
-import sys
-from unittest.mock import patch
-
-sys.path.insert(0, {str(worker_dir)!r})
-import wilted_pipeline
-
-with patch("sys.stdin", io.StringIO({request!r})), patch("sys.stdout", io.StringIO()):
-    wilted_pipeline.main()
-
-handler = signal.getsignal(signal.SIGTERM)
-assert handler is wilted_pipeline._terminate, f"expected _terminate but got {{handler}}"
-sys.stdout.write("OK\\n")
-sys.stdout.flush()
-"""
-        proc = subprocess.Popen(
-            [sys.executable, "-c", child_code],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        self.addCleanup(self._reap_process, proc)
-        stdout, stderr = proc.communicate(timeout=5)
-        self.assertEqual(proc.returncode, 0, f"Child failed with stderr: {stderr}")
-        self.assertIn("OK", stdout)
+        capability = types.ModuleType("wilted.execution_capability")
+        capability.execution_capability_scope = lambda **_kwargs: contextlib.nullcontext()
+        modules = {"wilted": sys.modules.get("wilted") or types.ModuleType("wilted"),
+                   "wilted.execution_capability": capability}
+        with mock.patch.object(wp.signal, "signal") as install, \
+                mock.patch.object(wp.os, "setpgid"), \
+                mock.patch.object(wp.faulthandler, "enable"), \
+                mock.patch.object(wp, "run", return_value={"ok": True}), \
+                mock.patch.dict(sys.modules, modules), \
+                mock.patch("sys.stdin", io.StringIO(request)), \
+                mock.patch("sys.stdout", io.StringIO()):
+            wp.main()
+        self.assertEqual(install.call_args_list[-1], mock.call(signal.SIGTERM, wp._terminate))
 
     @staticmethod
     def _reap_process(proc: subprocess.Popen) -> None:

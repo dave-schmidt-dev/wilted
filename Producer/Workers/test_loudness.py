@@ -117,31 +117,29 @@ class LoudnessTests(unittest.TestCase):
         self.assertEqual(len(gains), 4)
 
     def test_voice_level_filter_reduces_a_quiet_guest_loud_host_difference(self):
+        half = 5  # seconds per level; the gap and the reduction below are the same at 10
         with tempfile.TemporaryDirectory(prefix="wilted-two-level-") as scratch:
             root = Path(scratch)
             source, output = root / "two-level.mp3", root / "two-level-normalized.mp3"
             subprocess.run(
-                ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=10",
-                 "-f", "lavfi", "-i", "sine=frequency=660:duration=10", "-filter_complex",
+                ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"sine=frequency=440:duration={half}",
+                 "-f", "lavfi", "-i", f"sine=frequency=660:duration={half}", "-filter_complex",
                  "[0:a]volume=-35dB[quiet];[1:a]volume=-14dB[loud];[quiet][loud]concat=n=2:v=0:a=1[out]",
                  "-map", "[out]", "-c:a", "libmp3lame", "-q:a", "3", str(source)],
                 check=True, timeout=30,
             )
 
-            def segment_loudness(path: Path, start: int) -> float:
-                segment = root / f"segment-{path.stem}-{start}.mp3"
-                subprocess.run(
-                    ["ffmpeg", "-y", "-v", "error", "-ss", str(start), "-i", str(path), "-t", "10",
-                     "-c:a", "libmp3lame", "-q:a", "3", str(segment)],
-                    check=True, timeout=30,
-                )
-                return loudness.measure(segment)[0]
+            def level_of_half(path: Path, index: int) -> float:
+                # One loudness measurement of one half, through a trim in the
+                # filtergraph, instead of cutting and re-encoding a clip first.
+                window = f"atrim=start={index * half}:end={(index + 1) * half},asetpts=PTS-STARTPTS"
+                return loudness.measure(path, filter_chain=window)[0]
 
-            before = [segment_loudness(source, start) for start in (0, 10)]
+            before = [level_of_half(source, index) for index in (0, 1)]
             metrics, skipped = loudness.normalize(source, output)
             self.assertIsNone(skipped)
             self.assertIsNotNone(metrics)
-            after = [segment_loudness(output, start) for start in (0, 10)]
+            after = [level_of_half(output, index) for index in (0, 1)]
             self.assertGreater(abs(before[1] - before[0]), 15.0)
             self.assertGreaterEqual(abs(before[1] - before[0]) - abs(after[1] - after[0]), 6.0)
             self.assertLessEqual(abs(loudness.measure(output)[0] - loudness.TARGET_I), 1.0)

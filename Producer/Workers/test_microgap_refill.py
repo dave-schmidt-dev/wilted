@@ -135,14 +135,21 @@ class MicrogapReconciliationTests(unittest.TestCase):
         self.assertFalse(any(item.start_s < 1.4 and item.end_s > 1.2 for item in result))
         self.assertFalse(any(item.start_s < 1.8 and item.end_s > 1.55 for item in result))
 
-    def test_multiple_recovered_words_keep_their_individual_source_intervals(self):
-        result = self.run_refill(baseline(), decoded_with(
-            (" At", 1.3, 1.42), (" Michael", 1.56, 1.72)
-        ))
-        additions = [item for item in result if item.text in {"At", "Michael"}]
-        self.assertEqual([(item.text, item.start_s, item.end_s) for item in additions], [
-            ("At", 1.3, 1.42), ("Michael", 1.56, 1.72)
-        ])
+    def test_recovered_words_keep_their_individual_source_intervals(self):
+        cases = (
+            ("multiple recovered words",
+             ((" At", 1.3, 1.42), (" Michael", 1.56, 1.72)), {"At", "Michael"},
+             [("At", 1.3, 1.42), ("Michael", 1.56, 1.72)]),
+            ("true repeated words remain two separate occurrences",
+             ((" very", 1.3, 1.4), (" very", 1.45, 1.6)), {"very"},
+             [("very", 1.3, 1.4), ("very", 1.45, 1.6)]),
+        )
+        for label, middle, texts, expected in cases:
+            with self.subTest(label):
+                result = self.run_refill(baseline(), decoded_with(*middle))
+                additions = [item for item in result if item.text.casefold() in {t.casefold() for t in texts}]
+                self.assertEqual([(item.text, item.start_s, item.end_s) for item in additions],
+                                 expected)
 
     def test_matched_word_extends_only_its_source_supported_boundary(self):
         original = [segment(("Again", 0.8, 1.2)), baseline()[1]]
@@ -153,12 +160,6 @@ class MicrogapReconciliationTests(unittest.TestCase):
         self.assertEqual(again.tokens[0].end_s, 1.35)
         self.assertEqual(next(item for item in result if item.text == "Right").start_s, 1.8)
 
-    def test_true_repeated_words_remain_two_separate_occurrences(self):
-        decoded = decoded_with((" very", 1.3, 1.4), (" very", 1.45, 1.6))
-        result = self.run_refill(baseline(), decoded)
-        repeated = [item for item in result if item.text.casefold() == "very"]
-        self.assertEqual([(item.start_s, item.end_s) for item in repeated], [(1.3, 1.4), (1.45, 1.6)])
-
     def test_padding_only_duplicates_do_not_create_gap_words(self):
         original = [segment(("Echo", 0.8, 1.2)), segment(("Right", 1.8, 2.4))]
         decoded = [segment(("Echo", 0.9, 1.1), (" echo", 1.0, 1.15), (" Right", 1.85, 2.1))]
@@ -167,27 +168,42 @@ class MicrogapReconciliationTests(unittest.TestCase):
             ("Echo", 0.8, 1.2), ("Right", 1.8, 2.4)
         ])
 
-    def test_ambiguous_anchor_repetition_leaves_input_unchanged(self):
-        original = [segment(("Echo", 0.8, 1.2)), segment(("Right", 1.8, 2.4))]
-        decoded = [segment(("Echo", 0.9, 1.05), (" Echo", 1.0, 1.15),
-                           (" At", 1.4, 1.55), (" Right", 1.85, 2.1))]
-        result = self.run_refill(original, decoded)
-        self.assertEqual(result, original)
+    def test_unsupported_decodes_leave_the_input_unchanged(self):
+        # Each case is (label, original, decoded); the refill must hand the
+        # original back untouched.
+        def fragment_original(trailing_start: float = 1.8, text: str = "yota trucks"):
+            return [
+                segment(("reliable", 0.8, 1.1)),
+                Segment(1.4, 2.2, text, (
+                    Token("y", 1.4, 1.6), Token("ota", 1.6, 1.8), Token(" trucks", trailing_start, 2.1)
+                )),
+            ]
 
-    def test_unanchored_or_empty_decode_leaves_input_unchanged(self):
-        original = [Segment(0.8, 1.2, "Left", ()), Segment(1.8, 2.4, "Right", ())]
-        result = self.run_refill(original, [segment(("At", 1.4, 1.55))])
-        self.assertEqual(result, original)
-        self.assertEqual(self.run_refill(baseline(), []), baseline())
-
-    def test_partial_unmatched_word_crossing_gap_edge_is_rejected(self):
-        decoded = decoded_with((" At", 1.1, 1.4))
-        result = self.run_refill(baseline(), decoded)
-        self.assertEqual(result, baseline())
-
-    def test_punctuation_only_decode_does_not_become_a_recovered_cue(self):
-        result = self.run_refill(baseline(), decoded_with(("!", 1.4, 1.55)))
-        self.assertEqual(result, baseline())
+        toyota = [segment(("reliable", 0.82, 1.1), (" Toyota", 1.24, 1.8), (" trucks", 1.8, 2.1))]
+        cases = (
+            ("ambiguous anchor repetition",
+             [segment(("Echo", 0.8, 1.2)), segment(("Right", 1.8, 2.4))],
+             [segment(("Echo", 0.9, 1.05), (" Echo", 1.0, 1.15),
+                      (" At", 1.4, 1.55), (" Right", 1.85, 2.1))]),
+            ("unanchored decode",
+             [Segment(0.8, 1.2, "Left", ()), Segment(1.8, 2.4, "Right", ())],
+             [segment(("At", 1.4, 1.55))]),
+            ("empty decode", baseline(), []),
+            ("partial unmatched word crossing the gap edge", baseline(),
+             decoded_with((" At", 1.1, 1.4))),
+            ("punctuation only decode", baseline(), decoded_with(("!", 1.4, 1.55))),
+            ("fragment completion over a competing baseline word",
+             fragment_original(trailing_start=1.75),
+             [segment(("reliable", 0.82, 1.1), (" Toyota", 1.24, 1.85), (" trucks", 1.85, 2.1))]),
+            ("fragment replacement without token text agreement",
+             fragment_original(text="yota bonus trucks"), toyota),
+            ("neighbor overlap over eighty milliseconds",
+             [segment(("row", 1.0, 1.2)), segment(("Michael", 1.4, 2.0))],
+             [segment(("row", 1.0, 1.2), (" At", 1.24, 1.481), (" Michael", 1.481, 1.9))]),
+        )
+        for label, original, decoded in cases:
+            with self.subTest(label):
+                self.assertEqual(self.run_refill(original, decoded), original)
 
     def test_existing_segment_metadata_is_not_reclassified(self):
         original = [
@@ -200,38 +216,26 @@ class MicrogapReconciliationTests(unittest.TestCase):
                          ["programme", "programme"])
         self.assertEqual(next(item.marker for item in result if item.text == "At"), "context")
 
-    def test_exact_edge_fragment_completion_replaces_only_that_word_slot(self):
+    def test_fragment_completion_replaces_only_that_word_slot(self):
         original = [
             segment(("reliable", 0.8, 1.1)),
             Segment(1.4, 2.2, "yota trucks", (
                 Token("y", 1.4, 1.6), Token("ota", 1.6, 1.8), Token(" trucks", 1.8, 2.1)
             )),
         ]
-        decoded = [segment(
-            ("reliable", 0.82, 1.1), (" Toyota", 1.24, 1.8), (" trucks", 1.8, 2.1)
-        )]
-        result = self.run_refill(original, decoded)
-        self.assertEqual([(item.text, item.start_s, item.end_s) for item in result], [
-            ("reliable", 0.8, 1.1), ("Toyota trucks", 1.24, 2.2)
-        ])
-        self.assertEqual([token.text for token in result[1].tokens], ["Toyota", " trucks"])
-
-    def test_fragment_completion_treats_subnanosecond_abutment_as_float_noise(self):
-        original = [
-            segment(("reliable", 0.8, 1.1)),
-            Segment(1.4, 2.2, "yota trucks", (
-                Token("y", 1.4, 1.6), Token("ota", 1.6, 1.8), Token(" trucks", 1.8, 2.1)
-            )),
-        ]
-        decoded = [segment(
-            ("reliable", 0.82, 1.1), (" Toyota", 1.24, 1.800000000000004),
-            (" trucks", 1.8, 2.1),
-        )]
-
-        result = self.run_refill(original, decoded)
-
-        self.assertEqual([item.text for item in result], ["reliable", "Toyota trucks"])
-        self.assertEqual(result[1].tokens[0].text, "Toyota")
+        # The second case is the same completion with its boundary off by
+        # float noise (under a nanosecond), which must still abut.
+        for label, completion_end in (("exact edge", 1.8),
+                                      ("subnanosecond abutment is float noise", 1.800000000000004)):
+            with self.subTest(label):
+                decoded = [segment(
+                    ("reliable", 0.82, 1.1), (" Toyota", 1.24, completion_end), (" trucks", 1.8, 2.1)
+                )]
+                result = self.run_refill(original, decoded)
+                self.assertEqual([(item.text, item.start_s, item.end_s) for item in result], [
+                    ("reliable", 0.8, 1.1), ("Toyota trucks", 1.24, 2.2)
+                ])
+                self.assertEqual([token.text for token in result[1].tokens], ["Toyota", " trucks"])
 
     def test_fragment_replacement_preserves_late_returned_subtoken_timing(self):
         original = [
@@ -264,30 +268,6 @@ class MicrogapReconciliationTests(unittest.TestCase):
                     ("reliable", 0.82, 1.1), (f" {completion}", 1.24, 1.8), (" now", 1.8, 2.2)
                 )]
                 self.assertEqual(self.run_refill(original, decoded), original)
-
-    def test_fragment_completion_rejects_competing_baseline_word_overlap(self):
-        original = [
-            segment(("reliable", 0.8, 1.1)),
-            Segment(1.4, 2.2, "yota trucks", (
-                Token("y", 1.4, 1.6), Token("ota", 1.6, 1.8), Token(" trucks", 1.75, 2.1)
-            )),
-        ]
-        decoded = [segment(
-            ("reliable", 0.82, 1.1), (" Toyota", 1.24, 1.85), (" trucks", 1.85, 2.1)
-        )]
-        self.assertEqual(self.run_refill(original, decoded), original)
-
-    def test_fragment_replacement_requires_token_text_agreement(self):
-        original = [
-            segment(("reliable", 0.8, 1.1)),
-            Segment(1.4, 2.2, "yota bonus trucks", (
-                Token("y", 1.4, 1.6), Token("ota", 1.6, 1.8), Token(" trucks", 1.8, 2.1)
-            )),
-        ]
-        decoded = [segment(
-            ("reliable", 0.82, 1.1), (" Toyota", 1.24, 1.8), (" trucks", 1.8, 2.1)
-        )]
-        self.assertEqual(self.run_refill(original, decoded), original)
 
     def test_timing_only_update_preserves_original_segment_text(self):
         original = [
@@ -328,15 +308,6 @@ class MicrogapReconciliationTests(unittest.TestCase):
         occurrences = [item for item in repeated if item.text.casefold() == "very"]
         self.assertEqual([(item.start_s, item.end_s) for item in occurrences], [(0.8, 1.2), (1.18, 1.4)])
 
-    def test_neighbor_overlap_over_eighty_milliseconds_is_rejected(self):
-        original = [
-            segment(("row", 1.0, 1.2)),
-            segment(("Michael", 1.4, 2.0)),
-        ]
-        decoded = [segment(
-            ("row", 1.0, 1.2), (" At", 1.24, 1.481), (" Michael", 1.481, 1.9)
-        )]
-        self.assertEqual(self.run_refill(original, decoded), original)
 
 
 if __name__ == "__main__":

@@ -105,30 +105,24 @@ class ScratchLifecycleTests(TempRoots):
             return wrapper()
         return seen, spy
 
-    def test_scratch_is_removed_when_the_download_fails(self):
-        seen, spy = self._scratch_spy()
-
+    def test_scratch_is_removed_when_the_download_fails_or_is_interrupted(self):
         def failing_fetch(url, destination):
             destination.write_bytes(b"partial")
             raise OSError("network down")
 
-        with mock.patch.object(acquire, "scratch_directory", spy), self.assertRaises(OSError):
-            acquire.acquire("https://example.invalid/a.mp3", self.outside / "snap",
-                            fetch=failing_fetch, roots=self.roots)
-        self.assertEqual(len(seen), 1)
-        self.assertFalse(seen[0].exists())
-        self.assertFalse((self.outside / "snap").exists())
-
-    def test_scratch_is_removed_on_interrupt(self):
-        seen, spy = self._scratch_spy()
-
         def interrupted(url, destination):
             raise KeyboardInterrupt
 
-        with mock.patch.object(acquire, "scratch_directory", spy), self.assertRaises(KeyboardInterrupt):
-            acquire.acquire("https://example.invalid/a.mp3", self.outside / "snap",
-                            fetch=interrupted, roots=self.roots)
-        self.assertFalse(seen[0].exists())
+        for label, fetch, raised in (("download fails", failing_fetch, OSError),
+                                     ("interrupt", interrupted, KeyboardInterrupt)):
+            with self.subTest(label):
+                seen, spy = self._scratch_spy()
+                with mock.patch.object(acquire, "scratch_directory", spy), self.assertRaises(raised):
+                    acquire.acquire("https://example.invalid/a.mp3", self.outside / "snap",
+                                    fetch=fetch, roots=self.roots)
+                self.assertEqual(len(seen), 1)
+                self.assertFalse(seen[0].exists())
+                self.assertFalse((self.outside / "snap").exists())
 
     def test_a_protected_snapshot_directory_is_refused_before_any_download(self):
         fetch = mock.Mock()

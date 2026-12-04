@@ -259,13 +259,18 @@ class HandledActionTests(unittest.TestCase):
                         self.build()
 
     def test_handled_batch_limit_accepts_two_hundred_and_rejects_two_hundred_one(self):
-        self.configure_batch(200)
-        payload = self.build()
-        self.assertEqual(len(payload["entries"]), 200)
+        # The limit is pinned at its real value, and the boundary is exercised
+        # with the limit lowered to three so the test builds four entries
+        # instead of replaying two hundred and one.
+        self.assertEqual(handle.MAX_HANDLED_REPORTS, 200)
+        with patch.object(handle, "MAX_HANDLED_REPORTS", 3):
+            self.configure_batch(3)
+            payload = self.build()
+            self.assertEqual(len(payload["entries"]), 3)
 
-        self.configure_batch(201)
-        with self.assertRaisesRegex(handle.ActionError, "at most 200 reports"):
-            self.build()
+            self.configure_batch(4)
+            with self.assertRaisesRegex(handle.ActionError, "at most 3 reports"):
+                self.build()
 
     def test_cli_queues_then_wakes_only_with_the_fixed_app_url(self):
         arguments = [

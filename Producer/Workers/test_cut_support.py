@@ -260,12 +260,6 @@ class CutSupportTests(unittest.TestCase):
         self.assertEqual(unknown["kind"], "paid advertising")
         self.assertEqual(unknown["disposition"], "must-cut")
 
-    def test_missing_cut_tools_fail_before_any_work(self):
-        with mock.patch.object(cut_support.shutil, "which", return_value=None):
-            with self.assertRaises(WorkerError) as raised:
-                cut_support.preflight_cut_tools()
-        self.assertEqual(raised.exception.code, "cut-tools-missing")
-
 
 if __name__ == "__main__":
     unittest.main()

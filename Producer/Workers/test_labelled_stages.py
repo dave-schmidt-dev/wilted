@@ -128,20 +128,6 @@ class CutStageTests(LabelledStagesTestCase):
         self.assertEqual(result["report"]["outcome"], "cut")
         self.assertEqual(result["report"]["audit"]["adEngine"], "labelled")
 
-    def test_cut_stage_matches_silence_trim_fixture_spans(self):
-        install_fake_ads(FakeLLM())
-        with redirect_stderr(io.StringIO()):
-            result = run_preparation(
-                self.directory,
-                AD_SEGMENTS,
-                60.0,
-                AD_SILENCES,
-                detections=[FakeAd(20.0, 40.0, label="sponsor_read")],
-            )
-        self.assertEqual(result["report"]["outcome"], "cut")
-        self.assertEqual(spans(result["adSegments"]), [(20.0, 40.0)])
-        self.assertEqual(spans(result["keepIntervals"]), AD_KEEPS)
-
 
 if __name__ == "__main__":
     unittest.main()

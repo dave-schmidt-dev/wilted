@@ -204,12 +204,6 @@ class AdCorpusInputStoreTests(unittest.TestCase):
             case_id="waveform-two-preroll-sponsor-reads", show="Waveform",
             passed=False, reason="unrunnable: no pinned input", unrunnable=True,
         )
-        summary = self.corpus.report([unrunnable]).splitlines()[-1]
-        self.assertIn("0/0 measured cases pass", summary)
-        self.assertIn("1 unrunnable for want of input", summary)
-        self.assertIn("0 scored only in part", summary)
-
-    def test_a_measured_failure_still_counts_against_the_pass_ratio(self):
         failed = self.corpus.CaseVerdict(
             case_id="pchh-preroll-swallowed-the-premise", show="Pop Culture Happy Hour",
             passed=False, reason="20.0s of programme removed",
@@ -218,6 +212,14 @@ class AdCorpusInputStoreTests(unittest.TestCase):
             case_id="practical-ai-two-host-reads-left-whole", show="Practical AI",
             passed=True, reason="every labelled span is where it should be",
         )
-        summary = self.corpus.report([failed, passed]).splitlines()[-1]
-        self.assertIn("1/2 measured cases pass", summary)
-        self.assertIn("0 unrunnable for want of input", summary)
+        cases = (
+            ("unrunnable case", [unrunnable],
+             ("0/0 measured cases pass", "1 unrunnable for want of input", "0 scored only in part")),
+            ("measured failure still counts", [failed, passed],
+             ("1/2 measured cases pass", "0 unrunnable for want of input")),
+        )
+        for label, verdicts, expected in cases:
+            with self.subTest(label):
+                summary = self.corpus.report(verdicts).splitlines()[-1]
+                for text in expected:
+                    self.assertIn(text, summary)

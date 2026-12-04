@@ -507,17 +507,18 @@ class OutcomeContractTests(unittest.TestCase):
         self.assertEqual(command[command.index("-map") + 1], "[outa]")
 
 class ProtocolTests(unittest.TestCase):
-    def test_a_malformed_request_is_answered_not_crashed(self):
-        completed = subprocess.run([sys.executable, str(WORKER_PATH)], input="not json",
-                                   capture_output=True, text=True)
-        self.assertEqual(completed.returncode, 2)
-        self.assertEqual(json.loads(completed.stdout)["code"], "bad-request")
-
-    def test_a_non_object_request_is_rejected(self):
-        completed = subprocess.run([sys.executable, str(WORKER_PATH)], input="[1,2]",
-                                   capture_output=True, text=True)
-        self.assertEqual(completed.returncode, 2)
-        self.assertFalse(json.loads(completed.stdout)["ok"])
+    def test_a_malformed_or_non_object_request_is_answered_not_crashed(self):
+        for label, stdin, check in (
+            ("malformed json", "not json",
+             lambda reply: self.assertEqual(reply["code"], "bad-request")),
+            ("non-object request", "[1,2]",
+             lambda reply: self.assertFalse(reply["ok"])),
+        ):
+            with self.subTest(label):
+                completed = subprocess.run([sys.executable, str(WORKER_PATH)], input=stdin,
+                                           capture_output=True, text=True)
+                self.assertEqual(completed.returncode, 2)
+                check(json.loads(completed.stdout))
 
 class CrossLanguageContractTests(unittest.TestCase):
     """The worker and the Swift domain must agree on which types carry timing.

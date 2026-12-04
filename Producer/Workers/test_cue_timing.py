@@ -52,9 +52,15 @@ class RemapTests(unittest.TestCase):
         # 0-10 kept, 10-20 removed, 20-30 kept.
         self.keeps = wp.build_keep_map([(0, 10), (20, 30)])
 
-    def test_drops_cues_inside_a_removed_span(self):
-        cues = [{"startSeconds": 12, "endSeconds": 15, "text": "buy this"}]
-        self.assertEqual(wp.remap_cues(cues, self.keeps), [])
+    def test_drops_cues_inside_a_removed_span_and_does_not_resurrect_a_boundary_cue(self):
+        cases = (
+            ("cue inside a removed span", {"startSeconds": 12, "endSeconds": 15, "text": "buy this"}),
+            ("cue ending exactly at a boundary", {"startSeconds": 19.9, "endSeconds": 20.0,
+                                                 "text": "last words of the ad"}),
+        )
+        for label, cue in cases:
+            with self.subTest(label):
+                self.assertEqual(wp.remap_cues([cue], self.keeps), [])
 
     def test_shifts_later_cues_onto_the_cut_clock(self):
         cues = [{"startSeconds": 21, "endSeconds": 25, "text": "after"}]
@@ -85,10 +91,6 @@ class RemapTests(unittest.TestCase):
                 {"startSeconds": 2, "endSeconds": 3, "text": "first"}]
         self.assertEqual([c["text"] for c in wp.remap_cues(cues, self.keeps)], ["first", "second"])
 
-    def test_a_cue_ending_exactly_at_a_boundary_is_not_resurrected(self):
-        cues = [{"startSeconds": 19.9, "endSeconds": 20.0, "text": "last words of the ad"}]
-        self.assertEqual(wp.remap_cues(cues, self.keeps), [])
-
     def test_every_surviving_cue_is_well_formed(self):
         cues = [{"startSeconds": s, "endSeconds": s + 1.5, "text": f"cue {s}"} for s in range(0, 30)]
         remapped = wp.remap_cues(cues, self.keeps)
@@ -114,22 +116,24 @@ class SegmentProjectionTests(unittest.TestCase):
         # The detector reads this list by position: which segments fall in a
         # classification window, where a coarse run begins, and which segment
         # the opening review calls first all assume time order.
-        ordered = wp.in_time_order([
-            FakeSegment(5.0, 6.5, "third"),
-            FakeSegment(1.0, 2.0, "first"),
-            FakeSegment(5.0, 5.5, "second"),
-        ])
-        self.assertEqual([s.text for s in ordered], ["first", "second", "third"])
-
-    def test_ordering_ties_break_on_the_shorter_segment(self):
-        # Two segments starting together is what a stitched chunk boundary
-        # produces; the shorter one is the one that ends inside the other.
-        ordered = wp.in_time_order([FakeSegment(3.0, 9.0, "long"), FakeSegment(3.0, 4.0, "short")])
-        self.assertEqual([s.text for s in ordered], ["short", "long"])
-
-    def test_an_already_ordered_transcript_is_unchanged(self):
-        segments = [FakeSegment(0.0, 1.0, "a"), FakeSegment(1.0, 2.0, "b")]
-        self.assertEqual([s.text for s in wp.in_time_order(segments)], ["a", "b"])
+        cases = (
+            ("out of order input is sorted", [
+                FakeSegment(5.0, 6.5, "third"),
+                FakeSegment(1.0, 2.0, "first"),
+                FakeSegment(5.0, 5.5, "second"),
+            ], ["first", "second", "third"]),
+            # Two segments starting together is what a stitched chunk boundary
+            # produces; the shorter one is the one that ends inside the other.
+            ("ordering ties break on the shorter segment", [
+                FakeSegment(3.0, 9.0, "long"), FakeSegment(3.0, 4.0, "short"),
+            ], ["short", "long"]),
+            ("an already ordered transcript is unchanged", [
+                FakeSegment(0.0, 1.0, "a"), FakeSegment(1.0, 2.0, "b"),
+            ], ["a", "b"]),
+        )
+        for label, segments, expected in cases:
+            with self.subTest(label):
+                self.assertEqual([s.text for s in wp.in_time_order(segments)], expected)
 
     def test_text_joins_in_reading_order(self):
         self.assertEqual(wp.cues_to_text([{"text": "one"}, {"text": "two"}]), "one two")
@@ -309,40 +313,36 @@ class PublishedTranscriptTests(unittest.TestCase):
         with redirect_stderr(io.StringIO()):
             return wp.parse_published_transcript("WEBVTT", "text/vtt", "https://x.test/a.vtt")
 
-    def test_keeps_the_voice_span_name_as_the_speaker(self):
-        result = self._vtt("<v Angie>Welcome to the show.")
-        self.assertEqual(result[0].text, "Welcome to the show.")
-        self.assertEqual(result[0].speaker, "Angie")
+    def test_a_voice_span_that_opens_the_cue_names_the_speaker(self):
+        # (label, cue markup, expected text or None when not asserted, speaker)
+        cases = (
+            ("plain voice span", "<v Angie>Welcome to the show.", "Welcome to the show.", "Angie"),
+            ("classed voice span", "<v.loud.first Angie Jones>Hello there.", "Hello there.", "Angie Jones"),
+            ("entities in the name", "<v Ben &amp; Jerry>We make ice cream.", None, "Ben & Jerry"),
+            ("closed voice span", "<v Chris>Thanks for having me.</v>", "Thanks for having me.", "Chris"),
+        )
+        for label, markup, text, speaker in cases:
+            with self.subTest(label):
+                result = self._vtt(markup)
+                if text is not None:
+                    self.assertEqual(result[0].text, text)
+                self.assertEqual(result[0].speaker, speaker)
 
-    def test_keeps_the_name_from_a_classed_voice_span(self):
-        result = self._vtt("<v.loud.first Angie Jones>Hello there.")
-        self.assertEqual(result[0].text, "Hello there.")
-        self.assertEqual(result[0].speaker, "Angie Jones")
-
-    def test_decodes_entities_in_the_speaker_name(self):
-        result = self._vtt("<v Ben &amp; Jerry>We make ice cream.")
-        self.assertEqual(result[0].speaker, "Ben & Jerry")
-
-    def test_closed_voice_spans_carry_the_speaker_too(self):
-        result = self._vtt("<v Chris>Thanks for having me.</v>")
-        self.assertEqual(result[0].text, "Thanks for having me.")
-        self.assertEqual(result[0].speaker, "Chris")
-
-    def test_a_cue_without_a_voice_span_has_no_speaker(self):
-        result = self._vtt("Just some narration.")
-        self.assertIsNone(result[0].speaker)
-
-    def test_a_voice_span_that_does_not_open_the_cue_is_not_the_speaker(self):
-        # A voice span mid-cue is a change of speaker the contract cannot
-        # represent, so the cue keeps whoever opened it -- here, nobody.
-        result = self._vtt("She said <v Angie>hello</v> and left.")
-        self.assertIsNone(result[0].speaker)
-        self.assertEqual(result[0].text, "She said hello and left.")
-
-    def test_an_overlong_name_is_dropped_rather_than_truncated(self):
-        result = self._vtt("<v %s>Words.</v>" % ("N" * 200))
-        self.assertIsNone(result[0].speaker)
-        self.assertEqual(result[0].text, "Words.")
+    def test_a_cue_whose_voice_span_does_not_name_it_has_no_speaker(self):
+        # (label, cue markup, expected text or None when not asserted)
+        cases = (
+            ("no voice span", "Just some narration.", None),
+            # A voice span mid-cue is a change of speaker the contract cannot
+            # represent, so the cue keeps whoever opened it -- here, nobody.
+            ("voice span mid-cue", "She said <v Angie>hello</v> and left.", "She said hello and left."),
+            ("overlong name is dropped, not truncated", "<v %s>Words.</v>" % ("N" * 200), "Words."),
+        )
+        for label, markup, text in cases:
+            with self.subTest(label):
+                result = self._vtt(markup)
+                self.assertIsNone(result[0].speaker)
+                if text is not None:
+                    self.assertEqual(result[0].text, text)
 
     def test_a_cue_that_is_only_a_voice_tag_takes_its_speaker_with_it(self):
         result = self._vtt("<v Angie>", "<v Chris>Actual words.")
