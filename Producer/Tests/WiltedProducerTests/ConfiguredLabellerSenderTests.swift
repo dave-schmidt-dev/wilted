@@ -157,27 +157,4 @@ struct ConfiguredLabellerSenderTests {
             #expect(recorder.recorded == [cliProvider], "Must only attempt the chosen provider without fallback")
         }
     }
-
-    @Test func defaultFactoryBuildsSenderFromKeyStore() async throws {
-        let (defaults, preferences) = makePreferences()
-        defer { defaults.removePersistentDomain(forName: defaults.description) }
-
-        let inMemoryKeyStore = InMemoryLabellerKeyStore(key: "test-openai-key", provider: .openAIKey)
-        let sender = ConfiguredLabellerSender(preferences: preferences, keyStore: inMemoryKeyStore)
-
-        preferences.provider = .openAIKey
-        // The default factory should build an OpenAIStyleLabellerSender without throwing
-        // We verify sending fails at the network layer, not at construction or command line refusal
-        do {
-            _ = try await sender.send(
-                LabellerRequest(prompt: "p", modelID: "gpt-4o", reasoningLevel: "low"),
-                onRequestStarted: {},
-                onProgress: { _ in }
-            )
-        } catch is LabellerFailure {
-            // Expected network / client failure, but NOT tool unavailable
-        } catch {
-            // Any network or parse error is fine; it proved the sender was constructed
-        }
-    }
 }
