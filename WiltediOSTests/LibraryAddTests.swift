@@ -79,14 +79,22 @@ final class LibraryAddTests: XCTestCase {
         XCTAssertEqual(status.tone, .failure)
     }
 
+    /// An iPad's update message names the iPad, the device the person is adding from.
     func testAMacThatDoesNotAdvertiseTheActionGetsNoIntentAndTheUpdateMessage() async throws {
-        let model = makeModel()
-        // No stats at all: a Mac that predates the field.
-        await model.addToMac(.subscribe(feed), title: "The Show")
-        var sent = try await intents()
-        XCTAssertTrue(sent.isEmpty)
-        XCTAssertEqual(model.addNotice, "Update Wilted on your Mac to add from iPhone")
-        XCTAssertTrue(model.adds.isEmpty)
+        var iPhoneModel: LibraryAppModel?
+        for kind in ["iPhone", "iPad"] {
+            let deviceModel = makeModel(deviceKind: kind)
+            // No stats at all: a Mac that predates the field.
+            await deviceModel.addToMac(.subscribe(feed), title: "The Show")
+            let none = try await intents()
+            XCTAssertTrue(none.isEmpty, "[\(kind)] nothing is sent")
+            XCTAssertEqual(deviceModel.addNotice, "Update Wilted on your Mac to add from \(kind)", "[\(kind)]")
+            XCTAssertEqual(deviceModel.addCapabilityNotice, "Update Wilted on your Mac to add from \(kind)", "[\(kind)]")
+            XCTAssertTrue(deviceModel.adds.isEmpty, "[\(kind)] no pending add")
+            if kind == "iPhone" { iPhoneModel = deviceModel }
+        }
+        let model = try XCTUnwrap(iPhoneModel)
+        let sent: [LibraryIntent]
 
         // Stats that list one action do not unlock the other.
         try await macAdvertises(["subscribe"])
@@ -99,29 +107,27 @@ final class LibraryAddTests: XCTestCase {
 
     func testTheOutcomeOfAPendingAddIsFetchedWhileNoRowDecisionIsPending() async throws {
         try await macAdvertises(["subscribe", "addArticle"])
-        let model = makeModel()
-        await model.addToMac(.article(page), title: "example.com/story")
-        XCTAssertTrue(model.decisions.isEmpty)
-        try await macAnswers(firstIntent())
-        await model.refresh()
+        let cases: [(label: String, action: LibraryAddRequest, title: String, text: String)] = [
+            ("article", .article(page), "example.com/story", "Added on your Mac"),
+            ("subscribe", .subscribe(feed), "The Show", "Following on your Mac"),
+        ]
+        for testCase in cases {
+            let model = makeModel()
+            await model.addToMac(testCase.action, title: testCase.title)
+            XCTAssertTrue(model.decisions.isEmpty, "[\(testCase.label)] no row decision before the answer")
+            let all = try await intents()
+            try await macAnswers(try XCTUnwrap(all.last))
+            await model.refresh()
 
-        let add = try XCTUnwrap(model.adds.first)
-        XCTAssertEqual(add.phase, .applied)
-        XCTAssertEqual(model.addStatus(for: add).text, "Added on your Mac")
-        XCTAssertEqual(model.addStatus(for: add).tone, .positive)
-        XCTAssertTrue(model.decisions.isEmpty)
+            let add = try XCTUnwrap(model.adds.first, "[\(testCase.label)]")
+            XCTAssertEqual(add.phase, .applied, "[\(testCase.label)]")
+            XCTAssertEqual(model.addStatus(for: add).text, testCase.text, "[\(testCase.label)]")
+            XCTAssertEqual(model.addStatus(for: add).tone, .positive, "[\(testCase.label)]")
+            XCTAssertTrue(model.decisions.isEmpty, "[\(testCase.label)] no row decision after the answer")
+        }
     }
 
     // MARK: Around the edges
-
-    func testASubscribeOutcomeSaysFollowing() async throws {
-        try await macAdvertises(["subscribe", "addArticle"])
-        let model = makeModel()
-        await model.addToMac(.subscribe(feed), title: "The Show")
-        try await macAnswers(firstIntent())
-        await model.refresh()
-        XCTAssertEqual(model.addStatus(for: try XCTUnwrap(model.adds.first)).text, "Following on your Mac")
-    }
 
     func testEveryReasonTheMacGivesHasWords() {
         let reasons = ["alreadyFollowed", "alreadyAdded", "notAPodcastFeed", "isAFeed", "noAudio", "failed",
@@ -169,16 +175,6 @@ final class LibraryAddTests: XCTestCase {
         XCTAssertEqual(model.addCapabilityNotice, "Wilted could not check your Mac. Try again in a moment.")
         model.macAddCheckFailed = false
         XCTAssertEqual(model.addCapabilityNotice, "Update Wilted on your Mac to add from iPhone")
-    }
-
-    /// An iPad's update message names the iPad, the device the person is adding from.
-    func testAnIPadWithAnOldMacIsToldToUpdateToAddFromIPad() async throws {
-        let model = makeModel(deviceKind: "iPad")
-        await model.addToMac(.subscribe(feed), title: "The Show")
-        let sent = try await intents()
-        XCTAssertTrue(sent.isEmpty)
-        XCTAssertEqual(model.addNotice, "Update Wilted on your Mac to add from iPad")
-        XCTAssertEqual(model.addCapabilityNotice, "Update Wilted on your Mac to add from iPad")
     }
 
     func testALinkWithCredentialsOrNoHTTPSIsRefusedBeforeAnythingIsSent() async throws {
