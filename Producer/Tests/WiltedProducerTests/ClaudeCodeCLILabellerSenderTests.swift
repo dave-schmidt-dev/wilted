@@ -210,7 +210,7 @@ struct ClaudeCodeCLILabellerSenderTests {
     @Test func timeLimitKillsTheChildPromptly() async throws {
         let fixture = try Fixture(extra: "sleep 60")
         let started = ContinuousClock.now
-        await #expect(throws: LabellerFailure.temporary) { try await run(fixture.sender(timeLimit: .milliseconds(300))) }
+        await #expect(throws: LabellerFailure.temporary) { try await run(fixture.sender(timeLimit: .milliseconds(100))) }
         #expect(ContinuousClock.now - started < .seconds(5))
     }
 
@@ -219,7 +219,12 @@ struct ClaudeCodeCLILabellerSenderTests {
         let sender = fixture.sender()
         let started = ContinuousClock.now
         let task = Task { try await run(sender) }
-        try await Task.sleep(for: .milliseconds(200))
+        // The script writes `cwd` just before it reaches `sleep 60`, so the child is running when cancelled.
+        let deadline = ContinuousClock.now + .seconds(10)
+        while fixture.recorded("cwd").isEmpty && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(!fixture.recorded("cwd").isEmpty, "the fake tool started before the cancel")
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
         #expect(ContinuousClock.now - started < .seconds(5))
