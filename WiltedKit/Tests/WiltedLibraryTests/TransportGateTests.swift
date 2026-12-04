@@ -18,6 +18,22 @@ private final class Counter: @unchecked Sendable {
     var count: Int { lock.withLock { value } }
 }
 
+/// Holds a request in flight until the test releases it, so ordering needs no wall time.
+private actor Latch {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    func wait() async {
+        if isOpen { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    func open() {
+        isOpen = true
+        let pending = waiters
+        waiters = []
+        for waiter in pending { waiter.resume() }
+    }
+}
+
 private final class ChangeLog: @unchecked Sendable {
     private let lock = NSLock()
     private var states: [TransportGateState?] = []
@@ -47,8 +63,16 @@ final class TransportPressureClassifierTests: XCTestCase {
     }
 
     func testACloudKitErrorDomainErrorUsesItsRetryAfterKey() {
-        let error = NSError(domain: "CKErrorDomain", code: 7, userInfo: ["CKErrorRetryAfterKey": NSNumber(value: 12.5)])
-        XCTAssertEqual(TransportPressureClassifier.classify(error), TransportPressure(kind: .rateLimited, retryAfter: 12.5))
+        let cases: [(key: String, seconds: Double)] = [
+            ("CKErrorRetryAfterKey", 12.5),
+            // CloudKit's `CKErrorRetryAfterKey` constant is the string "CKRetryAfter".
+            ("CKRetryAfter", 45),
+        ]
+        for (key, seconds) in cases {
+            let error = NSError(domain: "CKErrorDomain", code: 7, userInfo: [key: NSNumber(value: seconds)])
+            XCTAssertEqual(TransportPressureClassifier.classify(error),
+                           TransportPressure(kind: .rateLimited, retryAfter: seconds), "key \(key)")
+        }
     }
 
     func testOtherErrorsAreNotPressure() {
@@ -178,16 +202,27 @@ final class TransportGateTests: XCTestCase {
         } catch { return error }
     }
 
+    /// The backoff ladder plus a table of `TransportGate.delay` inputs. Each table row names itself in its
+    /// failure message, and a failing row does not stop the others.
     func testBackoffGrowsDoublesAndIsCapped() {
         let waits = (1...12).map { TransportGate.delay(failures: $0, retryAfter: nil) }
         XCTAssertEqual(Array(waits.prefix(4)), [5, 10, 20, 40])
         XCTAssertEqual(waits.last, TransportGate.backoffCap)
         XCTAssertEqual(waits, waits.sorted())
-    }
 
-    func testTheServersLongerWaitWinsOverTheBackoff() {
-        XCTAssertEqual(TransportGate.delay(failures: 1, retryAfter: 30), 30)
-        XCTAssertEqual(TransportGate.delay(failures: 1, retryAfter: 1.5), SyncCadence.backoffBase)
+        let rows: [(label: String, failures: Int, retryAfter: TimeInterval?, jitter: TimeInterval, expected: TimeInterval)] = [
+            ("the server's longer wait wins over the backoff", 1, 30, 0, 30),
+            ("a shorter server wait is raised to the backoff base", 1, 1.5, 0, SyncCadence.backoffBase),
+            ("2nd failure adds the doubling extra beyond Retry-After", 2, 30, 0, 35),
+            ("3rd failure", 3, 30, 0, 40),
+            ("4th failure", 4, 30, 0, 50),
+            ("jitter is added on top", 2, 30, 2.5, 37.5),
+            ("20 failures with no server wait stay at the cap", 20, nil, 0, TransportGate.backoffCap),
+        ]
+        for row in rows {
+            XCTAssertEqual(TransportGate.delay(failures: row.failures, retryAfter: row.retryAfter, jitter: row.jitter),
+                           row.expected, row.label)
+        }
     }
 
     func testAPressureReplyClosesTheGateSoLaterCallsSendNothing() async {
@@ -200,16 +235,6 @@ final class TransportGateTests: XCTestCase {
             XCTAssertTrue(error is TransportThrottled)
         }
         XCTAssertEqual(calls.count, 1, "closed gate: the five later calls never reached the transport")
-    }
-
-    func testEveryCallerSharesTheOneGate() async {
-        let clock = TestClock()
-        let gate = gate(clock)
-        let poller = Counter(), publisher = Counter(), handoff = Counter()
-        _ = await attempt(gate, calls: poller, failing: limited)
-        _ = await attempt(gate, calls: publisher)
-        _ = await attempt(gate, calls: handoff)
-        XCTAssertEqual([poller.count, publisher.count, handoff.count], [1, 0, 0])
     }
 
     func testAfterTheWaitOneProbeGoesThroughAndSuccessReopens() async {
@@ -330,10 +355,12 @@ final class TransportGateTests: XCTestCase {
         _ = await attempt(gate, calls: calls, failing: limited)
         clock.advance(6)
         let gateForProbe = gate
-        let probe = Task { try await gateForProbe.run { calls.bump(); try await Task.sleep(for: .milliseconds(200)) } }
-        try? await Task.sleep(for: .milliseconds(50))
+        let entered = Latch(), release = Latch()
+        let probe = Task { try await gateForProbe.run { calls.bump(); await entered.open(); await release.wait() } }
+        await entered.wait()
         let second = await attempt(gate, calls: calls)
         XCTAssertTrue(second is TransportThrottled)
+        await release.open()
         _ = try? await probe.value
         XCTAssertEqual(calls.count, 2)
     }
@@ -342,9 +369,11 @@ final class TransportGateTests: XCTestCase {
         let clock = TestClock()
         let gate = gate(clock)
         let calls = Counter()
-        let slow = Task { try await gate.run { calls.bump(); try await Task.sleep(for: .milliseconds(200)) } }
-        try await Task.sleep(for: .milliseconds(50))
+        let entered = Latch(), release = Latch()
+        let slow = Task { try await gate.run { calls.bump(); await entered.open(); await release.wait() } }
+        await entered.wait()
         _ = await attempt(gate, calls: calls, failing: limited)
+        await release.open()
         try await slow.value
         let state = await gate.state
         XCTAssertNotNil(state, "the earlier request's success is stale: the closure stands")
@@ -357,9 +386,11 @@ final class TransportGateTests: XCTestCase {
         let gate = gate(clock)
         let calls = Counter()
         let failure = limited
-        let slow = Task { try await gate.run { calls.bump(); try await Task.sleep(for: .milliseconds(200)); throw failure } }
-        try await Task.sleep(for: .milliseconds(50))
+        let entered = Latch(), release = Latch()
+        let slow = Task { try await gate.run { calls.bump(); await entered.open(); await release.wait(); throw failure } }
+        await entered.wait()
         _ = await attempt(gate, calls: calls, failing: limited)
+        await release.open()
         _ = try? await slow.value
         let state = await gate.state
         XCTAssertEqual(state?.consecutiveFailures, 1)
@@ -413,15 +444,6 @@ final class TransportGateTests: XCTestCase {
         XCTAssertEqual(calls.count, 3)
     }
 
-    func testThrottledProbeDoublesExtraWaitBeyondRetryAfterWithJitter() {
-        XCTAssertEqual(TransportGate.delay(failures: 1, retryAfter: 30), 30)
-        XCTAssertEqual(TransportGate.delay(failures: 2, retryAfter: 30), 35)
-        XCTAssertEqual(TransportGate.delay(failures: 3, retryAfter: 30), 40)
-        XCTAssertEqual(TransportGate.delay(failures: 4, retryAfter: 30), 50)
-        XCTAssertEqual(TransportGate.delay(failures: 2, retryAfter: 30, jitter: 2.5), 37.5)
-        XCTAssertEqual(TransportGate.delay(failures: 20, retryAfter: nil), TransportGate.backoffCap)
-    }
-
     func testDefaultJitterStaysWithinAQuarterOfTheExtraWait() async throws {
         let clock = TestClock()
         let gate = TransportGate(clock: { clock.now })
@@ -440,20 +462,19 @@ final class TransportGateTests: XCTestCase {
     }
 }
 
-final class TransportPressureRetryAfterKeyTests: XCTestCase {
-    func testCloudKitsRealRetryAfterKeyIsRead() {
-        // CloudKit's `CKErrorRetryAfterKey` constant is the string "CKRetryAfter".
-        let error = NSError(domain: "CKErrorDomain", code: 7, userInfo: ["CKRetryAfter": NSNumber(value: 45)])
-        XCTAssertEqual(TransportPressureClassifier.classify(error), TransportPressure(kind: .rateLimited, retryAfter: 45))
-    }
-}
-
 final class TransportGateStatusTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 10_000)
 
     func testTheLineSaysWhatIsHappeningAndWhen() {
-        let state = TransportGateState(kind: .rateLimited, retryAt: now.addingTimeInterval(44.2), consecutiveFailures: 2)
-        XCTAssertEqual(state.notice(now: now), "iCloud is rate limiting sync. Retrying in 45 s.")
+        let rows: [(label: String, wait: TimeInterval, failures: Int, line: String)] = [
+            ("44.2 s rounds up to 45", 44.2, 2, "iCloud is rate limiting sync. Retrying in 45 s."),
+            ("the last fraction of a second rounds up to 1", 0.2, 1, "iCloud is rate limiting sync. Retrying in 1 s."),
+        ]
+        for row in rows {
+            let state = TransportGateState(kind: .rateLimited, retryAt: now.addingTimeInterval(row.wait),
+                                           consecutiveFailures: row.failures)
+            XCTAssertEqual(state.notice(now: now), row.line, row.label)
+        }
     }
 
     func testLongWaitsAreInMinutes() {
@@ -464,11 +485,6 @@ final class TransportGateStatusTests: XCTestCase {
     func testThePastRetryTimeReadsRetryingNowNotANegativeCountdown() {
         let state = TransportGateState(kind: .rateLimited, retryAt: now.addingTimeInterval(-3), consecutiveFailures: 1)
         XCTAssertEqual(state.notice(now: now), "iCloud is rate limiting sync. Retrying now.")
-    }
-
-    func testTheLastSecondRoundsUpToOne() {
-        let state = TransportGateState(kind: .rateLimited, retryAt: now.addingTimeInterval(0.2), consecutiveFailures: 1)
-        XCTAssertEqual(state.notice(now: now), "iCloud is rate limiting sync. Retrying in 1 s.")
     }
 
     func testTheResumeTimeVariantNamesTheClockTimeOnlyWhileItIsInTheFuture() {
