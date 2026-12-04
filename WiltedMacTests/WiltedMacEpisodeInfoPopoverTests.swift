@@ -114,18 +114,15 @@ final class WiltedMacEpisodeInfoPopoverTests: XCTestCase {
         ) { EmptyView() })
         defer { close(window) }
         await waitForReads(stub)
-        await settle()
-        let first = try text(of: window)
+        let first = try await text(of: window, eventuallyContaining: savedTranscript)
         XCTAssertTrue(first.contains(savedTranscript), first)
 
         try selectTab("Notes", in: window)
-        await settle()
-        let notes = try text(of: window)
+        let notes = try await text(of: window, eventuallyContaining: "Exact notes for this episode")
         XCTAssertTrue(notes.contains("Exact notes for this episode"), notes)
         XCTAssertFalse(notes.contains(savedTranscript), notes)
         try selectTab("Transcript", in: window)
-        await settle()
-        let restored = try text(of: window)
+        let restored = try await text(of: window, eventuallyContaining: savedTranscript)
         XCTAssertTrue(restored.contains(savedTranscript), restored)
         let reads = await stub.callCount()
         XCTAssertEqual(reads, 1, "the popover owns the loaded transcript across tab switches")
@@ -351,6 +348,27 @@ final class WiltedMacEpisodeInfoPopoverTests: XCTestCase {
     }
 
     private func text(of window: NSWindow, usesLanguageCorrection: Bool = false) throws -> String {
+        let (text, capture) = try read(window, usesLanguageCorrection: usesLanguageCorrection)
+        add(capture)
+        return text
+    }
+
+    /// Reads the window until `expected` is on screen (or ten seconds pass, leaving the caller's own
+    /// assertion to fail), instead of sleeping a fixed time for SwiftUI to draw.
+    private func text(of window: NSWindow, eventuallyContaining expected: String) async throws -> String {
+        let deadline = ContinuousClock.now + .seconds(10)
+        var last = try read(window)
+        while !last.text.contains(expected), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+            last = try read(window)
+        }
+        add(last.capture)
+        return last.text
+    }
+
+    private func read(
+        _ window: NSWindow, usesLanguageCorrection: Bool = false
+    ) throws -> (text: String, capture: XCTAttachment) {
         let host = try XCTUnwrap(window.contentView)
         host.layoutSubtreeIfNeeded()
         let size = host.bounds.size
@@ -365,14 +383,14 @@ final class WiltedMacEpisodeInfoPopoverTests: XCTestCase {
         let capture = XCTAttachment(image: NSImage(cgImage: image, size: size))
         capture.name = "Episode info popover"
         capture.lifetime = .keepAlways
-        add(capture)
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = usesLanguageCorrection
         request.recognitionLanguages = ["en-US"]
         request.minimumTextHeight = 0.004
         try VNImageRequestHandler(cgImage: image).perform([request])
-        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+        let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+        return (text, capture)
     }
 }
 
