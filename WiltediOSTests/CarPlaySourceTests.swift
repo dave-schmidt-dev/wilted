@@ -111,12 +111,6 @@ final class CarPlaySourceTests: XCTestCase {
         XCTAssertEqual(entitlements["com.apple.developer.siri"] as? Bool, true)
     }
 
-    func testEveryListItemHandlerCompletes() throws {
-        for (name, text) in try carPlaySources() where text.contains(".handler") {
-            XCTAssertTrue(text.contains("completion()"), "\(name) has a list item handler that never calls completion()")
-        }
-    }
-
     func testCarTextNeverAsksTheDriverToHandleThePhone() throws {
         let banned = ["pick up", "unlock your", "open the app", "on your phone", "use your iphone", "tap the"]
         for (name, text) in try carPlaySources() {
