@@ -362,17 +362,16 @@ extension WiltedMacModelTests {
             "Ad removed \u{00B7} 1:00 \u{00B7} original 1:00–2:00",
             "Ad removed \u{00B7} 1:30 \u{00B7} original 10:00–11:30",
         ])
-    }
 
-    /// A cut that opens the episode has nothing kept ahead of it, so it sits
-    /// at the very start rather than being dropped or placed by a fallback
-    /// that happens to also be zero for a different reason.
-    func testACutAtTheStartOfAnEpisodeSitsAtZero() throws {
-        let timeline = try PreparationStatus.PreparationTimeline(
+        // A cut that opens the episode has nothing kept ahead of it, so it sits
+        // at the very start rather than being dropped or placed by a fallback
+        // that happens to also be zero for a different reason.
+        let opening = try PreparationStatus.PreparationTimeline(
             removed: [try .init(originalStartSeconds: 0, originalEndSeconds: 30, label: "advertisement", confidence: 0.9)],
             kept: [try .init(originalStartSeconds: 30, originalEndSeconds: 600, outputStartSeconds: 0)]
         )
-        XCTAssertEqual(WiltedMacModel.removedSpans(in: timeline).map(\.preparedSeconds), [0])
+        XCTAssertEqual(WiltedMacModel.removedSpans(in: opening).map(\.preparedSeconds), [0],
+                       "[cut at the start of the episode] it sits at zero")
     }
 
     /// The transcript pane merges cues and cuts onto one clock. A marker
@@ -423,41 +422,32 @@ extension WiltedMacModelTests {
     /// A name is drawn where the voice changes, not on every line. An
     /// interview alternates two people for an hour, and repeating both names
     /// down the whole transcript is noise the reader reads past to find words.
-    func testTheSpeakerIsLabelledOnlyWhereItChanges() {
-        let cues = [
-            WiltedTranscriptCueLine(id: 0, startSeconds: 0, text: "Welcome.", speaker: "Angie"),
-            WiltedTranscriptCueLine(id: 1, startSeconds: 5, text: "Still me.", speaker: "Angie"),
-            WiltedTranscriptCueLine(id: 2, startSeconds: 10, text: "Thanks.", speaker: "Chris"),
-            WiltedTranscriptCueLine(id: 3, startSeconds: 15, text: "Back again.", speaker: "Angie"),
-        ]
-        let view = WiltedSyncedTranscriptView(cues: cues, activeCueID: nil,
-                                              identifier: "test") { _ in }
-        XCTAssertEqual(view.speakerHeadingCueIDs, [0, 2, 3],
-                       "the first attributed line always says who is talking, then only changes do")
-    }
-
     /// Publishers attribute the line that changes hands and leave the rest
-    /// bare. Treating a bare line as "unknown speaker" would redraw the name
-    /// on every line after it.
-    func testAnUnattributedLineDoesNotEndTheSpeakersRun() {
-        let cues = [
-            WiltedTranscriptCueLine(id: 0, startSeconds: 0, text: "Welcome.", speaker: "Angie"),
-            WiltedTranscriptCueLine(id: 1, startSeconds: 5, text: "No attribution here."),
-            WiltedTranscriptCueLine(id: 2, startSeconds: 10, text: "Still Angie.", speaker: "Angie"),
+    /// bare, so treating a bare line as "unknown speaker" would redraw the name
+    /// on every line after it. A transcript that names nobody labels nothing.
+    func testTheSpeakerIsLabelledOnlyWhereItChanges() {
+        let cases: [(label: String, cues: [WiltedTranscriptCueLine], expected: Set<Int>, message: String)] = [
+            ("alternating speakers", [
+                WiltedTranscriptCueLine(id: 0, startSeconds: 0, text: "Welcome.", speaker: "Angie"),
+                WiltedTranscriptCueLine(id: 1, startSeconds: 5, text: "Still me.", speaker: "Angie"),
+                WiltedTranscriptCueLine(id: 2, startSeconds: 10, text: "Thanks.", speaker: "Chris"),
+                WiltedTranscriptCueLine(id: 3, startSeconds: 15, text: "Back again.", speaker: "Angie"),
+            ], [0, 2, 3], "the first attributed line always says who is talking, then only changes do"),
+            ("an unattributed line does not end the run", [
+                WiltedTranscriptCueLine(id: 0, startSeconds: 0, text: "Welcome.", speaker: "Angie"),
+                WiltedTranscriptCueLine(id: 1, startSeconds: 5, text: "No attribution here."),
+                WiltedTranscriptCueLine(id: 2, startSeconds: 10, text: "Still Angie.", speaker: "Angie"),
+            ], [0], "a bare line between two lines of one speaker redraws nothing"),
+            ("nobody is named", [
+                WiltedTranscriptCueLine(id: 0, startSeconds: 0, text: "One."),
+                WiltedTranscriptCueLine(id: 1, startSeconds: 5, text: "Two."),
+            ], [], "a transcript that names nobody labels nothing"),
         ]
-        let view = WiltedSyncedTranscriptView(cues: cues, activeCueID: nil,
-                                              identifier: "test") { _ in }
-        XCTAssertEqual(view.speakerHeadingCueIDs, [0])
-    }
-
-    func testATranscriptThatNamesNobodyLabelsNothing() {
-        let cues = [
-            WiltedTranscriptCueLine(id: 0, startSeconds: 0, text: "One."),
-            WiltedTranscriptCueLine(id: 1, startSeconds: 5, text: "Two."),
-        ]
-        let view = WiltedSyncedTranscriptView(cues: cues, activeCueID: nil,
-                                              identifier: "test") { _ in }
-        XCTAssertTrue(view.speakerHeadingCueIDs.isEmpty)
+        for (label, cues, expected, message) in cases {
+            let view = WiltedSyncedTranscriptView(cues: cues, activeCueID: nil,
+                                                  identifier: "test") { _ in }
+            XCTAssertEqual(view.speakerHeadingCueIDs, expected, "[\(label)] \(message)")
+        }
     }
 
     /// The visual heading is `accessibilityHidden` so the name is not read
