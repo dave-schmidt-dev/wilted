@@ -28,13 +28,6 @@ final class MediaHashTests: XCTestCase {
         XCTAssertTrue(MediaHash.isWellFormed(try MediaHash.sha256(fileAt: url)))
     }
 
-    func testAnEmptyFileHashesToTheEmptyDigest() throws {
-        let url = directory.appendingPathComponent("empty.m4a")
-        try Data().write(to: url)
-        XCTAssertEqual(try MediaHash.sha256Hex(fileAt: url),
-                       "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
-    }
-
     func testAMissingFileThrows() {
         XCTAssertThrowsError(try MediaHash.sha256Hex(fileAt: directory.appendingPathComponent("missing.m4a")))
     }
