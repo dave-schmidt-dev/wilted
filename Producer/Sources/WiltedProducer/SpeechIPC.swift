@@ -246,15 +246,6 @@ public final class UnixConnection: @unchecked Sendable {
         descriptor = -1
     }
 
-    var isNoSIGPIPEEnabled: Bool {
-        var enabled: Int32 = 0
-        var length = socklen_t(MemoryLayout<Int32>.size)
-        guard descriptor >= 0, getsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &enabled, &length) == 0 else {
-            return false
-        }
-        return enabled != 0
-    }
-
     public func write(_ data: Data, timeout: TimeInterval, status: @escaping StatusSink = { _ in }) throws {
         let deadline = Deadline(timeout)
         var written = 0
