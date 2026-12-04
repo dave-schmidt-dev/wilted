@@ -71,11 +71,11 @@ private struct OfflineCompletionTransport: LibraryTransport {
 @MainActor
 final class LibraryCompletedNeverReplaysTests: XCTestCase {
     private var scratch: URL!
-    private let server = InMemoryLibraryServer(writerDeviceID: "mac")
+    private var server = InMemoryLibraryServer(writerDeviceID: "mac")
     private lazy var mac = InMemoryLibraryTransport(deviceID: "mac", server: server, verifiedOwnerToken: "fixture-owner")
     private let revision = try! RevisionID(rawValue: "rev-1")
     private let payload = Data((0..<2_000).map { UInt8($0 % 251) })
-    private let clock = ReplayClock()
+    private var clock = ReplayClock()
     private var versions: [LibraryRecordKey: UInt64] = [:]
     private var localSeq: UInt64 = 0
     private var cache: FileMediaCache!
@@ -90,6 +90,17 @@ final class LibraryCompletedNeverReplaysTests: XCTestCase {
 
     override func tearDown() async throws {
         try? FileManager.default.removeItem(at: scratch)
+    }
+
+    /// Starts the next case of a table-driven test from an empty fixture: a new server, Mac, clock and folders.
+    private func freshFixture() async throws {
+        try await tearDown()
+        server = InMemoryLibraryServer(writerDeviceID: "mac")
+        mac = InMemoryLibraryTransport(deviceID: "mac", server: server, verifiedOwnerToken: "fixture-owner")
+        clock = ReplayClock()
+        versions = [:]
+        localSeq = 0
+        try await setUp()
     }
 
     private struct Rig {
@@ -215,6 +226,8 @@ final class LibraryCompletedNeverReplaysTests: XCTestCase {
 
     // MARK: - The Mac has not answered
 
+    /// One marked-completed episode, the Mac silent, read through each surface that could start it again: the
+    /// car's play button, Siri's "play something" and the continuation after another episode ends.
     func testAnEpisodeMarkedCompletedIsNotContinuedIntoWhileTheMacHasNotAnswered() async throws {
         try await seed()
         let rig = await launch()
@@ -228,36 +241,17 @@ final class LibraryCompletedNeverReplaysTests: XCTestCase {
         XCTAssertEqual(rig.model.decisionStatus(for: id("a")), .pendingOnMac)
         assertStillListedAndDownloaded(rig, "a")
 
-        let next = try await whatFollowsC(rig)
-        XCTAssertEqual(next, "b", "the completed episode is first in the Mac's order, and is still not started")
-    }
+        // Surface: the car's play button.
+        XCTAssertEqual(rig.model.remoteResumeRow?.id, id("b"), "[car play button]")
 
-    func testTheCarsPlayButtonNeverResumesAnEpisodeMarkedCompletedWhileTheMacHasNotAnswered() async throws {
-        try await seed()
-        let rig = await launch()
-        await rig.model.refresh()
-        try await start(rig, "a")
-        await rig.model.decide(.markDone, entryID: id("a"))
-        clock.advance(600)
-        await syncRounds(rig)
-        assertStillListedAndDownloaded(rig, "a")
-
-        XCTAssertEqual(rig.model.remoteResumeRow?.id, id("b"))
-    }
-
-    func testSiriPlaySomethingNeverPicksAnEpisodeMarkedCompletedWhileTheMacHasNotAnswered() async throws {
-        try await seed()
-        let rig = await launch()
-        await rig.model.refresh()
-        try await start(rig, "a")
-        await rig.model.decide(.markDone, entryID: id("a"))
-        clock.advance(600)
-        await syncRounds(rig)
-        assertStillListedAndDownloaded(rig, "a")
-
-        // An unnamed "play something" starts the first downloaded episode of the snapshot.
+        // Surface: an unnamed "play something" starts the first downloaded episode of the snapshot.
         let siri = await LibraryVoiceTarget(model: rig.model, player: rig.player).voiceSnapshot()
-        XCTAssertEqual(siri.downloaded.map(\.id.rawValue), ["b", "c", "a"], "still there to ask for by name, and last")
+        XCTAssertEqual(siri.downloaded.map(\.id.rawValue), ["b", "c", "a"],
+                       "[Siri play something] still there to ask for by name, and last")
+
+        // Surface: the continuation after another episode ends (last: it plays episodes).
+        let next = try await whatFollowsC(rig)
+        XCTAssertEqual(next, "b", "[continuation] the completed episode is first in the Mac's order, and is still not started")
     }
 
     func testSiriPlaySomethingInPlayOrderNeverPicksAnEpisodeMarkedCompletedWhileTheMacHasNotAnswered() async throws {
@@ -297,16 +291,17 @@ final class LibraryCompletedNeverReplaysTests: XCTestCase {
         XCTAssertEqual(relaunched.model.remoteResumeRow?.id, id("b"), "the car's play button starts the next one")
     }
 
+    /// The same schedule under three seeds: the first relaunches after the first mark, the second uses another
+    /// episode order, and the third (43) relaunches after each mark.
     func testSeededOfflineVoiceCompletionSurvivesRelaunchAndDelayedMacAcknowledgement() async throws {
-        try await runOfflineVoiceCompletionSchedule(seed: 17)
-    }
-
-    func testSeededOfflineVoiceCompletionSurvivesDifferentEpisodeOrder() async throws {
-        try await runOfflineVoiceCompletionSchedule(seed: 29)
-    }
-
-    func testSeededOfflineVoiceCompletionSurvivesRelaunchAfterEachMark() async throws {
-        try await runOfflineVoiceCompletionSchedule(seed: 43)
+        for seed: UInt64 in [17, 29, 43] {
+            do {
+                try await freshFixture()
+                try await runOfflineVoiceCompletionSchedule(seed: seed)
+            } catch {
+                XCTFail("seed=\(seed) \(error)")
+            }
+        }
     }
 
     private func runOfflineVoiceCompletionSchedule(seed: UInt64) async throws {
@@ -334,11 +329,11 @@ final class LibraryCompletedNeverReplaysTests: XCTestCase {
             let response = await VoiceCommandRunner.run(
                 .markCompleted, on: LibraryVoiceTarget(model: rig.model, player: rig.player))
             XCTAssertEqual(response, VoiceCommandRunner.queuedDialog, "seed=\(seed) step=\(step)")
-            XCTAssertTrue(rig.model.isFinishedHere(id(raw)), "voice decision takes effect while offline")
-            XCTAssertNil(rig.player.item, "completion stops the current episode")
+            XCTAssertTrue(rig.model.isFinishedHere(id(raw)), "seed=\(seed) voice decision takes effect while offline")
+            XCTAssertNil(rig.player.item, "seed=\(seed) completion stops the current episode")
             let queued = rig.model.outboxContents
             let pending = try XCTUnwrap(queued.intentIDs.subtracting(previousIntentIDs).first)
-            XCTAssertTrue(rig.model.isDurablyQueued(pending), "the voice request is saved before returning")
+            XCTAssertTrue(rig.model.isDurablyQueued(pending), "seed=\(seed) the voice request is saved before returning")
 
             let relaunchNow = seed == 43 || step == 0
             if relaunchNow {
@@ -350,14 +345,14 @@ final class LibraryCompletedNeverReplaysTests: XCTestCase {
                           "seed=\(seed) keeps the offline voice request durable after relaunch")
             let completed = Set(order.prefix(step + 1))
             let next = ["a", "b", "c"].first { !completed.contains($0) }
-            XCTAssertEqual(rig.model.remoteResumeRow?.id, next.map(id), "car play advances past finished episodes")
+            XCTAssertEqual(rig.model.remoteResumeRow?.id, next.map(id), "seed=\(seed) car play advances past finished episodes")
         }
 
         offline.offline = false
         await rig.model.refresh()
         let delayed = try await mac.listIntents()
-        XCTAssertEqual(delayed.count, order.count, "each cold-relaunch-safe completion is sent once")
-        XCTAssertEqual(Set(delayed.map { $0.action.entryID.rawValue }), Set(order))
+        XCTAssertEqual(delayed.count, order.count, "seed=\(seed) each cold-relaunch-safe completion is sent once")
+        XCTAssertEqual(Set(delayed.map { $0.action.entryID.rawValue }), Set(order), "seed=\(seed)")
 
         // No Mac outcome yet: after its display timeout, the old library row returns, but the
         // phone's durable finished-here record must still keep every unasked start past it.
@@ -367,10 +362,10 @@ final class LibraryCompletedNeverReplaysTests: XCTestCase {
             for _ in 0..<5 where rig.model.mediaState(for: id(raw)) != .onPhone {
                 await rig.model.refresh()
             }
-            XCTAssertEqual(rig.model.decisionStatus(for: id(raw)), .pendingOnMac)
+            XCTAssertEqual(rig.model.decisionStatus(for: id(raw)), .pendingOnMac, "seed=\(seed)")
             assertStillListedAndDownloaded(rig, raw)
         }
-        XCTAssertNil(rig.model.remoteResumeRow, "pending Mac decisions do not restart any finished episode")
+        XCTAssertNil(rig.model.remoteResumeRow, "seed=\(seed) pending Mac decisions do not restart any finished episode")
 
         for raw in order {
             try await macAnswersApplied(to: raw)
@@ -378,12 +373,12 @@ final class LibraryCompletedNeverReplaysTests: XCTestCase {
         await rig.model.refresh()
         for raw in order {
             XCTAssertEqual(rig.model.decisionStatus(for: id(raw)), .confirming,
-                           "the phone received the acknowledgement before the library update")
+                           "seed=\(seed) the phone received the acknowledgement before the library update")
             try await macRetires(raw)
         }
         await rig.model.refresh()
-        XCTAssertTrue(order.allSatisfy { raw in !rig.model.queued.contains { $0.id == id(raw) } })
-        XCTAssertNil(rig.model.remoteResumeRow, "all locally finished episodes are absent from unasked starts")
+        XCTAssertTrue(order.allSatisfy { raw in !rig.model.queued.contains { $0.id == id(raw) } }, "seed=\(seed)")
+        XCTAssertNil(rig.model.remoteResumeRow, "seed=\(seed) all locally finished episodes are absent from unasked starts")
     }
 
     func testAnEpisodeRemovedFromTheLarderIsNotContinuedIntoWhileTheMacHasNotAnswered() async throws {
@@ -495,15 +490,25 @@ final class LibraryCompletedNeverReplaysTests: XCTestCase {
     }
 
     func testTheCarsPlayButtonAfterAnEpisodeEndedStartsTheNextOneNotTheSameOneAgain() async throws {
-        try await seed()
-        let rig = await launch()
-        let runtime = try await endedAndStillLoaded(rig)
+        let commands: [(label: String, command: LibraryRemoteCommand)] = [
+            ("play button", .play), ("play/pause button", .togglePlayPause),
+        ]
+        for testCase in commands {
+            do {
+                try await freshFixture()
+                try await seed()
+                let rig = await launch()
+                let runtime = try await endedAndStillLoaded(rig)
 
-        XCTAssertTrue(rig.player.handleRemote(.play))
-        await settled(rig, on: "b")
-        XCTAssertEqual(rig.player.item?.entryID, id("b"))
-        XCTAssertTrue(rig.player.isPlaying)
-        withExtendedLifetime(runtime) {}
+                XCTAssertTrue(rig.player.handleRemote(testCase.command), "[\(testCase.label)]")
+                await settled(rig, on: "b")
+                XCTAssertEqual(rig.player.item?.entryID, id("b"), "[\(testCase.label)] starts the next one, not the same one again")
+                if testCase.command == .play { XCTAssertTrue(rig.player.isPlaying, "[\(testCase.label)]") }
+                withExtendedLifetime(runtime) {}
+            } catch {
+                XCTFail("[\(testCase.label)] \(error)")
+            }
+        }
     }
 
     func testTheCarsPlayButtonSkipsAnEndedEpisodeWhoseFinishAPauseKeptFromBeingRecorded() async throws {
@@ -515,17 +520,6 @@ final class LibraryCompletedNeverReplaysTests: XCTestCase {
         XCTAssertEqual(rig.model.remoteResumeRow?.id, id("a"), "so the library would pick the same episode")
 
         XCTAssertTrue(rig.player.handleRemote(.play))
-        await settled(rig, on: "b")
-        XCTAssertEqual(rig.player.item?.entryID, id("b"))
-        withExtendedLifetime(runtime) {}
-    }
-
-    func testTheCarsPlayPauseButtonAfterAnEpisodeEndedStartsTheNextOneToo() async throws {
-        try await seed()
-        let rig = await launch()
-        let runtime = try await endedAndStillLoaded(rig)
-
-        XCTAssertTrue(rig.player.handleRemote(.togglePlayPause))
         await settled(rig, on: "b")
         XCTAssertEqual(rig.player.item?.entryID, id("b"))
         withExtendedLifetime(runtime) {}
