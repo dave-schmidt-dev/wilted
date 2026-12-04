@@ -213,32 +213,38 @@ final class WiltedMacLibraryPublicationStoreTests: XCTestCase {
         let historical = try await bytes.store.load(owner: "owner")
         XCTAssertNil(other.fulfilled); XCTAssertEqual(historical.fulfilled, value)
     }
-    func testDamagedSidecarIsAnErrorRatherThanNow() async {
-        let bytes = PublicationBytes(); await bytes.seed(owner: "owner", data: Data("damaged".utf8))
-        do { _ = try await bytes.store.load(owner: "owner"); XCTFail("damaged evidence accepted") } catch {}
-    }
-    func testForgedAccountAssociationIsRejected() async throws {
-        let bytes = PublicationBytes(); var value = try pending(); value.ownerToken = "other"
-        await bytes.seed(owner: "owner", data: try JSONEncoder().encode(value))
-        do { _ = try await bytes.store.load(owner: "owner"); XCTFail("wrong account accepted") } catch {}
-    }
-    func testDuplicateRemainingKeysAreRejectedAsDamagedEvidence() async throws {
-        let bytes = PublicationBytes(); var value = try pending()
-        let duplicate = value.pending!.remaining[0]
-        value.pending?.remaining.append(duplicate)
-        await bytes.seed(owner: "owner", data: try JSONEncoder().encode(value))
-        do { _ = try await bytes.store.load(owner: "owner"); XCTFail("duplicate obligation accepted") } catch {}
-    }
-    func testChangedRemainingPayloadUnderCapturedKeyIsRejected() async throws {
-        let bytes = PublicationBytes(); var value = try pending()
-        value.pending?.remaining = [.source(LibrarySource(id: try ItemID(rawValue: "feed-sidecar"), kind: .podcastFeed, title: "Forged"))]
-        await bytes.seed(owner: "owner", data: try JSONEncoder().encode(value))
-        do { _ = try await bytes.store.load(owner: "owner"); XCTFail("changed captured value accepted") } catch {}
-    }
-    func testEmptyUnfulfilledObligationIsRejectedInsteadOfStallingForever() async throws {
-        let bytes = PublicationBytes(); var value = try pending(); value.pending?.remaining = []
-        await bytes.seed(owner: "owner", data: try JSONEncoder().encode(value))
-        do { _ = try await bytes.store.load(owner: "owner"); XCTFail("impossible retry state accepted") } catch {}
+    /// Every way the saved sidecar can be damaged must be an error from `load`, never a silent "now".
+    func testDamagedSidecarIsAnErrorRatherThanNow() async throws {
+        let duplicate: Data = try {
+            var value = try pending()
+            let first = try XCTUnwrap(value.pending?.remaining.first)
+            value.pending?.remaining.append(first)
+            return try JSONEncoder().encode(value)
+        }()
+        let forgedAccount: Data = try {
+            var value = try pending(); value.ownerToken = "other"
+            return try JSONEncoder().encode(value)
+        }()
+        let changedPayload: Data = try {
+            var value = try pending()
+            value.pending?.remaining = [.source(LibrarySource(id: try ItemID(rawValue: "feed-sidecar"), kind: .podcastFeed, title: "Forged"))]
+            return try JSONEncoder().encode(value)
+        }()
+        let emptyObligation: Data = try {
+            var value = try pending(); value.pending?.remaining = []
+            return try JSONEncoder().encode(value)
+        }()
+        let cases: [(label: String, data: Data)] = [
+            ("damaged bytes", Data("damaged".utf8)),
+            ("forged account association", forgedAccount),
+            ("duplicate remaining keys", duplicate),
+            ("changed remaining payload under captured key", changedPayload),
+            ("empty unfulfilled obligation", emptyObligation),
+        ]
+        for (label, data) in cases {
+            let bytes = PublicationBytes(); await bytes.seed(owner: "owner", data: data)
+            do { _ = try await bytes.store.load(owner: "owner"); XCTFail("\(label): damaged evidence accepted") } catch {}
+        }
     }
     func testFailedSaveKeepsPriorDurableEvidence() async throws {
         let bytes = PublicationBytes(); let old = try receipt()
