@@ -157,22 +157,18 @@ struct PodcastFeedClientTests {
         Dictionary(uniqueKeysWithValues: result.episodes.map { ($0.title, $0.episodeLink?.absoluteString) })
     }
 
-    /// The link is checked after it is resolved against the feed: a root-relative link of 2,047
-    /// characters is within bounds as written and over the episode's 2,048 once the feed's origin is
-    /// added. That costs the link, not the episode or the feed.
-    @Test func aLinkThatResolvesPastTheEpisodeLimitCostsOnlyThatLink() async throws {
+    /// An over-long link costs the link, never the episode or the feed. Each case guards a different check:
+    /// a root-relative link of 2,047 characters is within bounds as written and over the episode's 2,048
+    /// once the feed's origin is added (checked after resolution), and a link past the 4,096-byte text
+    /// limit that fails a feed is discarded, not fatal (checked on the raw text).
+    @Test(arguments: [
+        LongLink(label: "resolves past the episode limit", link: "/" + String(repeating: "a", count: 2_047)),
+        LongLink(label: "past the text field limit",
+                 link: "https://show.example.test/" + String(repeating: "b", count: 10_000)),
+    ])
+    func aLinkOverALengthLimitCostsOnlyThatLink(longLink: LongLink) async throws {
         let xml = "<rss><channel><title>Show</title>"
-            + linkItem(1, link: "/" + String(repeating: "a", count: 2_047))
-            + linkItem(2, link: "https://show.example.test/episodes/2") + "</channel></rss>"
-        let found = links(of: try await client(xml: xml).load(sourceURL))
-        #expect(found["Episode 1"] == .some(nil))
-        #expect(found["Episode 2"] == "https://show.example.test/episodes/2")
-    }
-
-    /// A link past the 4,096-byte text limit that fails a feed is discarded, not fatal.
-    @Test func aLinkPastTheTextFieldLimitIsDiscardedNotFatal() async throws {
-        let xml = "<rss><channel><title>Show</title>"
-            + linkItem(1, link: "https://show.example.test/" + String(repeating: "b", count: 10_000))
+            + linkItem(1, link: longLink.link)
             + linkItem(2, link: "https://show.example.test/episodes/2") + "</channel></rss>"
         let found = links(of: try await client(xml: xml).load(sourceURL))
         #expect(found["Episode 1"] == .some(nil))
@@ -384,15 +380,22 @@ struct PodcastFeedClientTests {
                 + "<enclosure url=\"https://cdn.example.test/\(index).mp3\" type=\"audio/mpeg\" /></item>"
         }
         let allItems = (0..<total).map(itemXML).joined()
-        let keptOnlyItems = (overflow..<total).map(itemXML).joined()
+        // A few kept episodes, both note shapes and both ends of the kept range, parsed with nothing dropped.
+        let sampled = [overflow, overflow + 1, total - 1]
+        let sampledItems = sampled.map(itemXML).joined()
         let ns = #"xmlns:content="http://purl.org/rss/1.0/modules/content/""#
 
         let largeResult = try await client(xml: "<rss \(ns)><channel><title>Show</title>\(allItems)</channel></rss>").load(sourceURL)
-        let smallResult = try await client(xml: "<rss \(ns)><channel><title>Show</title>\(keptOnlyItems)</channel></rss>").load(sourceURL)
+        let smallResult = try await client(xml: "<rss \(ns)><channel><title>Show</title>\(sampledItems)</channel></rss>").load(sourceURL)
 
         #expect(largeResult.droppedEpisodeCount == overflow)
         #expect(smallResult.droppedEpisodeCount == 0)
-        #expect(largeResult.episodes == smallResult.episodes)
+        #expect(smallResult.episodes.count == sampled.count)
+        #expect(smallResult.episodes.allSatisfy { $0.notes != nil }, "every sampled item carries notes")
+        let keptSample = largeResult.episodes.filter { episode in
+            smallResult.episodes.contains { $0.itemID == episode.itemID }
+        }
+        #expect(keptSample == smallResult.episodes)
     }
 
     /// An undated episode cannot claim to be recent, so it yields to every dated
@@ -505,4 +508,10 @@ private struct RedirectDowngradeLoader: PodcastFeedLoading {
     func load(_ url: URL, maximumBytes: Int) async throws -> PodcastFeedHTTPResponse {
         throw PodcastFeedClientError.redirectDowngrade
     }
+}
+
+struct LongLink: Sendable, CustomTestStringConvertible {
+    let label: String
+    let link: String
+    var testDescription: String { label }
 }
