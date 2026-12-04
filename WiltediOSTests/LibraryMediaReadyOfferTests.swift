@@ -173,7 +173,7 @@ private final class ReadyOfferClock: @unchecked Sendable {
 @MainActor
 final class LibraryMediaReadyOfferTests: XCTestCase {
     private var scratch: URL!
-    private let server = InMemoryLibraryServer(writerDeviceID: "mac")
+    private var server = InMemoryLibraryServer(writerDeviceID: "mac")
     private lazy var mac = InMemoryLibraryTransport(deviceID: "mac", server: server)
     private let entryID = try! ItemID(rawValue: "item-ready-a")
     private let revisionID = try! RevisionID(rawValue: "rev-ready-1")
@@ -185,7 +185,18 @@ final class LibraryMediaReadyOfferTests: XCTestCase {
     private var clock: ReadyOfferClock!
     private let fast = LibraryMediaTiming(pollInterval: .milliseconds(5), offerTimeout: .seconds(5), watchdog: .seconds(30))
 
-    override func setUp() async throws {
+    override func setUp() async throws { try await buildWorld() }
+
+    /// A fresh scratch folder, cache, script, clock, store and Mac server holding the one queued episode.
+    /// `setUp` builds it once; a table test calls `resetWorld` to give each case the same untouched start.
+    private func resetWorld() async throws {
+        try? FileManager.default.removeItem(at: scratch)
+        server = InMemoryLibraryServer(writerDeviceID: "mac")
+        mac = InMemoryLibraryTransport(deviceID: "mac", server: server)
+        try await buildWorld()
+    }
+
+    private func buildWorld() async throws {
         scratch = FileManager.default.temporaryDirectory.appendingPathComponent("ready-offer-tests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
         let fileCache = FileMediaCache(rootURL: scratch.appendingPathComponent("cache"))
@@ -268,36 +279,34 @@ final class LibraryMediaReadyOfferTests: XCTestCase {
         XCTAssertEqual(script.mediaCachedIntents.count, 1, "exactly one mediaCached intent is sent")
     }
 
+    /// With no round copy, or one older than 60 seconds, the request makes exactly one direct offer read.
     func testRoundCopyAbsentMakesExactlyOneDirectOfferRead() async throws {
-        let offer = try makeOffer()
-        try await macPublish(offer)
-        let model = makeModel()
+        let preconditions: [(label: String, hasRoundCopy: Bool, age: TimeInterval)] = [
+            ("round copy absent", false, 0),
+            ("round copy older than 60 seconds", true, 65),
+        ]
+        for (index, precondition) in preconditions.enumerated() {
+            do {
+                if index > 0 { try await resetWorld() }
+                let offer = try makeOffer()
+                try await macPublish(offer)
+                let model = makeModel()
+                if precondition.hasRoundCopy { model.noteOffers([offer]) }
+                clock.advance(precondition.age)
 
-        let readsBefore = script.directOfferReads
-        model.performMediaAction(.request, entryID: entryID)
-        await model.waitForMedia(entryID: entryID)
+                let readsBefore = script.directOfferReads
+                model.performMediaAction(.request, entryID: entryID)
+                await model.waitForMedia(entryID: entryID)
 
-        XCTAssertEqual(model.mediaState(for: entryID), .onPhone)
-        XCTAssertEqual(script.directOfferReads - readsBefore, 1, "makes exactly one direct offer read when copy is absent")
-        XCTAssertTrue(script.requestIntents.isEmpty, "no requestMedia intent is sent")
-        XCTAssertEqual(script.mediaCachedIntents.count, 1, "sends one mediaCached intent")
-    }
-
-    func testRoundCopyOlderThan60SecondsMakesExactlyOneDirectOfferRead() async throws {
-        let offer = try makeOffer()
-        try await macPublish(offer)
-        let model = makeModel()
-        model.noteOffers([offer])
-        clock.advance(65)
-
-        let readsBefore = script.directOfferReads
-        model.performMediaAction(.request, entryID: entryID)
-        await model.waitForMedia(entryID: entryID)
-
-        XCTAssertEqual(model.mediaState(for: entryID), .onPhone)
-        XCTAssertEqual(script.directOfferReads - readsBefore, 1, "makes exactly one direct offer read when older than 60s")
-        XCTAssertTrue(script.requestIntents.isEmpty, "no requestMedia intent is sent")
-        XCTAssertEqual(script.mediaCachedIntents.count, 1, "sends one mediaCached intent")
+                XCTAssertEqual(model.mediaState(for: entryID), .onPhone, precondition.label)
+                XCTAssertEqual(script.directOfferReads - readsBefore, 1,
+                               "\(precondition.label): makes exactly one direct offer read")
+                XCTAssertTrue(script.requestIntents.isEmpty, "\(precondition.label): no requestMedia intent is sent")
+                XCTAssertEqual(script.mediaCachedIntents.count, 1, "\(precondition.label): sends one mediaCached intent")
+            } catch {
+                XCTFail("\(precondition.label): the case could not run: \(error)")
+            }
+        }
     }
 
     func testAvailableOfferSendsIntentAndRevokesNoPreparation() async throws {
@@ -336,48 +345,32 @@ final class LibraryMediaReadyOfferTests: XCTestCase {
         await model.waitForMedia(entryID: entryID)
     }
 
+    /// A fetch that fails (asset gone, short data, corrupt hash) leaves the same job to send its intent and
+    /// finish from the Mac's answer.
     func testAssetGoneAtFetchTimeSendsIntentAndFinishesFromMacAnswer() async throws {
-        let offer = try makeOffer()
-        try await macPublish(offer)
-        script.setFetchMode(.assetGone)
-        let model = makeModel()
-        model.noteOffers([offer])
+        let faults: [(label: String, mode: ReadyOfferProbeScript.FetchMode)] = [
+            ("asset gone", .assetGone),
+            ("size mismatch", .shortData(100)),
+            ("hash mismatch", .corruptHash),
+        ]
+        for (index, fault) in faults.enumerated() {
+            do {
+                if index > 0 { try await resetWorld() }
+                let offer = try makeOffer()
+                try await macPublish(offer)
+                script.setFetchMode(fault.mode)
+                let model = makeModel()
+                model.noteOffers([offer])
 
-        model.performMediaAction(.request, entryID: entryID)
-        await model.waitForMedia(entryID: entryID)
+                model.performMediaAction(.request, entryID: entryID)
+                await model.waitForMedia(entryID: entryID)
 
-        XCTAssertEqual(model.mediaState(for: entryID), .onPhone)
-        XCTAssertEqual(script.requestIntents.count, 1, "same job sends intent after asset gone")
-        XCTAssertEqual(script.mediaCachedIntents.count, 1, "sends mediaCached once cached")
-    }
-
-    func testSizeMismatchAtFetchTimeSendsIntentAndFinishesFromMacAnswer() async throws {
-        let offer = try makeOffer()
-        try await macPublish(offer)
-        script.setFetchMode(.shortData(100))
-        let model = makeModel()
-        model.noteOffers([offer])
-
-        model.performMediaAction(.request, entryID: entryID)
-        await model.waitForMedia(entryID: entryID)
-
-        XCTAssertEqual(model.mediaState(for: entryID), .onPhone)
-        XCTAssertEqual(script.requestIntents.count, 1, "same job sends intent after size mismatch")
-        XCTAssertEqual(script.mediaCachedIntents.count, 1, "sends mediaCached once cached")
-    }
-
-    func testHashMismatchAtFetchTimeSendsIntentAndFinishesFromMacAnswer() async throws {
-        let offer = try makeOffer()
-        try await macPublish(offer)
-        script.setFetchMode(.corruptHash)
-        let model = makeModel()
-        model.noteOffers([offer])
-
-        model.performMediaAction(.request, entryID: entryID)
-        await model.waitForMedia(entryID: entryID)
-
-        XCTAssertEqual(model.mediaState(for: entryID), .onPhone)
-        XCTAssertEqual(script.requestIntents.count, 1, "same job sends intent after hash mismatch")
-        XCTAssertEqual(script.mediaCachedIntents.count, 1, "sends mediaCached once cached")
+                XCTAssertEqual(model.mediaState(for: entryID), .onPhone, fault.label)
+                XCTAssertEqual(script.requestIntents.count, 1, "\(fault.label): same job sends intent")
+                XCTAssertEqual(script.mediaCachedIntents.count, 1, "\(fault.label): sends mediaCached once cached")
+            } catch {
+                XCTFail("\(fault.label): the case could not run: \(error)")
+            }
+        }
     }
 }
