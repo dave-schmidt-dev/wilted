@@ -28,23 +28,21 @@ final class LibraryDeviceLinkTests: XCTestCase {
     // MARK: announcing
 
     func testAnnouncesOnTheFirstEligibleRoundWithOnlyTheModelFamily() async throws {
-        let rig = try makeRig(deviceKind: "iPad")
-        await rig.model.refresh()
+        for kind in ["iPad", "iPhone"] {
+            let rig = try makeRig(deviceKind: kind)
+            await rig.model.refresh()
 
-        let sent = rig.probe.announcements
-        XCTAssertEqual(sent.count, 1)
-        XCTAssertEqual(sent.first?.deviceID, "phone")
-        XCTAssertEqual(sent.first?.kind, "iPad", "the model family only (W-INV-031), never the person's name for the device")
-        XCTAssertEqual(sent.first?.announcedAt, rig.clock.now)
-        let directory = try await rig.mac.fetchDeviceDirectory()
-        XCTAssertEqual(directory?.devices.map(\.deviceID), ["phone"], "the Mac reads the announcement from the shared directory")
-        XCTAssertFalse(rig.model.deviceLinked)
-    }
-
-    func testAnIphoneAnnouncesItselfAsAnIphone() async throws {
-        let rig = try makeRig(deviceKind: "iPhone")
-        await rig.model.refresh()
-        XCTAssertEqual(rig.probe.announcements.map(\.kind), ["iPhone"])
+            let sent = rig.probe.announcements
+            XCTAssertEqual(sent.count, 1, "[\(kind)]")
+            XCTAssertEqual(sent.first?.deviceID, "phone", "[\(kind)]")
+            XCTAssertEqual(sent.first?.kind, kind,
+                           "[\(kind)] the model family only (W-INV-031), never the person's name for the device")
+            XCTAssertEqual(sent.first?.announcedAt, rig.clock.now, "[\(kind)]")
+            let directory = try await rig.mac.fetchDeviceDirectory()
+            XCTAssertEqual(directory?.devices.map(\.deviceID), ["phone"],
+                           "[\(kind)] the Mac reads the announcement from the shared directory")
+            XCTAssertFalse(rig.model.deviceLinked, "[\(kind)]")
+        }
     }
 
     func testAnnouncesOnceThenNotAgainUntilTenMinutesPass() async throws {
