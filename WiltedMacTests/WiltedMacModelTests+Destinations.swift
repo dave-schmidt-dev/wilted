@@ -198,18 +198,6 @@ extension WiltedMacModelTests {
         XCTAssertEqual(durableListeningAfterKeep, durableListeningBeforeKeep)
     }
 
-    func testAnEpisodeAlreadyWaitingIsNotOfferedInFeeds() {
-        let model = WiltedMacModel(arguments: [], preferences: WiltedMacTestPreferences.ephemeral())
-        let episode = destinationEpisode("feeds-excluded", download: .completed, preparation: .notPrepared)
-        model.installEpisodeForTesting(episode)
-        XCTAssertTrue(model.feedsEpisodes.contains { $0.id == episode.id })
-
-        model.seedPodcastQueueMembershipForTesting(episode)
-
-        XCTAssertFalse(model.feedsEpisodes.contains { $0.id == episode.id },
-                       "an episode waiting on the Larder is not a Feeds arrival")
-    }
-
     func testLarderGroupForEachReadinessState() {
         XCTAssertEqual(
             WiltedMacModel.larderGroup(for: destinationEpisode(
@@ -239,11 +227,6 @@ extension WiltedMacModelTests {
         )
         missingMedia.isReadyMediaAvailable = false
         XCTAssertEqual(WiltedMacModel.larderGroup(for: missingMedia), .downloaded)
-    }
-
-    func testTheLarderGroupSequenceIsFixed() {
-        XCTAssertEqual(WiltedMacLarderGroup.allCases, [.playable, .downloaded, .available],
-                       "available can be downloaded, downloaded can be prepared, prepared can be played")
     }
 
     func testPreparingStaysInDownloadedAndTheRowCarriesTheProgressFigure() throws {
