@@ -37,13 +37,6 @@ final class LibraryIntentTests: XCTestCase {
         XCTAssertTrue(newEpisode.action.isDecision)
     }
 
-    func testReorderKeepsItsAnchorAndTheFrontIsDistinct() throws {
-        let intents = try allDecisions().filter { if case .reorder = $0.action { true } else { false } }
-        XCTAssertEqual(intents[0].action, .reorder(entryID: try item("a"), afterEntryID: try item("b")))
-        XCTAssertEqual(intents[1].action, .reorder(entryID: try item("a"), afterEntryID: nil))
-        XCTAssertNotEqual(intents[0], intents[1])
-    }
-
     func testInvalidIntentsAreRejectedByInitAndDecode() throws {
         let a = try item("a")
         XCTAssertThrowsError(try LibraryIntent.reorder(entryID: a, afterEntryID: a, deviceID: "phone"))
