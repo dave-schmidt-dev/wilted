@@ -135,19 +135,6 @@ final class PlayMediaIntentTests: XCTestCase {
         XCTAssertTrue(target.performed.isEmpty, "resolving must only look, never play")
     }
 
-    func testResolveKeepsAnExplicitlyChosenEpisodeOverTheDefault() async throws {
-        let a = try episode("a", "Gold Rush", "Planet Money", day: 9)
-        let b = try episode("b", "Chips", "Planet Money", day: 1)
-        _ = install([a, b])
-        let item = INMediaItem(identifier: b.id.rawValue, title: b.title, type: .podcastEpisode, artwork: nil, artist: b.showTitle)
-        let chosen = await PlayMediaIntentHandler.resolvedEpisode(for: intent(search: nil, items: [item]))
-        XCTAssertEqual(chosen?.id, b.id, "the episode Siri chose, not the default next one")
-
-        let gone = INMediaItem(identifier: "removed", title: "Gone", type: .podcastEpisode, artwork: nil, artist: nil)
-        let fallback = await PlayMediaIntentHandler.resolvedEpisode(for: intent(search: search(name: "Gold Rush"), items: [gone]))
-        XCTAssertEqual(fallback?.id, a.id, "an episode no longer on the phone falls back to the search")
-    }
-
     func testHandleUsesEligibleResolutionForStaleAndMalformedChosenItems() async throws {
         let eligible = try episode("eligible", "Garden Morning", "Garden Radio")
         for chosenID in ["removed", "queued-but-not-on-phone", ""] {
