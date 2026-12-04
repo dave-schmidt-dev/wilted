@@ -5,34 +5,42 @@ import XCTest
 final class VoiceShowMatcherTests: XCTestCase {
     // MARK: - Normalization Tests
 
+    /// Every `normalize` input and its expected output. Each case names its input in its failure message,
+    /// and a failing case does not stop the others.
     func testNormalizeLowercasesAndStripsAccentsAndPunctuation() {
-        XCTAssertEqual(VoiceShowMatcher.normalize("Café Society!"), "cafe society")
-        XCTAssertEqual(VoiceShowMatcher.normalize("cafe society"), "cafe society")
-    }
-
-    func testNormalizeDropsLeadingArticle() {
-        XCTAssertEqual(VoiceShowMatcher.normalize("The Daily"), "daily")
-        XCTAssertEqual(VoiceShowMatcher.normalize("the daily"), "daily")
-        XCTAssertEqual(VoiceShowMatcher.normalize("Daily"), "daily")
-    }
-
-    func testNormalizePreservesNonLeadingArticleAndWordsStartingWithThe() {
-        XCTAssertEqual(VoiceShowMatcher.normalize("Theater of the Mind"), "theater of the mind")
-        XCTAssertEqual(VoiceShowMatcher.normalize("Into the Wild"), "into the wild")
-    }
-
-    func testNormalizeCollapsesSpaces() {
-        XCTAssertEqual(VoiceShowMatcher.normalize("  The   Tech   Crunch   "), "tech crunch")
-        XCTAssertEqual(VoiceShowMatcher.normalize(""), "")
-        XCTAssertEqual(VoiceShowMatcher.normalize("   "), "")
+        let cases: [(input: String, expected: String)] = [
+            // Case, accents and punctuation.
+            ("Café Society!", "cafe society"),
+            ("cafe society", "cafe society"),
+            // A leading article is dropped.
+            ("The Daily", "daily"),
+            ("the daily", "daily"),
+            ("Daily", "daily"),
+            // A later article, and words that merely start with "the", stay.
+            ("Theater of the Mind", "theater of the mind"),
+            ("Into the Wild", "into the wild"),
+            // Runs of spaces collapse; blank input is empty.
+            ("  The   Tech   Crunch   ", "tech crunch"),
+            ("", ""),
+            ("   ", ""),
+        ]
+        for (input, expected) in cases {
+            XCTAssertEqual(VoiceShowMatcher.normalize(input), expected, "normalize(\"\(input)\")")
+        }
     }
 
     // MARK: - Match Tier Tests
 
+    /// Spoken name against one title: the space-free tier ("tech crunch daily" vs "TechCrunch Daily") and
+    /// the fuzzy tier ("dailey" vs "Daily"). Each case names its spoken name in its failure message.
     func testMatchEqualNormalizedSpacesRemoved() {
-        // "tech crunch daily" vs "TechCrunch Daily"
-        let result = VoiceShowMatcher.match("tech crunch daily", among: ["TechCrunch Daily"])
-        XCTAssertEqual(result, .match("TechCrunch Daily"))
+        let cases: [(spoken: String, title: String)] = [
+            ("tech crunch daily", "TechCrunch Daily"),
+            ("tech crunch dailey", "TechCrunch Daily"),
+        ]
+        for (spoken, title) in cases {
+            XCTAssertEqual(VoiceShowMatcher.match(spoken, among: [title]), .match(title), "spoken \"\(spoken)\"")
+        }
     }
 
     func testMatchContainsTier() {
@@ -81,12 +89,6 @@ final class VoiceShowMatcherTests: XCTestCase {
 
         let dailyNewsResult = VoiceShowMatcher.match("daily show", among: ["The Daily News Show"])
         XCTAssertEqual(dailyNewsResult, .match("The Daily News Show"))
-    }
-
-    func testMatchFuzzyTier() {
-        // "tech crunch dailey" vs "TechCrunch Daily"
-        let result = VoiceShowMatcher.match("tech crunch dailey", among: ["TechCrunch Daily"])
-        XCTAssertEqual(result, .match("TechCrunch Daily"))
     }
 
     func testMatchNoMatch() {
