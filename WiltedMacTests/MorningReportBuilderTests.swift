@@ -24,19 +24,39 @@ final class MorningReportBuilderTests: XCTestCase {
         var all: [ApprovedReadingVoiceID] { lock.lock(); defer { lock.unlock() }; return voices }
     }
 
-    /// Produces a local M4A of `seconds(callNumber)` duration for each test render.
+    /// Remembers the first overlong (over 30 s) M4A written for each duration, so a test that
+    /// renders several overlong attempts encodes it once and copies the bytes afterwards.
+    private final class OverlongAudio: @unchecked Sendable {
+        private let lock = NSLock()
+        private var files: [Double: (data: Data, duration: Double)] = [:]
+        func lookup(_ seconds: Double) -> (data: Data, duration: Double)? { lock.withLock { files[seconds] } }
+        func remember(_ seconds: Double, data: Data, duration: Double) { lock.withLock { files[seconds] = (data, duration) } }
+    }
+
+    /// Produces a local M4A of `seconds(callNumber)` duration for each test render. The file is a
+    /// real, loadable M4A because the builder reads its size and duration back; an overlong
+    /// attempt is silence at 8 kHz, encoded once per renderer.
     private func voiceRenderer(
         _ calls: Calls, seconds: @escaping @Sendable (Int) -> Double = { _ in 2 }
     ) -> MorningReportBuilder.VoiceRenderer {
-        { text, voiceID, outputURL in
+        let overlong = OverlongAudio()
+        return { text, voiceID, outputURL in
             let duration = seconds(calls.record(text))
+            let revision = ArticleNarrationCoordinator.shortTextVoiceRevision(for: voiceID)
+            if duration > 30, let cached = overlong.lookup(duration) {
+                try cached.data.write(to: outputURL)
+                return ArticleNarrationAudio(audioURL: outputURL, duration: cached.duration, voiceRevision: revision)
+            }
             let sampleRate = duration > 30 ? 8_000 : 24_000
             let sampleCount = Int(duration * Double(sampleRate))
-            let samples = (0..<sampleCount).map { Float(0.3 * sin(2 * Double.pi * 330 * Double($0) / Double(sampleRate))) }
+            let samples = duration > 30
+                ? [Float](repeating: 0.1, count: sampleCount)
+                : (0..<sampleCount).map { Float(0.3 * sin(2 * Double.pi * 330 * Double($0) / Double(sampleRate))) }
             let actualDuration = try MorningReportAudio.write(samples: samples, sampleRate: sampleRate, to: outputURL)
-            return ArticleNarrationAudio(
-                audioURL: outputURL, duration: actualDuration,
-                voiceRevision: ArticleNarrationCoordinator.shortTextVoiceRevision(for: voiceID))
+            if duration > 30 {
+                overlong.remember(duration, data: try Data(contentsOf: outputURL), duration: actualDuration)
+            }
+            return ArticleNarrationAudio(audioURL: outputURL, duration: actualDuration, voiceRevision: revision)
         }
     }
 
@@ -267,7 +287,8 @@ final class MorningReportBuilderTests: XCTestCase {
     func testAHugeWhitespaceFreeForecastIsCappedBeforeSynthesis() async throws {
         let (store, _) = try makeStore()
         let calls = Calls()
-        let huge = String(repeating: "x", count: 1_000_000)
+        // Just past the script cap, so the no-space estimate still reaches the 300 s limit.
+        let huge = String(repeating: "x", count: MorningReportBuilder.maximumScriptCharacters + 1)
         let builder = MorningReportBuilder(
             store: store, voiceID: .heart, renderVoice: voiceRenderer(calls),
             coordinates: { (35.0, -80.0) }, forecast: { _, _ in [MorningReportForecastPeriod(name: "Today", text: huge)] },
@@ -468,49 +489,40 @@ final class MorningReportBuilderTests: XCTestCase {
     }
 
     func testAnOfflineHeadlineFailureGivesTheOfflineSentence() async throws {
-        let (store, _) = try makeStore()
-        let periods = self.periods
-        let builder = MorningReportBuilder(
-            store: store, voiceID: .heart, renderVoice: voiceRenderer(Calls()),
-            coordinates: { (35.0, -80.0) }, forecast: { _, _ in periods },
-            headlines: { _, _ in
+        struct Case {
+            let label: String
+            let renderVoice: MorningReportBuilder.VoiceRenderer
+            let headlines: MorningReportBuilder.HeadlineSource
+            let reason: String
+        }
+        let news = headlines(2)
+        let working: MorningReportBuilder.VoiceRenderer = voiceRenderer(Calls())
+        let cases = [
+            Case(label: "offline headline failure", renderVoice: working, headlines: { _, _ in
                 throw URLError(
                     .notConnectedToInternet,
                     userInfo: [NSURLErrorFailingURLStringErrorKey: "https://news.example.test/x?token=SECRET-TOKEN"])
-            },
-            calendar: Calendar(identifier: .gregorian))
-        let outcome = await builder.build(now: Date(timeIntervalSince1970: 1_800_000_000))
-        guard case let .skipped(reason) = outcome else { return XCTFail("expected a skip, got \(outcome)") }
-        XCTAssertEqual(reason, "No report published: this Mac is offline.")
-        assertPlain(reason)
-    }
-
-    func testASpeechFailureGivesTheSpeechEngineSentence() async throws {
-        let (store, _) = try makeStore()
-        let periods = self.periods
-        let news = headlines(2)
-        let builder = MorningReportBuilder(
-            store: store, voiceID: .heart,
-            renderVoice: { _, _, _ in throw ArticleNarrationError.runtimeUnavailable },
-            coordinates: { (35.0, -80.0) }, forecast: { _, _ in periods },
-            headlines: { _, _ in news }, calendar: Calendar(identifier: .gregorian))
-        let outcome = await builder.build(now: Date(timeIntervalSince1970: 1_800_000_000))
-        guard case let .skipped(reason) = outcome else { return XCTFail("expected a skip, got \(outcome)") }
-        XCTAssertEqual(reason, "No report published: the speech engine is not available.")
-        assertPlain(reason)
-    }
-
-    func testAnUnknownHeadlineFailureGivesTheFallbackSentence() async throws {
-        let (store, _) = try makeStore()
-        let periods = self.periods
-        let builder = MorningReportBuilder(
-            store: store, voiceID: .heart, renderVoice: voiceRenderer(Calls()),
-            coordinates: { (35.0, -80.0) }, forecast: { _, _ in periods },
-            headlines: { _, _ in throw PlainFailure() }, calendar: Calendar(identifier: .gregorian))
-        let outcome = await builder.build(now: Date(timeIntervalSince1970: 1_800_000_000))
-        guard case let .skipped(reason) = outcome else { return XCTFail("expected a skip, got \(outcome)") }
-        XCTAssertEqual(reason, "No report published: something went wrong while building it. Try Build now.")
-        assertPlain(reason)
+            }, reason: "No report published: this Mac is offline."),
+            Case(label: "speech failure", renderVoice: { _, _, _ in throw ArticleNarrationError.runtimeUnavailable },
+                 headlines: { _, _ in news }, reason: "No report published: the speech engine is not available."),
+            Case(label: "unknown headline failure", renderVoice: working, headlines: { _, _ in throw PlainFailure() },
+                 reason: "No report published: something went wrong while building it. Try Build now."),
+        ]
+        for c in cases {
+            let (store, _) = try makeStore()
+            let periods = self.periods
+            let builder = MorningReportBuilder(
+                store: store, voiceID: .heart, renderVoice: c.renderVoice,
+                coordinates: { (35.0, -80.0) }, forecast: { _, _ in periods },
+                headlines: c.headlines, calendar: Calendar(identifier: .gregorian))
+            let outcome = await builder.build(now: Date(timeIntervalSince1970: 1_800_000_000))
+            guard case let .skipped(reason) = outcome else {
+                XCTFail("[\(c.label)] expected a skip, got \(outcome)")
+                continue
+            }
+            XCTAssertEqual(reason, c.reason, "[\(c.label)]")
+            assertPlain(reason)
+        }
     }
 
     func testTheScheduleRunsAtTheTimeAndMakesUpAMissedRunWithinTwoHours() throws {
