@@ -217,39 +217,33 @@ extension WiltedMacIntentApplierTests {
         XCTAssertEqual(rig.model.decisionState(of: target), .live(queued: false, started: false))
     }
 
-    func testModelHostMarksAStartedEpisodeDoneAndRetiresIt() async throws {
-        let rig = try await modelRig("applier-model-done")
-        let started = try XCTUnwrap(rig.model.episodes.first { $0.id == rig.episodes[1].rawValue })
-        rig.model.installPlaybackStateForTesting(
-            episode: started, isPlaying: false, position: 120, duration: 600,
-            queue: [rig.episodes[0].rawValue, rig.episodes[1].rawValue]
-        )
-        XCTAssertEqual(rig.model.decisionState(of: rig.episodes[1]), .live(queued: true, started: true))
-
-        let done = await rig.model.markEntryDone(rig.episodes[1])
-
-        XCTAssertTrue(done)
-        XCTAssertEqual(rig.model.decisionState(of: rig.episodes[1]), .retired)
-        let listening = try await rig.store.listeningState(for: rig.episodes[1])
-        XCTAssertNotNil(listening?.completedAt)
-        let queue = try await rig.store.podcastQueueState().episodeIDs
-        XCTAssertFalse(queue.contains(rig.episodes[1]), "a finished episode leaves the Larder")
-    }
-
     func testModelHostCompletesAnEpisodeOnlyThePhoneListenedTo() async throws {
-        let rig = try await modelRig("applier-model-done-unstarted")
-        XCTAssertEqual(rig.model.decisionState(of: rig.episodes[1]), .live(queued: true, started: false))
+        for started in [true, false] {
+            let label = started ? "started on this Mac" : "only the phone listened"
+            let rig = try await modelRig(started ? "applier-model-done" : "applier-model-done-unstarted")
+            let episode = rig.episodes[1]
+            if started {
+                let installed = try XCTUnwrap(rig.model.episodes.first { $0.id == episode.rawValue })
+                rig.model.installPlaybackStateForTesting(
+                    episode: installed, isPlaying: false, position: 120, duration: 600,
+                    queue: [rig.episodes[0].rawValue, episode.rawValue]
+                )
+            }
+            XCTAssertEqual(rig.model.decisionState(of: episode), .live(queued: true, started: started), label)
 
-        let done = await rig.model.markEntryDone(rig.episodes[1])
+            let done = await rig.model.markEntryDone(episode)
 
-        XCTAssertTrue(done)
-        XCTAssertEqual(rig.model.decisionState(of: rig.episodes[1]), .retired)
-        let listening = try await rig.store.listeningState(for: rig.episodes[1])
-        XCTAssertNotNil(listening?.completedAt, "completed, not merely dismissed")
-        let kind = try await rig.store.removalKind(for: rig.episodes[1])
-        XCTAssertNotEqual(kind, .dismissed)
-        let queue = try await rig.store.podcastQueueState().episodeIDs
-        XCTAssertFalse(queue.contains(rig.episodes[1]))
+            XCTAssertTrue(done, label)
+            XCTAssertEqual(rig.model.decisionState(of: episode), .retired, label)
+            let listening = try await rig.store.listeningState(for: episode)
+            XCTAssertNotNil(listening?.completedAt, "\(label): completed, not merely dismissed")
+            if !started {
+                let kind = try await rig.store.removalKind(for: episode)
+                XCTAssertNotEqual(kind, .dismissed, label)
+            }
+            let queue = try await rig.store.podcastQueueState().episodeIDs
+            XCTAssertFalse(queue.contains(episode), "\(label): a finished episode leaves the Larder")
+        }
     }
 
     func testModelHostRemoveCompletesAndRetiresAQueuedPodcast() async throws {

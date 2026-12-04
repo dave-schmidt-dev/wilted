@@ -142,19 +142,26 @@ final class WiltedMacIntentApplierTests: XCTestCase {
 
     // MARK: Each intent
 
-    func testKeepOfANewEntryCallsTheModelAndPublishesApplied() async throws {
-        let r = rig()
-        r.host.states[ids[0]] = .live(queued: false, started: false)
-        let keep = try intent(.keep(entryID: ids[0]), id: "k-1")
+    func testKeepOfANewOrAnAlreadyQueuedEntryStillGoesThroughTheModelAndPublishesApplied() async throws {
+        let cases: [(label: String, queued: Bool, intentID: String)] = [
+            ("new entry", false, "k-1"),
+            ("already queued, so the model holds a manual record", true, "k-queued"),
+        ]
+        for testCase in cases {
+            let r = rig()
+            r.host.states[ids[0]] = .live(queued: testCase.queued, started: false)
+            let keep = try intent(.keep(entryID: ids[0]), id: testCase.intentID)
 
-        try await r.applier.apply(keep)
+            try await r.applier.apply(keep)
 
-        XCTAssertEqual(r.host.calls, ["keep item-a"])
-        let published = try await outcomes(r)
-        XCTAssertEqual(published.map(\.intentID), ["k-1"])
-        XCTAssertEqual(published.first?.disposition, .applied)
-        XCTAssertEqual(published.first?.deviceID, phone, "the phone finds its outcomes by its own name")
-        XCTAssertEqual(r.appliedCount.value, 1, "an applied decision triggers a republish")
+            XCTAssertEqual(r.host.calls, ["keep item-a"], testCase.label)
+            let published = try await outcomes(r)
+            XCTAssertEqual(published.map(\.intentID), [testCase.intentID], testCase.label)
+            XCTAssertEqual(published.first?.disposition, .applied, testCase.label)
+            XCTAssertEqual(published.first?.deviceID, phone,
+                           "\(testCase.label): the phone finds its outcomes by its own name")
+            XCTAssertEqual(r.appliedCount.value, 1, "\(testCase.label): an applied decision triggers a republish")
+        }
     }
 
     func testConditionalNewEpisodeIntentPublishesTypedConflictAndReplaysSavedOutcome() async throws {
@@ -171,15 +178,6 @@ final class WiltedMacIntentApplierTests: XCTestCase {
         let published = try await outcomes(r)
         XCTAssertEqual(published, [expected])
         XCTAssertEqual(published.first?.currentNewEpisodeState, .kept)
-    }
-
-    func testKeepOfAnAlreadyQueuedEntryStillGoesThroughTheModelSoItHoldsAManualRecord() async throws {
-        let r = rig()
-        r.host.states[ids[0]] = .live(queued: true, started: false)
-        try await r.applier.apply(intent(.keep(entryID: ids[0])))
-        XCTAssertEqual(r.host.calls, ["keep item-a"])
-        let published = try await outcomes(r)
-        XCTAssertEqual(published.first?.disposition, .applied)
     }
 
     func testKeepOfARetiredEntryIsNotApplicable() async throws {
@@ -290,28 +288,6 @@ final class WiltedMacIntentApplierTests: XCTestCase {
         XCTAssertEqual(r.appliedCount.value, 1)
     }
 
-    func testRepeatedIntentIdIsNotReappliedAfterARestart() async throws {
-        let directory = wiltedTemporaryDirectory("applier-add-restart")
-        let first = rig(directory: directory)
-        let subscribe = try intent(.subscribe(feedURL: feedURL), id: "sub-restart")
-        try await first.applier.apply(subscribe)
-        let second = rig(directory: directory, server: first.server)
-        try await second.applier.apply(subscribe)
-        XCTAssertEqual(second.host.calls, [])
-        let published = try await outcomes(second)
-        XCTAssertEqual(published.count, 1)
-    }
-
-    func testSubscribeToAFollowedFeedIsRejected() async throws {
-        let r = rig()
-        r.host.addResult = .alreadyFollowed
-        try await r.applier.apply(intent(.subscribe(feedURL: feedURL), id: "sub-dup"))
-        let published = try await outcomes(r)
-        XCTAssertEqual(published.first?.disposition, .rejected)
-        XCTAssertEqual(published.first?.reason, WiltedMacIntentApplier.reasonAlreadyFollowed)
-        XCTAssertEqual(r.appliedCount.value, 0)
-    }
-
     func testSubscribeToAFeedWithoutAudioEnclosuresIsRejected() async throws {
         let r = rig()
         r.host.addResult = .noAudio
@@ -321,15 +297,23 @@ final class WiltedMacIntentApplierTests: XCTestCase {
         XCTAssertEqual(published.first?.reason, WiltedMacIntentApplier.reasonNoAudio)
     }
 
-    func testSubscribeToANonFeedAndAFailedFetchAreRejectedWithTheirOwnReasons() async throws {
+    func testSubscribeToANonFeedAFailedFetchAndAFollowedFeedAreRejectedWithTheirOwnReasons() async throws {
         let r = rig()
-        r.host.addResult = .notAPodcastFeed
-        try await r.applier.apply(intent(.subscribe(feedURL: articleURL), id: "sub-article"))
-        r.host.addResult = .failed
-        try await r.applier.apply(intent(.subscribe(feedURL: feedURL), id: "sub-failed"))
+        let cases: [(label: String, result: WiltedMacAddResult, url: URL, intentID: String, reason: String)] = [
+            ("non-feed", .notAPodcastFeed, articleURL, "sub-article", WiltedMacIntentApplier.reasonNotAPodcastFeed),
+            ("failed fetch", .failed, feedURL, "sub-failed", IntentOutcome.reasonFailed),
+            ("followed feed", .alreadyFollowed, feedURL, "sub-dup", WiltedMacIntentApplier.reasonAlreadyFollowed),
+        ]
+        for testCase in cases {
+            r.host.addResult = testCase.result
+            try await r.applier.apply(intent(.subscribe(feedURL: testCase.url), id: testCase.intentID))
+        }
         let published = Dictionary(uniqueKeysWithValues: try await outcomes(r).map { ($0.intentID, $0) })
-        XCTAssertEqual(published["sub-article"]?.reason, WiltedMacIntentApplier.reasonNotAPodcastFeed)
-        XCTAssertEqual(published["sub-failed"]?.reason, IntentOutcome.reasonFailed)
+        for testCase in cases {
+            XCTAssertEqual(published[testCase.intentID]?.disposition, .rejected, testCase.label)
+            XCTAssertEqual(published[testCase.intentID]?.reason, testCase.reason, testCase.label)
+        }
+        XCTAssertEqual(r.appliedCount.value, 0, "a rejected subscribe applies nothing")
     }
 
     func testAddArticleAddsOnceAndRejectsAFeedOrAnArticleAlreadyHeld() async throws {
@@ -363,14 +347,6 @@ final class WiltedMacIntentApplierTests: XCTestCase {
         try await r.applier.apply(intent(.addLink(url: articleURL), id: "link-no-audio"))
         let published = Dictionary(uniqueKeysWithValues: try await outcomes(r).map { ($0.intentID, $0) })
         XCTAssertEqual(published["link-no-audio"]?.reason, WiltedMacIntentApplier.reasonNoAudio)
-    }
-
-    func testAddIntentsBypassTheUnknownEntryCheckAndExpire() async throws {
-        let r = rig()
-        try await r.applier.apply(intent(.subscribe(feedURL: feedURL), id: "sub-old", age: IntentRetention.maximumAge + 60))
-        XCTAssertEqual(r.host.calls, [])
-        let published = try await outcomes(r)
-        XCTAssertEqual(published.first?.reason, IntentOutcome.reasonExpired)
     }
 
     func testAnUnsupportedActionIsRejectedAndTheNextIntentStillApplies() async throws {
@@ -435,11 +411,19 @@ final class WiltedMacIntentApplierTests: XCTestCase {
     func testAnExpiredIntentIsRejectedWithoutBeingApplied() async throws {
         let r = rig()
         r.host.states[ids[0]] = .live(queued: false, started: false)
-        let stale = try intent(.keep(entryID: ids[0]), id: "e-1", age: IntentRetention.maximumAge + 60)
-        try await r.applier.apply(stale)
-        XCTAssertEqual(r.host.calls, [])
-        let published = try await outcomes(r)
-        XCTAssertEqual(published.first?.reason, IntentOutcome.reasonExpired)
+        let stale = IntentRetention.maximumAge + 60
+        let cases: [(label: String, action: LibraryIntent.Action, intentID: String)] = [
+            ("keep", .keep(entryID: ids[0]), "e-1"),
+            ("subscribe, which bypasses the unknown-entry check", .subscribe(feedURL: feedURL), "sub-old"),
+        ]
+        for testCase in cases {
+            try await r.applier.apply(intent(testCase.action, id: testCase.intentID, age: stale))
+            XCTAssertEqual(r.host.calls, [], testCase.label)
+        }
+        let published = Dictionary(uniqueKeysWithValues: try await outcomes(r).map { ($0.intentID, $0) })
+        for testCase in cases {
+            XCTAssertEqual(published[testCase.intentID]?.reason, IntentOutcome.reasonExpired, testCase.label)
+        }
     }
 
     func testMediaIntentsAreLeftToTheMediaService() async throws {
@@ -451,60 +435,66 @@ final class WiltedMacIntentApplierTests: XCTestCase {
 
     // MARK: At most once, replay, restart
 
-    func testAReplayedIntentIsAppliedAndPublishedOnce() async throws {
-        let r = rig()
-        r.host.states[ids[0]] = .live(queued: false, started: false)
-        let keep = try intent(.keep(entryID: ids[0]), id: "k-2")
-        try await r.applier.apply(keep)
-        try await r.applier.apply(keep)
-        XCTAssertEqual(r.host.calls, ["keep item-a"])
-        let published = try await outcomes(r)
-        XCTAssertEqual(published.count, 1)
-        XCTAssertEqual(r.appliedCount.value, 1)
-    }
+    func testRepeatedIntentIdIsNotReappliedAfterARestart() async throws {
+        let cases: [(label: String, directory: String, action: LibraryIntent.Action, intentID: String, seedsEntry: Bool)] = [
+            ("keep", "intent-applier-restart", .keep(entryID: ids[0]), "k-3", true),
+            ("subscribe", "applier-add-restart", .subscribe(feedURL: feedURL), "sub-restart", false),
+        ]
+        for testCase in cases {
+            let directory = wiltedTemporaryDirectory(testCase.directory)
+            let server = InMemoryLibraryServer(writerDeviceID: mac)
+            let first = rig(directory: directory, server: server)
+            if testCase.seedsEntry { first.host.states[ids[0]] = .live(queued: false, started: false) }
+            let repeated = try intent(testCase.action, id: testCase.intentID)
+            try await first.applier.apply(repeated)
 
-    func testARestartDoesNotApplyAgainAndKeepsTheFirstOutcome() async throws {
-        let directory = wiltedTemporaryDirectory("intent-applier-restart")
-        let server = InMemoryLibraryServer(writerDeviceID: mac)
-        let first = rig(directory: directory, server: server)
-        first.host.states[ids[0]] = .live(queued: false, started: false)
-        let keep = try intent(.keep(entryID: ids[0]), id: "k-3")
-        try await first.applier.apply(keep)
+            // A fresh process: new host, applier, ledger and book over the same files and server.
+            let second = rig(directory: directory, server: server)
+            if testCase.seedsEntry { second.host.states[ids[0]] = .live(queued: false, started: false) }
+            try await second.applier.apply(repeated)
 
-        // A fresh process: new host, applier, ledger and book over the same files and server.
-        let second = rig(directory: directory, server: server)
-        second.host.states[ids[0]] = .live(queued: false, started: false)
-        try await second.applier.apply(keep)
-
-        XCTAssertEqual(second.host.calls, [], "the ledger keeps a restarted Mac from applying twice")
-        XCTAssertEqual(second.appliedCount.value, 0)
-        let published = try await outcomes(first)
-        XCTAssertEqual(published.map(\.intentID), ["k-3"])
-        XCTAssertEqual(published.first?.disposition, .applied)
+            XCTAssertEqual(second.host.calls, [], "\(testCase.label): the ledger keeps a restarted Mac from applying twice")
+            XCTAssertEqual(second.appliedCount.value, 0, testCase.label)
+            let published = try await outcomes(first)
+            XCTAssertEqual(published.map(\.intentID), [testCase.intentID], "\(testCase.label): one outcome, the first")
+            XCTAssertEqual(published.first?.disposition, .applied, testCase.label)
+        }
     }
 
     func testAFailedPublishIsRetriedFromTheSavedOutcomeWithoutApplyingAgain() async throws {
-        let directory = wiltedTemporaryDirectory("intent-applier-publish")
-        let server = InMemoryLibraryServer(writerDeviceID: mac)
-        // A transport that is not the writer cannot publish outcomes, standing in for an outage.
-        let offline = rig(directory: directory, server: server, writer: "not-the-writer")
-        offline.host.states[ids[0]] = .live(queued: false, started: false)
-        let keep = try intent(.keep(entryID: ids[0]), id: "k-4")
-        do {
-            try await offline.applier.apply(keep)
-            XCTFail("a failed publish must surface so the sink retries")
-        } catch {}
-        XCTAssertEqual(offline.host.calls, ["keep item-a"])
-        let before = try await outcomes(offline)
-        XCTAssertTrue(before.isEmpty)
+        let cases: [(label: String, directory: String, uncertainSave: Bool, intentID: String)] = [
+            ("certain save", "intent-applier-publish", false, "k-4"),
+            ("uncertain first save", "intent-applier-uncertain-offline", true, "k-uncertain-offline"),
+        ]
+        for testCase in cases {
+            let directory = wiltedTemporaryDirectory(testCase.directory)
+            let server = InMemoryLibraryServer(writerDeviceID: mac)
+            let writer = ScriptedOutcomeWriter(uncertainSaves: testCase.uncertainSave ? [1] : [])
+            // A transport that is not the writer cannot publish outcomes, standing in for an outage.
+            let offline = rig(
+                directory: directory, server: server, writer: "not-the-writer", bookWrite: writer.write)
+            offline.host.states[ids[0]] = .live(queued: false, started: false)
+            let keep = try intent(.keep(entryID: ids[0]), id: testCase.intentID)
+            do {
+                try await offline.applier.apply(keep)
+                XCTFail("\(testCase.label): a failed publish must surface so the sink retries")
+            } catch {}
+            XCTAssertEqual(offline.host.calls, ["keep item-a"], testCase.label)
+            if testCase.uncertainSave {
+                XCTAssertEqual(writer.calls, 1, "the landed outcome is saved unpublished; the publish failed")
+            }
+            let before = try await outcomes(offline)
+            XCTAssertTrue(before.isEmpty, testCase.label)
 
-        let online = rig(directory: directory, server: server)
-        try await online.applier.apply(keep)
+            let online = rig(directory: directory, server: server)
+            try await online.applier.apply(keep)
 
-        XCTAssertEqual(online.host.calls, [], "the retry republishes; it does not apply again")
-        let published = try await outcomes(online)
-        XCTAssertEqual(published.map(\.intentID), ["k-4"])
-        XCTAssertEqual(published.first?.disposition, .applied)
+            XCTAssertEqual(online.host.calls, [],
+                           "\(testCase.label): the retry republishes the saved outcome; it does not apply again")
+            let published = try await outcomes(online)
+            XCTAssertEqual(published.map(\.intentID), [testCase.intentID], testCase.label)
+            XCTAssertEqual(published.first?.disposition, .applied, testCase.label)
+        }
     }
 
     func testAnUncertainOutcomeSaveKeepsAppliedAcrossRetryAndRestartAndRunsTheHostOnce() async throws {
@@ -541,33 +531,6 @@ final class WiltedMacIntentApplierTests: XCTestCase {
         XCTAssertEqual(restarted.appliedCount.value, 0)
         let restartedOutcomes = try await outcomes(restarted)
         XCTAssertEqual(restartedOutcomes.count, 1)
-    }
-
-    func testAnUncertainOutcomeSaveIsRepublishedAfterAnOfflinePublishWithoutApplyingAgain() async throws {
-        let directory = wiltedTemporaryDirectory("intent-applier-uncertain-offline")
-        let server = InMemoryLibraryServer(writerDeviceID: mac)
-        let writer = ScriptedOutcomeWriter(uncertainSaves: [1])
-        let offline = rig(directory: directory, server: server, writer: "not-the-writer", bookWrite: writer.write)
-        offline.host.states[ids[0]] = .live(queued: false, started: false)
-        let keep = try intent(.keep(entryID: ids[0]), id: "k-uncertain-offline")
-
-        do {
-            try await offline.applier.apply(keep)
-            XCTFail("a failed publish must surface so the sink retries")
-        } catch {}
-
-        XCTAssertEqual(offline.host.calls, ["keep item-a"])
-        XCTAssertEqual(writer.calls, 1, "the landed outcome is saved unpublished; the publish failed")
-        let offlineOutcomes = try await outcomes(offline)
-        XCTAssertTrue(offlineOutcomes.isEmpty)
-
-        let online = rig(directory: directory, server: server)
-        try await online.applier.apply(keep)
-
-        XCTAssertEqual(online.host.calls, [], "the retry republishes the saved outcome; it does not apply again")
-        let published = try await outcomes(online)
-        XCTAssertEqual(published.map(\.intentID), ["k-uncertain-offline"])
-        XCTAssertEqual(published.first?.disposition, .applied)
     }
 
     func testAnOutcomeSaveThatFailsBeforeTheRenameStillPropagates() async throws {
