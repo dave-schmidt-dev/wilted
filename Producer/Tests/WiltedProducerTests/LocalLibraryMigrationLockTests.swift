@@ -19,7 +19,7 @@ final class LocalLibraryMigrationLockTests: XCTestCase {
         // An exclusive lock in rollback-journal mode keeps every reader out until it is released.
         XCTAssertEqual(sqlite3_exec(connection, "BEGIN EXCLUSIVE;", nil, nil, nil), SQLITE_OK)
         let released = expectation(description: "the lock is released")
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) {
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) {
             sqlite3_exec(connection, "COMMIT;", nil, nil, nil)
             sqlite3_close(connection)
             released.fulfill()
