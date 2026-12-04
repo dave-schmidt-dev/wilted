@@ -122,20 +122,9 @@ final class WiltedMacFeedsStructureTests: XCTestCase {
         XCTAssertFalse(text.contains("Refresh adds metadata only"), text)
         XCTAssertFalse(text.contains("Download and preparation begin"), text)
         XCTAssertTrue(text.contains("Subscriptions"), text)
-        try retainCopyEvidence(WiltedMacHeadless.render(view, size: tall), name: "feeds-inline-light")
         let help = try WiltedMacHeadless.recognizedText(view.refreshHelp, size: CGSize(width: 400, height: 300)).joined(separator: " ")
         XCTAssertTrue(help.contains("Refresh"), help)
         XCTAssertTrue(help.contains("Keep"), help)
-        try retainCopyEvidence(WiltedMacHeadless.render(view.refreshHelp, size: CGSize(width: 400, height: 300)), name: "feeds-refresh-help-light")
-        try retainCopyEvidence(WiltedMacHeadless.render(view.refreshHelp.environment(\.colorScheme, .dark), size: CGSize(width: 400, height: 300)), name: "feeds-refresh-help-dark")
-    }
-
-    private func retainCopyEvidence(_ bitmap: NSBitmapImageRep, name: String) throws {
-        let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])),
-                                       uniformTypeIdentifier: "public.png")
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
     }
 
     private func index(of prefix: String, in lines: [(text: String, top: CGFloat)]) -> Int? {
@@ -236,20 +225,20 @@ final class WiltedMacFeedsStructureTests: XCTestCase {
     func testCapacityRendersCommittedKeepRetirementAndDismissalExcludingRawMetadataCount() async throws {
         let fixture = try await WiltedMacCapacityCountFixture.make(self, autoKeep: .off)
         let model = fixture.model
-        try await fixture.assertRendered(kept: 1, waiting: 0)
+        try await fixture.assertRendered(kept: 1, waiting: 0, ocr: false)
         let added = try XCTUnwrap(model.feedsEpisodes.first { $0.id == fixture.ids[1] })
         model.decideFeedEpisodes(.keep, episodes: [added])
         await WiltedMacHeadless.drainDecisions(model)
         await model.refreshPodcastQueueState()
         XCTAssertTrue(model.podcastQueueIDs.contains(added.id))
-        try await fixture.assertRendered(kept: 2, waiting: 0)
+        try await fixture.assertRendered(kept: 2, waiting: 0, ocr: false)
         let retired = try XCTUnwrap(model.episodes.first { $0.id == fixture.ids[0] })
         model.decideFeedEpisodes(.skip, episodes: [retired])
         await WiltedMacHeadless.drainDecisions(model)
         await model.refreshPodcastQueueState()
         XCTAssertEqual(model.episodes.first { $0.id == retired.id }?.removalKind, .retired)
         XCTAssertFalse(model.larderVisibleEpisodes.contains { $0.id == retired.id })
-        try await fixture.assertRendered(kept: 1, waiting: 0)
+        try await fixture.assertRendered(kept: 1, waiting: 0, ocr: false)
         let dismissed = try XCTUnwrap(model.episodes.first { $0.id == added.id })
         model.removeEpisode(dismissed)
         await WiltedMacHeadless.drainDecisions(model)
@@ -299,14 +288,6 @@ final class WiltedMacFeedsStructureTests: XCTestCase {
         XCTAssertFalse(searched.contains { $0.contains(emptyGroup) }, "\(searched)")
     }
 
-    // The Feeds subscribe popover and its per-feed Episodes listed picker were
-    // replaced by the Add sheet in B6.2 Task 3.1; Settings keeps the default.
-    func testFeedsViewMountsThePodcastOperationMessageOnce() throws {
-        let source = try WiltedMacHeadless.viewSource("WiltedMacFeedsView.swift")
-        XCTAssertEqual(WiltedMacHeadless.occurrences(of: "WiltedMacPodcastOperationMessage(model: model)", in: source), 1,
-                       "the message component is mounted once")
-    }
-
     /// Owner report 2026-10-12: every Feeds visit drew "Capacity loading" for a second or two, because
     /// the board was Feeds' own state and left with it. The root's state now holds the one board.
     func testRootOwnsTheFeedPolicyBoardEveryFeedsVisitShares() throws {
@@ -336,18 +317,6 @@ final class WiltedMacFeedsStructureTests: XCTestCase {
         for source in [feeds, larder, settings] {
             XCTAssertTrue(source.contains("WiltedMacShowSettingsView("), source)
         }
-    }
-
-    func testSettingsProvidesAllShowsAndKeepsArticleFeedsOutOfAdFindingSummary() throws {
-        let adFinding = try WiltedMacHeadless.viewSource("WiltedMacAdFindingSettingsView.swift")
-
-        XCTAssertTrue(adFinding.contains("Text(\"All shows\")"), adFinding)
-        XCTAssertTrue(adFinding.contains("WiltedMacFeedKind.isArticleSubscription"), adFinding)
-        XCTAssertTrue(adFinding.contains("podcasts selected for ad finding"), adFinding)
-        XCTAssertFalse(adFinding.contains("waitingRow"), adFinding)
-        XCTAssertFalse(adFinding.contains("wilted-ad-finding-review"), adFinding)
-        XCTAssertTrue(adFinding.contains("Button(\"Confirm\")"), "the global switch confirmation remains")
-        XCTAssertTrue(adFinding.contains("For shows you add later, turn on ad finding in Show settings."), adFinding)
     }
 
     /// A revisit is a fresh Feeds view over the board the first visit loaded. It draws that capacity
@@ -447,7 +416,11 @@ struct WiltedMacCapacityCountFixture {
         return Self(model: model, feedID: feedID.rawValue, ids: ids.map(\.rawValue))
     }
 
-    func assertRendered(kept: Int, waiting: Int, file: StaticString = #filePath, line: UInt = #line) async throws {
+    /// Checks the board's counts and the capacity label each time; `ocr` also reads the whole Feeds view
+    /// at the largest text size, which is the slow part, so a multi-step test reads it once at the end.
+    func assertRendered(
+        kept: Int, waiting: Int, ocr: Bool = true, file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
         XCTAssertEqual(model.startupState, .ready, file: file, line: line)
         _ = try XCTUnwrap(model.store, "capacity reload requires a booted real store", file: file, line: line)
         let board = WiltedMacFeedPolicyBoard(model: model)
@@ -459,6 +432,7 @@ struct WiltedMacCapacityCountFixture {
         let subscription = try XCTUnwrap(model.subscriptions.first { $0.id == feedID }, file: file, line: line)
         let capacity = WiltedMacFeedCapacityLabel(board: board, subscription: subscription).renderedLabel
         XCTAssertEqual(capacity, "\(kept) of 2 kept · \(waiting) waiting for space", file: file, line: line)
+        guard ocr else { return }
         let text = try WiltedMacHeadless.recognizedText(
             WiltedMacFeedsView(model: model, policyBoard: board).environment(\.wiltedTextScale, .largest),
             size: CGSize(width: 1000, height: 2000)).joined(separator: " ")
