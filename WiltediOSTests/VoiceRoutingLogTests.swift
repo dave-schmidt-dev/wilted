@@ -27,7 +27,21 @@ final class VoiceRoutingLogTests: XCTestCase {
         let fileURL = tempDirectory.appendingPathComponent("test-cap.log")
         let log = VoiceRoutingLog(fileURL: fileURL)
 
-        for i in 1...70 {
+        // Exactly full: nothing is evicted yet.
+        for i in 1...50 {
+            log.log("line-\(i)")
+        }
+        XCTAssertEqual(log.lines().count, 50, "exactly full: the kept list holds 50 lines")
+        XCTAssertEqual(log.lines().first, "line-1", "exactly full: nothing is evicted yet")
+        XCTAssertEqual(log.lines().last, "line-50", "exactly full: the newest line is last")
+
+        // One past full: the oldest line goes, the newest is never lost.
+        log.log("line-51")
+        XCTAssertEqual(log.lines().count, 50, "one past full: the list stays at 50")
+        XCTAssertEqual(log.lines().last, "line-51", "one past full: newest line must never be lost when list is full")
+        XCTAssertEqual(log.lines().first, "line-2", "one past full: oldest line must be evicted")
+
+        for i in 52...70 {
             log.log("line-\(i)")
         }
 
@@ -43,22 +57,6 @@ final class VoiceRoutingLogTests: XCTestCase {
         XCTAssertEqual(reloaded.lines().last, "line-70")
     }
 
-    func testLoggingPreservesNewestLineWhenCapped() {
-        let fileURL = tempDirectory.appendingPathComponent("test-newest.log")
-        let log = VoiceRoutingLog(fileURL: fileURL)
-
-        for i in 1...50 {
-            log.log("initial-\(i)")
-        }
-        XCTAssertEqual(log.lines().count, 50)
-        XCTAssertEqual(log.lines().last, "initial-50")
-
-        log.log("brand-new-51")
-        XCTAssertEqual(log.lines().count, 50)
-        XCTAssertEqual(log.lines().last, "brand-new-51", "newest line must never be lost when list is full")
-        XCTAssertEqual(log.lines().first, "initial-2", "oldest line must be evicted")
-    }
-
     // MARK: - Line Formatting
 
     func testAppIntentLineFormatting() {
@@ -71,7 +69,7 @@ final class VoiceRoutingLogTests: XCTestCase {
             "PlayNextEpisodeIntent.perform: command=playNext(show: nil), outcome=Playing episode 1.")
     }
 
-    func testSiriKitLineFormattingWithSearchFields() {
+    func testSiriKitLineFormattingWithAndWithoutSearchFields() {
         let search = INMediaSearch(
             mediaType: .podcastShow,
             sortOrder: .newest,
@@ -84,37 +82,28 @@ final class VoiceRoutingLogTests: XCTestCase {
             reference: .unknown,
             mediaIdentifier: nil)
 
-        let line = VoiceRoutingLog.siriKitLine(
-            path: "PlayMediaIntentHandler.resolveMediaItems",
-            outcome: "unsupported",
-            search: search,
-            prechosen: false)
+        // Same call and per-field checks, with the search present and absent.
+        let cases: [(label: String, path: String, outcome: String, search: INMediaSearch?, prechosen: Bool, fields: [String])] = [
+            ("search fields present", "PlayMediaIntentHandler.resolveMediaItems", "unsupported", search, false,
+             ["mediaType=podcastShow", "mediaName=Planet Money", "artistName=NPR", "albumName=Show Album",
+              "sortOrder=newest", "prechosen=false"]),
+            ("search fields nil", "PlayMediaIntentHandler.handle", "failure", nil, true,
+             ["mediaType=none", "mediaName=none", "artistName=none", "albumName=none",
+              "sortOrder=none", "prechosen=true"]),
+        ]
+        for testCase in cases {
+            let line = VoiceRoutingLog.siriKitLine(
+                path: testCase.path,
+                outcome: testCase.outcome,
+                search: testCase.search,
+                prechosen: testCase.prechosen)
 
-        XCTAssertTrue(line.hasPrefix("PlayMediaIntentHandler.resolveMediaItems:"))
-        XCTAssertTrue(line.contains("outcome=unsupported"))
-        XCTAssertTrue(line.contains("mediaType=podcastShow"))
-        XCTAssertTrue(line.contains("mediaName=Planet Money"))
-        XCTAssertTrue(line.contains("artistName=NPR"))
-        XCTAssertTrue(line.contains("albumName=Show Album"))
-        XCTAssertTrue(line.contains("sortOrder=newest"))
-        XCTAssertTrue(line.contains("prechosen=false"))
-    }
-
-    func testSiriKitLineFormattingNilSearchFields() {
-        let line = VoiceRoutingLog.siriKitLine(
-            path: "PlayMediaIntentHandler.handle",
-            outcome: "failure",
-            search: nil,
-            prechosen: true)
-
-        XCTAssertTrue(line.hasPrefix("PlayMediaIntentHandler.handle:"))
-        XCTAssertTrue(line.contains("outcome=failure"))
-        XCTAssertTrue(line.contains("mediaType=none"))
-        XCTAssertTrue(line.contains("mediaName=none"))
-        XCTAssertTrue(line.contains("artistName=none"))
-        XCTAssertTrue(line.contains("albumName=none"))
-        XCTAssertTrue(line.contains("sortOrder=none"))
-        XCTAssertTrue(line.contains("prechosen=true"))
+            XCTAssertTrue(line.hasPrefix("\(testCase.path):"), "\(testCase.label): \(line)")
+            XCTAssertTrue(line.contains("outcome=\(testCase.outcome)"), "\(testCase.label): \(line)")
+            for field in testCase.fields {
+                XCTAssertTrue(line.contains(field), "\(testCase.label): missing \(field) in \(line)")
+            }
+        }
     }
 
     func testExtensionLineFormattingMatchesFormat() {
