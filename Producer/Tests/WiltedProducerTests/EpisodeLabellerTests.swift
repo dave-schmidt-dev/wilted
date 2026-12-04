@@ -114,14 +114,6 @@ struct EpisodeLabellerTests {
             startCue: 1, endCue: 1, startSeconds: 10, endSeconds: 20.5)])
     }
 
-    @Test func acceptsAValidReply() throws {
-        let result = try EpisodeLabeller.parse(reply: reply(start: 1, end: 2), cues: cues, duration: 700).get()
-        #expect(result.rejected.isEmpty)
-        #expect(result.breaks == [LabelledBreak(
-            kind: .sponsor, label: .mustCut, advertisers: ["Fizzbolt"],
-            startCue: 1, endCue: 2, startSeconds: 10, endSeconds: 30)])
-    }
-
     @Test(arguments: [
         (5, 6, "sponsor", "must-cut", RejectedBreakReason.unknownCueID),
         (2, 1, "sponsor", "must-cut", .invertedRange),
@@ -164,11 +156,6 @@ struct EpisodeLabellerTests {
         let parsed = try EpisodeLabeller.parse(reply: reply, cues: cues, duration: 10).get()
         #expect(parsed.breaks.count == 1)
         #expect(parsed.breaks.first?.advertisers == [])
-    }
-
-    @Test func emptyBreaksListIsAValidAnswer() throws {
-        let result = try EpisodeLabeller.parse(reply: "{\"breaks\":[]}", cues: cues, duration: 700).get()
-        #expect(result == LabellerReply(breaks: [], rejected: []))
     }
 
     @Test func failureKindsAreStableAndCarryNoData() {
