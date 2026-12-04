@@ -93,41 +93,28 @@ final class WiltedManagedAssetTransferTests: XCTestCase {
     }
 
     func testURLSessionDownloadRejectsShortBodyAsWrongSize() async {
-        let url = remoteURL()
-        let fixture = WiltedAssetURLProtocolFixture(chunks: [Data("short".utf8)])
-        WiltedAssetURLProtocolRegistry.install(fixture, for: url)
-        defer { WiltedAssetURLProtocolRegistry.remove(for: url) }
-        let destination = temporaryDestination()
+        let cases: [(label: String, body: String, declaredByteCount: Int64)] = [
+            ("short body", "short", 6),
+            ("oversized body", "too large", 3),
+        ]
+        for sizeCase in cases {
+            let url = remoteURL()
+            let fixture = WiltedAssetURLProtocolFixture(chunks: [Data(sizeCase.body.utf8)])
+            WiltedAssetURLProtocolRegistry.install(fixture, for: url)
+            defer { WiltedAssetURLProtocolRegistry.remove(for: url) }
+            let destination = temporaryDestination()
 
-        do {
-            _ = try await fixtureTransfer().transfer(
-                artifact(url: url, byteCount: 6), from: nil, to: destination
-            ) { _ in }
-            XCTFail("Expected a size error.")
-        } catch WiltedManagedAssetError.size {
-        } catch {
-            XCTFail("Expected a size error, got \(error).")
+            do {
+                _ = try await fixtureTransfer().transfer(
+                    artifact(url: url, byteCount: sizeCase.declaredByteCount), from: nil, to: destination
+                ) { _ in }
+                XCTFail("\(sizeCase.label): Expected a size error.")
+            } catch WiltedManagedAssetError.size {
+            } catch {
+                XCTFail("\(sizeCase.label): Expected a size error, got \(error).")
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path), sizeCase.label)
         }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
-    }
-
-    func testURLSessionDownloadRejectsOversizedBodyAsWrongSize() async {
-        let url = remoteURL()
-        let fixture = WiltedAssetURLProtocolFixture(chunks: [Data("too large".utf8)])
-        WiltedAssetURLProtocolRegistry.install(fixture, for: url)
-        defer { WiltedAssetURLProtocolRegistry.remove(for: url) }
-        let destination = temporaryDestination()
-
-        do {
-            _ = try await fixtureTransfer().transfer(
-                artifact(url: url, byteCount: 3), from: nil, to: destination
-            ) { _ in }
-            XCTFail("Expected a size error.")
-        } catch WiltedManagedAssetError.size {
-        } catch {
-            XCTFail("Expected a size error, got \(error).")
-        }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
     }
 
     func testCancelDuringTransferDoesNotPublishOrReportLateProgress() async {
