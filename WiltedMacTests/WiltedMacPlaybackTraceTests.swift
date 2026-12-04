@@ -76,14 +76,15 @@ final class WiltedMacPlaybackTraceTests: XCTestCase {
         XCTAssertGreaterThan(backend.playCount, plays, "audio must start before release of old presentation")
         let wait = try XCTUnwrap(model.playbackCommands.trace.measuredWait(.acknowledgedToPlayCalled, token: secondToken))
         XCTAssertLessThan(Double(wait) / 1_000_000, Double(WiltedMacPlaybackTrace.preAudioTargetMilliseconds))
-        try await Task.sleep(for: .milliseconds(500))
+        let heldMilliseconds = 100
+        try await Task.sleep(for: .milliseconds(heldMilliseconds))
         gate.release()
         await model.waitForPlaybackPresentationForTesting()
         let trace = model.playbackCommands.trace
         let tailEnded = try XCTUnwrap(trace.offsetNanos(.transcriptTailEnded, token: firstToken))
         let secondPlayed = try XCTUnwrap(trace.offsetNanos(.playCalled, token: secondToken))
         XCTAssertLessThan(secondPlayed, tailEnded)
-        XCTAssertGreaterThanOrEqual(Double(try XCTUnwrap(trace.measuredWait(.transcriptTailDuration, token: firstToken))) / 1_000_000, 500)
+        XCTAssertGreaterThanOrEqual(Double(try XCTUnwrap(trace.measuredWait(.transcriptTailDuration, token: firstToken))) / 1_000_000, Double(heldMilliseconds))
         print(trace.report())
         retainTraceReport(trace.report())
         await model.close()
