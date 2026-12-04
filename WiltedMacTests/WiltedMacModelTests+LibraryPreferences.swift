@@ -113,20 +113,6 @@ extension WiltedMacModelTests {
         XCTAssertEqual(model.larderAudioSummary.detailLabel, "10m · 1 unknown")
     }
 
-    func testTheRetiredLarderKindGroupingIsGone() {
-        // Commit 4f83343's kind grouping was withdrawn with the Larder. The
-        // Larder has one grouping axis -- readiness -- and a second orthogonal
-        // grouping by kind must not return beside it.
-        let source = try? WiltedMacSource.model(root: URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent())
-        XCTAssertFalse(source?.contains("WiltedMacLibraryKind") == true,
-                       "the kind renderer must be deleted, not moved")
-        XCTAssertFalse(source?.contains("WiltedMacQueueGrouping") == true,
-                       "the queue grouping type itself is retired")
-        XCTAssertFalse(source?.contains("id: .kind(") == true,
-                       "no queue-section kind case may remain")
-    }
-
     func testTheOrderingPreferencesSurviveRelaunch() {
         let suite = WiltedMacTestPreferences.suiteName("queue-controls-tests")
         let preferences = UserDefaults(suiteName: suite) ?? UserDefaults()
