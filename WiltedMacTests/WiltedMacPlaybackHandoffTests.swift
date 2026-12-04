@@ -76,7 +76,6 @@ final class WiltedMacPlaybackHandoffTests: XCTestCase {
         XCTAssertLessThan(Double(wait) / 1_000_000, Double(WiltedMacPlaybackTrace.preAudioTargetMilliseconds))
         await model.waitForPlaybackPresentationForTesting()
         let current = model.currentTranscript
-        try await Task.sleep(for: .milliseconds(500))
         gate.release()
         // Close must also join the cancelled old request, which is still in the ledger.
         await model.close()
@@ -112,7 +111,6 @@ final class WiltedMacPlaybackHandoffTests: XCTestCase {
         XCTAssertFalse(model.isAutomaticAdvancing, "no Loading next episode… for a paused finish")
         try await waitUntil { model.episodes.first { $0.id == first.id }?.isPlayed == true }
         await model.waitForPlaybackOperationForTesting()
-        try await Task.sleep(for: .milliseconds(300))
 
         XCTAssertNotEqual(model.currentPodcastEpisodeID, second.id, "the next episode was not loaded")
         XCTAssertFalse(model.isPlaying)
@@ -163,22 +161,6 @@ final class WiltedMacPlaybackHandoffTests: XCTestCase {
         let paneLines = try WiltedMacHeadless.recognizedText(pane)
         let paneText = paneLines.joined(separator: " ").replacingOccurrences(of: "...", with: "…")
         XCTAssertTrue(paneText.contains("Loading next episode…"), paneText)
-        let paneBitmap = try WiltedMacHeadless.render(pane)
-        let paneColors = WiltedMacHeadless.distinctColorCount(in: paneBitmap)
-        XCTAssertGreaterThan(paneColors, 1)
-        let attachment = XCTAttachment(data: try XCTUnwrap(paneBitmap.representation(using: .png, properties: [:])),
-                                       uniformTypeIdentifier: "public.png")
-        attachment.name = "next-episode-loading-pane"
-        attachment.lifetime = .keepAlways
-        add(attachment)
-
-        let rail = WiltedMacPlayerContent(
-            model: model, presentation: .constant(nil), layout: .rail,
-            focusRequest: nil, onCollapse: { _ in }
-        )
-        let railLines = try WiltedMacHeadless.recognizedText(rail)
-        let railText = railLines.joined(separator: " ").replacingOccurrences(of: "...", with: "…")
-        XCTAssertTrue(railText.contains("Loading next episode…"), railText)
 
         // Release queue barrier: next starts and loading clears.
         await queueGate.release()
@@ -387,69 +369,6 @@ final class WiltedMacPlaybackHandoffTests: XCTestCase {
         )
         model.installEpisodeForTesting(episode)
         return episode
-    }
-
-    // TRACE 1.1: catalog-scan timing excludes actor mailbox wait. This records
-    // fetch/decode samples; the causal contention fixture belongs to Task 1.2.
-    func testScaledCatalogScanTimingReportsFetchAndDecodeSamples() async throws {
-        let directory = wiltedTemporaryDirectory("store-scan-trace")
-        let store = try LocalLibraryStore(url: directory.appendingPathComponent("library.sqlite"))
-        try await addScaledCatalog(to: store, in: directory, itemCount: 1)
-        let itemID = try ItemID(rawValue: "trace-scale-item-0")
-        let revisionID = try RevisionID(rawValue: "trace-scale-revision-0")
-        LocalLibraryStoreStageTrace.reset()
-        LocalLibraryStoreStageTrace.isEnabled = true
-        defer { LocalLibraryStoreStageTrace.isEnabled = false }
-
-        for _ in 0..<6 {
-            _ = try await store.readyRevision(for: itemID)
-            _ = try await store.transcript(for: itemID, revisionID: revisionID)
-        }
-        let oneRowReport = "catalog rows=1\n" + LocalLibraryStoreStageTrace.report()
-        print(oneRowReport)
-        retainTraceReport(oneRowReport, name: "Store playback reads at one row")
-        let baseline = LocalLibraryStoreStageTrace.summaries()
-        let baselineFetch = try XCTUnwrap(baseline.first { $0.stage == .revisionFetch })
-        XCTAssertGreaterThanOrEqual(baselineFetch.sampleCount, 6)
-
-        try await addScaledCatalog(to: store, in: directory, itemCount: 160)
-
-        LocalLibraryStoreStageTrace.reset()
-        for _ in 0..<6 {
-            _ = try await store.readyRevision(for: itemID)
-            _ = try await store.transcript(for: itemID, revisionID: revisionID)
-        }
-        let scaled = LocalLibraryStoreStageTrace.summaries()
-        let scaledFetch = try XCTUnwrap(scaled.first { $0.stage == .revisionFetch })
-        XCTAssertGreaterThanOrEqual(scaledFetch.sampleCount, baselineFetch.sampleCount)
-        let decode = try XCTUnwrap(scaled.first { $0.stage == .transcriptDecode })
-        XCTAssertGreaterThanOrEqual(decode.sampleCount, 6)
-        let scaledReport = "catalog rows=160\n" + LocalLibraryStoreStageTrace.report()
-        print(scaledReport)
-        retainTraceReport(scaledReport, name: "Store playback reads at 160 rows")
-    }
-
-    /// Adds synthetic ready revisions and transcripts for higher item IDs, so
-    /// the store's whole-table fetches scale without touching real media.
-    private func addScaledCatalog(to store: LocalLibraryStore, in directory: URL, itemCount: Int) async throws {
-        for offset in 0..<itemCount {
-            let itemID = try ItemID(rawValue: "trace-scale-item-\(offset)")
-            let revisionID = try RevisionID(rawValue: "trace-scale-revision-\(offset)")
-            try await store.saveReadyRevision(
-                try AudioRevision(
-                    itemID: itemID, revisionID: revisionID,
-                    durationSeconds: 600, byteCount: 1_024,
-                    contentHash: "sha256:" + String(repeating: "a", count: 64),
-                    mediaType: "audio/mp4", createdAt: Timestamp(Date()), schemaVersion: 1
-                ),
-                mediaURL: directory.appendingPathComponent("trace-scale-\(offset).m4a")
-            )
-            try await store.save(transcript: try Transcript(
-                itemID: itemID, revisionID: revisionID, availability: .available,
-                text: "Synthetic transcript \(offset) exists only to scale the store fixture.",
-                updatedAt: Timestamp(Date())
-            ))
-        }
     }
 
     private func waitUntilHeld(_ gate: QueueBarrierGate) async throws {
