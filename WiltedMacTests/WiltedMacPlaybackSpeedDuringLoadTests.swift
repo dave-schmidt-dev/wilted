@@ -44,36 +44,64 @@ final class WiltedMacPlaybackSpeedDuringLoadTests: XCTestCase {
         }
     }
 
+    /// How the second episode is started: straight from the Larder, or as the
+    /// first entry of a playlist.
+    private enum EntryPoint: String, CaseIterable {
+        case episode, playlist
+    }
+
+    /// Readies the rig for `entry` and returns the click that starts the second episode.
+    private func makeStart(_ entry: EntryPoint, _ rig: Rig) async throws -> @MainActor () -> Void {
+        switch entry {
+        case .episode:
+            await loadPausedThroughOwner(rig.model, rig.first)
+            return { rig.model.playEpisode(rig.second) }
+        case .playlist:
+            let made = await rig.model.createPlaylist(kind: .manual, name: "Speed")
+            let playlist = try XCTUnwrap(made)
+            await rig.model.addToPlaylist(playlist.id, entryID: rig.second.id)
+            return { rig.model.playPlaylist(playlist) }
+        }
+    }
+
     func testSpeedPickedWhileAnEpisodeLoadsWinsAndIsSavedForThatEpisode() async throws {
-        let rig = try await makeRig("speed-during-load")
-        await loadPausedThroughOwner(rig.model, rig.first)
-        pickRateDuringNextLoad(rig, 2)
+        for entry in EntryPoint.allCases {
+            let label = entry.rawValue
+            let rig = try await makeRig("speed-during-load-\(label)")
+            let click = try await makeStart(entry, rig)
+            pickRateDuringNextLoad(rig, 2)
 
-        rig.model.playEpisode(rig.second)
-        await rig.model.waitForPlaybackOperationForTesting()
+            click()
+            await rig.model.waitForPlaybackOperationForTesting()
 
-        XCTAssertEqual(rig.model.playback?.itemID?.rawValue, rig.second.id)
-        XCTAssertEqual(rig.backend.rate, 2, "the saved 1.5×, read before the pick, did not overwrite it")
-        XCTAssertEqual(rig.model.playbackRate, 2, "the picker shows the speed that plays")
-        let save = try XCTUnwrap(rig.model.playbackCommands.speedSave)
-        XCTAssertEqual(save.itemID, rig.second.id, "saved for the incoming episode, not the outgoing one")
-        XCTAssertEqual(save.speed, 2)
-        XCTAssertEqual(rig.model.currentSpeedSaveStatus?.itemID, rig.second.id)
+            XCTAssertEqual(rig.model.playback?.itemID?.rawValue, rig.second.id, label)
+            XCTAssertEqual(rig.backend.rate, 2, "\(label): the saved 1.5×, read before the pick, did not overwrite it")
+            let save = try XCTUnwrap(rig.model.playbackCommands.speedSave, label)
+            XCTAssertEqual(save.itemID, rig.second.id, "\(label): saved for the incoming episode, not the outgoing one")
+            XCTAssertEqual(save.speed, 2, label)
+            if entry == .episode {
+                XCTAssertEqual(rig.model.playbackRate, 2, "the picker shows the speed that plays")
+                XCTAssertEqual(rig.model.currentSpeedSaveStatus?.itemID, rig.second.id)
+            }
+        }
     }
 
     /// The selection's effect waits in the command queue; a pick made before
     /// it runs is still newer than the saved speed the load will read.
     func testSpeedPickedAfterTheClickBeforeTheLoadStartsWins() async throws {
-        let rig = try await makeRig("speed-before-load")
-        await loadPausedThroughOwner(rig.model, rig.first)
+        for entry in EntryPoint.allCases {
+            let label = entry.rawValue
+            let rig = try await makeRig("speed-before-load-\(label)")
+            let click = try await makeStart(entry, rig)
 
-        rig.model.playEpisode(rig.second)
-        rig.model.setPlaybackRate(2)
-        await rig.model.waitForPlaybackOperationForTesting()
+            click()
+            rig.model.setPlaybackRate(2)
+            await rig.model.waitForPlaybackOperationForTesting()
 
-        XCTAssertEqual(rig.model.playback?.itemID?.rawValue, rig.second.id)
-        XCTAssertEqual(rig.backend.rate, 2, "the saved 1.5×, read after the pick, did not overwrite it")
-        XCTAssertEqual(rig.model.playbackCommands.speedSave?.itemID, rig.second.id)
+            XCTAssertEqual(rig.model.playback?.itemID?.rawValue, rig.second.id, label)
+            XCTAssertEqual(rig.backend.rate, 2, "\(label): the saved 1.5×, read after the pick, did not overwrite it")
+            XCTAssertEqual(rig.model.playbackCommands.speedSave?.itemID, rig.second.id, label)
+        }
     }
 
     func testSavedSpeedAppliesWhenNothingIsPickedDuringTheLoad() async throws {
@@ -89,36 +117,5 @@ final class WiltedMacPlaybackSpeedDuringLoadTests: XCTestCase {
         XCTAssertEqual(rig.backend.rate, 1.5, "the episode's own saved speed applies")
         XCTAssertEqual(rig.model.playbackRate, 1.5)
         XCTAssertNil(rig.model.playbackCommands.speedSave, "a load saves no speed of its own")
-    }
-
-    func testSpeedPickedWhileAPlaylistEntryLoadsWins() async throws {
-        let rig = try await makeRig("speed-during-playlist-load")
-        let made = await rig.model.createPlaylist(kind: .manual, name: "Speed")
-        let playlist = try XCTUnwrap(made)
-        await rig.model.addToPlaylist(playlist.id, entryID: rig.second.id)
-        pickRateDuringNextLoad(rig, 2)
-
-        rig.model.playPlaylist(playlist)
-        await rig.model.waitForPlaybackOperationForTesting()
-
-        XCTAssertEqual(rig.model.playback?.itemID?.rawValue, rig.second.id)
-        XCTAssertEqual(rig.backend.rate, 2, "the entry's saved 1.5× did not overwrite the pick")
-        XCTAssertEqual(rig.model.playbackCommands.speedSave?.itemID, rig.second.id)
-        XCTAssertEqual(rig.model.playbackCommands.speedSave?.speed, 2)
-    }
-
-    func testSpeedPickedAfterAPlaylistStartsBeforeItsEntryLoadsWins() async throws {
-        let rig = try await makeRig("speed-before-playlist-load")
-        let made = await rig.model.createPlaylist(kind: .manual, name: "Speed")
-        let playlist = try XCTUnwrap(made)
-        await rig.model.addToPlaylist(playlist.id, entryID: rig.second.id)
-
-        rig.model.playPlaylist(playlist)
-        rig.model.setPlaybackRate(2)
-        await rig.model.waitForPlaybackOperationForTesting()
-
-        XCTAssertEqual(rig.model.playback?.itemID?.rawValue, rig.second.id)
-        XCTAssertEqual(rig.backend.rate, 2, "the entry's saved 1.5×, read after the pick, did not overwrite it")
-        XCTAssertEqual(rig.model.playbackCommands.speedSave?.itemID, rig.second.id)
     }
 }
