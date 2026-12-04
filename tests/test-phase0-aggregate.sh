@@ -29,7 +29,7 @@ expected_count="${#expected_legs[@]}"
 run_phase0_self_test() {
   local output_file="$1"
   local force_leg="$2"
-  local phase_parent="$tmp_dir/phase-parent"
+  local phase_parent="$tmp_dir/phase-parent-$(basename "$output_file" .log)"
   mkdir -p "$phase_parent"
 
   set +e
@@ -239,18 +239,39 @@ chmod +x "$leak_fixture"
 leak_parent="$tmp_dir/leak-parent"
 leak_output="$tmp_dir/leak.log"
 mkdir -p "$leak_parent"
-set +e
-TMPDIR="$leak_parent" PHASE0_INTERRUPT_TEST_LEG="$leak_fixture" \
-  PHASE0_INTERRUPT_TEST_MODE=sync bash "$phase0_script" >"$leak_output" 2>&1
-leak_status=$?
-set -e
-assert_nonzero_exit "$leak_status" "contained phase0 child leak"
-assert_contains 'temp.leak label=phase0-leg-interrupt-fixture entry=wilted-fixture-leak' "$leak_output"
+# Independent of the stubbed runs below (own TMPDIR parent and log): it runs
+# alongside them and is asserted after their wait.
+(
+  set +e
+  TMPDIR="$leak_parent" PHASE0_INTERRUPT_TEST_LEG="$leak_fixture" \
+    PHASE0_INTERRUPT_TEST_MODE=sync bash "$phase0_script" >"$leak_output" 2>&1
+  printf '%s\n' "$?" >"$tmp_dir/leak.status"
+) &
+leak_pid=$!
 
 base_output="$tmp_dir/selftest.log"
 forced_output="$tmp_dir/forced.log"
+static_forced_output="$tmp_dir/static-forced.log"
+forced_leg="test-contract-fixtures"
+static_forced_leg="test-runtime-static-admission"
 
-status="$(run_phase0_self_test "$base_output" "")"
+# The three stubbed runs are independent (own TMPDIR parent and log), so they
+# run together and are asserted afterwards in the original order.
+run_phase0_self_test "$base_output" "" >"$tmp_dir/self.status" &
+self_pid=$!
+run_phase0_self_test "$forced_output" "$forced_leg" >"$tmp_dir/forced.status" &
+forced_pid=$!
+run_phase0_self_test "$static_forced_output" "$static_forced_leg" >"$tmp_dir/static-forced.status" &
+static_pid=$!
+wait "$self_pid" "$forced_pid" "$static_pid" "$leak_pid"
+leak_status="$(<"$tmp_dir/leak.status")"
+status="$(<"$tmp_dir/self.status")"
+forced_status="$(<"$tmp_dir/forced.status")"
+static_forced_status="$(<"$tmp_dir/static-forced.status")"
+
+assert_nonzero_exit "$leak_status" "contained phase0 child leak"
+assert_contains 'temp.leak label=phase0-leg-interrupt-fixture entry=wilted-fixture-leak' "$leak_output"
+
 run_and_capture "self" "$base_output" "$status"
 assert_zero_exit "$status" "phase0 self-test"
 assert_contains "phase0.passed count=${expected_count}" "$base_output"
@@ -260,21 +281,16 @@ if grep -Fq "phase0.failed" "$base_output"; then
   exit 1
 fi
 
-forced_leg="test-contract-fixtures"
-forced_status="$(run_phase0_self_test "$forced_output" "$forced_leg")"
 run_and_capture "forced" "$forced_output" "$forced_status" fail
 assert_nonzero_exit "$forced_status" "forced phase0 self-test"
 assert_contains "phase0.failed count=1" "$forced_output"
 assert_contains "phase0.leg.complete name=$forced_leg status=1 reason=self-test-forced-failure" "$forced_output"
 assert_contains "forced_self_test_failure" "$forced_output"
 
-static_forced_output="$tmp_dir/static-forced.log"
-static_forced_status="$(run_phase0_self_test "$static_forced_output" "test-runtime-static-admission")"
 run_and_capture "static-forced" "$static_forced_output" "$static_forced_status" fail
 assert_nonzero_exit "$static_forced_status" "forced static admission leg"
 assert_contains "phase0.failed count=1" "$static_forced_output"
-assert_contains "phase0.leg.complete name=test-runtime-static-admission status=1 reason=self-test-forced-failure" "$static_forced_output"
-
+assert_contains "phase0.leg.complete name=$static_forced_leg status=1 reason=self-test-forced-failure" "$static_forced_output"
 
 # validate-inner's synthetic tests must not inherit the caller's real native
 # gate selection or output destination. Only its final native gate uses them.
