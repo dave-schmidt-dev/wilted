@@ -10,24 +10,48 @@ import XCTest
 final class WiltedMacTranscriptLoadingTests: XCTestCase {
     private let panelSize = CGSize(width: 450, height: 350)
 
+    /// While the transcript tail is held the panel shows loading and no Prepare CTA; releasing it shows
+    /// what the store holds: nothing (absent, with the CTA) or the stored transcript.
     func testHeldTailShowsLoadingAndNoPrepareCTAUntilReleasedNilShowsAbsent() async throws {
+        let cases: [(label: String, stored: String?)] = [
+            ("no stored transcript", nil),
+            ("stored transcript", "The verified transcript text for this episode."),
+        ]
+        for heldCase in cases {
+            do {
+                try await assertHeldTail(label: heldCase.label, stored: heldCase.stored)
+            } catch {
+                XCTFail("\(heldCase.label): \(error)")
+            }
+        }
+    }
+
+    private func assertHeldTail(label: String, stored expectedText: String?) async throws {
         let (model, _, episode) = makePlaybackCommandModel(prepared: true)
         addTeardownBlock { await model.close() }
         await model.fixtureInstallTask?.value
         await model.waitForFixturePodcastInstallForTesting()
 
-        // Ensure no transcript exists for this episode
         let store = try XCTUnwrap(model.store)
         let itemID = try ItemID(rawValue: episode.id)
         let readyValue = try await store.readyRevision(for: itemID)
         let ready = try XCTUnwrap(readyValue)
-        let context = ModelContext(store.container)
-        let key = "\(itemID.rawValue)|\(ready.revision.revisionID.rawValue)"
-        let existing = try context.fetch(FetchDescriptor<LocalLibrarySchemaV7Models.TranscriptRecord>(
-            predicate: #Predicate { $0.id == key }
-        ))
-        for record in existing { context.delete(record) }
-        try context.save()
+        if let expectedText {
+            let transcript = try Transcript(
+                itemID: itemID, revisionID: ready.revision.revisionID, availability: .available,
+                text: expectedText, updatedAt: Timestamp(Date())
+            )
+            try await store.save(transcript: transcript)
+        } else {
+            // Ensure no transcript exists for this episode
+            let context = ModelContext(store.container)
+            let key = "\(itemID.rawValue)|\(ready.revision.revisionID.rawValue)"
+            let existing = try context.fetch(FetchDescriptor<LocalLibrarySchemaV7Models.TranscriptRecord>(
+                predicate: #Predicate { $0.id == key }
+            ))
+            for record in existing { context.delete(record) }
+            try context.save()
+        }
 
         let gate = WiltedMacCommandGate()
         gate.arm()
@@ -40,82 +64,36 @@ final class WiltedMacTranscriptLoadingTests: XCTestCase {
 
         model.playEpisode(episode)
         guard await WiltedMacHeadless.eventually("Play reaches the held transcript tail", { hookEntered }) else {
-            XCTFail("Transcript hook did not run: current=\(model.currentPodcastEpisodeID ?? "none"), error=\(model.playbackError ?? "none"), failure=\(String(describing: model.playbackCommands.failure))")
+            XCTFail("\(label): Transcript hook did not run: current=\(model.currentPodcastEpisodeID ?? "none"), error=\(model.playbackError ?? "none"), failure=\(String(describing: model.playbackCommands.failure))")
             gate.release()
             return
         }
 
         // In held state: model reports loading
-        XCTAssertEqual(model.currentTranscript?.availability, .loading)
-        XCTAssertNil(model.currentTranscript?.text)
+        XCTAssertEqual(model.currentTranscript?.availability, .loading, label)
+        XCTAssertNil(model.currentTranscript?.text, label)
 
         // View must show loading and NO Prepare-CTA
         let panel = WiltedMacTranscriptPanel(model: model, viewportHeight: 300)
         let heldText = try WiltedMacHeadless.recognizedText(panel, size: panelSize).joined(separator: " ").split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-        XCTAssertTrue(heldText.contains("Loading transcript"), "held state must render loading: \(heldText)")
-        XCTAssertFalse(heldText.contains("Prepare this episode"), "held state must NOT show Prepare-CTA: \(heldText)")
-        XCTAssertFalse(heldText.contains("Transcript unavailable"), "held state must not claim unavailable: \(heldText)")
+        XCTAssertTrue(heldText.contains("Loading transcript"), "\(label): held state must render loading: \(heldText)")
+        XCTAssertFalse(heldText.contains("Prepare this episode"), "\(label): held state must NOT show Prepare-CTA: \(heldText)")
+        XCTAssertFalse(heldText.contains("Transcript unavailable"), "\(label): held state must not claim unavailable: \(heldText)")
 
-        // Release tail: lookup returns nil, confirming absent
         gate.release()
         await model.waitForPlaybackOperationForTesting()
         await model.waitForPlaybackPresentationForTesting()
 
-        XCTAssertEqual(model.currentTranscript?.availability, .absent)
         let releasedText = try WiltedMacHeadless.recognizedText(panel, size: panelSize).joined(separator: " ").split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-        XCTAssertTrue(releasedText.contains("Transcript unavailable. Prepare this episode to add one."), "absent state shows CTA: \(releasedText)")
-
-        await model.close()
-    }
-
-    func testHeldTailShowsLoadingUntilReleasedPopulatesTranscript() async throws {
-        let (model, _, episode) = makePlaybackCommandModel(prepared: true)
-        addTeardownBlock { await model.close() }
-        await model.fixtureInstallTask?.value
-        await model.waitForFixturePodcastInstallForTesting()
-
-        let store = try XCTUnwrap(model.store)
-        let itemID = try ItemID(rawValue: episode.id)
-        let readyValue = try await store.readyRevision(for: itemID)
-        let ready = try XCTUnwrap(readyValue)
-        let expectedText = "The verified transcript text for this episode."
-        let transcript = try Transcript(
-            itemID: itemID, revisionID: ready.revision.revisionID, availability: .available,
-            text: expectedText, updatedAt: Timestamp(Date())
-        )
-        try await store.save(transcript: transcript)
-
-        let gate = WiltedMacCommandGate()
-        gate.arm()
-        defer { gate.release() }
-        var hookEntered = false
-        model.playbackCommands.beforeTranscriptTailForTesting = {
-            hookEntered = true
-            await gate.hold(.init(token: 0, kind: .select, itemID: nil, revisionID: nil))
+        if let expectedText {
+            XCTAssertEqual(model.currentTranscript?.availability, .available, label)
+            XCTAssertEqual(model.currentTranscript?.text, expectedText, label)
+            XCTAssertTrue(releasedText.contains(expectedText), "\(label): ready transcript rendered: \(releasedText)")
+        } else {
+            // Release tail: lookup returns nil, confirming absent
+            XCTAssertEqual(model.currentTranscript?.availability, .absent, label)
+            XCTAssertTrue(releasedText.contains("Transcript unavailable. Prepare this episode to add one."), "\(label): absent state shows CTA: \(releasedText)")
         }
-
-        model.playEpisode(episode)
-        guard await WiltedMacHeadless.eventually("Play reaches the held transcript tail", { hookEntered }) else {
-            XCTFail("Transcript hook did not run: current=\(model.currentPodcastEpisodeID ?? "none"), error=\(model.playbackError ?? "none"), failure=\(String(describing: model.playbackCommands.failure))")
-            gate.release()
-            return
-        }
-
-        XCTAssertEqual(model.currentTranscript?.availability, .loading)
-        let panel = WiltedMacTranscriptPanel(model: model, viewportHeight: 300)
-        let heldText = try WiltedMacHeadless.recognizedText(panel, size: panelSize).joined(separator: " ").split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-        XCTAssertTrue(heldText.contains("Loading transcript"))
-        XCTAssertFalse(heldText.contains("Prepare this episode"))
-
-        gate.release()
-        await model.waitForPlaybackOperationForTesting()
-        await model.waitForPlaybackPresentationForTesting()
-
-        XCTAssertEqual(model.currentTranscript?.availability, .available)
-        XCTAssertEqual(model.currentTranscript?.text, expectedText)
-
-        let readyText = try WiltedMacHeadless.recognizedText(panel, size: panelSize).joined(separator: " ").split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-        XCTAssertTrue(readyText.contains(expectedText), "ready transcript rendered: \(readyText)")
 
         await model.close()
     }
