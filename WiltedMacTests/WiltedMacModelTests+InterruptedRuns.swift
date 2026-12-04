@@ -58,8 +58,14 @@ extension WiltedMacModelTests {
 
         // More recent terminal runs must not hide an older interrupted run
         // behind Prep's 200-run display limit.
+        // The fillers are journal rows only: the display cap counts runs, and a
+        // run does not need a saved episode row, so the 201 episode saves that
+        // used to sit beside these writes are not needed to push the older run out.
         for index in 1...201 {
-            let recent = try await episode("finished-\(index)")
+            let guid = "finished-\(index)"
+            let recent = try ItemID.derivePodcastEpisode(
+                feedURL: feedURL, rssGUID: guid, enclosureURL: URL(string: "https://cdn.example.test/\(guid).mp3")!
+            )
             let request = PodcastPreparationPipeline.requestID(for: recent)
             try await store.record(preparation: PreparationJournalEntry(
                 id: request + "|terminal", itemID: recent, requestID: request,
