@@ -19,7 +19,8 @@ extension WiltedMacModelTests {
         let firstAudioURL = directory.appendingPathComponent("notebook-first.m4a")
         let secondAudioURL = directory.appendingPathComponent("notebook-second.m4a")
         let originalCueText = "Original first cue. Original second cue."
-        let playbackSamples = (0..<(44_100 * 60)).map {
+        // Ten seconds is past the clip (0-1 s) and long enough that neither revision ends mid-test.
+        let playbackSamples = (0..<(44_100 * 10)).map {
             Float(0.2 * sin(2 * Double.pi * 220 * Double($0) / 44_100))
         }
 
@@ -103,7 +104,7 @@ extension WiltedMacModelTests {
         XCTAssertFalse(model.podcastQueueIDs.contains(captured.id.rawValue))
 
         let second = try AudioAssembler().assemble(
-            pcm: (0..<(44_100 * 60)).map { Float(0.15 * sin(2 * Double.pi * 330 * Double($0) / 44_100)) },
+            pcm: (0..<(44_100 * 10)).map { Float(0.15 * sin(2 * Double.pi * 330 * Double($0) / 44_100)) },
             itemID: episodeID, destinationURL: secondAudioURL, createdAt: created.addingTimeInterval(100)
         )
         let replacementTranscript = try Transcript(
