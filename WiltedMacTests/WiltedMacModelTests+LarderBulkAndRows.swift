@@ -48,7 +48,22 @@ extension WiltedMacModelTests {
         XCTAssertEqual(model.episodes.first { $0.id == canonical[1].id }?.downloadState, .completed)
         XCTAssertEqual(model.episodes.first { $0.id == canonical[1].id }?.preparationState, .notPrepared)
         XCTAssertEqual(model.episodes.first { $0.id == canonical[2].id }?.downloadState, .completed)
+        // The group removal completes started and unstarted podcasts together,
+        // each retired with its download state left as it was.
+        for original in [canonical[1], canonical[2]] {
+            let completed = try XCTUnwrap(model.episodes.first { $0.id == original.id })
+            XCTAssertTrue(completed.isPlayed, "\(original.id) is completed by the group removal")
+            XCTAssertEqual(completed.removalKind, .retired, "\(original.id) is retired")
+            XCTAssertEqual(completed.downloadState, original.downloadState, "\(original.id) keeps its download")
+        }
         await WiltedMacHeadless.drainDecisions(model)
+        let undo = try XCTUnwrap(model.undoableSkip)
+        model.undoSkipEpisode(undo)
+        await WiltedMacHeadless.drainDecisions(model)
+        XCTAssertEqual(Set(model.podcastQueueIDs), Set(canonical.map(\.id)),
+                       "one undo restores every row the group removal took")
+        XCTAssertFalse(model.isPlaying)
+        XCTAssertTrue(model.episodes.allSatisfy { !$0.isPlayed && $0.removalKind == nil })
     }
 
     func testPodcastGroupLabelNamesCompletionAndCountsDisplayedRows() throws {
@@ -65,27 +80,6 @@ extension WiltedMacModelTests {
 
         XCTAssertEqual(try displayedSection(.downloaded, in: model).clearLabel, "Mark all 2 completed")
         XCTAssertEqual(try displayedSection(.playable, in: model).clearLabel, "Mark 1 completed")
-    }
-
-    func testAGroupRemovalCompletesStartedAndUnstartedPodcastsTogether() async throws {
-        var started = destinationEpisode("report-started", download: .completed, preparation: .notPrepared)
-        started.playbackSeconds = 12
-        let fresh = destinationEpisode("report-fresh", download: .completed, preparation: .notPrepared)
-        let (model, canonical) = try await manualCompletionModel([started, fresh])
-        model.clearLarderGroup(try displayedSection(.downloaded, in: model))
-        for original in canonical {
-            let completed = try XCTUnwrap(model.episodes.first { $0.id == original.id })
-            XCTAssertTrue(completed.isPlayed)
-            XCTAssertEqual(completed.removalKind, .retired)
-            XCTAssertEqual(completed.downloadState, original.downloadState)
-        }
-        await WiltedMacHeadless.drainDecisions(model)
-        let undo = try XCTUnwrap(model.undoableSkip)
-        model.undoSkipEpisode(undo)
-        await WiltedMacHeadless.drainDecisions(model)
-        XCTAssertEqual(Set(model.podcastQueueIDs), Set(canonical.map(\.id)))
-        XCTAssertFalse(model.isPlaying)
-        XCTAssertTrue(model.episodes.allSatisfy { !$0.isPlayed && $0.removalKind == nil })
     }
 
     private func displayedSection(_ group: WiltedMacLarderGroup, in model: WiltedMacModel) throws -> WiltedMacLarderSection {
