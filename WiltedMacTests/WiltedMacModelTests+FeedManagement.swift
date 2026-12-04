@@ -160,25 +160,9 @@ extension WiltedMacModelTests {
                        "a removal that only lives in memory reappears here")
     }
 
-    /// The undo toast needs the removed episode's identity to restore it. `removeEpisode` must record that identity once
-    /// the store confirms receipt-backed completion, not just the optimistic hide.
-    func testRemovingAnEpisodeRecordsItForUndo() async throws {
-        let directory = temporaryDirectory("episode-remove-undo")
-
-        let (model, _) = try await modelWithFeeds(["Alpha", "Beta"], directory: directory)
-        let unwanted = try XCTUnwrap(model.episodes.first { $0.feedTitle == "Alpha" })
-
-        model.removeEpisode(unwanted)
-        try await settle(model)
-
-        XCTAssertEqual(model.undoableSkip?.id, unwanted.id)
-        XCTAssertNotNil(model.undoableSkip?.manualCompletionOperationID)
-        XCTAssertTrue(model.dismissedEpisodes.isEmpty)
-        XCTAssertEqual(model.undoToast.current?.message, "Marked \(unwanted.title) completed.")
-    }
-
-    /// A second removal takes over the model's undo record. The toast keeps
-    /// both offers (`testTwoQuickRemovalsCanBothBeUndoneNewestFirst`).
+    /// A removal records itself for undo, and a second removal takes over the
+    /// model's undo record. The toast keeps both offers
+    /// (`testTwoQuickRemovalsCanBothBeUndoneNewestFirst`).
     func testASecondRemovalReplacesTheFirstsUndoRecord() async throws {
         let directory = temporaryDirectory("episode-remove-undo-replace")
 
@@ -186,9 +170,15 @@ extension WiltedMacModelTests {
         let first = try XCTUnwrap(model.episodes.first { $0.feedTitle == "Alpha" })
         let second = try XCTUnwrap(model.episodes.first { $0.feedTitle == "Beta" })
 
+        // The undo toast needs the removed episode's identity to restore it.
+        // `removeEpisode` must record that identity once the store confirms
+        // receipt-backed completion, not just the optimistic hide.
         model.removeEpisode(first)
         try await settle(model)
         XCTAssertEqual(model.undoableSkip?.id, first.id)
+        XCTAssertNotNil(model.undoableSkip?.manualCompletionOperationID)
+        XCTAssertTrue(model.dismissedEpisodes.isEmpty)
+        XCTAssertEqual(model.undoToast.current?.message, "Marked \(first.title) completed.")
 
         model.removeEpisode(second)
         try await settle(model)
