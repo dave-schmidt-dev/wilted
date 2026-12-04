@@ -52,6 +52,8 @@ private struct ScriptedTransport: LibraryTransport {
     var delivery: Delivery = .normal
     var failAcknowledgements: Flag = Flag(false)
     var refuseRequests: (times: Int, how: RequestRefusal, counter: FetchCounter)?
+    /// Counts reads of the Mac's offer list, so a test can wait for a number of polls instead of a clock.
+    var offerReads: FetchCounter?
 
     func verifiedOwnerToken() async -> String? { await inner.verifiedOwnerToken() }
     func operationGeneration() async -> UInt64 { await inner.operationGeneration() }
@@ -60,7 +62,10 @@ private struct ScriptedTransport: LibraryTransport {
     func listIntents() async throws -> [LibraryIntent] { try await inner.listIntents() }
     func publish(_ record: DevicePlaybackPosition, as channel: PlaybackChannel) async throws { try await inner.publish(record, as: channel) }
     func fetchDeviceRecords() async throws -> LibraryDeviceRecords { try await inner.fetchDeviceRecords() }
-    func mediaOffers() async throws -> [LibraryMediaOffer] { try await inner.mediaOffers() }
+    func mediaOffers() async throws -> [LibraryMediaOffer] {
+        _ = offerReads?.next()
+        return try await inner.mediaOffers()
+    }
     func transcript(entryID: ItemID, revisionID: RevisionID) async throws -> LibraryTranscript? {
         try await inner.transcript(entryID: entryID, revisionID: revisionID)
     }
@@ -156,11 +161,13 @@ final class LibraryMediaModelTests: XCTestCase {
     private func makeModel(
         _ delivery: ScriptedTransport.Delivery = .normal, cache: FileMediaCache? = nil,
         timing: LibraryMediaTiming? = nil, failAcknowledgements: Flag = Flag(false), store: MediaModelStore? = nil,
-        outbox: URL? = nil, refuseRequests: (times: Int, how: ScriptedTransport.RequestRefusal, counter: FetchCounter)? = nil
+        outbox: URL? = nil, refuseRequests: (times: Int, how: ScriptedTransport.RequestRefusal, counter: FetchCounter)? = nil,
+        offerReads: FetchCounter? = nil
     ) -> LibraryAppModel {
         let transport = ScriptedTransport(
             inner: InMemoryLibraryTransport(deviceID: "phone", server: server, verifiedOwnerToken: "media-model-owner"),
-            delivery: delivery, failAcknowledgements: failAcknowledgements, refuseRequests: refuseRequests)
+            delivery: delivery, failAcknowledgements: failAcknowledgements, refuseRequests: refuseRequests,
+            offerReads: offerReads)
         return LibraryAppModel(
             transport: transport, store: store ?? fixtureStore(), deviceID: "phone", mediaCache: cache ?? makeCache(),
             mediaTiming: timing ?? fast, outboxURL: outbox, timeZone: TimeZone(identifier: "UTC")!)
@@ -289,7 +296,8 @@ final class LibraryMediaModelTests: XCTestCase {
     }
 
     func testAnAvailableOfferIsNotAnAnswerSoTheRequestWaitsForTheUploadAndOnlyThenFetches() async throws {
-        let model = makeModel()
+        let offerReads = FetchCounter(), fetches = FetchCounter()
+        let model = makeModel(.failFirst(times: 0, counter: fetches), offerReads: offerReads)
         try await macPublish(
             try LibraryMediaOffer(
                 entryID: entryID, revisionID: revisionID, contentHash: hash(payload), byteCount: Int64(payload.count),
@@ -301,14 +309,18 @@ final class LibraryMediaModelTests: XCTestCase {
         try await eventually("request intent") {
             ((try? await self.intents()) ?? []).contains { $0.action == .requestMedia(entryID: self.entryID) }
         }
-        try await Task.sleep(for: .milliseconds(100))
+        // The wait has seen the available offer on at least two polls, so it did not end on it.
+        let readsBefore = offerReads.count
+        try await eventually("two more reads of the offer list") { offerReads.count >= readsBefore + 2 }
         guard case .requested = model.mediaState(for: entryID) else {
             return XCTFail("an available offer must not end the wait, got \(model.mediaState(for: entryID))")
         }
+        XCTAssertEqual(fetches.count, 0, "nothing is fetched while the offer is only available")
 
         try await macPublish(makeOffer())
         await model.waitForMedia(entryID: entryID)
         XCTAssertEqual(model.mediaState(for: entryID), .onPhone)
+        XCTAssertGreaterThanOrEqual(fetches.count, 1, "the upload is fetched once it is ready")
     }
 
     func testDownloadingReportsRealBytesAndTotalBeforeVerifyingAndCached() async throws {
