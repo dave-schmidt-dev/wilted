@@ -54,12 +54,6 @@ final class LibraryRefreshStatusTests: XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }
         return (LibraryAppModel(transport: transport, store: FileLibraryStore(url: url), deviceID: "phone", preferences: preferences), transport)
     }
-    func testRequiredPollFailureIsVisibleAfterSuccessfulStateFetch() async {
-        let (model, _) = makeModel()
-        await model.refresh()
-        XCTAssertTrue(model.errorMessage?.contains("required poll failed") == true)
-        XCTAssertNil(model.lastSynchronizedAt, "A partial round is not a successful required phone read")
-    }
     func testSuccessfulRoundClearsPreviousRequiredPollFailure() async {
         let (model, transport) = makeModel()
         await model.refresh()
@@ -109,15 +103,21 @@ final class LibraryRefreshStatusTests: XCTestCase {
         await model.loadLocalState()
         return (model, transport, [entryID], url)
     }
+    /// Also holds `testRequiredPollFailureIsVisibleAfterSuccessfulStateFetch`, the same failure on a model with an empty store.
     func testFailedRequiredPollRetainsActualSavedUndownloadedRowsAndAuthorDate() async throws {
+        let (empty, _) = makeModel()
+        await empty.refresh()
+        XCTAssertTrue(empty.errorMessage?.contains("required poll failed") == true, "empty store: the failure is visible after a successful state fetch")
+        XCTAssertNil(empty.lastSynchronizedAt, "empty store: a partial round is not a successful required phone read")
+
         let (model, _, ids, _) = try await savedModel()
         let author = model.lastObservedPublication
         await model.refresh()
-        XCTAssertEqual(model.visibleRows.map(\.id), ids)
-        XCTAssertEqual(model.lastObservedPublication, author)
-        XCTAssertTrue(model.preparedIDs.onPhone.isEmpty)
-        XCTAssertTrue(model.errorMessage?.contains("required poll failed") == true)
-        XCTAssertNil(model.lastSynchronizedAt)
+        XCTAssertEqual(model.visibleRows.map(\.id), ids, "saved rows")
+        XCTAssertEqual(model.lastObservedPublication, author, "saved rows: the observed author date is kept")
+        XCTAssertTrue(model.preparedIDs.onPhone.isEmpty, "saved rows")
+        XCTAssertTrue(model.errorMessage?.contains("required poll failed") == true, "saved rows")
+        XCTAssertNil(model.lastSynchronizedAt, "saved rows")
     }
     func testOfferOnlyFailureRemainsVisibleWithSavedRowsAndClearsAfterWholeSuccess() async throws {
         let (model, transport, ids, _) = try await savedModel()
@@ -129,22 +129,20 @@ final class LibraryRefreshStatusTests: XCTestCase {
         XCTAssertNil(model.errorMessage)
         XCTAssertEqual(model.visibleRows.map(\.id), ids)
     }
+    /// Checks the warm model, then a cold relaunch over the same store (was `testRelaunchAfterChangedAuthorBodyAndPollFailureKeepsSavedDisplay`).
     func testChangedAuthorBodyThenPollFailureKeepsStaleDisplayWithoutPlaybackAuthority() async throws {
-        let (model, _, ids, _) = try await savedModel(replacement: true)
-        await model.refresh()
-        XCTAssertEqual(model.queued.map(\.id), [try ItemID(rawValue: "replacement")])
-        XCTAssertEqual(model.visibleRows.map(\.id), ids, "Failed required round must retain last completed display")
-        XCTAssertFalse(model.playOrderRows.contains { ids.contains($0.id) })
-    }
-    func testRelaunchAfterChangedAuthorBodyAndPollFailureKeepsSavedDisplay() async throws {
         let (model, transport, ids, url) = try await savedModel(replacement: true)
         await model.refresh()
+        XCTAssertEqual(model.queued.map(\.id), [try ItemID(rawValue: "replacement")], "warm model")
+        XCTAssertEqual(model.visibleRows.map(\.id), ids, "warm model: Failed required round must retain last completed display")
+        XCTAssertFalse(model.playOrderRows.contains { ids.contains($0.id) }, "warm model")
+
         let cold = LibraryAppModel(transport: transport, store: FileLibraryStore(url: url), deviceID: "phone",
             preferences: UserDefaults(suiteName: "refresh-reopen-\(UUID())")!)
         await cold.loadLocalState()
-        XCTAssertEqual(cold.queued.map(\.id), [try ItemID(rawValue: "replacement")])
-        XCTAssertEqual(cold.visibleRows.map(\.id), ids, "Completed saved display must survive process relaunch")
-        XCTAssertFalse(cold.playOrderRows.contains { ids.contains($0.id) })
+        XCTAssertEqual(cold.queued.map(\.id), [try ItemID(rawValue: "replacement")], "cold relaunch")
+        XCTAssertEqual(cold.visibleRows.map(\.id), ids, "cold relaunch: Completed saved display must survive process relaunch")
+        XCTAssertFalse(cold.playOrderRows.contains { ids.contains($0.id) }, "cold relaunch")
     }
     func testSuccessfulWholeRoundPromotesNewDisplayAndColdReopen() async throws {
         let (model, transport, oldIDs, url) = try await savedModel(replacement: true)
@@ -240,15 +238,17 @@ final class LibraryRefreshStatusTests: XCTestCase {
 
     /// WL-21 round 2: on-phone audio is matched in the current mirror's grouping. An episode that joined a
     /// group since the saved display stays listed, as its group's row.
+    /// Also holds `testSavedDisplayRowIsNotRepeatedByItsNewGroupsRow`: when the saved display already lists the
+    /// episode on its own, its new group's row is not added beside it.
     func testRoundInProgressKeepsOnPhoneEpisodeThatJoinedAGroupSinceTheSavedDisplay() async throws {
-        let (model, _, representative) = try await regroupedDuringRound(joinerOfferedInSavedDisplay: false)
-        XCTAssertEqual(model.visibleRows.map(\.id), [representative])
-    }
-
-    /// The saved display already lists the episode on its own: its new group's row is not added beside it.
-    func testSavedDisplayRowIsNotRepeatedByItsNewGroupsRow() async throws {
-        let (model, joiner, _) = try await regroupedDuringRound(joinerOfferedInSavedDisplay: true)
-        XCTAssertEqual(model.visibleRows.map(\.id), [joiner])
+        for offeredInSavedDisplay in [false, true] {
+            let (model, joiner, representative) = try await regroupedDuringRound(joinerOfferedInSavedDisplay: offeredInSavedDisplay)
+            if offeredInSavedDisplay {
+                XCTAssertEqual(model.visibleRows.map(\.id), [joiner], "offered in the saved display: its new group's row is not repeated")
+            } else {
+                XCTAssertEqual(model.visibleRows.map(\.id), [representative], "not offered in the saved display: it stays as its group's row")
+            }
+        }
     }
 
     func testCompletedDisplayWriteFailureKeepsPriorDisplayAndCurrentAuthorBody() async throws {
@@ -291,30 +291,34 @@ final class LibraryRefreshStatusTests: XCTestCase {
         XCTAssertNil(state.completedDisplay)
         XCTAssertEqual(state.ownerToken, "owner")
     }
+    /// Opening the review changes nothing; only the confirming button runs the action, and Keep held runs none.
+    /// Covers the phone's Keep held and the phone's and Mac's confirm (was two tests with fixed sleeps).
     func testNativeReviewWaitsForConfirmationAndKeepHeldDoesNothing() async throws {
-        var recoveries = 0
-        let host = HostedView(WiltedAccountRecoveryNotice(role: .phone) { recoveries += 1 })
-        let review = try XCTUnwrap(host.element(WiltedScreenCopy.useCurrentAccountIdentifier))
-        XCTAssertTrue(review.activate())
-        try await Task.sleep(for: .milliseconds(250)); host.settle()
-        XCTAssertEqual(recoveries, 0, "Opening review must not reset owner, delete cache or fetch")
-        let keep = try XCTUnwrap(host.elements().first { $0.identifier == "wilted-account-keep-held" || $0.label == "Keep held" })
-        try activateNativeAlertControl(keep, in: host.window)
-        try await Task.sleep(for: .milliseconds(100)); host.settle()
-        XCTAssertEqual(recoveries, 0)
-    }
-    func testNativePhoneAndMacApprovalEachInvokesOnlyConfirmedAction() async throws {
-        for role in [WiltedAccountRecoveryNotice.Role.phone, .mac] {
-            var approvals = 0
-            let host = HostedView(WiltedAccountRecoveryNotice(role: role) { approvals += 1 })
-            XCTAssertTrue(try XCTUnwrap(host.element(WiltedScreenCopy.useCurrentAccountIdentifier)).activate())
-            try await Task.sleep(for: .milliseconds(250)); host.settle()
-            XCTAssertEqual(approvals, 0)
+        let cases: [(label: String, role: WiltedAccountRecoveryNotice.Role, confirms: Bool)] = [
+            ("phone, Keep held", .phone, false), ("phone, Replace saved library", .phone, true), ("Mac, Send this library", .mac, true)
+        ]
+        for (label, role, confirms) in cases {
+            var actions = 0
+            let host = HostedView(WiltedAccountRecoveryNotice(role: role) { actions += 1 })
+            XCTAssertTrue(try XCTUnwrap(host.element(WiltedScreenCopy.useCurrentAccountIdentifier), label).activate(), label)
             let title = role == .phone ? "Replace saved library" : "Send this library"
-            let confirm = try XCTUnwrap(host.elements().first { $0.identifier == "wilted-account-confirm" || $0.label == title })
-            try activateNativeAlertControl(confirm, in: host.window)
-            try await Task.sleep(for: .milliseconds(100)); host.settle()
-            XCTAssertEqual(approvals, 1)
+            func control() -> HostedElement? {
+                host.elements().first {
+                    confirms ? ($0.identifier == "wilted-account-confirm" || $0.label == title)
+                        : ($0.identifier == "wilted-account-keep-held" || $0.label == "Keep held")
+                }
+            }
+            let appeared = await waitOnClock { host.settle(0.05); return control() != nil }
+            XCTAssertTrue(appeared, "\(label): the native alert appears")
+            XCTAssertEqual(actions, 0, "\(label): Opening review must not reset owner, delete cache or fetch")
+            try activateNativeAlertControl(try XCTUnwrap(control(), label), in: host.window)
+            if confirms {
+                _ = await waitOnClock { host.settle(0.05); return actions > 0 }
+                XCTAssertEqual(actions, 1, "\(label): the confirmed action runs once")
+            } else {
+                _ = await waitOnClock(timeout: .seconds(1)) { host.settle(0.05); return control() == nil }
+                XCTAssertEqual(actions, 0, "\(label): nothing runs")
+            }
         }
     }
     func testActualSavedPhoneStatusAndRowsRenderAt390InLightAndDark() async throws {
