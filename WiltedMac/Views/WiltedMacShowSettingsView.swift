@@ -199,9 +199,7 @@ struct WiltedMacShowSettingsView: View {
                         editor: board.rulesEditor(for: feedID), subscription: subscription,
                         isEnabled: board.isLoaded(feedID), open: { isEditingRules = true }
                     )
-                    if policy.autoPrepare == .on
-                        && model.automationSettings.processingPolicy == .manual
-                        && !model.automationSettings.prepareEverythingDownloaded {
+                    if board.autoPrepareIsBlockedByManualProcessing(for: feedID) {
                         Text(
                             "Processing is set to Manual in Settings, so episodes will not prepare automatically. "
                             + "Choose Immediately or Off-peak in Settings, or turn on Prepare everything downloaded."

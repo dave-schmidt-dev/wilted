@@ -25,6 +25,15 @@ extension WiltedMacFeedPolicyBoard {
         policy(for: feedID).resolved(using: model.automationSettings.feedAutomationDefaults)
     }
 
+    /// Whether Show settings explains that Manual processing keeps this feed's Auto prepare from
+    /// running: the feed turns it on, Processing is Manual and Prepare everything downloaded is off.
+    func autoPrepareIsBlockedByManualProcessing(for feedID: String) -> Bool {
+        let settings = model.automationSettings
+        return policy(for: feedID).autoPrepare == .on
+            && settings.processingPolicy == .manual
+            && !settings.prepareEverythingDownloaded
+    }
+
     func summary(for feedID: String) -> [WiltedFeedAutomationSummary.Row] {
         WiltedFeedAutomationSummary.rows(resolved(for: feedID))
     }
