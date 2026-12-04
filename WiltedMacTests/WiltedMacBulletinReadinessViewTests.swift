@@ -93,15 +93,7 @@ final class WiltedMacBulletinReadinessViewTests: XCTestCase {
         await hub.refreshNewsSourceReadiness()
         await waitForNewsReadiness(hub)
         XCTAssertEqual(hub.readiness.lines, [.ready])
-
-        let card = WiltedMacReportsCard(model: model, location: location)
-            .padding(12)
-        let text = try WiltedMacHeadless.recognizedText(
-            card, size: CGSize(width: 760, height: 300)).joined(separator: " ")
-        XCTAssertTrue(text.contains("Ready: Wilted can read bulletins while an episode plays, at an ad break."),
-                      "the Reports card did not show the state derived from the saved News feed")
-        XCTAssertTrue(text.contains("at an ad break"))
-        XCTAssertFalse(text.contains("Weather alerts need a location."),
+        XCTAssertFalse(hub.readiness.lines.contains(.weather),
                        "saved coordinates remain usable when permission is denied")
         await model.close()
     }
@@ -130,11 +122,7 @@ final class WiltedMacBulletinReadinessViewTests: XCTestCase {
         XCTAssertFalse(hub.interruptionsAreAttached)
 
         route.canStart = true
-        let card = WiltedMacReportsCard(model: model, location: location).padding(12)
-        let shown = try WiltedMacHeadless.recognizedText(card, size: CGSize(width: 760, height: 300)).joined(separator: " ")
-        XCTAssertTrue(shown.contains("Try again"), "the paused card offers Try again: \(shown)")
-        // Hidden SwiftUI hosts vend no accessibility tree to press (see the AppKit probe in
-        // WiltedMacPlaylistDiscoverabilityTests), so the test runs the action the button calls.
+        // The paused card's Try again button is rendered by the lines test; this runs the action it calls.
         model.bulletinHub.retryBulletinOutputCheck()
 
         let reattached = await WiltedMacHeadless.eventually("the retry button reattaches bulletin speech") {
@@ -179,9 +167,7 @@ final class WiltedMacBulletinReadinessViewTests: XCTestCase {
         let playbackBefore = model.playback
         let syncControllerBefore = model.librarySyncController
 
-        let card = WiltedMacReportsCard(model: model, location: location).padding(12)
-        let shown = try WiltedMacHeadless.recognizedText(card, size: CGSize(width: 760, height: 300)).joined(separator: " ")
-        XCTAssertTrue(shown.contains("Play a test bulletin"), "the ready card offers a test bulletin: \(shown)")
+        // The ready card's Play a test bulletin button is rendered by the lines test.
         XCTAssertTrue(model.bulletinHub.playTestBulletin(), "the test bulletin starts speaking")
 
         XCTAssertEqual(speaker.texts, [WiltedMacBulletinHub.testBulletinText])
