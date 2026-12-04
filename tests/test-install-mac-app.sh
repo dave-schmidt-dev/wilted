@@ -98,7 +98,8 @@ printf '%s\n' '#!/usr/bin/env bash' \
 printf '%s\n' '#!/usr/bin/env bash' ': >"$WILTED_TEST_REPLACE_MARKER"' 'exit 1' >"$guard_bin/ditto"
 printf '%s\n' '#!/usr/bin/env bash' ': >"$WILTED_TEST_QUIT_MARKER"' 'exit 0' >"$guard_bin/osascript"
 printf '%s\n' '#!/usr/bin/env bash' \
-    '[[ "${WILTED_TEST_APP_RUNNING:-0}" == 1 ]] && printf "%s %s\\n" "$WILTED_TEST_OWNER_PID" "$WILTED_TEST_OWNER_EXECUTABLE"' \
+    '# The running copy honours the quit request: once osascript has been called it is gone.' \
+    '[[ "${WILTED_TEST_APP_RUNNING:-0}" == 1 && ! -e "$WILTED_TEST_QUIT_MARKER" ]] && printf "%s %s\\n" "$WILTED_TEST_OWNER_PID" "$WILTED_TEST_OWNER_EXECUTABLE"' \
     >"$guard_bin/ps"
 chmod +x "$guard_bin/xcodegen" "$guard_bin/xcodebuild" "$guard_bin/python3" "$guard_bin/pgrep" \
     "$guard_bin/codesign" "$guard_bin/ditto" "$guard_bin/osascript" "$guard_bin/ps"
