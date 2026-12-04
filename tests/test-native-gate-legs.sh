@@ -298,38 +298,53 @@ for spec in \
 done
 
 # Every malformed selector and iteration count fails closed before a leg starts.
+# The validators run in process for every value (all four variables), because the
+# gate calls them with nothing but the environment. One real stubbed gate run per
+# variable then proves the wiring: the gate reaches them and stops before any leg.
 reject_selector_values=('' 'A,,B' 'A,' ',A' 'A B' 'A/testB/testC' 'A/b' 'A;true' 'A$(true)' '-only-testing:X' '../A')
 reject_iteration_values=('' '0' '101' '3x' '-1')
-reject_index=0
-# The Mac and iOS variables go through the same validators
-# (validate_unit_test_environment loops both families), so the full reject list
-# runs for Mac and iOS gets one reject per variable to prove the wiring.
-for family in mac ios; do
-  if [[ "$family" == mac ]]; then
-    leg=macos-unit-tests; selectors_var=WILTED_MAC_UNIT_SELECTORS; iterations_var=WILTED_MAC_UNIT_ITERATIONS
-    family_selector_values=("${reject_selector_values[@]}"); family_iteration_values=("${reject_iteration_values[@]}")
-  else
-    leg=ios-unit-tests; selectors_var=WILTED_IOS_UNIT_SELECTORS; iterations_var=WILTED_IOS_UNIT_ITERATIONS
-    family_selector_values=('A B'); family_iteration_values=('101')
-  fi
-  for value in "${family_selector_values[@]}"; do
-    reject_index=$((reject_index + 1))
-    label="reject-$family-selector-$reject_index"
-    log="$tmp_dir/$label.log"
-    [[ "$(run_case "$label" "$log" "WILTED_GATE_LEGS=$leg" "$selectors_var=$value")" -ne 0 ]] || { cat "$log" >&2; exit 1; }
+# Usage: validator_status <variable> <value> <output file>; echoes the exit status.
+validator_status() {
+  local variable="$1" value="$2" output="$3" result
+  set +e
+  (
+    unset WILTED_MAC_UNIT_SELECTORS WILTED_MAC_UNIT_ITERATIONS WILTED_IOS_UNIT_SELECTORS WILTED_IOS_UNIT_ITERATIONS
+    export "$variable=$value"
+    native_self_test=0
+    fail() { printf 'native.error %s\n' "$1" >&2; exit 1; }
+    source "$repo_root/scripts/lib/native-gate-validation.sh"
+  ) >"$output" 2>&1
+  result=$?
+  set -e
+  printf '%s\n' "$result"
+}
+for variable in WILTED_MAC_UNIT_SELECTORS WILTED_IOS_UNIT_SELECTORS; do
+  for value in "${reject_selector_values[@]}"; do
+    log="$tmp_dir/validate-$variable.log"
+    [[ "$(validator_status "$variable" "$value" "$log")" -ne 0 ]] || { printf 'assertion failed: %s=%q was accepted\n' "$variable" "$value" >&2; exit 1; }
     assert_contains 'native.error' "$log"
-    assert_absent 'native.leg.start' "$log"
-    assert_absent 'native.passed' "$log"
+    assert_contains "$variable" "$log"
   done
-  for value in "${family_iteration_values[@]}"; do
-    reject_index=$((reject_index + 1))
-    label="reject-$family-iterations-$reject_index"
-    log="$tmp_dir/$label.log"
-    [[ "$(run_case "$label" "$log" "WILTED_GATE_LEGS=$leg" "$iterations_var=$value")" -ne 0 ]] || { cat "$log" >&2; exit 1; }
+done
+for variable in WILTED_MAC_UNIT_ITERATIONS WILTED_IOS_UNIT_ITERATIONS; do
+  for value in "${reject_iteration_values[@]}"; do
+    log="$tmp_dir/validate-$variable.log"
+    [[ "$(validator_status "$variable" "$value" "$log")" -ne 0 ]] || { printf 'assertion failed: %s=%q was accepted\n' "$variable" "$value" >&2; exit 1; }
     assert_contains 'native.error' "$log"
-    assert_absent 'native.leg.start' "$log"
-    assert_absent 'native.passed' "$log"
+    assert_contains "$variable" "$log"
   done
+done
+for spec in \
+  'wiring-mac-selector|macos-unit-tests|WILTED_MAC_UNIT_SELECTORS=A B' \
+  'wiring-mac-iterations|macos-unit-tests|WILTED_MAC_UNIT_ITERATIONS=101' \
+  'wiring-ios-selector|ios-unit-tests|WILTED_IOS_UNIT_SELECTORS=A B' \
+  'wiring-ios-iterations|ios-unit-tests|WILTED_IOS_UNIT_ITERATIONS=101'; do
+  label="${spec%%|*}"; spec="${spec#*|}"; leg="${spec%%|*}"; assignment="${spec#*|}"
+  log="$tmp_dir/$label.log"
+  [[ "$(run_case "$label" "$log" "WILTED_GATE_LEGS=$leg" "$assignment")" -ne 0 ]] || { cat "$log" >&2; exit 1; }
+  assert_contains 'native.error' "$log"
+  assert_absent 'native.leg.start' "$log"
+  assert_absent 'native.passed' "$log"
 done
 
 # A selected Mac unit test lowers the floor to one, so a misspelled class fails
