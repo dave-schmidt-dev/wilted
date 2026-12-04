@@ -30,36 +30,33 @@ final class LibraryDirectDownloadOnboardingTests: XCTestCase {
     // MARK: - Step shows once for fresh and updated installs
 
     func testFreshInstallNeedsOnboardingOnce() {
-        XCTAssertTrue(LibraryDirectDownloadOnboarding.needsOnboarding(in: defaults))
-        let store = LibrarySettingsStore(defaults: defaults)
-        XCTAssertTrue(store.needsDirectDownloadsOnboarding)
+        let cases: [(label: String, seed: (UserDefaults) -> Void)] = [
+            ("fresh install", { _ in }),
+            // An existing user updating to this version has other preferences stored
+            // but has never seen the direct download onboarding step.
+            ("updated install", { defaults in
+                defaults.set(1.75, forKey: LibrarySettingsStore.speedKey)
+                defaults.set(false, forKey: LibrarySettingsStore.autoPlayNextKey)
+                defaults.set("title", forKey: LibrarySettingsStore.listSortKey)
+            }),
+        ]
+        for testCase in cases {
+            defaults.removePersistentDomain(forName: suite)
+            testCase.seed(defaults)
 
-        LibraryDirectDownloadOnboarding.recordOnboardingShown(in: defaults)
-        XCTAssertFalse(LibraryDirectDownloadOnboarding.needsOnboarding(in: defaults))
+            XCTAssertTrue(LibraryDirectDownloadOnboarding.needsOnboarding(in: defaults), "[\(testCase.label)]")
+            let store = LibrarySettingsStore(defaults: defaults)
+            XCTAssertTrue(store.needsDirectDownloadsOnboarding, "[\(testCase.label)]")
 
-        let reloaded = LibrarySettingsStore(defaults: defaults)
-        XCTAssertFalse(reloaded.needsDirectDownloadsOnboarding)
+            LibraryDirectDownloadOnboarding.recordOnboardingShown(in: defaults)
+            XCTAssertFalse(LibraryDirectDownloadOnboarding.needsOnboarding(in: defaults), "[\(testCase.label)]")
+
+            let reloaded = LibrarySettingsStore(defaults: defaults)
+            XCTAssertFalse(reloaded.needsDirectDownloadsOnboarding, "[\(testCase.label)]")
+        }
     }
 
-    func testUpdatedInstallNeedsOnboardingOnce() {
-        // An existing user updating to this version has other preferences stored
-        // but has never seen the direct download onboarding step.
-        defaults.set(1.75, forKey: LibrarySettingsStore.speedKey)
-        defaults.set(false, forKey: LibrarySettingsStore.autoPlayNextKey)
-        defaults.set("title", forKey: LibrarySettingsStore.listSortKey)
-
-        XCTAssertTrue(LibraryDirectDownloadOnboarding.needsOnboarding(in: defaults))
-        let store = LibrarySettingsStore(defaults: defaults)
-        XCTAssertTrue(store.needsDirectDownloadsOnboarding)
-
-        LibraryDirectDownloadOnboarding.recordOnboardingShown(in: defaults)
-        XCTAssertFalse(LibraryDirectDownloadOnboarding.needsOnboarding(in: defaults))
-
-        let reloaded = LibrarySettingsStore(defaults: defaults)
-        XCTAssertFalse(reloaded.needsDirectDownloadsOnboarding)
-    }
-
-    // MARK: - Defaults on
+    // MARK: - Defaults on, and the Settings row toggles direct downloads
 
     func testDefaultsOn() {
         let store = LibrarySettingsStore(defaults: defaults)
@@ -68,6 +65,16 @@ final class LibraryDirectDownloadOnboardingTests: XCTestCase {
 
         let onboarding = LibraryDirectDownloadOnboarding(settings: store)
         XCTAssertTrue(onboarding.settings.directDownloads)
+
+        store.directDownloads = false
+        XCTAssertFalse(store.directDownloads, "[settings row off]")
+        XCTAssertFalse(defaults.bool(forKey: LibrarySettingsStore.directDownloadsKey), "[settings row off]")
+        XCTAssertFalse(LibrarySettingsStore.directDownloadsEnabled(in: defaults), "[settings row off]")
+
+        store.directDownloads = true
+        XCTAssertTrue(store.directDownloads, "[settings row on]")
+        XCTAssertTrue(defaults.bool(forKey: LibrarySettingsStore.directDownloadsKey), "[settings row on]")
+        XCTAssertTrue(LibrarySettingsStore.directDownloadsEnabled(in: defaults), "[settings row on]")
     }
 
     // MARK: - No browse runs before Continue
@@ -85,46 +92,32 @@ final class LibraryDirectDownloadOnboardingTests: XCTestCase {
         XCTAssertNotNil(hosted.element("wilted-library-direct-downloads-onboarding-continue"))
     }
 
-    // MARK: - Continue with ON starts one short browse
+    // MARK: - Continue with ON starts one short browse, with OFF skips it
 
     func testContinueWithOnStartsOneShortBrowse() async {
-        let store = LibrarySettingsStore(defaults: defaults)
-        store.directDownloads = true
-        let locator = DirectFakeLocator()
-        var completed = false
-        let onboarding = LibraryDirectDownloadOnboarding(
-            settings: store,
-            locator: locator,
-            browseBudget: .milliseconds(50),
-            onContinue: { completed = true }
-        )
+        let cases: [(label: String, on: Bool, browses: Int, message: String)] = [
+            ("on", true, 1, "Continue with ON starts exactly one short browse"),
+            ("off", false, 0, "Continue with OFF skips the browse entirely"),
+        ]
+        for testCase in cases {
+            defaults.removePersistentDomain(forName: suite)
+            let store = LibrarySettingsStore(defaults: defaults)
+            store.directDownloads = testCase.on
+            let locator = DirectFakeLocator()
+            var completed = false
+            let onboarding = LibraryDirectDownloadOnboarding(
+                settings: store,
+                locator: locator,
+                browseBudget: .milliseconds(50),
+                onContinue: { completed = true }
+            )
 
-        await onboarding.continueAction()
+            await onboarding.continueAction()
 
-        XCTAssertEqual(locator.calls, 1, "Continue with ON starts exactly one short browse")
-        XCTAssertTrue(completed)
-        XCTAssertFalse(LibraryDirectDownloadOnboarding.needsOnboarding(in: defaults))
-    }
-
-    // MARK: - Continue with OFF skips the browse
-
-    func testContinueWithOffSkipsTheBrowse() async {
-        let store = LibrarySettingsStore(defaults: defaults)
-        store.directDownloads = false
-        let locator = DirectFakeLocator()
-        var completed = false
-        let onboarding = LibraryDirectDownloadOnboarding(
-            settings: store,
-            locator: locator,
-            browseBudget: .milliseconds(50),
-            onContinue: { completed = true }
-        )
-
-        await onboarding.continueAction()
-
-        XCTAssertEqual(locator.calls, 0, "Continue with OFF skips the browse entirely")
-        XCTAssertTrue(completed)
-        XCTAssertFalse(LibraryDirectDownloadOnboarding.needsOnboarding(in: defaults))
+            XCTAssertEqual(locator.calls, testCase.browses, "[\(testCase.label)] \(testCase.message)")
+            XCTAssertTrue(completed, "[\(testCase.label)]")
+            XCTAssertFalse(LibraryDirectDownloadOnboarding.needsOnboarding(in: defaults), "[\(testCase.label)]")
+        }
     }
 
     // MARK: - Denial shows instruction in onboarding
@@ -187,22 +180,5 @@ final class LibraryDirectDownloadOnboardingTests: XCTestCase {
             label.contains(LibraryDirectDownloadOnboarding.localNetworkDeniedInstruction),
             "expected denial instruction in settings label: \(label)"
         )
-    }
-
-    // MARK: - Settings row toggles direct downloads
-
-    func testSettingsRowTogglesDirectDownloads() {
-        let store = LibrarySettingsStore(defaults: defaults)
-        XCTAssertTrue(store.directDownloads)
-
-        store.directDownloads = false
-        XCTAssertFalse(store.directDownloads)
-        XCTAssertFalse(defaults.bool(forKey: LibrarySettingsStore.directDownloadsKey))
-        XCTAssertFalse(LibrarySettingsStore.directDownloadsEnabled(in: defaults))
-
-        store.directDownloads = true
-        XCTAssertTrue(store.directDownloads)
-        XCTAssertTrue(defaults.bool(forKey: LibrarySettingsStore.directDownloadsKey))
-        XCTAssertTrue(LibrarySettingsStore.directDownloadsEnabled(in: defaults))
     }
 }
