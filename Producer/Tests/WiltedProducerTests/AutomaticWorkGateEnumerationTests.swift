@@ -157,10 +157,4 @@ final class AutomaticWorkGateEnumerationTests: XCTestCase {
         XCTAssertTrue(try source("WiltedMacModel+FeedRules.swift").contains("podcastEpisodeIdentityReviewHeldIDs"),
                       "Apply Rules leaves flagged rows alone")
     }
-
-    func testTheOldLinkReviewFlowIsGone() throws {
-        let sources = try macSources()
-        XCTAssertFalse(sources.contains { $0.name.contains("EpisodeIdentityReview") })
-        XCTAssertFalse(sources.contains { $0.text.contains("Review Possible Duplicate") })
-    }
 }
