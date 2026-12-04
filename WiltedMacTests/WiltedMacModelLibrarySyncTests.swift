@@ -472,13 +472,6 @@ final class WiltedMacModelLibrarySyncTests: XCTestCase {
 
     // MARK: Wiring
 
-    func testFlagOffStartsNothing() async throws {
-        let (model, _) = try await bootstrapped("library-sync-off")
-        XCTAssertFalse(model.startLibrarySyncIfEnabled(environment: [:]))
-        XCTAssertNil(model.librarySyncController)
-        XCTAssertFalse(model.startLibrarySyncIfEnabled(environment: ["WILTED_LIBRARY_SYNC": "0"]))
-    }
-
     func testCommittedPodcastAndArticleRenamesRequestPublisherWithPollerStopped() async throws {
         for article in [false, true] {
             let (model, store) = try await bootstrapped("rename-publisher-\(article)")
@@ -571,6 +564,8 @@ final class WiltedMacModelLibrarySyncTests: XCTestCase {
         let (defaultModel, _) = try await bootstrapped("library-sync-legacy-default")
         XCTAssertNil(defaultModel.librarySyncController)
         XCTAssertFalse(defaultModel.startLibrarySyncIfEnabled(environment: [:]))
+        XCTAssertFalse(defaultModel.startLibrarySyncIfEnabled(environment: ["WILTED_LIBRARY_SYNC": "0"]))
+        XCTAssertNil(defaultModel.librarySyncController)
 
         setenv("WILTED_LIBRARY_SYNC", "1", 1)
         defer { unsetenv("WILTED_LIBRARY_SYNC") }
@@ -638,19 +633,6 @@ final class WiltedMacModelLibrarySyncTests: XCTestCase {
         await model.waitForStoreBootstrap()
         return (model, try XCTUnwrap(model.store))
 #endif
-    }
-
-    func testRuntimeSelectionDefaultsOnlyANormalLiveLaunchToThePublisher() {
-        // The exhaustive selection matrix is covered in WiltedMacLibraryRuntimeSelectionTests.
-        let liveDefault = WiltedMacLibraryRuntimeSelection.select(environment: [:], facts: liveFacts, fixtureMode: false)
-        XCTAssertEqual(liveDefault.engine, .libraryPublisher)
-        XCTAssertEqual(liveDefault.reason, .liveDefault)
-        XCTAssertTrue(liveDefault.admits(managedTransport: true))
-        XCTAssertFalse(liveDefault.admits(managedTransport: false), "the default never runs unmanaged")
-        XCTAssertTrue(WiltedMacLibraryRuntimeSelection.select(environment: flagOn, facts: liveFacts, fixtureMode: false)
-            .admits(managedTransport: false), "an explicit 1 keeps today's unmanaged runs")
-        XCTAssertFalse(WiltedMacLibraryRuntimeSelection.select(environment: ["WILTED_LIBRARY_SYNC": "0"], facts: liveFacts, fixtureMode: false)
-            .admits(managedTransport: true))
     }
 
     func testALiveLaunchRunsExactlyOneEngineAndNeverTheUnavailableTransport() async throws {
