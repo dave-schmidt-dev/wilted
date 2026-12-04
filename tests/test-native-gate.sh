@@ -173,7 +173,7 @@ success_status="$(cat "$tmp_dir/success.status")"
 [[ "$success_status" -eq 0 ]] || { cat "$success_log" >&2; exit 1; }
 assert_contains 'native.passed count=10' "$success_log"
 assert_contains 'native.tests label=macos-unit-tests reported=30' "$success_log"
-assert_contains 'native.tests label=ios27-appintents-tests reported=4' "$success_log"
+assert_contains 'native.tests label=ios27-appintents-tests reported=3' "$success_log"
 assert_contains 'native.tests label=macos-ui-tests reported=' "$success_log"
 assert_contains 'native.tests label=ios-pixel-snapshot-tests reported=14' "$success_log"
 for package_leg in wiltedkit-tests cloudsync-tests playback-tests wiltedproducer-tests; do

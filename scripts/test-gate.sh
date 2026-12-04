@@ -682,7 +682,7 @@ PYMETADATA
 
 leg_ios_ui_tests() {
   local udid result=0
-  # 23 fresh app launches (13 pixel tests and 10 flow tests; the five normal-scenario flows share one launch).
+  # 22 fresh app launches (13 pixel tests and 9 flow tests; the five normal-scenario flows share one launch).
   # The earlier 40 launches took 541-710 s, so 600 s timed out on a busy Mac; 900 s keeps headroom.
   local xcode_test_timeout_seconds="${WILTED_XCODE_TEST_TIMEOUT_SECONDS:-900}"
   udid="$(create_gate_simulator ios-pixel-ui)" || return 1

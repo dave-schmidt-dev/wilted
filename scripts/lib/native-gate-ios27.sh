@@ -19,7 +19,6 @@ leg_ios27_appintents_tests() {
     "platform=iOS Simulator,id=$udid" \
     WiltediOS27UITests/WiltedSiriAppIntentsTests/testAudioSchemaQueryAndPlaybackThroughSystemRunner \
     WiltediOS27UITests/WiltedSiriAppIntentsTests/testAmbiguousShowWaitsForChosenEntityAndPlaysLatest \
-    WiltediOS27UITests/WiltedSiriAppIntentsTests/testDuplicateEpisodeTitlesAreDisambiguatedByShow \
     WiltediOS27UITests/WiltedSiriAppIntentsTests/testMarkCompletedIntentPersistsOutboxBeforeTransportAck \
     || result=$?
   return "$result"

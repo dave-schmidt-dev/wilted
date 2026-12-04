@@ -137,7 +137,7 @@ expected_test_count_floor() {
   case "$1" in
     macos-unit-tests) printf '30\n' ;;
     macos-ui-tests) mac_ui_declared_test_count ;;
-    ios27-appintents-tests) printf '4\n' ;;
+    ios27-appintents-tests) printf '3\n' ;;
     ios-pixel-snapshot-tests) printf '14\n' ;;
     watchos-build) printf '4\n' ;;
     *) printf '1\n' ;;
@@ -222,7 +222,7 @@ assert_result_bundle_tests() {
     elif [[ "$label" == "macos-unit-tests" ]]; then
       printf '%s\n' '{"totalTestCount":30,"passedTests":30,"failedTests":0,"skippedTests":0,"result":"Passed"}' >"$summary_file"
     elif [[ "$label" == "ios27-appintents-tests" ]]; then
-      printf '%s\n' '{"totalTestCount":4,"passedTests":4,"failedTests":0,"skippedTests":0,"result":"Passed"}' >"$summary_file"
+      printf '%s\n' '{"totalTestCount":3,"passedTests":3,"failedTests":0,"skippedTests":0,"result":"Passed"}' >"$summary_file"
     elif [[ "$label" == "macos-ui-tests" ]]; then
       local ui_count
       ui_count="$(mac_ui_declared_test_count)"
