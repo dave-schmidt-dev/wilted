@@ -170,16 +170,19 @@ final class PlaybackControllerOutputLossTests: XCTestCase {
         XCTAssertEqual(rig.route.stops, 3)
     }
 
-    func testDropDuringSpokenHoldPausesAndCheckpointsOnceWhenOutputListenerFiresFirst() async throws {
-        try await assertDropDuringSpokenHold(outputListenerFirst: true)
-    }
-
-    func testDropDuringSpokenHoldPausesAndCheckpointsOnceWhenHoldListenerFiresFirst() async throws {
-        try await assertDropDuringSpokenHold(outputListenerFirst: false)
+    func testDropDuringSpokenHoldPausesAndCheckpointsOnceInEitherListenerOrder() async throws {
+        for outputListenerFirst in [true, false] {
+            let label = outputListenerFirst ? "output listener first" : "hold listener first"
+            do {
+                try await assertDropDuringSpokenHold(outputListenerFirst: outputListenerFirst, label: label)
+            } catch {
+                XCTFail("\(label): \(error)")
+            }
+        }
     }
 
     /// Both listeners see the drop; CoreAudio does not order them.
-    private func assertDropDuringSpokenHold(outputListenerFirst: Bool) async throws {
+    private func assertDropDuringSpokenHold(outputListenerFirst: Bool, label: String) async throws {
         let rig = try await rig()
         defer { try? FileManager.default.removeItem(at: rig.root) }
         let controller = rig.controller
@@ -197,9 +200,9 @@ final class PlaybackControllerOutputLossTests: XCTestCase {
         rig.backend.currentTime = 12
         controller.deliverBulletin(try bulletin(at: wall.now))
         controller.adBreakReached()
-        XCTAssertTrue(controller.isPlaying)
-        XCTAssertFalse(rig.backend.isPlaying)
-        XCTAssertNotNil(controller.speakingBulletin)
+        XCTAssertTrue(controller.isPlaying, label)
+        XCTAssertFalse(rig.backend.isPlaying, label)
+        XCTAssertNotNil(controller.speakingBulletin, label)
         let sequence = controller.sequence
         let pauses = rig.backend.pauseCount
 
@@ -209,14 +212,14 @@ final class PlaybackControllerOutputLossTests: XCTestCase {
         for changed in outputListenerFirst ? listeners : listeners.reversed() { changed?() }
 
         await waitUntil { callbacks == 1 }
-        XCTAssertEqual(rig.backend.pauseCount, pauses + 1)
-        XCTAssertFalse(controller.isPlaying)
-        XCTAssertNil(controller.speakingBulletin)
-        XCTAssertEqual(controller.sequence, sequence + 1)
+        XCTAssertEqual(rig.backend.pauseCount, pauses + 1, label)
+        XCTAssertFalse(controller.isPlaying, label)
+        XCTAssertNil(controller.speakingBulletin, label)
+        XCTAssertEqual(controller.sequence, sequence + 1, label)
         let stored = try await rig.store.playbackState(
             for: rig.revision.itemID, revisionID: rig.revision.revisionID)
-        XCTAssertEqual(try XCTUnwrap(stored).positionSeconds, 12)
-        XCTAssertEqual(callbacks, 1)
+        XCTAssertEqual(try XCTUnwrap(stored).positionSeconds, 12, label)
+        XCTAssertEqual(callbacks, 1, label)
     }
 
     func testFeatureOffIgnoresRouteChanges() async throws {
