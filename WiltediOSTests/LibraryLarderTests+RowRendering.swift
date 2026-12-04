@@ -38,31 +38,29 @@ extension LibraryLarderTests {
         invalid.durationSeconds = .nan
         XCTAssertNil(LibraryRowView.listeningStatus(row: invalid, progress: nil, completed: false))
     }
+    /// The long show name is on the line in an ungrouped list and left to the section header when grouped.
     func testLongShowMetadataKeepsWholeDateAtPhoneWidths() throws {
-        try assertFactualMetadata(showsShowName: true)
-    }
-
-    func testGroupedMetadataKeepsWholeDurationAndDate() throws {
-        try assertFactualMetadata(showsShowName: false)
-    }
-
-    private func assertFactualMetadata(showsShowName: Bool) throws {
         let episode = row("long-show", title: "Metadata layout",
             show: "An exceptionally long program name that keeps going across the entire metadata line",
             published: 1_700_000_000, duration: 600)
         let expectedDate = LibraryDateFormat.day(episode.publishedAt)
-        for width: CGFloat in [320, 390] {
-            for scheme in [ColorScheme.light, .dark] {
-                let capture = try PhoneLayoutCapture(
-                    LibraryRowView(row: episode, media: .onPhone, onPlay: {}, deviceKind: "iPhone", showsShowName: showsShowName),
-                    width: width, scheme: scheme)
-                XCTAssertNotNil(capture.paintedLine(containing: expectedDate),
-                    "The complete date must be rendered, not a clipped prefix: \(capture.text)")
-                XCTAssertNotNil(capture.paintedLine(containing: "10:00"), "Total duration remains visible: \(capture.text)")
-                let attachment = XCTAttachment(image: capture.image)
-                attachment.name = "larder-date-\(showsShowName ? "ungrouped" : "grouped")-\(Int(width))-\(scheme == .dark ? "dark" : "light")"
-                attachment.lifetime = .keepAlways
-                add(attachment)
+        for showsShowName in [true, false] {
+            let listing = showsShowName ? "ungrouped" : "grouped"
+            for width: CGFloat in [320, 390] {
+                for scheme in [ColorScheme.light, .dark] {
+                    let name = "\(listing)-\(Int(width))-\(scheme == .dark ? "dark" : "light")"
+                    let capture = try PhoneLayoutCapture(
+                        LibraryRowView(row: episode, media: .onPhone, onPlay: {}, deviceKind: "iPhone", showsShowName: showsShowName),
+                        width: width, scheme: scheme)
+                    XCTAssertNotNil(capture.paintedLine(containing: expectedDate),
+                        "\(name): the complete date must be rendered, not a clipped prefix: \(capture.text)")
+                    XCTAssertNotNil(capture.paintedLine(containing: "10:00"),
+                        "\(name): total duration remains visible: \(capture.text)")
+                    let attachment = XCTAttachment(image: capture.image)
+                    attachment.name = "larder-date-\(name)"
+                    attachment.lifetime = .keepAlways
+                    add(attachment)
+                }
             }
         }
     }
