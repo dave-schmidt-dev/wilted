@@ -98,7 +98,7 @@ private actor JobStoreWrapper: LibraryStore {
 final class LibraryMediaJobTests: XCTestCase {
     private var scratch: URL!
     private var jobStoreURL: URL!
-    private let server = InMemoryLibraryServer(writerDeviceID: "mac")
+    private var server = InMemoryLibraryServer(writerDeviceID: "mac")
     private lazy var mac = InMemoryLibraryTransport(deviceID: "mac", server: server)
     private let entryID = try! ItemID(rawValue: "item-job-a")
     private let revisionID = try! RevisionID(rawValue: "rev-job-1")
@@ -108,7 +108,18 @@ final class LibraryMediaJobTests: XCTestCase {
     private var store: JobStoreWrapper!
     private var cache: FileMediaCache!
 
-    override func setUp() async throws {
+    override func setUp() async throws { try await buildWorld() }
+
+    /// A fresh scratch folder, cache, store and Mac server holding the one queued episode. `setUp` builds it
+    /// once; a table test calls `resetWorld` to give each case the same untouched start.
+    private func resetWorld() async throws {
+        try? FileManager.default.removeItem(at: scratch)
+        server = InMemoryLibraryServer(writerDeviceID: "mac")
+        mac = InMemoryLibraryTransport(deviceID: "mac", server: server)
+        try await buildWorld()
+    }
+
+    private func buildWorld() async throws {
         scratch = FileManager.default.temporaryDirectory.appendingPathComponent("media-jobs-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
         jobStoreURL = scratch.appendingPathComponent("media-jobs.json")
@@ -473,36 +484,39 @@ final class LibraryMediaJobTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: jobStoreURL), before, "a file that could not be read was not saved over")
     }
 
+    /// An intent older than the week-minus-a-day limit is reissued once under a new id; a younger one is kept.
     func testASixDayOldIntentIsReissuedOnceUnderANewID() async throws {
-        try await macPublish(makeOffer(state: .available))
-        var job = LibraryMediaJob(entryID: entryID, intentID: "old-intent", createdAt: Date().addingTimeInterval(-6 * 86_400 - 3_600))
-        job.requestSent = true // it was sent, six days ago
-        reader.saveJob(job, ownerToken: owner)
+        let ages: [(label: String, intentID: String, age: TimeInterval, requestSent: Bool, reissued: Bool)] = [
+            ("six days old, already sent", "old-intent", 6 * 86_400 + 3_600, true, true),
+            ("five days old", "five-days", 5 * 86_400, false, false),
+        ]
+        for (index, intent) in ages.enumerated() {
+            do {
+                if index > 0 { try await resetWorld() }
+                try await macPublish(makeOffer(state: .available))
+                var job = LibraryMediaJob(
+                    entryID: entryID, intentID: intent.intentID, createdAt: Date().addingTimeInterval(-intent.age))
+                job.requestSent = intent.requestSent
+                reader.saveJob(job, ownerToken: owner)
 
-        let model = makeModel()
-        await model.loadLocalState()
-        try await eventually("reissued intent sent") { (try? await self.requestIDs().isEmpty) == false }
-        try await macPublish(makeOffer())
-        await model.waitForMedia(entryID: entryID)
+                let model = makeModel()
+                await model.loadLocalState()
+                try await eventually("\(intent.label): intent sent") { (try? await self.requestIDs().isEmpty) == false }
+                try await macPublish(makeOffer())
+                await model.waitForMedia(entryID: entryID)
 
-        let ids = try await requestIDs()
-        XCTAssertEqual(ids.count, 1, "re-issued once")
-        XCTAssertNotEqual(ids.first, "old-intent")
-        XCTAssertEqual(model.mediaState(for: entryID), .onPhone)
-    }
-
-    func testAFiveDayOldIntentIsKept() async throws {
-        try await macPublish(makeOffer(state: .available))
-        reader.saveJob(
-            LibraryMediaJob(entryID: entryID, intentID: "five-days", createdAt: Date().addingTimeInterval(-5 * 86_400)),
-            ownerToken: owner)
-        let model = makeModel()
-        await model.loadLocalState()
-        try await eventually("intent sent") { (try? await self.requestIDs().isEmpty) == false }
-        try await macPublish(makeOffer())
-        await model.waitForMedia(entryID: entryID)
-        let ids = try await requestIDs()
-        XCTAssertEqual(ids, ["five-days"])
+                let ids = try await requestIDs()
+                if intent.reissued {
+                    XCTAssertEqual(ids.count, 1, "\(intent.label): re-issued once")
+                    XCTAssertNotEqual(ids.first, intent.intentID, "\(intent.label): under a new id")
+                    XCTAssertEqual(model.mediaState(for: entryID), .onPhone, intent.label)
+                } else {
+                    XCTAssertEqual(ids, [intent.intentID], "\(intent.label): kept under its own id")
+                }
+            } catch {
+                XCTFail("\(intent.label): the case could not run: \(error)")
+            }
+        }
     }
 }
 
