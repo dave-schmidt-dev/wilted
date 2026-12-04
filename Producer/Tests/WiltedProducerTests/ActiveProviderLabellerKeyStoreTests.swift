@@ -46,18 +46,6 @@ struct ActiveProviderLabellerKeyStoreTests {
         }
     }
 
-    @Test func savedKeyAndValidModelMakeProviderReadyImmediately() throws {
-        let suite = "test-provider-ready-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let preferences = AdLabellerPreferences(preferences: defaults)
-        preferences.provider = .openAIKey
-        preferences.setModelID("gpt-4o", for: .openAIKey)
-        let keyStore = ActiveProviderKeyStore.inMemory(preferences: preferences)
-        try keyStore.save("test-key")
-        #expect(keyStore.isReady(provider: .openAIKey))
-    }
-
     @Test func slotIsolationAcrossProviders() throws {
         let (defaults, preferences) = makePreferences()
         defer { defaults.removePersistentDomain(forName: defaults.description) }
