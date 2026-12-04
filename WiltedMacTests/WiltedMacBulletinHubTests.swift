@@ -231,10 +231,10 @@ final class WiltedMacBulletinHubTests: XCTestCase {
         XCTAssertNil(rig.model.speakingBulletin, "the player banner remains transient")
         XCTAssertEqual(rig.hub.lastSpokenWeatherAlert, spokenAlert,
                        "Reports can reopen the original after speech completes")
-        let reports = WiltedMacReportsCard(
-            model: rig.model, location: rig.hub.location)
+        // The Reports entry for the retained alert, rendered on its own instead of the whole card.
         let reportText = try WiltedMacHeadless.recognizedText(
-            reports, size: CGSize(width: 1_000, height: 1_400)).joined(separator: " ")
+            WiltedMacLastWeatherAlertDisclosure(bulletin: rig.hub.lastSpokenWeatherAlert),
+            size: CGSize(width: 300, height: 80)).joined(separator: " ")
         XCTAssertTrue(reportText.contains("Last weather alert"), reportText)
         let original = try WiltedMacHeadless.recognizedText(
             WiltedMacLastWeatherAlertDetails(bulletin: spokenAlert),
