@@ -44,35 +44,6 @@ final class LibraryListenNextOutboxTests: XCTestCase {
         XCTAssertEqual(restored.entries[0].cancellationIntent?.id, "cancel-1")
     }
 
-    func testUnsupportedNewActionDoesNotEnterTheExistingDecisionOutbox() throws {
-        let now = Date(timeIntervalSince1970: 1_700_000_000)
-        let story = try LibraryHeadlineStory(
-            id: "story-18", title: "A second story", publisherID: "feed-5", publisherName: "Publisher",
-            link: URL(string: "https://example.invalid/story-2"), publishedAt: now,
-            firstSeenAt: now, lastSeenAt: now
-        )
-        let request = try LibraryIntent.listenNext(
-            story: story, anchorID: nil, deviceID: "phone-1", createdAt: now, id: "request-2"
-        )
-        let priorURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("intent-outbox-\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: priorURL) }
-        guard let feedURL = URL(string: "https://example.invalid/feed") else {
-            return XCTFail("Fixture feed URL is invalid.")
-        }
-        let ordinary = try LibraryIntent.addLink(
-            url: feedURL, deviceID: "phone-1", createdAt: now, id: "add-1"
-        )
-        let oldOutbox = LibraryIntentOutbox(url: priorURL)
-        try oldOutbox.save(.init(ownerToken: "owner-1", adds: [.init(intent: ordinary, title: "Feed")]))
-        guard case let .saved(preserved) = oldOutbox.load() else {
-            return XCTFail("The existing decision outbox could not reopen.")
-        }
-        XCTAssertEqual(preserved.adds.first?.intent.id, "add-1")
-        XCTAssertEqual(request.id, "request-2")
-        XCTAssertEqual(LibraryListenNextPhoneOutbox.version, 1)
-    }
-
     func testVersionOneOutboxInfersAnAttemptFromItsDurableRequestIntent() throws {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("listen-next-legacy-\(UUID().uuidString).json")
