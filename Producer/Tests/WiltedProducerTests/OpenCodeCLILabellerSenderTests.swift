@@ -176,7 +176,7 @@ struct OpenCodeCLILabellerSenderTests {
     @Test func timeLimitKillsTheChildPromptly() async throws {
         let fixture = try Fixture(extra: "sleep 60")
         let started = ContinuousClock.now
-        await #expect(throws: LabellerFailure.temporary) { try await run(fixture.sender(timeLimit: .milliseconds(300))) }
+        await #expect(throws: LabellerFailure.temporary) { try await run(fixture.sender(timeLimit: .milliseconds(50))) }
         #expect(ContinuousClock.now - started < .seconds(5))
     }
 
@@ -185,7 +185,12 @@ struct OpenCodeCLILabellerSenderTests {
         let sender = fixture.sender()
         let started = ContinuousClock.now
         let task = Task { try await run(sender) }
-        try await Task.sleep(for: .milliseconds(200))
+        // Cancel once the fake tool has really started (it records `ran` first), not after a fixed wait.
+        let deadline = ContinuousClock.now + .seconds(10)
+        while fixture.recorded("ran").isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(!fixture.recorded("ran").isEmpty, "the child started before the cancel")
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
         #expect(ContinuousClock.now - started < .seconds(5))
