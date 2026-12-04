@@ -301,7 +301,7 @@ final class LibraryOwnerCacheTests: XCTestCase {
         XCTAssertEqual(preferences.string(forKey: LibraryEnvironment.ownerTokenKey), "historical-owner")
         XCTAssertEqual(try Data(contentsOf: url), bytes)
     }
-    private func assertDamagedBindingRetainsRowsHeld(_ field: String, value: Any) async throws {
+    private func assertDamagedBindingRetainsRowsHeld(_ label: String, field: String, value: Any) async throws {
         _ = try legacy()
         var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         object[field] = value
@@ -309,29 +309,34 @@ final class LibraryOwnerCacheTests: XCTestCase {
         try bytes.write(to: url)
         let store = FileLibraryStore(url: url)
         let state = await store.state()
-        XCTAssertEqual(state.content.queue.map(\.entryID), [id("old")])
-        XCTAssertEqual(state.versions[.init(kind: .entry, id: id("old"))], 9)
-        XCTAssertNil(state.ownerToken)
-        XCTAssertTrue(state.reviewHold && store.initialReviewHold)
-        XCTAssertNil(store.initialCursor)
+        XCTAssertEqual(state.content.queue.map(\.entryID), [id("old")], label)
+        XCTAssertEqual(state.versions[.init(kind: .entry, id: id("old"))], 9, label)
+        XCTAssertNil(state.ownerToken, label)
+        XCTAssertTrue(state.reviewHold && store.initialReviewHold, label)
+        XCTAssertNil(store.initialCursor, label)
         let model = LibraryAppModel(transport: OwnerCacheTransport(batch: try batch()), store: store,
             deviceID: "phone", mediaCache: FileMediaCache(rootURL: scratch.appendingPathComponent("audio")), preferences: try defaults())
         await model.refresh()
-        XCTAssertTrue(model.accountQuarantined)
-        XCTAssertEqual(model.queued.map(\.id), [id("old")])
-        XCTAssertEqual(try Data(contentsOf: url), bytes)
+        XCTAssertTrue(model.accountQuarantined, label)
+        XCTAssertEqual(model.queued.map(\.id), [id("old")], label)
+        XCTAssertEqual(try Data(contentsOf: url), bytes, label)
     }
+
+    /// One damaged binding field at a time keeps the old rows, held, and never binds or fetches.
     func testMalformedOwnerKeepsOldLarderButCannotBindOrFetch() async throws {
-        try await assertDamagedBindingRetainsRowsHeld("ownerToken", value: 23)
-    }
-    func testBlankOwnerKeepsOldLarderButCannotBindOrFetch() async throws {
-        try await assertDamagedBindingRetainsRowsHeld("ownerToken", value: "  ")
-    }
-    func testMalformedHoldKeepsOldLarderAndFailsClosed() async throws {
-        try await assertDamagedBindingRetainsRowsHeld("reviewHold", value: "false")
-    }
-    func testMalformedRevisionKeepsOldLarderAndFailsClosed() async throws {
-        try await assertDamagedBindingRetainsRowsHeld("revision", value: -1)
+        let damages: [(label: String, field: String, value: Any)] = [
+            ("malformed owner", "ownerToken", 23),
+            ("blank owner", "ownerToken", "  "),
+            ("malformed hold", "reviewHold", "false"),
+            ("malformed revision", "revision", -1),
+        ]
+        for damage in damages {
+            do {
+                try await assertDamagedBindingRetainsRowsHeld(damage.label, field: damage.field, value: damage.value)
+            } catch {
+                XCTFail("\(damage.label): the case could not run: \(error)")
+            }
+        }
     }
 
     func testEnvironmentInjectsPersistedHoldBeforeTransportConstruction() async throws {
