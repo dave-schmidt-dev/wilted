@@ -46,22 +46,22 @@ final class VoicePlayLookupPlannerTests: XCTestCase {
         XCTAssertEqual(plan(.playEpisode(title: "gold rush", show: "planet money")).action, .play(item("1")))
     }
 
+    /// A title that does not resolve to one episode: scoped to another show, matching nothing, or matching
+    /// episodes in two shows. Each case names itself in its failure message.
     func testEpisodeTitleScopedToShowIgnoresOtherShows() {
-        let result = plan(.playEpisode(title: "Tide Pools", show: "Planet Money"))
-        XCTAssertEqual(result.action, .none)
-        XCTAssertEqual(result.dialog, "I can't find a downloaded episode called Tide Pools.")
-    }
-
-    func testEpisodeTitleNoMatch() {
-        let result = plan(.playEpisode(title: "Quantum Sandwiches", show: nil))
-        XCTAssertEqual(result.action, .none)
-        XCTAssertEqual(result.dialog, "I can't find a downloaded episode called Quantum Sandwiches.")
-    }
-
-    func testEpisodeTitleAmbiguousAcrossShows() {
-        let result = plan(.playEpisode(title: "rush", show: nil))
-        XCTAssertEqual(result.action, .none)
-        XCTAssertEqual(result.dialog, "Did you mean The Gold Rush or Gold Rush Redux?")
+        let cases: [(label: String, title: String, show: String?, dialog: String)] = [
+            ("scoped to a show that lacks the title", "Tide Pools", "Planet Money",
+             "I can't find a downloaded episode called Tide Pools."),
+            ("no match", "Quantum Sandwiches", nil,
+             "I can't find a downloaded episode called Quantum Sandwiches."),
+            ("ambiguous across shows", "rush", nil,
+             "Did you mean The Gold Rush or Gold Rush Redux?"),
+        ]
+        for (label, title, show, dialog) in cases {
+            let result = plan(.playEpisode(title: title, show: show))
+            XCTAssertEqual(result.action, .none, "\(label): action")
+            XCTAssertEqual(result.dialog, dialog, "\(label): dialog")
+        }
     }
 
     func testEpisodeSameTitleTwiceTakesFirstLarderRow() {
@@ -128,13 +128,21 @@ final class VoicePlayLookupPlannerTests: XCTestCase {
         XCTAssertEqual(plan(.playLatest(show: "Planet Money")).action, .play(item("2")))
     }
 
+    /// The refusals shared by `playLatest` and `playFirst`: an unknown show, a show with nothing downloaded
+    /// and an empty library.
     func testLatestShowUnknownAmbiguousOrEmpty() {
-        XCTAssertEqual(plan(.playLatest(show: "Nonexistent Pod")).dialog, "I can't find a show called Nonexistent Pod.")
-        XCTAssertEqual(plan(.playLatest(show: "Empty Show")).dialog, "No Empty Show episodes are downloaded.")
-        let empty = VoiceSnapshot(downloaded: [], knownShowTitles: [], nowPlaying: nil)
-        let result = plan(.playLatest(show: nil), empty)
-        XCTAssertEqual(result.action, .none)
-        XCTAssertEqual(result.dialog, "No episodes are downloaded.")
+        let commands: [(name: String, make: (String?) -> VoiceCommand)] = [
+            ("playLatest", { VoiceCommand.playLatest(show: $0) }),
+            ("playFirst", { VoiceCommand.playFirst(show: $0) }),
+        ]
+        for (name, make) in commands {
+            XCTAssertEqual(plan(make("Nonexistent Pod")).dialog, "I can't find a show called Nonexistent Pod.", "\(name): unknown show")
+            XCTAssertEqual(plan(make("Empty Show")).dialog, "No Empty Show episodes are downloaded.", "\(name): empty show")
+            let empty = VoiceSnapshot(downloaded: [], knownShowTitles: [], nowPlaying: nil)
+            let result = plan(make(nil), empty)
+            XCTAssertEqual(result.action, .none, "\(name): empty library action")
+            XCTAssertEqual(result.dialog, "No episodes are downloaded.", "\(name): empty library dialog")
+        }
     }
 
     func testLatestWithUnknownDatesFallsBackToFirstRow() {
@@ -157,14 +165,5 @@ final class VoicePlayLookupPlannerTests: XCTestCase {
         XCTAssertEqual(overall.action, .play(item("1")))
         XCTAssertEqual(plan(.playFirst(show: "Planet Money")).action, .play(item("1")))
         XCTAssertEqual(plan(.playFirst(show: "short wave")).action, .play(item("3")))
-    }
-
-    func testPlayFirstShowUnknownAmbiguousOrEmpty() {
-        XCTAssertEqual(plan(.playFirst(show: "Nonexistent Pod")).dialog, "I can't find a show called Nonexistent Pod.")
-        XCTAssertEqual(plan(.playFirst(show: "Empty Show")).dialog, "No Empty Show episodes are downloaded.")
-        let empty = VoiceSnapshot(downloaded: [], knownShowTitles: [], nowPlaying: nil)
-        let result = plan(.playFirst(show: nil), empty)
-        XCTAssertEqual(result.action, .none)
-        XCTAssertEqual(result.dialog, "No episodes are downloaded.")
     }
 }
