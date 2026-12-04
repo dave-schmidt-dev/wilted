@@ -220,10 +220,6 @@ final class LibraryNowPlayingArtworkTests: XCTestCase {
         #else
         XCTAssertEqual(protection as? FileProtectionType, LibraryFileProtection.readableWhileLocked)
         #endif
-        let source2 = try String(
-            contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-                .appendingPathComponent("WiltediOS/Library/LibraryArtworkCache.swift"), encoding: .utf8)
-        XCTAssertTrue(source2.contains("LibraryFileProtection.writingOption"), "artwork must read while the phone is locked")
     }
 
     func testStoreRejectsNonImagesAndReadsNeverDownload() {
