@@ -218,17 +218,16 @@ final class WiltedMacNowPlayingTests: XCTestCase {
     /// A media key routes through the same method the on-screen control calls,
     /// so it cannot acquire behaviour of its own.
     func testARemoteRateChangeIsTheSameChangeTheRateControlMakes() {
-        let (model, _, commands) = makeModel()
-        model.installPlaybackStateForTesting(episode: episode(), isPlaying: true, position: 0, duration: 1_800)
-        commands.send(.changeRate(1.5))
-        XCTAssertEqual(model.playbackRate, 1.5)
-    }
-
-    func testARemoteRateOutsideTheSupportedRangeIsClamped() {
-        let (model, _, commands) = makeModel()
-        model.installPlaybackStateForTesting(episode: episode(), isPlaying: true, position: 0, duration: 1_800)
-        commands.send(.changeRate(9))
-        XCTAssertEqual(model.playbackRate, 2, "the widget cannot ask for a speed the app refuses")
+        let cases: [(label: String, requested: Double, applied: Double)] = [
+            ("in range", 1.5, 1.5),
+            ("out of range is clamped: the widget cannot ask for a speed the app refuses", 9, 2)
+        ]
+        for (label, requested, applied) in cases {
+            let (model, _, commands) = makeModel()
+            model.installPlaybackStateForTesting(episode: episode(), isPlaying: true, position: 0, duration: 1_800)
+            commands.send(.changeRate(requested))
+            XCTAssertEqual(model.playbackRate, applied, label)
+        }
     }
 
     /// A press that arrives with nothing loaded is refused rather than starting

@@ -30,6 +30,9 @@ final class WiltedMacNowPlayingControlsTests: XCTestCase {
                     let corner = try XCTUnwrap(bitmap.colorAt(x: 0, y: 0)?.usingColorSpace(.deviceRGB))
                     pageBrightness[name] = (corner.redComponent + corner.greenComponent + corner.blueComponent) / 3
                     try keep(bitmap, name: name)
+                    // The colour scheme does not move anything, so OCR lays the pane out once, in light.
+                    // Dark keeps its render, colour count and page-brightness check above.
+                    guard scheme == .light else { continue }
 
                     let lines = try recognizedFrames(pane, size: size)
                     let context = "\(name): \(lines.map(\.text))"
@@ -121,9 +124,17 @@ final class WiltedMacNowPlayingControlsTests: XCTestCase {
         let log = WiltedMacCommandLog()
         model.installPlaybackCommandHookForTesting { log.kinds.append($0.kind) }
         let window = offscreenWindow(for: WiltedMacNowPlayingPane(model: model, state: .constant(WiltedMacPaneState())))
-        try await Task.sleep(for: .milliseconds(300))
         let issued = model.playbackCommands.generation
-        XCTAssertTrue(window.performKeyEquivalent(with: try commandR(window)), "Cmd-R is handled with More closed")
+        // The hidden Restart button joins the window once SwiftUI has laid the pane out, and a key sent
+        // before that is not handled and does nothing, so retry until it is handled.
+        let keyDown = try commandR(window)
+        let deadline = ContinuousClock.now + .seconds(5)
+        var handled = window.performKeyEquivalent(with: keyDown)
+        while !handled, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+            handled = window.performKeyEquivalent(with: keyDown)
+        }
+        XCTAssertTrue(handled, "Cmd-R is handled with More closed")
         await model.waitForPlaybackOperationForTesting()
         XCTAssertEqual(model.playbackCommands.generation - issued, 1, "one binding, one restart")
         XCTAssertEqual(log.kinds, [.restart])
