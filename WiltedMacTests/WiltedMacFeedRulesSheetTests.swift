@@ -65,44 +65,45 @@ final class WiltedMacFeedRulesSheetTests: XCTestCase {
         XCTAssertEqual(WiltedMacFeedRulesPreview.audioDeletions(in: nil), 0)
         XCTAssertTrue(fixture.editor.canApply)
 
-        for scheme in [ColorScheme.light, .dark] {
-            for size in [minimum, wide] {
-                try await WiltedMacRulesSheetCapture.withMountedHost(fixture.sheet, size: size, scheme: scheme) { host in
-                    await fixture.editor.task?.value  // the preview the sheet runs as it opens
-                    XCTAssertNil(fixture.editor.progress, "rendered after the opening preview settled")
-                    XCTAssertTrue(fixture.editor.canApply)
-                    let name = "rules-sheet-\(scheme == .dark ? "dark" : "light")-\(Int(size.width))x\(Int(size.height))"
-                    let shown = try WiltedMacRulesSheetCapture.text(host, name: name, in: self)
-                    for text in [
-                        "Match rules for Rules Sheet Feed", "Done", "Rule 1", "Rule 2", "Add rule", "Rule results",
-                        "Apply to existing", "Automatic decisions", "1 Keep to Skip",
-                    ] {
-                        XCTAssertTrue(shown.contains(text), "\(text) in \(name): \(shown)")
-                    }
-                    XCTAssertTrue(shown.localizedCaseInsensitiveContains("Apply will delete downloaded audio"), "\(name): \(shown)")
-                    XCTAssertTrue(shown.contains("1 episode"), "aggregate deletion count stays beside Apply: \(name): \(shown)")
-                    XCTAssertTrue(shown.contains("Undo cannot restore"), "audio consequence stays visible: \(name): \(shown)")
-                    XCTAssertFalse(shown.contains("Preview"), "live preview has no Preview button: \(name): \(shown)")
-                    XCTAssertFalse(shown.contains("Checking episodes"), "settled: \(name): \(shown)")
-                    if size == minimum {
-                        let scrollDistance = try WiltedMacRulesSheetCapture.scrollResultsToBottom(in: host)
-                        XCTAssertGreaterThan(scrollDistance, 0, "the minimum-size results can be scrolled")
-                        let lower = try WiltedMacRulesSheetCapture.text(host, name: "\(name)-scrolled-history", in: self)
-                        XCTAssertTrue(lower.contains("Apply to existing"), "Apply stays visible while results scroll: \(lower)")
-                        XCTAssertTrue(
-                            lower.localizedCaseInsensitiveContains("Apply will delete downloaded audio"),
-                            "aggregate audio warning stays visible while results scroll: \(lower)"
-                        )
-                        XCTAssertTrue(lower.contains("January 5"), "history title after scrolling: \(lower)")
-                        XCTAssertTrue(lower.localizedCaseInsensitiveContains("retired or finished"), "history status after scrolling: \(lower)")
-                        XCTAssertTrue(lower.localizedCaseInsensitiveContains("deletes downloaded audio"), "per-episode audio flag after scrolling: \(lower)")
-                        XCTAssertTrue(lower.contains("Left as they are"), "manual and history group after scrolling: \(lower)")
-                    } else {
-                        XCTAssertTrue(shown.contains("January 5"), "wide history title: \(shown)")
-                        XCTAssertTrue(shown.localizedCaseInsensitiveContains("retired or finished"), "wide history status: \(shown)")
-                        XCTAssertTrue(shown.localizedCaseInsensitiveContains("deletes downloaded audio"), "wide per-episode audio flag: \(shown)")
-                        XCTAssertTrue(shown.contains("Left as they are"), "wide manual and history group: \(shown)")
-                    }
+        // Colour scheme does not change the text, so the sheet is read at each size in light and once in
+        // dark at the minimum, where the legibility on the dark card is what the pass is for. Only the
+        // light minimum pass scrolls: the scroll distance is layout, which the scheme leaves alone.
+        for (scheme, size) in [(ColorScheme.light, minimum), (.light, wide), (.dark, minimum)] {
+            try await WiltedMacRulesSheetCapture.withMountedHost(fixture.sheet, size: size, scheme: scheme) { host in
+                await fixture.editor.task?.value  // the preview the sheet runs as it opens
+                XCTAssertNil(fixture.editor.progress, "rendered after the opening preview settled")
+                XCTAssertTrue(fixture.editor.canApply)
+                let name = "rules-sheet-\(scheme == .dark ? "dark" : "light")-\(Int(size.width))x\(Int(size.height))"
+                let shown = try WiltedMacRulesSheetCapture.text(host, name: name, in: self)
+                for text in [
+                    "Match rules for Rules Sheet Feed", "Done", "Rule 1", "Rule 2", "Add rule", "Rule results",
+                    "Apply to existing", "Automatic decisions", "1 Keep to Skip",
+                ] {
+                    XCTAssertTrue(shown.contains(text), "\(text) in \(name): \(shown)")
+                }
+                XCTAssertTrue(shown.localizedCaseInsensitiveContains("Apply will delete downloaded audio"), "\(name): \(shown)")
+                XCTAssertTrue(shown.contains("1 episode"), "aggregate deletion count stays beside Apply: \(name): \(shown)")
+                XCTAssertTrue(shown.contains("Undo cannot restore"), "audio consequence stays visible: \(name): \(shown)")
+                XCTAssertFalse(shown.contains("Preview"), "live preview has no Preview button: \(name): \(shown)")
+                XCTAssertFalse(shown.contains("Checking episodes"), "settled: \(name): \(shown)")
+                if size == minimum && scheme == .light {
+                    let scrollDistance = try WiltedMacRulesSheetCapture.scrollResultsToBottom(in: host)
+                    XCTAssertGreaterThan(scrollDistance, 0, "the minimum-size results can be scrolled")
+                    let lower = try WiltedMacRulesSheetCapture.text(host, name: "\(name)-scrolled-history", in: self)
+                    XCTAssertTrue(lower.contains("Apply to existing"), "Apply stays visible while results scroll: \(lower)")
+                    XCTAssertTrue(
+                        lower.localizedCaseInsensitiveContains("Apply will delete downloaded audio"),
+                        "aggregate audio warning stays visible while results scroll: \(lower)"
+                    )
+                    XCTAssertTrue(lower.contains("January 5"), "history title after scrolling: \(lower)")
+                    XCTAssertTrue(lower.localizedCaseInsensitiveContains("retired or finished"), "history status after scrolling: \(lower)")
+                    XCTAssertTrue(lower.localizedCaseInsensitiveContains("deletes downloaded audio"), "per-episode audio flag after scrolling: \(lower)")
+                    XCTAssertTrue(lower.contains("Left as they are"), "manual and history group after scrolling: \(lower)")
+                } else if size == wide {
+                    XCTAssertTrue(shown.contains("January 5"), "wide history title: \(shown)")
+                    XCTAssertTrue(shown.localizedCaseInsensitiveContains("retired or finished"), "wide history status: \(shown)")
+                    XCTAssertTrue(shown.localizedCaseInsensitiveContains("deletes downloaded audio"), "wide per-episode audio flag: \(shown)")
+                    XCTAssertTrue(shown.contains("Left as they are"), "wide manual and history group: \(shown)")
                 }
             }
         }
