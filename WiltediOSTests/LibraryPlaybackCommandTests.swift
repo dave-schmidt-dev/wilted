@@ -56,7 +56,8 @@ final class LibraryPlaybackCommandTests: XCTestCase {
     private func id(_ raw: String) -> ItemID { try! ItemID(rawValue: raw) }
 
     /// Episodes "a" and "b" queued and both on the phone; the cache can hold its next lookup.
-    private func makeRig(firstID: String = "a", chapterRevision: String? = nil) async throws -> Rig {
+    /// `cacheFolder` names the audio cache folder, so a table test can build one isolated rig per case.
+    private func makeRig(firstID: String = "a", chapterRevision: String? = nil, cacheFolder: String = "cache") async throws -> Rig {
         let suite = "wilted.command.tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
@@ -64,7 +65,7 @@ final class LibraryPlaybackCommandTests: XCTestCase {
         let mac = InMemoryLibraryTransport(deviceID: "mac", server: server, verifiedOwnerToken: "fixture-owner")
         let show = LibrarySource(id: id("show"), kind: .podcastFeed, title: "The Show")
         var changes: [LibraryChange] = [.source(show)]
-        let files = FileMediaCache(rootURL: scratch.appendingPathComponent("cache"))
+        let files = FileMediaCache(rootURL: scratch.appendingPathComponent(cacheFolder))
         let payload = Data((0..<2_000).map { UInt8($0 % 251) })
         let hash = MediaHash.prefix + SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
         for (offset, raw) in [firstID, "b"].enumerated() {
@@ -133,20 +134,6 @@ final class LibraryPlaybackCommandTests: XCTestCase {
         await rig.model.waitForHandoff()
     }
 
-    func testSameSizeCorruptionDuringLookupFailsBeforeLoad() async throws {
-        let rig = try await makeRig()
-        let row = try rig.row("a")
-        let entries = await rig.cache.cachedEntries()
-        let file = try XCTUnwrap(entries[row.id]?.url)
-        let start = try await heldStart(rig) { await rig.model.startCached(row, kind: .select) }
-        try Data(repeating: 42, count: 2_000).write(to: file)
-        await rig.cache.release()
-        let outcome = await start.value
-        XCTAssertEqual(outcome, .failed(.missingMedia))
-        XCTAssertEqual(rig.engine.loads, 0)
-        XCTAssertFalse(rig.engine.isPlaying)
-    }
-
     func testStartCarriesPodcastChaptersOnlyForTheExactCachedRevision() async throws {
         let matching = try await makeRig(chapterRevision: "rev-1")
         let matchingRow = try matching.row("a")
@@ -162,54 +149,49 @@ final class LibraryPlaybackCommandTests: XCTestCase {
                       "chapter marks from a replaced prepared revision cannot steer this file")
     }
 
-    func testDeletedURLCapturedDuringManualStartFailsBeforeEngineEffect() async throws {
-        let rig = try await makeRig()
-        let row = try rig.row("a")
-        let cached = await rig.cache.cachedEntries()
-        let file = try XCTUnwrap(cached[row.id]?.url)
-        let start = try await heldStart(rig) { await rig.model.startCached(row, kind: .select) }
-        try await rig.cache.remove(entryID: row.id)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
-        await rig.cache.release()
-        let outcome = await start.value
-        XCTAssertEqual(outcome, .failed(.missingMedia))
-        XCTAssertEqual(rig.model.playbackCommand, .failed(entryID: row.id, title: row.title, failure: .missingMedia))
-        XCTAssertNil(rig.player.item)
-        XCTAssertEqual(rig.engine.loads, 0)
-        XCTAssertFalse(rig.engine.isPlaying)
-    }
-
-    func testUnreadableCapturedMediaURLFailsBeforeEngineEffect() async throws {
-        let rig = try await makeRig()
-        let row = try rig.row("a")
-        let cached = await rig.cache.cachedEntries()
-        let file = try XCTUnwrap(cached[row.id]?.url)
-        let start = try await heldStart(rig) { await rig.model.startCached(row, kind: .select) }
-        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path) }
-        XCTAssertFalse(FileManager.default.isReadableFile(atPath: file.path), "the fixture is actually unreadable")
-        await rig.cache.release()
-        let outcome = await start.value
-        XCTAssertEqual(outcome, .failed(.missingMedia))
-        XCTAssertNil(rig.player.item)
-        XCTAssertEqual(rig.engine.loads, 0)
-        XCTAssertFalse(rig.engine.isPlaying)
-    }
-
-    func testDirectoryAtCapturedMediaURLFailsBeforeEngineEffect() async throws {
-        let rig = try await makeRig()
-        let row = try rig.row("a")
-        let cached = await rig.cache.cachedEntries()
-        let file = try XCTUnwrap(cached[row.id]?.url)
-        let start = try await heldStart(rig) { await rig.model.startCached(row, kind: .select) }
-        try FileManager.default.removeItem(at: file)
-        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
-        await rig.cache.release()
-        let outcome = await start.value
-        XCTAssertEqual(outcome, .failed(.missingMedia))
-        XCTAssertNil(rig.player.item)
-        XCTAssertEqual(rig.engine.loads, 0)
-        XCTAssertFalse(rig.engine.isPlaying)
+    /// A start whose cache lookup is held, then finds the captured file damaged, fails with missing media before
+    /// the engine is touched. Each case gets its own rig and audio cache folder.
+    func testSameSizeCorruptionDuringLookupFailsBeforeLoad() async throws {
+        let damages: [(label: String, apply: (_ rig: Rig, _ row: LibraryRow, _ file: URL) async throws -> Void)] = [
+            ("same-size corruption", { _, _, file in
+                try Data(repeating: 42, count: 2_000).write(to: file)
+            }),
+            ("deleted", { rig, row, file in
+                try await rig.cache.remove(entryID: row.id)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "deleted: the file is gone")
+            }),
+            ("unreadable", { _, _, file in
+                try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+                XCTAssertFalse(FileManager.default.isReadableFile(atPath: file.path), "unreadable: the fixture is actually unreadable")
+            }),
+            ("directory in its place", { _, _, file in
+                try FileManager.default.removeItem(at: file)
+                try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+            }),
+        ]
+        for damage in damages {
+            var restorable: URL?
+            defer { if let restorable { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: restorable.path) } }
+            do {
+                let rig = try await makeRig(cacheFolder: "cache-\(damage.label.replacingOccurrences(of: " ", with: "-"))")
+                let row = try rig.row("a")
+                let cached = await rig.cache.cachedEntries()
+                let file = try XCTUnwrap(cached[row.id]?.url, damage.label)
+                restorable = file
+                let start = try await heldStart(rig) { await rig.model.startCached(row, kind: .select) }
+                try await damage.apply(rig, row, file)
+                await rig.cache.release()
+                let outcome = await start.value
+                XCTAssertEqual(outcome, .failed(.missingMedia), damage.label)
+                XCTAssertEqual(
+                    rig.model.playbackCommand, .failed(entryID: row.id, title: row.title, failure: .missingMedia), damage.label)
+                XCTAssertNil(rig.player.item, damage.label)
+                XCTAssertEqual(rig.engine.loads, 0, damage.label)
+                XCTAssertFalse(rig.engine.isPlaying, damage.label)
+            } catch {
+                XCTFail("\(damage.label): the case could not run: \(error)")
+            }
+        }
     }
 
     /// Starts `row` with its cache lookup held, and returns once the start is pending.
@@ -264,7 +246,9 @@ final class LibraryPlaybackCommandTests: XCTestCase {
         let row = try rig.row("a")
         let first = try await heldStart(rig) { await rig.model.playCached(row) }
         let second = Task { @MainActor in await rig.model.playCached(row) }
-        try await Task.sleep(for: .milliseconds(50))
+        // Let the second press reach its join (the main actor runs it in turn); released too early it would find a
+        // finished start and pause it, and the outcomes below would show that.
+        for _ in 0..<20 { await Task.yield() }
         await rig.cache.release()
 
         let outcomes = [await first.value, await second.value]
