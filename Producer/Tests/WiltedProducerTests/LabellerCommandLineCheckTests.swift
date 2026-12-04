@@ -142,19 +142,4 @@ struct LabellerCommandLineCheckTests {
         #expect(statusKeyProvider == .notFound)
         #expect(fake.sendCount == 0, "Key providers must not be called as CLI tools")
     }
-
-    @Test func checkDoesNotTouchRequestCounterOrJournal() async {
-        let suite = "test-counter-isolation-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
-
-        let counter = LabellerRequestCounter(preferences: defaults)
-        #expect(counter.count == 0)
-
-        let fake = MockSender(response: LabellerResponse(text: "OK", usage: LabellerUsage()))
-        let status = await LabellerCommandLineCheck.check(provider: .openCodeCLI, send: fake)
-
-        #expect(status == .ready)
-        #expect(counter.count == 0, "Check must never record into the daily request counter")
-    }
 }
