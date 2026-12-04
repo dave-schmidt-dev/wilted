@@ -102,13 +102,31 @@ extension WiltedMacModelTests {
         ))
         model.admitAutomaticPreparation(for: episode, at: try localDate(hour: 12))
         XCTAssertEqual(model.preparationQueue.entries.map(\.id), [episode.id])
+        let admitted = try XCTUnwrap(model.deferredAutomaticPreparations.first)
+        XCTAssertTrue(model.isDeferredToOffPeak(episode.id),
+                      "a row waiting on the clock is the one that can be started early")
+
+        // Changing Settings afterwards must not decide anything here: starting
+        // early runs the admitted job, not a fresh one. Cancelling and
+        // preparing again would drop the stored policy snapshot, so the job
+        // would come back under whatever Settings said at the time.
+        model.setAutomationSettings(WiltedAutomationSettings(
+            refreshPolicy: .manual, downloadPolicy: .manual, processingPolicy: .manual,
+            transcriptPolicy: .noLocalSTT, removeAds: true
+        ))
+        XCTAssertEqual(model.deferredAutomaticPreparations, [admitted],
+                       "the snapshot is still the admitted one when the button is pressed")
 
         XCTAssertTrue(model.prepareDeferredEpisodeNow(episode))
 
         XCTAssertFalse(model.isDeferredForOffPeak(episode.id),
                        "the episode is being prepared now, so nothing should still be holding "
                        + "it for a window hours away")
-        XCTAssertTrue(model.deferredAutomaticPreparations.isEmpty)
+        XCTAssertTrue(model.deferredAutomaticPreparations.isEmpty, "and is no longer deferred")
+        XCTAssertTrue(model.episodes.first(where: { $0.id == episode.id })?.preparationState.isRunning == true,
+                      "the queued job runs instead of waiting for the window")
+        XCTAssertTrue(model.preparationQueue.isEmpty, "and has left the visible queue")
+        XCTAssertFalse(model.isDeferredToOffPeak(episode.id))
     }
 
     /// The Mac UI suite reaches Prepare now only through a fixture launch, so
@@ -217,42 +235,6 @@ extension WiltedMacModelTests {
         XCTAssertTrue(model.deferredAutomaticPreparations.isEmpty)
         XCTAssertTrue(model.preparationQueue.isEmpty)
         XCTAssertTrue(model.episodes.first(where: { $0.id == episode.id })?.preparationState.isRunning == true)
-        try await Task.sleep(for: .milliseconds(10))
-    }
-
-    /// David hit a queued episode and had to press Stop and then Prepare to run
-    /// it. That workaround is worse than it looks: cancelling drops the stored
-    /// policy snapshot, so the job came back under whatever Settings said at
-    /// the time rather than what it was admitted with.
-    func testAQueuedOffPeakJobCanBeRunWithoutCancellingIt() async throws {
-        let (_, model, episode) = try automationFixture("off-peak-prepare-now")
-        model.setAutomationSettings(WiltedAutomationSettings(
-            refreshPolicy: .manual, downloadPolicy: .manual,
-            processingPolicy: .offPeak(try offPeakWindow()),
-            transcriptPolicy: .alwaysTranscribe, removeAds: false
-        ))
-
-        model.admitAutomaticPreparation(for: episode, at: try localDate(hour: 12))
-        let admitted = try XCTUnwrap(model.deferredAutomaticPreparations.first)
-        XCTAssertTrue(model.isDeferredToOffPeak(episode.id),
-                      "a row waiting on the clock is the one that can be started early")
-
-        // Changing Settings afterwards must not decide anything here: this runs
-        // the admitted job, not a fresh one.
-        model.setAutomationSettings(WiltedAutomationSettings(
-            refreshPolicy: .manual, downloadPolicy: .manual, processingPolicy: .manual,
-            transcriptPolicy: .noLocalSTT, removeAds: true
-        ))
-        XCTAssertEqual(model.deferredAutomaticPreparations, [admitted],
-                       "the snapshot is still the admitted one when the button is pressed")
-
-        model.prepareDeferredPreparationNow(episode.id)
-
-        XCTAssertTrue(model.episodes.first(where: { $0.id == episode.id })?.preparationState.isRunning == true,
-                      "the queued job runs instead of waiting for the window")
-        XCTAssertTrue(model.deferredAutomaticPreparations.isEmpty, "and is no longer deferred")
-        XCTAssertTrue(model.preparationQueue.isEmpty, "and has left the visible queue")
-        XCTAssertFalse(model.isDeferredToOffPeak(episode.id))
         try await Task.sleep(for: .milliseconds(10))
     }
 

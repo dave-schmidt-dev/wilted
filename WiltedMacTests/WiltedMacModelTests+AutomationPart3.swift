@@ -31,37 +31,56 @@ extension WiltedMacModelTests {
     /// in. Calling the method and reading the flag immediately passes against
     /// the *old* code too, because the pause has not landed yet.
     func testHidingTheWindowCheckpointsWithoutStoppingTheAudio() async throws {
-        let model = try await playingModel("background-keeps-playing")
-        let before = try XCTUnwrap(model.playbackCheckpointStateForTesting())
-        XCTAssertTrue(before.isPlaying, "the fixture has to be playing for this to prove anything")
+        // The quit case is the other half of the split. Termination is the one
+        // moment stopping is right: a Now Playing entry that still claims to
+        // be playing outlives the process, which is the failure
+        // `WiltedMacApp.init` records against test runs that left the machine's
+        // media keys pointed at a dead process.
+        struct Case {
+            let label: String
+            let name: String
+            let act: @MainActor (WiltedMacModel) -> Void
+            let expectsPlaying: Bool
+            let playingMessage: String
+            let sequenceMessage: String
+        }
+        let cases = [
+            Case(label: "hiding the window", name: "background-keeps-playing",
+                 act: { $0.checkpointForBackground() }, expectsPlaying: true,
+                 playingMessage: "hiding the app must not stop the episode",
+                 sequenceMessage: "and it still has to write the playhead down"),
+            Case(label: "quitting", name: "quit-stops-playing",
+                 act: { $0.pauseForQuit() }, expectsPlaying: false,
+                 playingMessage: "quitting stops the audio",
+                 sequenceMessage: "and writes the playhead down"),
+        ]
+        for testCase in cases {
+            let model: WiltedMacModel
+            do { model = try await playingModel(testCase.name) } catch {
+                XCTFail("[\(testCase.label)] could not start the fixture: \(error)")
+                continue
+            }
+            guard let before = model.playbackCheckpointStateForTesting() else {
+                XCTFail("[\(testCase.label)] no playback checkpoint state before the action")
+                continue
+            }
+            XCTAssertTrue(before.isPlaying,
+                          "[\(testCase.label)] the fixture has to be playing for this to prove anything")
 
-        model.checkpointForBackground()
-        await model.waitForPlaybackOperationForTesting()
-        try await settle(model)
+            testCase.act(model)
+            await model.waitForPlaybackOperationForTesting()
+            do { try await settle(model) } catch { XCTFail("[\(testCase.label)] settle threw \(error)") }
 
-        let after = try XCTUnwrap(model.playbackCheckpointStateForTesting())
-        XCTAssertTrue(after.isPlaying, "hiding the app must not stop the episode")
-        XCTAssertGreaterThan(after.sequence, before.sequence,
-                             "and it still has to write the playhead down")
-        model.togglePlayback()
-    }
-
-    /// The other half of the split. Termination is the one moment stopping is
-    /// right: a Now Playing entry that still claims to be playing outlives the
-    /// process, which is the failure `WiltedMacApp.init` records against test
-    /// runs that left the machine's media keys pointed at a dead process.
-    func testQuittingStopsTheAudioAndCheckpoints() async throws {
-        let model = try await playingModel("quit-stops-playing")
-        let before = try XCTUnwrap(model.playbackCheckpointStateForTesting())
-        XCTAssertTrue(before.isPlaying)
-
-        model.pauseForQuit()
-        await model.waitForPlaybackOperationForTesting()
-        try await settle(model)
-
-        let after = try XCTUnwrap(model.playbackCheckpointStateForTesting())
-        XCTAssertFalse(after.isPlaying, "quitting stops the audio")
-        XCTAssertGreaterThan(after.sequence, before.sequence, "and writes the playhead down")
+            guard let after = model.playbackCheckpointStateForTesting() else {
+                XCTFail("[\(testCase.label)] no playback checkpoint state after the action")
+                continue
+            }
+            XCTAssertEqual(after.isPlaying, testCase.expectsPlaying,
+                           "[\(testCase.label)] \(testCase.playingMessage)")
+            XCTAssertGreaterThan(after.sequence, before.sequence,
+                                 "[\(testCase.label)] \(testCase.sequenceMessage)")
+            if testCase.expectsPlaying { model.togglePlayback() }
+        }
     }
 
     /// A bootstrapped model with one ready episode already playing.
@@ -129,25 +148,6 @@ extension WiltedMacModelTests {
             now: refreshedAt.addingTimeInterval(11 * 3_600)
         )
         XCTAssertFalse(tooSoon.shouldRefresh)
-    }
-
-    func testAutomationSettingsRoundTripThroughInjectedPreferences() throws {
-        let preferences = try automationSettingsPreferences()
-        let directory = temporaryDirectory("automation-round-trip")
-        let settings = WiltedAutomationSettings(
-            refreshPolicy: .whileOpen(everyHours: 12),
-            downloadPolicy: .newestThreePerEnabledFeed,
-            processingPolicy: .offPeak(try offPeakWindow()),
-            transcriptPolicy: .alwaysTranscribe,
-            removeAds: false
-        )
-
-        let model = WiltedMacModel(arguments: [], stateDirectoryOverride: directory, preferences: preferences)
-        model.setAutomationSettings(settings)
-
-        XCTAssertEqual(model.automationSettings, settings)
-        XCTAssertNotNil(preferences.data(forKey: WiltedMacModel.automationSettingsPreferenceKey))
-        XCTAssertEqual(WiltedAutomationDownloadPolicy.allNewlyAdmittedUpToTwenty.maximumEpisodesPerRefresh, 20)
     }
 
     /// Existing installs predate the choice and transcribed at 16-bit. A value
@@ -395,64 +395,76 @@ extension WiltedMacModelTests {
     }
 
     func testAutomationSettingsSurviveRelaunch() throws {
-        let preferences = try automationSettingsPreferences()
-        let directory = temporaryDirectory("automation-relaunch")
-        let settings = WiltedAutomationSettings(
-            refreshPolicy: .onLaunch,
-            downloadPolicy: .allNewlyAdmittedUpToTwenty,
-            processingPolicy: .manual,
-            transcriptPolicy: .noLocalSTT,
-            removeAds: false
-        )
+        let cases: [(label: String, settings: WiltedAutomationSettings)] = [
+            ("round trip through injected preferences", WiltedAutomationSettings(
+                refreshPolicy: .whileOpen(everyHours: 12),
+                downloadPolicy: .newestThreePerEnabledFeed,
+                processingPolicy: .offPeak(try offPeakWindow()),
+                transcriptPolicy: .alwaysTranscribe,
+                removeAds: false
+            )),
+            ("on-launch refresh with no local transcription and ad removal off", WiltedAutomationSettings(
+                refreshPolicy: .onLaunch,
+                downloadPolicy: .allNewlyAdmittedUpToTwenty,
+                processingPolicy: .manual,
+                transcriptPolicy: .noLocalSTT,
+                removeAds: false
+            )),
+        ]
+        for (label, settings) in cases {
+            let preferences = try automationSettingsPreferences()
+            let directory = temporaryDirectory("automation-relaunch")
 
-        let first = WiltedMacModel(arguments: [], stateDirectoryOverride: directory, preferences: preferences)
-        first.setAutomationSettings(settings)
-        let second = WiltedMacModel(arguments: [], stateDirectoryOverride: directory, preferences: preferences)
+            let first = WiltedMacModel(arguments: [], stateDirectoryOverride: directory, preferences: preferences)
+            first.setAutomationSettings(settings)
+            XCTAssertEqual(first.automationSettings, settings, "[\(label)] the model holds what was set")
+            XCTAssertNotNil(preferences.data(forKey: WiltedMacModel.automationSettingsPreferenceKey),
+                            "[\(label)] the settings are written under the stored key")
+            let second = WiltedMacModel(arguments: [], stateDirectoryOverride: directory, preferences: preferences)
 
-        XCTAssertEqual(second.automationSettings, settings)
+            XCTAssertEqual(second.automationSettings, settings, "[\(label)] the relaunched model reads them back")
+        }
+        XCTAssertEqual(WiltedAutomationDownloadPolicy.allNewlyAdmittedUpToTwenty.maximumEpisodesPerRefresh, 20)
     }
 
-    func testCorruptAutomationSettingsFallClosedToDefaults() throws {
-        let preferences = try automationSettingsPreferences()
-        let directory = temporaryDirectory("automation-corrupt")
-        preferences.set(Data("not settings data".utf8), forKey: WiltedMacModel.automationSettingsPreferenceKey)
-
-        let model = WiltedMacModel(arguments: [], stateDirectoryOverride: directory, preferences: preferences)
-
-        XCTAssertEqual(model.automationSettings, .defaults)
-    }
-
-    func testInvalidAutomationSettingsValuesFallClosedToDefaults() throws {
-        let preferences = try automationSettingsPreferences()
-        let directory = temporaryDirectory("automation-invalid")
-        preferences.set(WiltedMacLibraryOrder.oldest.rawValue, forKey: WiltedMacModel.libraryOrderPreferenceKey)
-        preferences.set(1.5, forKey: WiltedMacModel.playbackRatePreferenceKey)
+    func testAbsentAutomationSettingsUseCurrentDefaults() throws {
         let invalidPayloads = [
             #"{"version":1,"refreshPolicy":{"kind":"whileOpen","everyHours":7},"downloadPolicy":"manual","processingPolicy":{"kind":"immediate"},"transcriptPolicy":"bestAvailable","removeAds":true,"readableTranscriptPass":true}"#,
             #"{"version":1,"refreshPolicy":{"kind":"manual"},"downloadPolicy":"manual","processingPolicy":{"kind":"offPeak","window":{"start":{"hour":24,"minute":0},"end":{"hour":6,"minute":0}}},"transcriptPolicy":"bestAvailable","removeAds":true,"readableTranscriptPass":true}"#,
             #"{"version":2,"refreshPolicy":{"kind":"manual"},"downloadPolicy":"manual","processingPolicy":{"kind":"immediate"},"transcriptPolicy":"bestAvailable","removeAds":true,"readableTranscriptPass":true}"#
         ]
-
         XCTAssertNil(WiltedAutomationLocalTime(hour: 24, minute: 0))
         let time = try XCTUnwrap(WiltedAutomationLocalTime(hour: 6, minute: 0))
         XCTAssertNil(WiltedAutomationOffPeakWindow(start: time, end: time))
-        for payload in invalidPayloads {
-            preferences.set(Data(payload.utf8), forKey: WiltedMacModel.automationSettingsPreferenceKey)
-            let model = WiltedMacModel(arguments: [], stateDirectoryOverride: directory, preferences: preferences)
-            XCTAssertEqual(model.automationSettings, .defaults, "invalid persisted settings must fail closed")
-            XCTAssertEqual(model.libraryOrder, .oldest)
-            XCTAssertEqual(model.playbackRate, 1.5)
+
+        var cases: [(label: String, stored: Data?)] = [
+            ("absent", nil),
+            ("corrupt bytes", Data("not settings data".utf8)),
+        ]
+        for (index, payload) in invalidPayloads.enumerated() {
+            cases.append(("invalid payload \(index + 1)", Data(payload.utf8)))
         }
-    }
+        for (label, stored) in cases {
+            let preferences = try automationSettingsPreferences()
+            let directory = temporaryDirectory("automation-defaults")
+            // Other preferences must come through a fall-closed load untouched.
+            preferences.set(WiltedMacLibraryOrder.oldest.rawValue, forKey: WiltedMacModel.libraryOrderPreferenceKey)
+            preferences.set(1.5, forKey: WiltedMacModel.playbackRatePreferenceKey)
+            if let stored {
+                preferences.set(stored, forKey: WiltedMacModel.automationSettingsPreferenceKey)
+            }
 
-    func testAbsentAutomationSettingsUseCurrentDefaults() throws {
-        let preferences = try automationSettingsPreferences()
-        let directory = temporaryDirectory("automation-absent")
+            let model = WiltedMacModel(arguments: [], stateDirectoryOverride: directory, preferences: preferences)
 
-        let model = WiltedMacModel(arguments: [], stateDirectoryOverride: directory, preferences: preferences)
-
-        XCTAssertEqual(model.automationSettings, .defaults)
-        XCTAssertNil(preferences.data(forKey: WiltedMacModel.automationSettingsPreferenceKey))
+            XCTAssertEqual(model.automationSettings, .defaults,
+                           "[\(label)] missing or invalid persisted settings must fail closed")
+            XCTAssertEqual(model.libraryOrder, .oldest, "[\(label)] library order is untouched")
+            XCTAssertEqual(model.playbackRate, 1.5, "[\(label)] playback rate is untouched")
+            if stored == nil {
+                XCTAssertNil(preferences.data(forKey: WiltedMacModel.automationSettingsPreferenceKey),
+                             "[\(label)] loading defaults must not write them back")
+            }
+        }
     }
 
     func testAutomationSettingsDoNotDisturbLegacyPreferenceKeys() throws {
