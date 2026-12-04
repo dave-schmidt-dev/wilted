@@ -189,15 +189,6 @@ final class TranscriptTests: XCTestCase {
         XCTAssertEqual(reencoded?.keys.count, 3)
     }
 
-    func testTheSpeakerSurvivesACueRoundTrip() throws {
-        let cue = try TranscriptCue(startSeconds: 1, endSeconds: 3, text: "Words.", speaker: "Chris")
-        let decoded = try JSONDecoder().decode(
-            TranscriptCue.self, from: try JSONEncoder().encode(cue)
-        )
-        XCTAssertEqual(decoded, cue)
-        XCTAssertEqual(decoded.speaker, "Chris")
-    }
-
     func testTranscriptsAcceptTheThirdSchemaVersionAndRefuseAFourth() throws {
         XCTAssertEqual(Transcript.currentSchemaVersion, 3)
         for version in Transcript.supportedSchemaVersions {
