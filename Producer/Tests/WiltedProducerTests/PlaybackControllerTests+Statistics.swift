@@ -214,7 +214,7 @@ extension PlaybackControllerTests {
                       "markCompleted() bypasses handleBackendCompletion, so retirement is the caller's job, not the controller's")
 
         backend.finish(successfully: true)
-        try await Task.sleep(for: .milliseconds(20))
+        await drainCompletionHandlers(controller)
         XCTAssertEqual(controller.itemID, first.revision.itemID,
                        "a resume that runs out at the end it was already marked at must not pull in the next episode")
         XCTAssertEqual(backend.loadCount, 1)

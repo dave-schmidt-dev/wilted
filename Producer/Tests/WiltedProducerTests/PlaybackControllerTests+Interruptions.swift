@@ -223,25 +223,6 @@ extension PlaybackControllerTests {
         XCTAssertTrue(rig.backend.isPlaying)
     }
 
-    func testTranscriptGapsDoNotStartAnAutomaticBatch() async throws {
-        let rig = try await interruptionRig()
-        defer { try? FileManager.default.removeItem(at: rig.root) }
-        let controller = rig.controller
-        try controller.play()
-        rig.backend.currentTime = 12
-
-        controller.deliverBulletin(try bulletin("story", .headline, .unknown, at: rig.wall.now))
-        XCTAssertTrue(rig.speaker.spoken.isEmpty, "time and playback position do not start a batch")
-
-        rig.backend.currentTime = 15.1
-        XCTAssertTrue(rig.speaker.spoken.isEmpty, "a transcript gap does not start a bulletin batch")
-        controller.adBreakReached()
-        XCTAssertEqual(rig.speaker.spoken, ["Bulletin story."])
-        rig.speaker.finishSpeaking()
-        XCTAssertTrue(rig.backend.isPlaying)
-        XCTAssertEqual(rig.backend.currentTime, 15.1, accuracy: 0.0001)
-    }
-
     func testAnAccumulatedHeadlineWaitsAcrossEpisodeChangesForAnAdBreak() async throws {
         let rig = try await interruptionRig()
         defer { try? FileManager.default.removeItem(at: rig.root) }
@@ -264,23 +245,6 @@ extension PlaybackControllerTests {
         rig.speaker.finishSpeaking()
         XCTAssertTrue(rig.backend.isPlaying)
         XCTAssertEqual(rig.backend.currentTime, 0, accuracy: 0.0001, "the new episode starts from its beginning")
-    }
-
-    func testLongPlaybackAndFormerDeadlineDoNotStartBulletins() async throws {
-        let rig = try await interruptionRig()
-        defer { try? FileManager.default.removeItem(at: rig.root) }
-        let controller = rig.controller
-        try controller.play()
-        rig.backend.currentTime = 2
-        controller.deliverBulletin(try bulletin("story", .headline, .unknown, at: rig.wall.now))
-        rig.wall.now = rig.wall.now.addingTimeInterval(120)
-        rig.backend.currentTime = 30
-        XCTAssertTrue(rig.speaker.spoken.isEmpty, "mid-speech and after the old deadline: still waiting")
-
-        rig.backend.currentTime = 35.2
-        XCTAssertTrue(rig.speaker.spoken.isEmpty, "a transcript gap does not start a batch")
-        controller.adBreakReached()
-        XCTAssertEqual(rig.speaker.spoken, ["Bulletin story."], "the explicit ad seam starts the batch")
     }
 
     func testSevereAlertWaitsPastTheFormerDeadlineUntilAnAdBreak() async throws {

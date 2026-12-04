@@ -92,7 +92,7 @@ extension PlaybackControllerTests {
         backend.finish(successfully: true)
         await waitUntil { backend.cancelledLoadCount == 1 }
         XCTAssertEqual(backend.cancelledLoadCount, 1)
-        try await Task.sleep(for: .milliseconds(20))
+        await drainCompletionHandlers(controller)
         XCTAssertEqual(observationCount, 0)
         XCTAssertEqual(finishCount, 0)
         XCTAssertNil(controller.recoverableFault)

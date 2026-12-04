@@ -112,7 +112,7 @@ extension PlaybackControllerTests {
         XCTAssertEqual(backend.currentTime, backend.duration,
                        "retry must restore the stop checkpoint even if the failed player reset")
         backend.finish(generation: failedGeneration, successfully: true)
-        try await Task.sleep(for: .milliseconds(20))
+        await drainCompletionHandlers(controller)
         XCTAssertTrue(controller.isPlaying)
         XCTAssertEqual(finishCount, 1)
 
@@ -120,7 +120,7 @@ extension PlaybackControllerTests {
         await waitUntil { finishCount == 2 }
         backend.finish(successfully: false)
         backend.finish(successfully: true)
-        try await Task.sleep(for: .milliseconds(20))
+        await drainCompletionHandlers(controller)
         XCTAssertTrue(controller.completed)
         XCTAssertNil(controller.recoverableFault, "failure after success is a contradictory duplicate")
         XCTAssertEqual(finishCount, 2)
@@ -261,7 +261,7 @@ extension PlaybackControllerTests {
         XCTAssertGreaterThan(backend.loadedGeneration, oldGeneration)
 
         backend.finish(generation: oldGeneration, successfully: true)
-        try await Task.sleep(for: .milliseconds(20))
+        await drainCompletionHandlers(controller)
         XCTAssertEqual(controller.itemID, first.revision.itemID)
         XCTAssertFalse(controller.completed)
 
@@ -352,7 +352,7 @@ extension PlaybackControllerTests {
         ))
 
         backend.finish(generation: firstRunGeneration, successfully: true)
-        try await Task.sleep(for: .milliseconds(20))
+        await drainCompletionHandlers(controller)
         XCTAssertEqual(controller.itemID, first.revision.itemID)
 
         backend.finish(generation: restartedGeneration, successfully: true)

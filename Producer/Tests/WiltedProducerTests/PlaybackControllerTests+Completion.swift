@@ -62,12 +62,12 @@ extension PlaybackControllerTests {
         XCTAssertEqual(retainedPlayback.positionSeconds, 19)
         // A repeated failure for the same generation is a duplicate and silent.
         backend.finish(successfully: false)
-        try await Task.sleep(for: .milliseconds(20))
+        await drainCompletionHandlers(controller)
         XCTAssertEqual(finishCount, 1, "a duplicate failed callback must not announce again")
 
         backend.finish(successfully: true)
         backend.finish(successfully: true)
-        try await Task.sleep(for: .milliseconds(20))
+        await drainCompletionHandlers(controller)
         XCTAssertEqual(controller.itemID, first.revision.itemID,
                        "a contradictory success must not advance a failed generation")
         XCTAssertFalse(controller.completed)
@@ -81,7 +81,7 @@ extension PlaybackControllerTests {
         XCTAssertNil(controller.recoverableFault)
         XCTAssertTrue(controller.isPlaying)
         backend.finish(generation: firstGeneration, successfully: true)
-        try await Task.sleep(for: .milliseconds(20))
+        await drainCompletionHandlers(controller)
         XCTAssertEqual(controller.itemID, first.revision.itemID)
         XCTAssertTrue(controller.isPlaying)
         backend.finish(successfully: true)
@@ -108,11 +108,11 @@ extension PlaybackControllerTests {
         XCTAssertNil(firstRetiredAt, "the controller writes the listening fact only -- retirement is the model's job")
 
         backend.finish(generation: firstGeneration, successfully: true)
-        try await Task.sleep(for: .milliseconds(20))
+        await drainCompletionHandlers(controller)
         XCTAssertEqual(controller.itemID, second.revision.itemID)
         XCTAssertEqual(backend.loadCount, 3, "a delayed old-player callback must not advance the replacement")
         backend.finish(generation: firstGeneration, successfully: false)
-        try await Task.sleep(for: .milliseconds(20))
+        await drainCompletionHandlers(controller)
         XCTAssertTrue(controller.isPlaying, "a stale failure must not pause the replacement")
         XCTAssertTrue(backend.isPlaying)
         XCTAssertNil(controller.recoverableFault)
@@ -164,7 +164,7 @@ extension PlaybackControllerTests {
         let replacementGeneration = backend.loadedGeneration
         release.signal()
         _ = try await store.playbackState(for: first.revision.itemID, revisionID: first.revision.revisionID)
-        try await Task.sleep(for: .milliseconds(20))
+        await drainCompletionHandlers(controller)
         XCTAssertEqual(backend.loadedGeneration, replacementGeneration)
         XCTAssertEqual(controller.itemID, first.revision.itemID)
         XCTAssertTrue(controller.isPlaying)
@@ -191,7 +191,7 @@ extension PlaybackControllerTests {
         )
 
         articleBackend.finish(successfully: true)
-        try await Task.sleep(for: .milliseconds(20))
+        await drainCompletionHandlers(articleController)
 
         XCTAssertTrue(articleObservations.isEmpty)
         XCTAssertTrue(articleController.completed)
@@ -241,7 +241,7 @@ extension PlaybackControllerTests {
         articleBackend.finish(successfully: true)
         await waitUntil { articleFinishes == 1 }
         articleBackend.finish(successfully: true)
-        try await Task.sleep(for: .milliseconds(20))
+        await drainCompletionHandlers(articleController)
 
         XCTAssertEqual(articleFinishes, 1, "a repeated completion for the same item announces once")
 
@@ -263,6 +263,19 @@ extension PlaybackControllerTests {
         XCTAssertEqual(podcastObservations, [podcast.revision.itemID],
                        "the end of the queue still reports which episode stopped")
         XCTAssertFalse(podcastController.isPlaying)
+    }
+
+    /// Waits until every natural-completion handler the controller started has finished, so a test
+    /// can assert that a callback did nothing without waiting a fixed time. A callback the controller
+    /// rejects starts no handler, so this returns at once.
+    func drainCompletionHandlers(_ controller: PlaybackController) async {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(5))
+        while controller.completionHandlersInFlightForTesting > 0, clock.now < deadline {
+            await Task.yield()
+        }
+        XCTAssertEqual(controller.completionHandlersInFlightForTesting, 0,
+                       "a completion handler was still running after 5 seconds")
     }
 }
 

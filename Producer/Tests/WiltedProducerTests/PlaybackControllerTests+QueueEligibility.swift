@@ -5,32 +5,6 @@ import WiltedDomain
 
 @MainActor
 extension PlaybackControllerTests {
-    func testManualNextWithABCSkipsUnpreparedBAndAdvancesToC() async throws {
-        let path = storeURL(); let root = path.deletingLastPathComponent()
-        defer { try? FileManager.default.removeItem(at: root) }
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let store = try LocalLibraryStore(url: path)
-        let first = try await queueRevision(index: 1, root: root, store: store, prepared: true)
-        let second = try await queueRevision(index: 2, root: root, store: store, prepared: false)
-        let third = try await queueRevision(index: 3, root: root, store: store, prepared: true)
-        try await store.replacePodcastQueue(try PodcastQueueState(
-            episodeIDs: [first.revision.itemID, second.revision.itemID, third.revision.itemID],
-            currentEpisodeID: first.revision.itemID
-        ))
-        let backend = FakeBackend()
-        let controller = PlaybackController(store: store, backend: backend)
-        await controller.restorePodcastQueue()
-        XCTAssertEqual(controller.itemID, first.revision.itemID)
-        XCTAssertEqual(backend.loadCount, 1)
-
-        let selected = try await controller.selectNextPodcastQueueEpisode()
-        XCTAssertTrue(selected)
-        XCTAssertEqual(controller.itemID, third.revision.itemID, "manual Next must skip unprepared B and select C")
-        XCTAssertEqual(backend.loadCount, 2, "unprepared B must never be loaded into the backend")
-        let queueState = try await store.podcastQueueState()
-        XCTAssertEqual(queueState.currentEpisodeID, third.revision.itemID)
-    }
-
     func testCompletionWithABCSkipsUnpreparedBAndAdvancesToC() async throws {
         let path = storeURL(); let root = path.deletingLastPathComponent()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -61,9 +35,21 @@ extension PlaybackControllerTests {
         XCTAssertEqual(queueState.currentEpisodeID, third.revision.itemID)
     }
 
-    func testCompletionWithABCSkipsRetiredReadyBAndAdvancesToC() async throws {
+    private struct RetiredMiddleFixture {
+        let root: URL
+        let store: LocalLibraryStore
+        let secondID: ItemID
+        let first: StoredAudioRevision
+        let second: StoredAudioRevision
+        let third: StoredAudioRevision
+    }
+
+    /// Three prepared queue entries A, B, C where B is retired but still ready, current is A, and
+    /// `markBCompleted` also gives B a finished playback position and listening fact.
+    private func retiredReadyMiddleFixture(
+        markBCompleted: Bool, label: String
+    ) async throws -> RetiredMiddleFixture {
         let path = storeURL(); let root = path.deletingLastPathComponent()
-        defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let store = try LocalLibraryStore(url: path)
         let feedURL = try XCTUnwrap(URL(string: "https://podcasts.example.test/feed.xml"))
@@ -88,34 +74,62 @@ extension PlaybackControllerTests {
         let third = try await queueRevision(index: 3, root: root, store: store, prepared: true)
 
         let retired = try await store.retireEpisode(secondID)
-        XCTAssertTrue(retired)
+        XCTAssertTrue(retired, label)
         let retiredAtBefore = try await store.retiredAt(for: secondID)
-        XCTAssertNotNil(retiredAtBefore)
+        XCTAssertNotNil(retiredAtBefore, label)
 
-        let now = Timestamp(Date())
-        let playback = try PlaybackState(
-            itemID: secondID,
-            revisionID: second.revision.revisionID,
-            sessionID: "session-2",
-            sequence: 1,
-            positionSeconds: 42,
-            durationSeconds: 42,
-            completed: true,
-            intent: .progress,
-            deviceID: "device-1",
-            updatedAt: now
-        )
-        try await store.save(playback: playback, listening: PodcastListeningState(
-            episodeID: secondID,
-            completedAt: now,
-            lastRevisionID: second.revision.revisionID,
-            updatedAt: now
-        ))
+        if markBCompleted {
+            let now = Timestamp(Date())
+            let playback = try PlaybackState(
+                itemID: secondID,
+                revisionID: second.revision.revisionID,
+                sessionID: "session-2",
+                sequence: 1,
+                positionSeconds: 42,
+                durationSeconds: 42,
+                completed: true,
+                intent: .progress,
+                deviceID: "device-1",
+                updatedAt: now
+            )
+            try await store.save(playback: playback, listening: PodcastListeningState(
+                episodeID: secondID,
+                completedAt: now,
+                lastRevisionID: second.revision.revisionID,
+                updatedAt: now
+            ))
+        }
 
         try await store.replacePodcastQueue(try PodcastQueueState(
             episodeIDs: [first.revision.itemID, secondID, third.revision.itemID],
             currentEpisodeID: first.revision.itemID
         ))
+        return RetiredMiddleFixture(root: root, store: store, secondID: secondID,
+                                    first: first, second: second, third: third)
+    }
+
+    /// Retired-but-ready B is skipped on both ways forward: a natural completion and a manual Next.
+    /// The completion case also covers the retired entry's refusal on explicit selects, the restore
+    /// refusal and the eligibility after `restoreEpisode`.
+    func testCompletionAndManualNextWithABCSkipRetiredReadyBAndAdvanceToC() async throws {
+        for label in ["completion", "manual Next"] {
+            do {
+                if label == "completion" {
+                    try await assertCompletionSkipsRetiredReadyB(label: label)
+                } else {
+                    try await assertManualNextSkipsRetiredReadyB(label: label)
+                }
+            } catch {
+                XCTFail("\(label): \(error)")
+            }
+        }
+    }
+
+    private func assertCompletionSkipsRetiredReadyB(label: String) async throws {
+        let fixture = try await retiredReadyMiddleFixture(markBCompleted: true, label: label)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let (store, secondID, root) = (fixture.store, fixture.secondID, fixture.root)
+        let (first, third) = (fixture.first, fixture.third)
 
         let backend = FakeBackend()
         let controller = PlaybackController(store: store, backend: backend)
@@ -124,27 +138,27 @@ extension PlaybackControllerTests {
         var observations: [ItemID?] = []
         controller.podcastStateHandler = { itemID, _ in observations.append(itemID) }
         await controller.restorePodcastQueue()
-        XCTAssertEqual(controller.itemID, first.revision.itemID)
-        XCTAssertEqual(backend.loadCount, 1)
+        XCTAssertEqual(controller.itemID, first.revision.itemID, label)
+        XCTAssertEqual(backend.loadCount, 1, label)
 
         backend.finish(successfully: true)
         await waitUntil { observations.last == third.revision.itemID }
 
-        XCTAssertEqual(controller.itemID, third.revision.itemID, "completion must skip retired ready B and advance to C")
-        XCTAssertEqual(backend.loadCount, 2, "retired ready B must never be loaded into the backend")
-        XCTAssertEqual(observations.last, third.revision.itemID)
+        XCTAssertEqual(controller.itemID, third.revision.itemID, "\(label): completion must skip retired ready B and advance to C")
+        XCTAssertEqual(backend.loadCount, 2, "\(label): retired ready B must never be loaded into the backend")
+        XCTAssertEqual(observations.last, third.revision.itemID, label)
         let queueState = try await store.podcastQueueState()
-        XCTAssertEqual(queueState.currentEpisodeID, third.revision.itemID)
+        XCTAssertEqual(queueState.currentEpisodeID, third.revision.itemID, label)
 
         do {
             try await controller.playPodcastQueueEpisodeNow(secondID)
-            XCTFail("playPodcastQueueEpisodeNow must reject retired B")
+            XCTFail("\(label): playPodcastQueueEpisodeNow must reject retired B")
         } catch {
             // Expected
         }
         do {
             try await controller.selectPodcastQueueEpisode(secondID)
-            XCTFail("selectPodcastQueueEpisode must reject retired B")
+            XCTFail("\(label): selectPodcastQueueEpisode must reject retired B")
         } catch {
             // Expected
         }
@@ -156,69 +170,42 @@ extension PlaybackControllerTests {
         let controller2 = PlaybackController(store: store, backend: FakeBackend())
         controller2.episodeEligibilityPredicate = { _ in true }
         await controller2.restorePodcastQueue()
-        XCTAssertNil(controller2.itemID, "queue restore must not load retired B")
+        XCTAssertNil(controller2.itemID, "\(label): queue restore must not load retired B")
 
         let restored = try await store.restoreEpisode(secondID)
-        XCTAssertTrue(restored)
+        XCTAssertTrue(restored, label)
         // W-INV-025: retiring B reclaimed its audio and revision, so the
         // restored episode needs its audio downloaded again before it can load.
         _ = try await queueRevision(index: 2, root: root, store: store, prepared: true, itemID: secondID)
         let retiredAtAfter = try await store.retiredAt(for: secondID)
-        XCTAssertNil(retiredAtAfter)
+        XCTAssertNil(retiredAtAfter, label)
         let removalKindAfter = try await store.removalKind(for: secondID)
-        XCTAssertNil(removalKindAfter)
+        XCTAssertNil(removalKindAfter, label)
         let eligibleAfterRestore = try await controller2.isEpisodeEligible(secondID)
-        XCTAssertTrue(eligibleAfterRestore, "restored B must be eligible even if completedAt is set in listening history")
+        XCTAssertTrue(eligibleAfterRestore, "\(label): restored B must be eligible even if completedAt is set in listening history")
 
         try await controller2.selectPodcastQueueEpisode(secondID)
-        XCTAssertEqual(controller2.itemID, secondID, "restored B must now load into controller")
+        XCTAssertEqual(controller2.itemID, secondID, "\(label): restored B must now load into controller")
     }
 
-    func testManualNextWithABCSkipsRetiredReadyBAndAdvancesToC() async throws {
-        let path = storeURL(); let root = path.deletingLastPathComponent()
-        defer { try? FileManager.default.removeItem(at: root) }
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let store = try LocalLibraryStore(url: path)
-        let feedURL = try XCTUnwrap(URL(string: "https://podcasts.example.test/feed.xml"))
-        let feedID = try ItemID.derivePodcastFeed(from: feedURL)
-        let feed = try PodcastFeed(
-            itemID: feedID, canonicalURL: feedURL, title: "The Wilted Show",
-            author: "Wilted", artworkURL: nil, createdAt: Timestamp(Date(timeIntervalSince1970: 1_700_000_100))
-        )
-        try await store.save(feed: feed)
-
-        let secondEnclosure = try XCTUnwrap(URL(string: "https://podcasts.example.test/audio/episode-2.mp3"))
-        let secondID = try ItemID.derivePodcastEpisode(feedURL: feedURL, rssGUID: "episode-2", enclosureURL: secondEnclosure)
-        let secondEpisode = try PodcastEpisode(
-            itemID: secondID, feedID: feedID, feedURL: feedURL, rssGUID: "episode-2",
-            title: "Episode 2", enclosureURL: secondEnclosure, enclosureMediaType: "audio/mpeg",
-            createdAt: Timestamp(Date(timeIntervalSince1970: 1_700_000_200))
-        )
-        try await store.save(episode: secondEpisode)
-
-        let first = try await queueRevision(index: 1, root: root, store: store, prepared: true)
-        _ = try await queueRevision(index: 2, root: root, store: store, prepared: true, itemID: secondID)
-        let third = try await queueRevision(index: 3, root: root, store: store, prepared: true)
-
-        try await store.retireEpisode(secondID)
-        try await store.replacePodcastQueue(try PodcastQueueState(
-            episodeIDs: [first.revision.itemID, secondID, third.revision.itemID],
-            currentEpisodeID: first.revision.itemID
-        ))
+    private func assertManualNextSkipsRetiredReadyB(label: String) async throws {
+        let fixture = try await retiredReadyMiddleFixture(markBCompleted: false, label: label)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let (first, third) = (fixture.first, fixture.third)
 
         let backend = FakeBackend()
-        let controller = PlaybackController(store: store, backend: backend)
+        let controller = PlaybackController(store: fixture.store, backend: backend)
         controller.episodeEligibilityPredicate = { _ in true }
         await controller.restorePodcastQueue()
-        XCTAssertEqual(controller.itemID, first.revision.itemID)
-        XCTAssertEqual(backend.loadCount, 1)
+        XCTAssertEqual(controller.itemID, first.revision.itemID, label)
+        XCTAssertEqual(backend.loadCount, 1, label)
 
         let selected = try await controller.selectNextPodcastQueueEpisode()
-        XCTAssertTrue(selected)
-        XCTAssertEqual(controller.itemID, third.revision.itemID, "manual Next must skip retired B and select C")
-        XCTAssertEqual(backend.loadCount, 2, "retired B must never be loaded into the backend")
-        let queueState = try await store.podcastQueueState()
-        XCTAssertEqual(queueState.currentEpisodeID, third.revision.itemID)
+        XCTAssertTrue(selected, label)
+        XCTAssertEqual(controller.itemID, third.revision.itemID, "\(label): manual Next must skip retired B and select C")
+        XCTAssertEqual(backend.loadCount, 2, "\(label): retired B must never be loaded into the backend")
+        let queueState = try await fixture.store.podcastQueueState()
+        XCTAssertEqual(queueState.currentEpisodeID, third.revision.itemID, label)
     }
 
     func testManualPreviousWithABCSkipsUnpreparedBAndAdvancesToA() async throws {

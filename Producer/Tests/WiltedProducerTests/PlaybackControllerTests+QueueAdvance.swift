@@ -22,7 +22,7 @@ extension PlaybackControllerTests {
         backend.finish(successfully: true)
         try await controller.pause()
         await waitUntil { log.completions == [ids[0]] }
-        try await Task.sleep(for: .milliseconds(50))
+        await drainCompletionHandlers(controller)
         XCTAssertEqual(controller.itemID, ids[0], "the advance is dropped before it loads")
         XCTAssertFalse(backend.isPlaying)
         XCTAssertTrue(log.observed.isEmpty && log.finishes == 0, "nothing is announced")
