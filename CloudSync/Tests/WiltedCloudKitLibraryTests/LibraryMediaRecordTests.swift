@@ -233,7 +233,7 @@ final class LibraryMediaRecordTests: XCTestCase {
     func testStalledDownloadIsAbandonedByTheWatchdog() async throws {
         let fixture = try MediaFixture()
         let mac = try fixture.endpoint("mac", writer: true)
-        let phone = try fixture.endpoint("phone", writer: false, watchdog: 0.2)
+        let phone = try fixture.endpoint("phone", writer: false, watchdog: 0.02)
         try await mac.transport.publishMedia(offer: try fixture.offer(), fileURL: try fixture.audioFile())
         await fixture.server.setStall(true)
         let started = Date()
