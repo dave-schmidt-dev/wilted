@@ -40,21 +40,21 @@ final class VoiceIntentTests: XCTestCase {
     }
 
     func testPlayEpisodeIntentPlaysTheChosenEpisodeScopedToItsShow() async throws {
-        let episodes = try fixtures()
-        let target = install(episodes)
-        let intent = PlayEpisodeIntent()
-        intent.episode = EpisodeEntity(episodes[2])
-        _ = try await intent.perform()
-        XCTAssertEqual(target.performed, [.play(episodes[2].id)])
-    }
-
-    func testPlayEpisodeIntentKeepsEqualTitlesApart() async throws {
-        let twins = [try episode("x", "Rerun", "Show"), try episode("y", "Rerun", "Show")]
-        let target = install(twins)
-        let intent = PlayEpisodeIntent()
-        intent.episode = EpisodeEntity(twins[1])
-        _ = try await intent.perform()
-        XCTAssertEqual(target.performed, [.play(twins[1].id)], "the second twin, not the first title match")
+        // Each case: a library, which of its episodes is chosen, and what the recording target must see.
+        let cases: [(label: String, episodes: [VoiceEpisode], chosen: Int, message: String)] = [
+            ("chosen episode of a mixed library", try fixtures(), 2, "the chosen episode"),
+            ("equal titles stay apart",
+             [try episode("x", "Rerun", "Show"), try episode("y", "Rerun", "Show")], 1,
+             "the second twin, not the first title match"),
+        ]
+        for testCase in cases {
+            let target = install(testCase.episodes)
+            let intent = PlayEpisodeIntent()
+            intent.episode = EpisodeEntity(testCase.episodes[testCase.chosen])
+            _ = try await intent.perform()
+            XCTAssertEqual(target.performed, [.play(testCase.episodes[testCase.chosen].id)],
+                           "\(testCase.label): \(testCase.message)")
+        }
     }
 
     func testAmbiguousSpokenTitleOffersEveryTiedEpisode() async throws {
