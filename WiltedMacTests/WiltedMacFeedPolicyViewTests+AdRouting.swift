@@ -67,7 +67,7 @@ extension WiltedMacFeedPolicyViewTests {
         XCTAssertFalse(shown.contains("Needs your confirmation"), shown)
     }
 
-    func testConfirmedShowRendersTheSwitchOnAndRemoteRouteLine() throws {
+    func testTurningTheSwitchOnConfirmsTheShowAndRoutesItRemote() throws {
         let feedURL = try XCTUnwrap(URL(string: "https://feeds.example.test/confirmed.xml"))
         let fixture = try sendForAdFindingFixture(
             feedURL: feedURL, title: "The Evening Ledger", suffix: "ad-check-confirmed", hasKey: true
@@ -76,15 +76,9 @@ extension WiltedMacFeedPolicyViewTests {
         labeller.isEnabled = true
         XCTAssertTrue(fixture.board.setSendForAdFinding(true, for: fixture.feedID))
 
+        // The switch's text and the page header are read once, in the premium test above.
         XCTAssertEqual(fixture.board.adRoute(for: fixture.feedID), .remote)
         XCTAssertTrue(fixture.board.sendsForAdFinding(fixture.feedID))
-
-        let shown = try WiltedMacHeadless.showSectionText(fixture.content, .ads).joined(separator: " ")
-        XCTAssertTrue(shown.contains("Send this show for ad finding"), shown)
-        XCTAssertTrue(shown.contains("Selected for online ad finding"), shown)
-        XCTAssertFalse(shown.contains("Not sent"), shown)
-        let header = try WiltedMacHeadless.recognizedText(fixture.content, size: CGSize(width: 800, height: 620))
-        XCTAssertTrue(header.joined(separator: " ").contains("The Evening Ledger"), "\(header)")
     }
 
     /// A confirmed show at the daily limit identifies the wait and keeps its selection state.

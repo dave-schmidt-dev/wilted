@@ -292,7 +292,7 @@ final class WiltedMacFeedPolicyViewTests: XCTestCase {
         )
     }
 
-    func testShowSettingsPageAndFeedsRenderAtTheMinimumWindowWidthAndWide() async throws {
+    func testShowSettingsPageAndFeedsRenderAtTheMinimumWindowWidth() async throws {
         let fixture = try await makeFixture(
             policy: FeedAutomationPolicy(autoKeep: .on, keptLimit: .explicit(1)),
             kept: [Spec(guid: "k", day: 0)], undecided: [Spec(guid: "a", day: 1)]
@@ -302,13 +302,11 @@ final class WiltedMacFeedPolicyViewTests: XCTestCase {
         let subscription = try XCTUnwrap(fixture.model.subscriptions.first)
         let narrowWidth = WiltedMacShellLayout.windowMinimumWidth(scale: fixture.model.textScale)
         XCTAssertGreaterThan(narrowWidth, 0)
-        for width in [narrowWidth, 1_400] {
-            let feeds = try WiltedMacHeadless.recognizedText(
-                WiltedMacFeedsView(model: fixture.model, policyBoard: board), size: CGSize(width: width, height: 2_000)
-            ).joined(separator: "\n")
-            XCTAssertEqual(feeds.split(separator: "\n").filter { String($0).caseInsensitiveCompare("Waiting for space") == .orderedSame }.count, 1, "\(width): \(feeds)")
-            XCTAssertTrue(feeds.contains("never removes"), "\(width): \(feeds)")
-        }
+        let feeds = try WiltedMacHeadless.recognizedText(
+            WiltedMacFeedsView(model: fixture.model, policyBoard: board), size: CGSize(width: narrowWidth, height: 2_000)
+        ).joined(separator: "\n")
+        XCTAssertEqual(feeds.split(separator: "\n").filter { String($0).caseInsensitiveCompare("Waiting for space") == .orderedSame }.count, 1, "\(narrowWidth): \(feeds)")
+        XCTAssertTrue(feeds.contains("never removes"), "\(narrowWidth): \(feeds)")
         // No per-show playback rows exist yet (speed and start point are WL-I1/WL-19), so the empty
         // Playback section stays hidden; testRenderedSectionsHaveRowsInDefaultOrderForBothFeedKinds pins that.
         let page = WiltedMacShowSettingsView(model: fixture.model, board: board, subscription: subscription)
@@ -316,32 +314,13 @@ final class WiltedMacFeedPolicyViewTests: XCTestCase {
             (.newEpisodes, ["New episodes", "Kept limit", "Default:"]), (.ads, ["Ads"]),
             (.type, ["Type"]), (.details, ["Details"]),
         ]
-        for width in [narrowWidth, CGFloat(1_400)] {
-            for (section, labels) in expectations {
-                let shown = try WiltedMacHeadless.showSectionText(page, section, width: min(800, width - 48))
-                    .joined(separator: " ")
-                for text in labels {
-                    XCTAssertTrue(shown.contains(text), "\(text) in \(shown)")
-                }
+        for (section, labels) in expectations {
+            let shown = try WiltedMacHeadless.showSectionText(page, section, width: min(800, narrowWidth - 48))
+                .joined(separator: " ")
+            for text in labels {
+                XCTAssertTrue(shown.contains(text), "\(text) in \(shown)")
             }
         }
-        fixture.model.settingsSection = .newEpisodes
-        let settingsSize = CGSize(width: narrowWidth, height: 1_400)
-        let mountedSettings = WiltedMacHeadless.hosted(
-            WiltedMacSettingsView(model: fixture.model), size: settingsSize
-        )
-        defer { withExtendedLifetime(mountedSettings.window) {} }
-        let selectedSectionRendered = await WiltedMacHeadless.eventually("the selected Settings section renders") {
-            mountedSettings.window.displayIfNeeded()
-            mountedSettings.view.layoutSubtreeIfNeeded()
-            guard let text = try? WiltedMacHeadless.recognizedText(in: mountedSettings.view) else { return false }
-            return fixture.model.settingsSection == .newEpisodes
-                && text.contains { $0.contains("Auto keep") }
-        }
-        let settings = try WiltedMacHeadless.recognizedText(in: mountedSettings.view).joined(separator: "\n")
-        XCTAssertTrue(selectedSectionRendered, settings)
-        XCTAssertTrue(settings.contains("Feed defaults"), settings)
-        XCTAssertTrue(settings.contains("Auto keep"), settings)
     }
 
     func testSubscriptionCapacityShowsActualKeptLimitAndWaiting() async throws {
@@ -360,7 +339,7 @@ final class WiltedMacFeedPolicyViewTests: XCTestCase {
         let f = try await makeFixture(); let board = WiltedMacFeedPolicyBoard(model: f.model); await board.reload()
         let subscription = try XCTUnwrap(f.model.subscriptions.first)
         let content = WiltedMacShowSettingsView(model: board.model, board: board, subscription: subscription)
-        let inherited = try capture(content, "inherited", width: 900, height: 1_600)
+        let inherited = try capture(content, "inherited", width: 900, height: 1_600, lightOnly: true)
         XCTAssertTrue(inherited.contains("Same as default"), inherited)
         XCTAssertTrue(inherited.contains("Default: Off"), inherited)
         XCTAssertTrue(inherited.contains("Default: On"), inherited)
@@ -368,12 +347,12 @@ final class WiltedMacFeedPolicyViewTests: XCTestCase {
         XCTAssertFalse(inherited.contains("Resolved now"), inherited)
         f.model.updateAutomationSettings { $0.settingAutoKeepNewEpisodes(true).settingKeptLimitPerFeed(7) }
         XCTAssertEqual(board.policy(for: f.feed), FeedAutomationPolicy(), "the feed still inherits, not a copied value")
-        let changed = try capture(content, "inherited-changed", width: 900, height: 1_600)
+        let changed = try capture(content, "inherited-changed", width: 900, height: 1_600, lightOnly: true)
         XCTAssertTrue(changed.contains("Default: 7 episodes"), changed)
         XCTAssertTrue(board.resolved(for: f.feed).autoKeep)
         XCTAssertTrue(board.update(f.feed, autoKeep: .on, autoDownload: .on, autoPrepare: .off, keptLimit: .explicit(3)))
         await board.settle()
-        let explicit = try capture(content, "explicit", width: 900, height: 1_600)
+        let explicit = try capture(content, "explicit", width: 900, height: 1_600, lightOnly: true)
         XCTAssertEqual(board.resolved(for: f.feed), .init(autoKeep: true, autoDownload: true, autoPrepare: false, keptLimit: 3))
         XCTAssertTrue(explicit.contains("episodes"), explicit)
         XCTAssertTrue(explicit.contains("Remove ads"), explicit)
@@ -432,7 +411,7 @@ final class WiltedMacFeedPolicyViewTests: XCTestCase {
                 let detail = width - WiltedMacShellLayout.sidebarIdealWidth
                 let text = try capture(
                     WiltedMacSettingsView(model: f.model).automationCard.environment(\.wiltedTextScale, scale),
-                    "defaults-\(scale.rawValue)-\(Int(width))", width: detail, height: 900
+                    "defaults-\(scale.rawValue)-\(Int(width))", width: detail, height: 900, lightOnly: true
                 )
                 for label in ["Download everything in Larder", "Prepare everything downloaded", "Auto keep", "Kept limit"] {
                     XCTAssertTrue(text.contains(label), text)

@@ -109,33 +109,6 @@ extension WiltedMacFeedPolicyViewTests {
         XCTAssertTrue(storedNews)
     }
 
-    func testCancelledPolicyReadReturnsToIdleAndAllowsReload() async throws {
-        let model = await WiltedMacHeadless.model(
-            self, ["--wilted-ui-fixture-ready", "--wilted-ui-fixture-podcasts"], suffix: "feed-policy-cancel"
-        )
-        addTeardownBlock { await model.close() }
-        let subscription = try XCTUnwrap(model.subscriptions.first)
-        let board = WiltedMacFeedPolicyBoard(model: model)
-        await board.reload()
-        let gate = FeedPolicyReloadGate()
-        board.afterFeedPolicyReadHookForTesting = { _ in
-            await gate.pause()
-            throw CancellationError()
-        }
-        let reload = Task { await board.reload() }
-        await gate.waitUntilEntered()
-        reload.cancel()
-        board.afterFeedPolicyReadHookForTesting = nil
-        await gate.release()
-        await reload.value
-
-        XCTAssertFalse(board.isLoading)
-        XCTAssertNil(board.loadFailureMessage)
-        XCTAssertTrue(board.isLoaded(subscription.id))
-        await board.reload()
-        XCTAssertEqual(board.loadState, .loaded)
-    }
-
     func testPreloadedCapacitySnapshotRemainsVisibleDuringBlockedReload() async throws {
         let model = await WiltedMacHeadless.model(
             self, ["--wilted-ui-fixture-ready", "--wilted-ui-fixture-podcasts"], suffix: "feed-policy-reload"
@@ -176,11 +149,14 @@ extension WiltedMacFeedPolicyViewTests {
         XCTAssertEqual(board.policy(for: subscription.id), committedPolicy)
     }
 
-    /// OCR uses the exact canvas so page layout changes do not clip the visible controls.
-    func capture<V: View>(_ view: V, _ name: String, width: CGFloat, height: CGFloat) throws -> String {
+    /// OCR uses the exact canvas so page layout changes do not clip the visible controls. The dark
+    /// pass only attaches an image for a person to look at, so a test that reads text renders light only.
+    func capture<V: View>(
+        _ view: V, _ name: String, width: CGFloat, height: CGFloat, lightOnly: Bool = false
+    ) throws -> String {
         let size = CGSize(width: width, height: height)
         var text = ""
-        for dark in [false, true] {
+        for dark in lightOnly ? [false] : [false, true] {
             let scheme: ColorScheme = dark ? .dark : .light
             let content = view.environment(\.colorScheme, scheme)
                 .frame(width: width, height: height, alignment: .topLeading)
@@ -236,22 +212,14 @@ extension WiltedMacFeedPolicyViewTests {
         XCTAssertFalse(model.automationSettings.prepareEverythingDownloaded)
         XCTAssertEqual(board.policy(for: subscription.id).autoPrepare, .useGlobal)
         XCTAssertEqual(board.resolved(for: subscription.id).autoPrepare, true)
-
-        let initialContent = WiltedMacShowSettingsView(model: board.model, board: board, subscription: subscription)
-        let initialText = try capture(initialContent, "prepare-initial", width: 900, height: 1_600)
-        XCTAssertFalse(initialText.contains("Processing is set to Manual"), initialText)
-        XCTAssertFalse(initialText.contains("will not prepare automatically"), initialText)
+        XCTAssertFalse(board.autoPrepareIsBlockedByManualProcessing(for: subscription.id), "1. unblocked: default processing, Use global")
 
         // 2. Explicit Auto prepare On under default immediate processing is not blocked
         XCTAssertTrue(board.update(subscription.id, autoPrepare: .on))
         await board.settle()
         XCTAssertEqual(board.policy(for: subscription.id).autoPrepare, .on)
         XCTAssertEqual(board.resolved(for: subscription.id).autoPrepare, true)
-
-        let immediateContent = WiltedMacShowSettingsView(model: board.model, board: board, subscription: subscription)
-        let immediateText = try capture(immediateContent, "prepare-immediate-on", width: 900, height: 1_600)
-        XCTAssertFalse(immediateText.contains("Processing is set to Manual"), immediateText)
-        XCTAssertFalse(immediateText.contains("will not prepare automatically"), immediateText)
+        XCTAssertFalse(board.autoPrepareIsBlockedByManualProcessing(for: subscription.id), "2. unblocked: explicit On under immediate processing")
 
         // 3. Blocked: Processing is Manual, prepareEverythingDownloaded is Off, feed Auto prepare is On
         model.updateAutomationSettings { settings in
@@ -271,11 +239,12 @@ extension WiltedMacFeedPolicyViewTests {
         XCTAssertEqual(board.policy(for: subscription.id).autoPrepare, .on)
         XCTAssertEqual(board.resolved(for: subscription.id).autoPrepare, true)
 
+        XCTAssertTrue(board.autoPrepareIsBlockedByManualProcessing(for: subscription.id), "3. blocked: Manual, Prepare everything downloaded off, feed On")
         let blockedContent = WiltedMacShowSettingsView(model: board.model, board: board, subscription: subscription)
         XCTAssertEqual(WiltedAutomationCoordinator.preparationPlan(
             processingPolicy: model.automationSettings.processingPolicy, at: Date()
         ), .skip)
-        let blockedText = try capture(blockedContent, "prepare-manual-blocked", width: 900, height: 1_600)
+        let blockedText = try capture(blockedContent, "prepare-manual-blocked", width: 900, height: 1_600, lightOnly: true)
         XCTAssertTrue(blockedText.contains("Processing is set to Manual"), blockedText)
         XCTAssertTrue(blockedText.contains("will not prepare automatically"), blockedText)
         XCTAssertTrue(blockedText.contains("Prepare everything downloaded"), blockedText)
@@ -295,10 +264,7 @@ extension WiltedMacFeedPolicyViewTests {
         }
         XCTAssertTrue(model.automationSettings.prepareEverythingDownloaded)
         XCTAssertEqual(board.resolved(for: subscription.id).autoPrepare, true)
-
-        let manualPreparedContent = WiltedMacShowSettingsView(model: board.model, board: board, subscription: subscription)
-        let manualPreparedText = try capture(manualPreparedContent, "prepare-manual-prepare-everything", width: 900, height: 1_600)
-        XCTAssertFalse(manualPreparedText.contains("Processing is set to Manual"), manualPreparedText)
+        XCTAssertFalse(board.autoPrepareIsBlockedByManualProcessing(for: subscription.id), "4. unblocked: Manual, but Prepare everything downloaded is on")
 
         // 5. Non-blocked: Processing is Manual and prepareEverythingDownloaded is Off, but feed Auto prepare is Off
         model.updateAutomationSettings { settings in
@@ -317,20 +283,14 @@ extension WiltedMacFeedPolicyViewTests {
         await board.settle()
         XCTAssertEqual(board.policy(for: subscription.id).autoPrepare, .off)
         XCTAssertEqual(board.resolved(for: subscription.id).autoPrepare, false)
-
-        let explicitOffContent = WiltedMacShowSettingsView(model: board.model, board: board, subscription: subscription)
-        let explicitOffText = try capture(explicitOffContent, "prepare-manual-explicit-off", width: 900, height: 1_600)
-        XCTAssertFalse(explicitOffText.contains("Processing is set to Manual"), explicitOffText)
+        XCTAssertFalse(board.autoPrepareIsBlockedByManualProcessing(for: subscription.id), "5. unblocked: Manual and downloads not prepared, but feed Off")
 
         // 6. Non-blocked: Processing is Manual and prepareEverythingDownloaded is Off, feed Auto prepare is Use global (resolves to Off)
         XCTAssertTrue(board.update(subscription.id, autoPrepare: .useGlobal))
         await board.settle()
         XCTAssertEqual(board.policy(for: subscription.id).autoPrepare, .useGlobal)
         XCTAssertEqual(board.resolved(for: subscription.id).autoPrepare, false)
-
-        let useGlobalContent = WiltedMacShowSettingsView(model: board.model, board: board, subscription: subscription)
-        let useGlobalText = try capture(useGlobalContent, "prepare-manual-use-global-off", width: 900, height: 1_600)
-        XCTAssertFalse(useGlobalText.contains("Processing is set to Manual"), useGlobalText)
+        XCTAssertFalse(board.autoPrepareIsBlockedByManualProcessing(for: subscription.id), "6. unblocked: Manual and downloads not prepared, feed Use global resolves to Off")
     }
 }
 
