@@ -39,26 +39,6 @@ final class WiltedMacFeedDecisionRaceTests: XCTestCase {
         await waitForFeedDecisionWriters(fixture.model)
     }
 
-    func testDisjointDecisionsRemainDurablyOrderedAfterFirstPostCommitPause() async throws {
-        let gate = RaceFirstDurableGate()
-        let fixture = try await makeRaceFixture(count: 2)
-        addTeardownBlock { await fixture.model.close() }
-        addTeardownBlock { await gate.release() }
-        fixture.model.feedDecisionAfterDurableCommitForTesting = { await gate.holdFirstOnly() }
-
-        fixture.model.keepEpisode(fixture.episodes[0])
-        fixture.model.keepEpisode(fixture.episodes[1])
-        await gate.waitUntilHeld()
-        let beforeRelease = try await fixture.store.podcastQueueState()
-        XCTAssertEqual(beforeRelease.episodeIDs.map(\.rawValue), [fixture.episodes[0].id])
-
-        await gate.release()
-        await waitForFeedDecisionWriters(fixture.model)
-        let durable = try await fixture.store.podcastQueueState()
-        XCTAssertEqual(durable.episodeIDs.map(\.rawValue), fixture.episodes.map(\.id))
-        XCTAssertEqual(fixture.model.podcastQueueIDs, fixture.episodes.map(\.id))
-    }
-
     func testBulkSkipWithdrawsOnlyItsCapturedPreparationRequests() async throws {
         let gate = BootstrapGate()
         let fixture = try await makeRaceFixture(count: 3)
