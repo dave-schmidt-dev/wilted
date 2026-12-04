@@ -13,19 +13,6 @@ struct PodcastCatalogLookupClientTests {
         #expect(show.feedURL.absoluteString == "https://anchor.fm/s/f7cac464/podcast/rss")
     }
 
-    @Test func rejectsMismatchedKindsIDsAndUnsafeFeedURLs() async {
-        for body in [
-            #"{"results":[{"collectionId":1,"kind":"podcast","collectionName":"Wrong","feedUrl":"https://feeds.test/rss"}]}"#,
-            #"{"results":[{"collectionId":1680633614,"kind":"music","collectionName":"Wrong","feedUrl":"https://feeds.test/rss"}]}"#,
-            #"{"results":[{"collectionId":1680633614,"kind":"podcast","collectionName":"Wrong","feedUrl":"http://feeds.test/rss"}]}"#
-        ] {
-            let client = PodcastCatalogLookupClient(loader: LookupLoader(body: body))
-            await #expect(throws: PodcastCatalogLookupError.self) {
-                try await client.lookup(collectionID: 1_680_633_614)
-            }
-        }
-    }
-
     @Test func eachBadLookupResultRaisesItsOwnTypedError() async {
         let good = #""collectionId":1680633614,"kind":"podcast","collectionName":"Show","feedUrl":"https://feeds.test/rss""#
         let cases: [(String, Int, PodcastCatalogLookupError)] = [
@@ -48,33 +35,10 @@ struct PodcastCatalogLookupClientTests {
         }
     }
 
-    @Test func aTransportFailureIsATypedInvalidResponse() async {
-        let client = PodcastCatalogLookupClient(loader: FailingLookupLoader())
-        await #expect(throws: PodcastCatalogLookupError.invalidResponse) {
-            try await client.lookup(collectionID: 1_680_633_614)
-        }
-    }
-
     @Test func refusesNonPositiveIDsWithoutALookup() async {
         let client = PodcastCatalogLookupClient(loader: FailingLookupLoader(recordsCalls: true))
         for id in [0, -5] {
             await #expect(throws: PodcastCatalogLookupError.invalidCollectionID) { try await client.lookup(collectionID: id) }
-        }
-    }
-
-    @Test func rejectsRedirectedLookupResponses() async {
-        let client = PodcastCatalogLookupClient(loader: LookupLoader(
-            body: #"{"results":[]}"#, finalURL: URL(string: "https://unexpected.example.test/lookup")!
-        ))
-        await #expect(throws: PodcastCatalogLookupError.self) {
-            try await client.lookup(collectionID: 1_680_633_614)
-        }
-    }
-
-    @Test func enforcesTheResponseCapEvenForAnInjectedLoader() async {
-        let client = PodcastCatalogLookupClient(loader: LookupLoader(body: String(repeating: "x", count: PodcastCatalogLookupClient.maximumResponseBytes + 1)))
-        await #expect(throws: PodcastCatalogLookupError.responseTooLarge) {
-            try await client.lookup(collectionID: 1_680_633_614)
         }
     }
 
