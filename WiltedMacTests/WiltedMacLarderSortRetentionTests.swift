@@ -110,8 +110,15 @@ final class WiltedMacLarderSortRetentionTests: XCTestCase {
         )
     }
 
-    func testAgeDescendingSortSurvivesNaturalCompletion() async throws {
-        let rig = try await makeRig("natural-completion")
+    func testAgeDescendingSortSurvivesNaturalCompletionAndModelRebuild() async throws {
+        let suite = WiltedMacTestPreferences.suiteName("rebuild-retention")
+        guard let preferences = UserDefaults(suiteName: suite) else {
+            return XCTFail("Unable to create test preferences suite")
+        }
+        preferences.removePersistentDomain(forName: suite)
+        defer { preferences.removePersistentDomain(forName: suite) }
+
+        let rig = try await makeRig("rebuild-rig", preferences: preferences)
         rig.model.larderSort = .age
         rig.model.larderSortDirection = .descending
         await WiltedMacHeadless.eventually("sort settles") { !rig.model.isApplyingLarderSort }
@@ -140,51 +147,21 @@ final class WiltedMacLarderSortRetentionTests: XCTestCase {
             decisionLogs.contains { $0.contains("advance.decision chosen=\(displayedSuccessor.id) reason=first_ready_row") },
             "natural advance reached automatic advance decision"
         )
-        XCTAssertEqual(rig.model.currentPodcastEpisodeID, displayedSuccessor.id)
         XCTAssertTrue(rig.model.isPlaying)
         XCTAssertFalse(rig.model.isLarderQueuePlayback)
         XCTAssertEqual(rig.model.podcastOperationMessage, "Finished \(first.title).")
 
-        // Assert sort and direction preferences survived natural advance
+        // Sort and direction preferences survived natural advance
         XCTAssertEqual(rig.model.larderSort, .age, "natural advance must not reset larderSort to .custom")
         XCTAssertEqual(rig.model.larderSortDirection, .descending)
         XCTAssertEqual(
-            rig.preferences.string(forKey: WiltedMacModel.larderSortPreferenceKey),
+            preferences.string(forKey: WiltedMacModel.larderSortPreferenceKey),
             WiltedMacLarderSort.age.canonical.rawValue
         )
         XCTAssertEqual(
-            rig.preferences.string(forKey: WiltedMacModel.larderSortDirectionPreferenceKey),
+            preferences.string(forKey: WiltedMacModel.larderSortDirectionPreferenceKey),
             WiltedMacLarderSortDirection.descending.rawValue
         )
-    }
-
-    func testAgeDescendingSortSurvivesModelRebuild() async throws {
-        let suite = WiltedMacTestPreferences.suiteName("rebuild-retention")
-        guard let preferences = UserDefaults(suiteName: suite) else {
-            return XCTFail("Unable to create test preferences suite")
-        }
-        preferences.removePersistentDomain(forName: suite)
-        defer { preferences.removePersistentDomain(forName: suite) }
-
-        let rig = try await makeRig("rebuild-rig", preferences: preferences)
-        rig.model.larderSort = .age
-        rig.model.larderSortDirection = .descending
-        await WiltedMacHeadless.eventually("sort settles") { !rig.model.isApplyingLarderSort }
-
-        let first = try XCTUnwrap(rig.model.episodes.first { $0.id == rig.firstID.rawValue })
-        rig.model.playEpisode(first)
-        await rig.model.waitForPlaybackOperationForTesting()
-
-
-        let displayedSuccessor = try XCTUnwrap(rig.model.larderUnfilteredEpisodes(in: .playable)
-            .first { $0.id != rig.firstID.rawValue && rig.model.canPlayEpisode($0) })
-        await rig.model.simulatePodcastPlaybackReachedEndForTesting()
-        rig.model.simulatePodcastPlaybackFinishedForTesting()
-        await rig.model.waitForPlaybackOperationForTesting()
-
-        await WiltedMacHeadless.eventually("natural advance selects successor") {
-            rig.model.currentPodcastEpisodeID == displayedSuccessor.id && rig.model.isPlaying
-        }
 
         let durableBeforeRebuild = try await rig.store.podcastQueueState()
         XCTAssertEqual(durableBeforeRebuild.currentEpisodeID?.rawValue, displayedSuccessor.id)
