@@ -154,49 +154,42 @@ final class WiltedMacPlaylistDiscoverabilityTests: XCTestCase {
     // MARK: - Playlist kind in the sidebar
 
     func testSidebarShowsPlaylistKindsAndUniqueNamesAtItsActualWidth() async throws {
-        let model = sidebarKindFixture()
-        let width = WiltedTheme.scaled(WiltedMacShellLayout.sidebarIdealWidth, scale: model.textScale)
-        let size = CGSize(width: width, height: 520)
-        XCTAssertEqual(width, 168)
-
-        for scheme in [ColorScheme.light, .dark] {
-            let bitmap = try renderSidebar(model, mode: .full, scheme: scheme, size: size)
-            XCTAssertEqual(bitmap.pixelsWide, Int(width * 2), "the sidebar receives its actual point width")
-            let attachment = XCTAttachment(
-                data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])),
-                uniformTypeIdentifier: "public.png")
-            attachment.name = "playlist-kinds-full-\(scheme == .dark ? "dark" : "light")"
-            attachment.lifetime = .keepAlways
-            add(attachment)
-
-            let text = try recognizedText(in: bitmap).joined(separator: " ")
-            for expected in ["Kitchen", "Unplayed", "Manual", "Smart"] {
-                XCTAssertTrue(text.localizedCaseInsensitiveContains(expected),
-                              "The full sidebar keeps \(expected) visible at width \(width): \(text)")
-            }
-        }
-        await model.close()
-    }
-
-    func testSidebarPlaylistShortNamesStayReadableAtItsActualWidth() async throws {
-        let model = WiltedMacModel(arguments: [], preferences: WiltedMacTestPreferences.ephemeral())
-        model.setTextScale(.standard)
-        model.playlists.playlists = [
+        let shortNames = WiltedMacModel(arguments: [], preferences: WiltedMacTestPreferences.ephemeral())
+        shortNames.setTextScale(.standard)
+        shortNames.playlists.playlists = [
             Playlist(id: "manual-short", name: "Morning Walk", kind: .manual, matchAll: true, sortIndex: 0),
             Playlist(id: "smart-short", name: "Unplayed Shorts", kind: .automatic, matchAll: true, sortIndex: 1),
         ]
-        let width = WiltedTheme.scaled(WiltedMacShellLayout.sidebarIdealWidth, scale: model.textScale)
-        let size = CGSize(width: width, height: 520)
+        let cases: [(label: String, model: WiltedMacModel, expected: [String])] = [
+            ("kinds and long names", sidebarKindFixture(), ["Kitchen", "Unplayed", "Manual", "Smart"]),
+            ("short names", shortNames, ["Morning Walk", "Unplayed Shorts"])
+        ]
 
-        for scheme in [ColorScheme.light, .dark] {
-            let bitmap = try renderSidebar(model, mode: .full, scheme: scheme, size: size)
-            let text = try recognizedText(in: bitmap).joined(separator: " ")
-            for expected in ["Morning Walk", "Unplayed Shorts"] {
-                XCTAssertTrue(text.localizedCaseInsensitiveContains(expected),
-                              "The playlist name stays readable at width \(width): \(text)")
+        for (label, model, expectedTexts) in cases {
+            let width = WiltedTheme.scaled(WiltedMacShellLayout.sidebarIdealWidth, scale: model.textScale)
+            let size = CGSize(width: width, height: 520)
+            XCTAssertEqual(width, 168, label)
+
+            for scheme in [ColorScheme.light, .dark] {
+                let bitmap = try renderSidebar(model, mode: .full, scheme: scheme, size: size)
+                XCTAssertEqual(bitmap.pixelsWide, Int(width * 2),
+                               "\(label): the sidebar receives its actual point width")
+                let attachment = XCTAttachment(
+                    data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])),
+                    uniformTypeIdentifier: "public.png")
+                attachment.name = "playlist-kinds-full-\(label.replacingOccurrences(of: " ", with: "-"))"
+                    + "-\(scheme == .dark ? "dark" : "light")"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+
+                let text = try recognizedText(in: bitmap).joined(separator: " ")
+                for expected in expectedTexts {
+                    XCTAssertTrue(text.localizedCaseInsensitiveContains(expected),
+                                  "\(label): the full sidebar keeps \(expected) visible at width \(width) in \(scheme): \(text)")
+                }
             }
+            await model.close()
         }
-        await model.close()
     }
 
     func testPlaylistRailIsIconOnlyAtItsActualWidth() async throws {
