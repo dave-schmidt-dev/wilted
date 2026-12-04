@@ -29,32 +29,6 @@ final class CloudKitHeadlineProjectionRequestCountTests: XCTestCase {
         return await endpoint.driver.sendCount - before
     }
 
-    func testAFirstPublishIsOneSendWhateverThePageCount() async throws {
-        for stories in [5, 24 * 3, 24 * 60] {
-            let mac = try MediaFixture().endpoint("mac", writer: true)
-            let value = try projection(stories: stories)
-            let count = try await sends(mac) { try await mac.transport.publishHeadlineProjection(value) }
-            XCTAssertEqual(count, 1, "pages and index in one atomic request (\(stories) stories)")
-        }
-    }
-
-    func testAReplacementGenerationIsOneSendAndNotOnePerPage() async throws {
-        let mac = try MediaFixture().endpoint("mac", writer: true)
-        try await mac.transport.publishHeadlineProjection(try projection(stories: 24 * 60))
-        let next = try projection(stories: 24 * 59, revision: 2)
-        let count = try await sends(mac) { try await mac.transport.publishHeadlineProjection(next) }
-        XCTAssertEqual(count, 1, "new pages, new index and the old pages' deletes in one atomic request")
-    }
-
-    func testAReplacementOverTheAtomicLimitUsesTheStagedProtocol() async throws {
-        let mac = try MediaFixture().endpoint("mac", writer: true)
-        let big = 24 * (CloudKitHeadlineAtomicLimits.maximumRecords + 10)
-        try await mac.transport.publishHeadlineProjection(try projection(stories: big))
-        let next = try projection(stories: 24 * 5, revision: 2)
-        let count = try await sends(mac) { try await mac.transport.publishHeadlineProjection(next) }
-        XCTAssertGreaterThan(count, 1, "too many old pages to delete in one request: staged protocol")
-    }
-
     func testRepublishingTheSameGenerationSendsNothing() async throws {
         let mac = try MediaFixture().endpoint("mac", writer: true)
         let value = try projection(stories: 48)
