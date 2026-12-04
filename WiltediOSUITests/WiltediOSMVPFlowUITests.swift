@@ -362,53 +362,57 @@ final class WiltediOSMVPFlowUITests: XCTestCase {
         assertNoLiveTransport(in: app)
     }
 
-    /// The native cancel action keeps the real saved mirror despite an empty fixture Mac queue.
-    func testLibraryRootKeepHeldPreservesSavedLibraryAndDownloads() {
+    /// One held-account launch, two steps in the order the state allows: the native cancel action ("Keep held")
+    /// first, which must leave the saved library and downloads intact, then the confirm action ("Replace saved
+    /// library"), which is destructive and so comes last. Each step is a labelled activity, so a failure names it.
+    func testLibraryRootHeldAccountKeepHeldThenConfirmedReplacementJourney() {
         let app = launchLibraryRoot(.heldAccount)
-        let review = openHeldSettings(in: app)
+        var review = openHeldSettings(in: app)
         assertCachedEpisodes(2, in: app)
-        review.tap()
-        guard let alert = accountAlert(in: app),
-              let action = accountAlertAction(identifier: "wilted-account-keep-held", label: "Keep held", in: alert) else { return }
-        action.tap()
-        XCTAssertTrue(waitForDisappearance(of: alert))
-        XCTAssertTrue(review.exists)
-        assertCachedEpisodes(2, in: app)
-        app.buttons["wilted-library-settings-done"].tap()
-        for episode in 1...2 {
-            XCTAssertTrue(app.descendants(matching: .any)["wilted-library-row-fixture-episode-\(episode)"].exists)
-        }
-        XCTAssertFalse(app.descendants(matching: .any)["wilted-library-empty"].exists)
-        _ = openHeldSettings(in: app)
-        assertCachedEpisodes(2, in: app)
-        assertNoLiveTransport(in: app)
-    }
 
-    /// Native approval executes production recovery, removes scratch audio and fetches the empty Mac.
-    func testLibraryRootConfirmedReplacementClearsDownloadsAndFetchesEmptyLibrary() {
-        let app = launchLibraryRoot(.heldAccount)
-        let review = openHeldSettings(in: app)
-        assertCachedEpisodes(2, in: app)
-        review.tap()
-        guard let alert = accountAlert(in: app),
-              let action = accountAlertAction(identifier: "wilted-account-confirm", label: "Replace saved library", in: alert) else { return }
-        action.tap()
-        XCTAssertTrue(waitForDisappearance(of: alert))
-        XCTAssertTrue(waitForDisappearance(of: review))
-        let status = app.staticTexts["wilted-library-settings-sync-status"]
-        XCTAssertTrue(waitForPrefix("Fetched · ", on: status), status.label)
-        let count = app.staticTexts["wilted-library-settings-cache-size"]
-        XCTAssertTrue(waitForLabel("None", on: count), count.label)
-        app.buttons["wilted-library-settings-done"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["wilted-library-empty"].waitForExistence(timeout: 10))
-        for episode in 1...2 {
-            XCTAssertFalse(app.descendants(matching: .any)["wilted-library-row-fixture-episode-\(episode)"].exists)
+        XCTContext.runActivity(named: "Keep held preserves the saved library and downloads") { _ in
+            review.tap()
+            guard let alert = accountAlert(in: app),
+                  let action = accountAlertAction(identifier: "wilted-account-keep-held", label: "Keep held", in: alert) else { return }
+            action.tap()
+            XCTAssertTrue(waitForDisappearance(of: alert), "keep held: the alert closes")
+            XCTAssertTrue(review.exists, "keep held: the review button is still offered")
+            assertCachedEpisodes(2, in: app)
+            app.buttons["wilted-library-settings-done"].tap()
+            for episode in 1...2 {
+                XCTAssertTrue(app.descendants(matching: .any)["wilted-library-row-fixture-episode-\(episode)"].exists,
+                              "keep held: episode \(episode) is still listed")
+            }
+            XCTAssertFalse(app.descendants(matching: .any)["wilted-library-empty"].exists, "keep held: the library is not empty")
+            review = openHeldSettings(in: app)
+            assertCachedEpisodes(2, in: app)
+            assertNoLiveTransport(in: app)
         }
-        XCTAssertFalse(app.buttons["wilted-player-mini-toggle"].exists)
-        _ = settingsSyncStatus(in: app)
-        XCTAssertFalse(app.buttons["wilted-use-current-account"].exists)
-        assertCachedEpisodes(0, in: app)
-        assertNoLiveTransport(in: app)
+
+        XCTContext.runActivity(named: "Confirmed replacement clears downloads and fetches the empty library") { _ in
+            review.tap()
+            guard let alert = accountAlert(in: app),
+                  let action = accountAlertAction(identifier: "wilted-account-confirm", label: "Replace saved library", in: alert) else { return }
+            action.tap()
+            XCTAssertTrue(waitForDisappearance(of: alert), "confirm: the alert closes")
+            XCTAssertTrue(waitForDisappearance(of: review), "confirm: the review button goes away")
+            let status = app.staticTexts["wilted-library-settings-sync-status"]
+            XCTAssertTrue(waitForPrefix("Fetched · ", on: status), "confirm: " + status.label)
+            let count = app.staticTexts["wilted-library-settings-cache-size"]
+            XCTAssertTrue(waitForLabel("None", on: count), "confirm: " + count.label)
+            app.buttons["wilted-library-settings-done"].tap()
+            XCTAssertTrue(app.descendants(matching: .any)["wilted-library-empty"].waitForExistence(timeout: 10),
+                          "confirm: the library is empty")
+            for episode in 1...2 {
+                XCTAssertFalse(app.descendants(matching: .any)["wilted-library-row-fixture-episode-\(episode)"].exists,
+                               "confirm: episode \(episode) is gone")
+            }
+            XCTAssertFalse(app.buttons["wilted-player-mini-toggle"].exists, "confirm: no mini player")
+            _ = settingsSyncStatus(in: app)
+            XCTAssertFalse(app.buttons["wilted-use-current-account"].exists, "confirm: no review button")
+            assertCachedEpisodes(0, in: app)
+            assertNoLiveTransport(in: app)
+        }
     }
 
     private func openHeldSettings(in app: XCUIApplication) -> XCUIElement {
