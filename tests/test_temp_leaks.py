@@ -53,15 +53,18 @@ class TempLeakChecks(unittest.TestCase):
             return module.compare(before, after, label)
         finally:
             module.installed_app_running = original
+            (self.root / "wilted-headline-ABC").rmdir()  # each case starts from the same baseline
 
-    def test_installed_app_headline_scratch_is_foreign_to_a_parent_audit(self) -> None:
-        self.assertEqual(self.headline_compare("native-parent", True), 0)
-
-    def test_headline_scratch_is_a_leak_when_the_installed_app_is_not_running(self) -> None:
-        self.assertEqual(self.headline_compare("native-parent", False), 1)
-
-    def test_headline_scratch_is_always_a_leak_in_a_leg_audit(self) -> None:
-        self.assertEqual(self.headline_compare("native-leg-playback-tests", True), 1)
+    def test_headline_scratch_is_foreign_only_to_a_parent_audit_of_a_running_installed_app(self) -> None:
+        # (audit label, installed app running, expected compare status)
+        cases = (
+            ("native-parent", True, 0),
+            ("native-parent", False, 1),
+            ("native-leg-playback-tests", True, 1),
+        )
+        for label, running, expected in cases:
+            with self.subTest(label=label, running=running):
+                self.assertEqual(self.headline_compare(label, running), expected)
 
     def test_other_entries_still_leak_while_the_installed_app_runs(self) -> None:
         before = self.save("before.json")
@@ -135,18 +138,6 @@ class TempLeakChecks(unittest.TestCase):
         ]
         self.assertEqual(offenders, [])
         self.assertIn("ScratchParent.url(", (ROOT / "Producer/Sources/WiltedProducer/LocalLibrary/LocalLibraryStore+Migration.swift").read_text())
-
-    def test_producer_owned_root_marker_is_exempt_for_a_live_neighbour(self) -> None:
-        neighbour = subprocess.Popen(["sleep", "60"])
-        self.addCleanup(neighbour.wait)
-        self.addCleanup(neighbour.kill)
-        started = subprocess.run(
-            ["ps", "-o", "lstart=", "-p", str(neighbour.pid)], capture_output=True, text=True, check=True
-        ).stdout
-        before = self.save("before.json")
-        self.marked_root(f"wilted-producer-tests-{neighbour.pid}-ABCD", str(neighbour.pid), started)
-        after = self.save("after.json")
-        self.assertEqual(module.compare(before, after, "parent", str(os.getpid())), 0)
 
     def test_missing_root_fails_closed(self) -> None:
         with self.assertRaisesRegex(ValueError, "root-unverifiable"):

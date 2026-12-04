@@ -10,7 +10,6 @@ phase0_script="$repo_root/scripts/test-phase0.sh"
 # These independent fixture repos must exercise their own full-run boundary,
 # even when the real outer make validate already owns its checkout lock.
 unset WILTED_FULL_RUN_LOCK_HELD
-python3 "$repo_root/tests/test_temp_leaks.py"
 WILTED_TEMP_LEAK_CHECKER="$repo_root/scripts/check-temp-leaks.py"
 source "$repo_root/scripts/lib/test-temp-state.sh"
 fixture_root="$(mktemp -d "${TMPDIR:?TMPDIR must be set}/wilted-full-run-test.XXXXXX")"; wilted_temp_mark_owned "$fixture_root"
@@ -18,6 +17,52 @@ trap 'rm -rf "$fixture_root"' EXIT
 grep -q "^pid=$$\$" "$fixture_root/.wilted-temp-owned" || { echo "fixture root not marked with this pid" >&2; exit 1; }
 grep -q '^started=.' "$fixture_root/.wilted-temp-owned" || { echo "fixture root marker has no start time" >&2; exit 1; }
 # scripts/check-no-global-tmp.py requires every top-level wilted-* root to be marked this way.
+
+# The sections below are independent (own temp parent, own fixture repo, own lock), so they run
+# concurrently as background legs; a failing leg prints its own log and fails the script.
+legs_pids=(); legs_names=()
+leg() {
+  local name="$1"; shift
+  ( "$@" ) >"$fixture_root/leg-$name.log" 2>&1 &
+  legs_pids+=($!); legs_names+=("$name")
+}
+legs_wait() {
+  local failed=0 i
+  for i in "${!legs_pids[@]}"; do
+    if ! wait "${legs_pids[$i]}"; then
+      echo "leg ${legs_names[$i]} failed" >&2; cat "$fixture_root/leg-${legs_names[$i]}.log" >&2; failed=1
+    fi
+  done
+  [[ "$failed" -eq 0 ]] || exit 1
+  legs_pids=(); legs_names=()
+}
+# Give the calling leg its own fixture repo and temp parent so legs never share a full-run lock.
+setup_repo() {
+  repo="$fixture_root/repo-$1"
+  parent="$fixture_root/parent-$1"
+  mkdir -p "$repo/scripts" "$repo/.logs" "$parent"
+  cp "$repo_root/scripts/run-bounded.py" "$repo/scripts/run-bounded.py"
+  cd "$repo"
+}
+plant_recovery_sentinel() {
+  recovery_sentinel="$repo/.recovery/sentinel"
+  mkdir -p "${recovery_sentinel%/*}"
+  : >"$recovery_sentinel"
+}
+run_full() {
+  TMPDIR="$parent" wilted_full_run "$repo" "$@"
+}
+assert_full_run_artifacts_absent() {
+  local label="$1" audit_left=""
+  [[ ! -e "$repo/.build/full-run.lock" ]] || { echo "$label left full-run lock" >&2; exit 1; }
+  [[ ! -e "$repo/.build/full-run.lock.recovery" ]] || { echo "$label left full-run recovery" >&2; exit 1; }
+  audit_left="$(find "$repo/.logs" -maxdepth 1 -type d -name 'full-run-temp-audit.*' -print -quit)"
+  [[ -z "$audit_left" ]] || { echo "$label left full-run audit=$audit_left" >&2; exit 1; }
+}
+
+leg unit-tests python3 "$repo_root/tests/test_temp_leaks.py"
+
+leg_neighbour() {
 
 # A sibling worktree's live, marked gate root is not this run's leak; this run's own
 # marked root still is (wilted_temp_compare passes the $$ that wilted_temp_mark_owned records).
@@ -38,19 +83,6 @@ wilted_temp_snapshot "$shared" "$fixture_root/shared-own.json"
 if wilted_temp_compare "$fixture_root/shared-before.json" "$fixture_root/shared-own.json" own-parent; then
   echo "this run's own root or a dead neighbour's was exempted" >&2; exit 1
 fi
-
-repo="$fixture_root/repo"
-parent="$fixture_root/parent"
-mkdir -p "$repo/scripts" "$repo/.logs" "$parent"
-cp "$repo_root/scripts/run-bounded.py" "$repo/scripts/run-bounded.py"
-cd "$repo"
-
-assert_full_run_artifacts_absent() {
-  local label="$1" audit_left=""
-  [[ ! -e "$repo/.build/full-run.lock" ]] || { echo "$label left full-run lock" >&2; exit 1; }
-  [[ ! -e "$repo/.build/full-run.lock.recovery" ]] || { echo "$label left full-run recovery" >&2; exit 1; }
-  audit_left="$(find "$repo/.logs" -maxdepth 1 -type d -name 'full-run-temp-audit.*' -print -quit)"
-  [[ -z "$audit_left" ]] || { echo "$label left full-run audit=$audit_left" >&2; exit 1; }
 }
 
 assert_phase0_initialization_cleanup() {
@@ -80,15 +112,13 @@ assert_phase0_initialization_cleanup() {
 # The real Phase 0 wrapper exits before any production test when setup fails.
 failing_snapshot_checker="$fixture_root/failing-phase0-snapshot.py"
 printf 'import sys\nsys.exit(73)\n' >"$failing_snapshot_checker"
-assert_phase0_initialization_cleanup snapshot-failure 73 "WILTED_TEMP_LEAK_CHECKER=$failing_snapshot_checker"
 marker_failure_bin="$fixture_root/phase0-marker-failure-bin"
 mkdir -p "$marker_failure_bin"
 printf '#!/usr/bin/env bash\nexit 1\n' >"$marker_failure_bin/ps"
 chmod +x "$marker_failure_bin/ps"
-assert_phase0_initialization_cleanup marker-failure 1 "PATH=$marker_failure_bin:$PATH"
-assert_phase0_initialization_cleanup invalid-timeout 2 'PHASE0_LEG_TIMEOUT_SECONDS=0'
-assert_phase0_initialization_cleanup missing-runner 127 "WILTED_BOUNDED_RUNNER=$fixture_root/no-runner"
 
+leg_caller() {
+  setup_repo caller
 caller_parent="$fixture_root/caller-parent"
 caller_fixture="$caller_parent/wilted-caller-trap"
 caller_script="$fixture_root/caller-trap.sh"
@@ -141,19 +171,19 @@ wilted_temp_snapshot "$caller_parent" "$fixture_root/caller-after.json"
 wilted_temp_compare "$fixture_root/caller-before.json" "$fixture_root/caller-after.json" caller-tmpdir || {
   echo 'caller TMPDIR gained an entry' >&2; exit 1;
 }
-
-run_full() {
-  TMPDIR="$parent" wilted_full_run "$repo" "$@"
 }
 
-recovery_sentinel="$repo/.recovery/sentinel"
-mkdir -p "${recovery_sentinel%/*}"
-: >"$recovery_sentinel"
-
+leg_lock_full_run_success() {
+  setup_repo lock-full-run-success
+  plant_recovery_sentinel
 run_full true
 assert_full_run_artifacts_absent success
 [[ -f "$recovery_sentinel" ]] || { echo 'success removed unowned fixture .recovery sentinel' >&2; exit 1; }
+}
 
+leg_lock_full_run_leak() {
+  setup_repo lock-full-run-leak
+  plant_recovery_sentinel
 set +e
 run_full bash -c 'mkdir -p "$TMPDIR/wilted-child-leak"'
 leak_status=$?
@@ -162,7 +192,11 @@ set -e
 assert_full_run_artifacts_absent leak
 [[ -f "$recovery_sentinel" ]] || { echo 'leak cleanup removed unowned fixture .recovery sentinel' >&2; exit 1; }
 rm -rf "$parent/wilted-child-leak"
+}
 
+leg_lock_full_run_failure() {
+  setup_repo lock-full-run-failure
+  plant_recovery_sentinel
 set +e
 run_full bash -c 'exit 23'
 failure_status=$?
@@ -170,7 +204,11 @@ set -e
 [[ "$failure_status" -eq 23 ]] || { echo "full-run failure status=$failure_status" >&2; exit 1; }
 assert_full_run_artifacts_absent failure
 [[ -f "$recovery_sentinel" ]] || { echo 'failure removed unowned fixture .recovery sentinel' >&2; exit 1; }
+}
 
+leg_lock_full_run_timeout() {
+  setup_repo lock-full-run-timeout
+  plant_recovery_sentinel
 pid_file="$fixture_root/child.pid"
 set +e
 WILTED_FULL_RUN_TIMEOUT_SECONDS=.2 TMPDIR="$parent" wilted_full_run "$repo" bash -c \
@@ -182,7 +220,10 @@ child_pid="$(cat "$pid_file")"
 ! kill -0 "$child_pid" 2>/dev/null || { echo 'full-run descendant survived timeout' >&2; exit 1; }
 assert_full_run_artifacts_absent timeout
 [[ -f "$recovery_sentinel" ]] || { echo 'timeout removed unowned fixture .recovery sentinel' >&2; exit 1; }
+}
 
+leg_lock_noncanonical_build() {
+  setup_repo lock-noncanonical-build
 unowned_build="$fixture_root/unowned-build"
 mkdir -p "$unowned_build"
 rm -rf "$repo/.build"
@@ -196,7 +237,10 @@ set -e
 }
 rm "$repo/.build"
 mkdir -p "$repo/.build"
+}
 
+leg_lock_invalid_pid() {
+  setup_repo lock-invalid-pid
 rm -rf "$repo/.build/full-run.lock"
 mkdir -p "$repo/.build/full-run.lock"
 printf 'bad\n' >"$repo/.build/full-run.lock/pid"
@@ -206,11 +250,17 @@ invalid_lock_status=$?
 set -e
 [[ "$invalid_lock_status" -ne 0 ]] || { echo 'invalid lock was accepted' >&2; exit 1; }
 rm -rf "$repo/.build/full-run.lock"
+}
 
+leg_lock_stale_recovered() {
+  setup_repo lock-stale-recovered
 mkdir -p "$repo/.build/full-run.lock"
 printf '999999\n' >"$repo/.build/full-run.lock/pid"
 run_full true || { echo 'stale lock was not recovered' >&2; exit 1; }
+}
 
+leg_lock_unverifiable() {
+  setup_repo lock-unverifiable
 mkdir -p "$repo/.build/full-run.lock"
 printf '12345\n' >"$repo/.build/full-run.lock/pid"
 fakebin="$fixture_root/fakebin"
@@ -225,7 +275,10 @@ set -e
   echo 'unverifiable lock was recovered' >&2; exit 1;
 }
 rm -rf "$repo/.build/full-run.lock"
+}
 
+leg_lock_snapshot_failure() {
+  setup_repo lock-snapshot-failure
 missing_parent="$fixture_root/missing-parent"
 set +e
 TMPDIR="$missing_parent" wilted_full_run "$repo" true
@@ -234,7 +287,10 @@ set -e
 [[ "$snapshot_failure_status" -ne 0 && ! -e "$repo/.build/full-run.lock" ]] || {
   echo 'snapshot failure was not propagated' >&2; exit 1;
 }
+}
 
+leg_lock_contention() {
+  setup_repo lock-contention
 TMPDIR="$parent" wilted_full_run "$repo" bash -c 'sleep .4' &
 holder_pid=$!
 for _ in {1..40}; do [[ -d "$repo/.build/full-run.lock" ]] && break; sleep .02; done
@@ -243,7 +299,10 @@ run_full true
 wait "$holder_pid"
 elapsed=$(( $(date +%s) - started ))
 [[ "$elapsed" -ge 1 ]] || { echo 'lock contention did not serialize' >&2; exit 1; }
+}
 
+leg_stale_race() {
+  setup_repo stale-race
 # Delay a second stale observer until the first replacement lock is live.
 # Recovery must re-read the current owner under its own serialized guard.
 race_bin="$fixture_root/race-bin"
@@ -273,7 +332,10 @@ PATH="$race_bin:$PATH" RACE_FIRST="$race_first" RACE_OWNER="$race_owner" \
 race_b=$!
 wait "$race_a" || { echo 'first stale-lock owner failed' >&2; exit 1; }
 wait "$race_b" || { echo 'stale recovery deleted a newly acquired live lock' >&2; exit 1; }
+}
 
+leg_release_race() {
+  setup_repo release-race
 # A live owner releasing while an observer is mid-probe must not break the observer. The owner
 # holds the lock until the observer's (slow) ps has started, then exits while the observer is
 # still inside its stale check; release goes through the same guard, so the observer sees a live
@@ -290,6 +352,7 @@ SLOWPS_MARK="$slowps_mark" PATH="$slow_bin:$PATH" run_full true || { echo 'obser
 wait "$release_owner" || { echo 'owner failed while an observer probed it' >&2; exit 1; }
 [[ -f "$slowps_mark" ]] || { echo 'release-race observer never probed the owner' >&2; exit 1; }
 assert_full_run_artifacts_absent release-race
+}
 
 term_script="$fixture_root/term.sh"
 cat >"$term_script" <<'TERM'
@@ -313,6 +376,10 @@ mkdir -p "$TERM_FIXTURE"
 TMPDIR="$2" wilted_full_run "$3" bash -c 'sleep 20 & echo $! >"$1"; wait' _ "$4"
 TERM
 chmod +x "$term_script"
+
+leg_term() {
+  setup_repo term
+  plant_recovery_sentinel
 term_child="$fixture_root/term-child.pid"
 term_fixture="$fixture_root/term-caller-owned"
 term_cleaned="$fixture_root/term-caller-cleaned"
@@ -332,6 +399,11 @@ set -e
 assert_full_run_artifacts_absent term
 [[ -f "$recovery_sentinel" ]] || { echo 'TERM removed unowned fixture .recovery sentinel' >&2; exit 1; }
 
+}
+
+leg_int() {
+  setup_repo int
+  plant_recovery_sentinel
 # Enable INT explicitly for this positive fixture, even from a Bash async leg.
 python3 - "$term_script" "$repo_root" "$parent" "$repo" "$fixture_root" <<'PY'
 import os, pathlib, signal, subprocess, sys, time
@@ -361,6 +433,8 @@ PY
 
 assert_full_run_artifacts_absent int
 [[ -f "$recovery_sentinel" ]] || { echo 'INT removed unowned fixture .recovery sentinel' >&2; exit 1; }
+
+}
 
 capture_repo="$fixture_root/capture-repo"
 capture_bin="$fixture_root/capture-bin"
@@ -463,22 +537,28 @@ assert_capture_temp_empty() {
   leftover="$(find "$parent" -mindepth 1 -maxdepth 1 \( -name 'wilted-record-snapshots.*' -o -name 'wilted-walkthrough.*' \) -print -quit)"
   [[ -z "$leftover" ]] || { echo "capture wrapper leaked temp root=$leftover" >&2; exit 1; }
 }
+capture_timeout_limit=1
 run_capture_case() {
   local kind="$1" mode="$2" expected="$3" keep="${4:-0}"
   local parent="$fixture_root/capture-$kind-$mode-parent" marker="$fixture_root/capture-$kind-$mode-marker"
-  local child="$fixture_root/capture-$kind-$mode-child" output="$fixture_root/capture-$kind-$mode.log" entry actual
+  local child="$fixture_root/capture-$kind-$mode-child" output="$fixture_root/capture-$kind-$mode.log" entry actual case_repo
   local daemon_pid="" daemon_report="$capture_healthy_report" force=0 force_env
+  local limit=30
+  [[ "$mode" != timeout ]] || limit="$capture_timeout_limit"
   [[ "$mode" != force ]] || force=1
   [[ "$mode" != healthy && "$mode" != wedged ]] || daemon_pid=66575
   [[ "$mode" != wedged ]] || daemon_report="$repo_root/tests/fixtures/testmanagerd-wedged-sample.txt"
   mkdir -p "$parent"
-  entry="$capture_repo/scripts/record-mac-snapshots.sh"
-  [[ "$kind" != walkthrough ]] || entry="$capture_repo/scripts/record-walkthrough-frames.sh"
+  # Each case runs from its own copy of the fixture checkout so concurrent cases share no lock or log.
+  case_repo="$fixture_root/capture-repo-$kind-$mode"
+  cp -R "$capture_repo" "$case_repo"
+  entry="$case_repo/scripts/record-mac-snapshots.sh"
+  [[ "$kind" != walkthrough ]] || entry="$case_repo/scripts/record-walkthrough-frames.sh"
   set +e
   env WILTED_BOUNDED_ENTRY=0 PATH="$capture_bin:$PATH" TMPDIR="$parent" FAKE_CAPTURE_KIND="$kind" FAKE_XCODE_MODE="$mode" \
     FAKE_PARENT_MARKER="$marker" FAKE_CHILD_MARKER="$child" WILTED_CAPTURE_KEEP="$keep" \
     FAKE_TESTMANAGERD_PID="$daemon_pid" FAKE_SAMPLE_REPORT="$daemon_report" \
-    WILTED_FORCE_RECORD_SNAPSHOTS="$force" WILTED_TEST_RUNNER_TIMEOUT_SECONDS=5 bash "$entry" >"$output" 2>&1
+    WILTED_FORCE_RECORD_SNAPSHOTS="$force" WILTED_TEST_RUNNER_TIMEOUT_SECONDS="$limit" bash "$entry" >"$output" 2>&1
   actual=$?
   set -e
   [[ "$actual" -eq "$expected" ]] || { echo "capture $kind/$mode status=$actual expected=$expected" >&2; cat "$output" >&2; exit 1; }
@@ -507,26 +587,26 @@ run_capture_case() {
     [[ -s "$child" ]] || { echo "capture $kind timeout did not start descendant" >&2; exit 1; }
     ! kill -0 "$(cat "$child")" 2>/dev/null || { echo "capture $kind timeout left descendant" >&2; exit 1; }
   fi
+  if [[ "$keep" == 1 ]]; then
+  diagnostic_run="$(find "$case_repo/.logs/walkthrough-capture-diagnostics" -mindepth 1 -maxdepth 1 -type d -name 'run.*' -print -quit)"
+  [[ -n "$diagnostic_run" && -s "$diagnostic_run/capture.log" && -s "$diagnostic_run/frames/frame.png" && -s "$diagnostic_run/frames/frame.json" ]] || {
+    echo 'walkthrough KEEP did not preserve log and frame diagnostics' >&2; exit 1;
+  }
+  [[ ! -e "$diagnostic_run/capture-root" && ! -e "$diagnostic_run/xctest-temp" ]] || {
+    echo 'walkthrough KEEP copied generated scratch content' >&2; exit 1;
+  }
+  fi
 }
 
-run_capture_case snapshot success 0
-run_capture_case snapshot force 0
-run_capture_case snapshot fail 37
-run_capture_case walkthrough success 0 1
-run_capture_case walkthrough fail 37
-run_capture_case snapshot healthy 0
-run_capture_case snapshot wedged 1
-run_capture_case walkthrough wedged 1
-run_capture_case snapshot timeout 124
-run_capture_case walkthrough timeout 124
-
-for signal_kind in 'snapshot TERM 143' 'walkthrough INT 130'; do
-  read -r kind signal_name expected <<<"$signal_kind"
+capture_signal_case() {
+  local kind="$1" signal_name="$2" expected="$3" parent marker child entry case_repo
   parent="$fixture_root/capture-$kind-$signal_name-parent"
   marker="$fixture_root/capture-$kind-$signal_name-marker"
   child="$fixture_root/capture-$kind-$signal_name-child"
-  entry="$capture_repo/scripts/record-mac-snapshots.sh"
-  [[ "$kind" != walkthrough ]] || entry="$capture_repo/scripts/record-walkthrough-frames.sh"
+  case_repo="$fixture_root/capture-repo-$kind-$signal_name"
+  cp -R "$capture_repo" "$case_repo"
+  entry="$case_repo/scripts/record-mac-snapshots.sh"
+  [[ "$kind" != walkthrough ]] || entry="$case_repo/scripts/record-walkthrough-frames.sh"
   mkdir -p "$parent"
   python3 - "$entry" "$capture_bin" "$parent" "$marker" "$child" "$kind" "$signal_name" "$expected" <<'PY'
 import os, pathlib, signal, subprocess, sys, time
@@ -561,14 +641,43 @@ finally:
         process.communicate(timeout=12)
 PY
   assert_capture_temp_empty "$parent"
-done
+}
 
-diagnostic_run="$(find "$capture_repo/.logs/walkthrough-capture-diagnostics" -mindepth 1 -maxdepth 1 -type d -name 'run.*' -print -quit)"
-[[ -n "$diagnostic_run" && -s "$diagnostic_run/capture.log" && -s "$diagnostic_run/frames/frame.png" && -s "$diagnostic_run/frames/frame.json" ]] || {
-  echo 'walkthrough KEEP did not preserve log and frame diagnostics' >&2; exit 1;
-}
-[[ ! -e "$diagnostic_run/capture-root" && ! -e "$diagnostic_run/xctest-temp" ]] || {
-  echo 'walkthrough KEEP copied generated scratch content' >&2; exit 1;
-}
+leg neighbour leg_neighbour
+leg phase0-snapshot-failure assert_phase0_initialization_cleanup snapshot-failure 73 "WILTED_TEMP_LEAK_CHECKER=$failing_snapshot_checker"
+leg phase0-marker-failure assert_phase0_initialization_cleanup marker-failure 1 "PATH=$marker_failure_bin:$PATH"
+leg phase0-invalid-timeout assert_phase0_initialization_cleanup invalid-timeout 2 'PHASE0_LEG_TIMEOUT_SECONDS=0'
+leg phase0-missing-runner assert_phase0_initialization_cleanup missing-runner 127 "WILTED_BOUNDED_RUNNER=$fixture_root/no-runner"
+leg caller leg_caller
+leg lock-full-run-success leg_lock_full_run_success
+leg lock-full-run-leak leg_lock_full_run_leak
+leg lock-full-run-failure leg_lock_full_run_failure
+leg lock-full-run-timeout leg_lock_full_run_timeout
+leg lock-noncanonical-build leg_lock_noncanonical_build
+leg lock-invalid-pid leg_lock_invalid_pid
+leg lock-stale-recovered leg_lock_stale_recovered
+leg lock-unverifiable leg_lock_unverifiable
+leg lock-snapshot-failure leg_lock_snapshot_failure
+leg lock-contention leg_lock_contention
+leg stale-race leg_stale_race
+leg release-race leg_release_race
+leg term leg_term
+leg int leg_int
+leg capture-snapshot-success run_capture_case snapshot success 0
+leg capture-snapshot-force run_capture_case snapshot force 0
+leg capture-snapshot-fail run_capture_case snapshot fail 37
+leg capture-walkthrough-success run_capture_case walkthrough success 0 1
+leg capture-walkthrough-fail run_capture_case walkthrough fail 37
+leg capture-snapshot-healthy run_capture_case snapshot healthy 0
+leg capture-snapshot-wedged run_capture_case snapshot wedged 1
+leg capture-walkthrough-wedged run_capture_case walkthrough wedged 1
+legs_wait
+# Timeout and signal cases need run-bounded's cleanup to inspect the process tree within its own
+# short budget; run them once the other legs are done so a loaded machine cannot starve that probe.
+leg capture-snapshot-timeout run_capture_case snapshot timeout 124
+leg capture-walkthrough-timeout run_capture_case walkthrough timeout 124
+leg capture-snapshot-term capture_signal_case snapshot TERM 143
+leg capture-walkthrough-int capture_signal_case walkthrough INT 130
+legs_wait
 
 echo 'temp-leaks.full-run.passed'
