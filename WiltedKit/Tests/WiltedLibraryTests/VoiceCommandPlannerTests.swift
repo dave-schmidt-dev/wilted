@@ -377,53 +377,22 @@ final class VoiceCommandPlannerTests: XCTestCase {
         XCTAssertEqual(plan.dialog, "No episodes are downloaded.")
     }
 
+    /// One case per episode count: the singular form, the spoken title limit (three, no suffix) and the
+    /// "and N more" suffix past it. A failing case names its count and does not stop the others.
     func testListDownloadedWithOneEpisode() {
-        let ep1 = makeEpisode(id: "1", title: "Ep 1", showTitle: "Show")
-        let snapshot = VoiceSnapshot(downloaded: [ep1], knownShowTitles: [], nowPlaying: nil)
-        let plan = VoiceCommandPlanner.plan(.listDownloaded, snapshot: snapshot)
-        XCTAssertEqual(plan.action, .none)
-        XCTAssertEqual(plan.dialog, "1 episode downloaded: Ep 1.")
-    }
-
-    func testListDownloadedWithTwoEpisodes() {
-        let ep1 = makeEpisode(id: "1", title: "Ep 1", showTitle: "Show")
-        let ep2 = makeEpisode(id: "2", title: "Ep 2", showTitle: "Show")
-        let snapshot = VoiceSnapshot(downloaded: [ep1, ep2], knownShowTitles: [], nowPlaying: nil)
-        let plan = VoiceCommandPlanner.plan(.listDownloaded, snapshot: snapshot)
-        XCTAssertEqual(plan.action, .none)
-        XCTAssertEqual(plan.dialog, "2 episodes downloaded: Ep 1, Ep 2.")
-    }
-
-    func testListDownloadedWithThreeEpisodes() {
-        let ep1 = makeEpisode(id: "1", title: "Ep 1", showTitle: "Show")
-        let ep2 = makeEpisode(id: "2", title: "Ep 2", showTitle: "Show")
-        let ep3 = makeEpisode(id: "3", title: "Ep 3", showTitle: "Show")
-        let snapshot = VoiceSnapshot(downloaded: [ep1, ep2, ep3], knownShowTitles: [], nowPlaying: nil)
-        let plan = VoiceCommandPlanner.plan(.listDownloaded, snapshot: snapshot)
-        XCTAssertEqual(plan.action, .none)
-        XCTAssertEqual(plan.dialog, "3 episodes downloaded: Ep 1, Ep 2, Ep 3.")
-    }
-
-    func testListDownloadedWithFourEpisodes() {
-        let ep1 = makeEpisode(id: "1", title: "Ep 1", showTitle: "Show")
-        let ep2 = makeEpisode(id: "2", title: "Ep 2", showTitle: "Show")
-        let ep3 = makeEpisode(id: "3", title: "Ep 3", showTitle: "Show")
-        let ep4 = makeEpisode(id: "4", title: "Ep 4", showTitle: "Show")
-        let snapshot = VoiceSnapshot(downloaded: [ep1, ep2, ep3, ep4], knownShowTitles: [], nowPlaying: nil)
-        let plan = VoiceCommandPlanner.plan(.listDownloaded, snapshot: snapshot)
-        XCTAssertEqual(plan.action, .none)
-        XCTAssertEqual(plan.dialog, "4 episodes downloaded: Ep 1, Ep 2, Ep 3, and 1 more.")
-    }
-
-    func testListDownloadedWithFiveEpisodes() {
-        let ep1 = makeEpisode(id: "1", title: "Ep 1", showTitle: "Show")
-        let ep2 = makeEpisode(id: "2", title: "Ep 2", showTitle: "Show")
-        let ep3 = makeEpisode(id: "3", title: "Ep 3", showTitle: "Show")
-        let ep4 = makeEpisode(id: "4", title: "Ep 4", showTitle: "Show")
-        let ep5 = makeEpisode(id: "5", title: "Ep 5", showTitle: "Show")
-        let snapshot = VoiceSnapshot(downloaded: [ep1, ep2, ep3, ep4, ep5], knownShowTitles: [], nowPlaying: nil)
-        let plan = VoiceCommandPlanner.plan(.listDownloaded, snapshot: snapshot)
-        XCTAssertEqual(plan.action, .none)
-        XCTAssertEqual(plan.dialog, "5 episodes downloaded: Ep 1, Ep 2, Ep 3, and 2 more.")
+        let cases: [(count: Int, dialog: String)] = [
+            (1, "1 episode downloaded: Ep 1."),
+            (2, "2 episodes downloaded: Ep 1, Ep 2."),
+            (3, "3 episodes downloaded: Ep 1, Ep 2, Ep 3."),
+            (4, "4 episodes downloaded: Ep 1, Ep 2, Ep 3, and 1 more."),
+            (5, "5 episodes downloaded: Ep 1, Ep 2, Ep 3, and 2 more."),
+        ]
+        for (count, dialog) in cases {
+            let episodes = (1...count).map { makeEpisode(id: "\($0)", title: "Ep \($0)", showTitle: "Show") }
+            let snapshot = VoiceSnapshot(downloaded: episodes, knownShowTitles: [], nowPlaying: nil)
+            let plan = VoiceCommandPlanner.plan(.listDownloaded, snapshot: snapshot)
+            XCTAssertEqual(plan.action, .none, "\(count) episodes: action")
+            XCTAssertEqual(plan.dialog, dialog, "\(count) episodes: dialog")
+        }
     }
 }
