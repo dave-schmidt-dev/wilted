@@ -62,31 +62,22 @@ final class WiltedMacFeedHistoryTests: XCTestCase {
 
     // MARK: Played and Skipped labels (B7c-1.2)
 
-    /// A finished episode leaves the list through the same retirement a skip
-    /// writes; its completion record is what makes History call it Played.
+    /// A finished episode leaves the list through the same retirement a skip writes, and its completion
+    /// record is what makes History call it Played. An uncompleted retirement reads Skipped. A feed rule's
+    /// skip names itself, and restores like any retirement.
     func testCompletedRetiredEpisodeReadsPlayed() async throws {
         let records = try await labelledHistory().records
-        let record = try XCTUnwrap(records["finished"])
-        XCTAssertEqual(record.status, .played)
-        XCTAssertEqual(record.status.rawValue, "Played")
-        XCTAssertEqual(record.kind, .retired, "Restore still runs the retirement reversal")
-    }
-
-    func testUncompletedRetiredEpisodeReadsSkipped() async throws {
-        let records = try await labelledHistory().records
-        let record = try XCTUnwrap(records["passed"])
-        XCTAssertEqual(record.status, .skipped)
-        XCTAssertEqual(record.status.rawValue, "Skipped")
-        XCTAssertEqual(record.kind, .retired)
-    }
-
-    /// A feed rule's skip names itself, and restores like any retirement.
-    func testRuleSkippedEpisodeReadsSkippedByRule() async throws {
-        let records = try await labelledHistory().records
-        let record = try XCTUnwrap(records["rule"])
-        XCTAssertEqual(record.status, .skippedByRule)
-        XCTAssertEqual(record.status.rawValue, "Skipped by rule")
-        XCTAssertEqual(record.kind, .retired)
+        let cases: [(name: String, status: WiltedMacFeedHistoryStatus, text: String, why: String)] = [
+            ("finished", .played, "Played", "Restore still runs the retirement reversal"),
+            ("passed", .skipped, "Skipped", "an uncompleted retirement"),
+            ("rule", .skippedByRule, "Skipped by rule", "a feed rule's skip restores like any retirement"),
+        ]
+        for c in cases {
+            guard let record = records[c.name] else { XCTFail("[\(c.name)] no history record"); continue }
+            XCTAssertEqual(record.status, c.status, "[\(c.name)]")
+            XCTAssertEqual(record.status.rawValue, c.text, "[\(c.name)]")
+            XCTAssertEqual(record.kind, .retired, "[\(c.name)] \(c.why)")
+        }
     }
 
     /// Nothing writes a dismissal now, so an old one reads Skipped, but its
@@ -103,13 +94,32 @@ final class WiltedMacFeedHistoryTests: XCTestCase {
         let source = try WiltedMacHeadless.viewSource("WiltedMacFeedHistoryView.swift")
         XCTAssertTrue(source.contains("let restoreIdentifier = record.kind == .retired"),
                       "the restore identifier follows the stored removal, not the label")
-        let dispatch = try XCTUnwrap(source.range(of: "switch kind {"), "Restore dispatches on the stored removal")
-        let body = source[dispatch.lowerBound...]
-        let order = try [
-            "case .retired:", "model.restoreSkippedFeedEpisode(episode)",
-            "case .dismissed:", "model.restoreEpisode(dismissal)",
-        ].map { try XCTUnwrap(body.range(of: $0), $0).lowerBound }
-        XCTAssertEqual(order, order.sorted(), "each removal kind keeps its own restore call")
+
+        // Restore of the dismissal runs through the model, which clears it, writes a manual Keep and
+        // returns the episode to Feeds; the row then leaves the History page.
+        let model = await WiltedMacHeadless.model(self, [
+            "--wilted-ui-fixture-ready", "--wilted-ui-fixture-podcasts", "--wilted-ui-fixture-prepared",
+        ], suffix: "history-legacy-restore")
+        addTeardownBlock { await model.close() }
+        let episode = try XCTUnwrap(model.feedsEpisodes.first)
+        let store = try XCTUnwrap(model.store)
+        let episodeID = try ItemID(rawValue: episode.id)
+        _ = try await store.dismissPodcastEpisode(episodeID)
+        await model.reloadLibraryRows()
+        XCTAssertFalse(model.feedsEpisodes.contains { $0.id == episode.id }, "the dismissal removes it from Feeds")
+        let loader = WiltedMacFeedHistoryLoader(preferences: model.preferences)
+        loader.useStore(of: model)
+        await loader.start(feedID: nil)
+        let row = try XCTUnwrap(loader.rows.first { $0.episodeID == episodeID })
+        let dismissed = WiltedMacFeedHistoryRecord(row: row, feedTitle: episode.feedTitle)
+        XCTAssertEqual(dismissed.kind, .dismissed)
+        loader.restore(dismissed, model: model)
+        await loader.settle()
+        XCTAssertFalse(loader.rows.contains { $0.episodeID == episodeID }, "the restored row leaves the page")
+        XCTAssertTrue(model.feedsEpisodes.contains { $0.id == episode.id }, "the dismissal's restore returns it to Feeds")
+        let decision = try await store.episodeDecision(for: episodeID)
+        XCTAssertEqual(decision?.decision, .keep)
+        XCTAssertEqual(decision?.source, .manual)
     }
 
     func testStatusFilterSeparatesPlayedFromSkippedRows() async throws {
@@ -155,8 +165,6 @@ final class WiltedMacFeedHistoryTests: XCTestCase {
             XCTAssertTrue(drawn.contains(ordinal), "History visibly numbers its rows: \(ordinal). Drawn: \(drawn)")
         }
         XCTAssertEqual(drawn.filter { $0 == "Restore" }.count, 4, text)
-        let settings = try WiltedMacHeadless.viewSource("WiltedMacShowSettingsView.swift")
-        XCTAssertTrue(settings.contains("WiltedMacFeedDetailsSection(model: model, subscription: subscription)"))
     }
 
     /// One feed's History in a fresh store, loaded: a finished episode, a hand

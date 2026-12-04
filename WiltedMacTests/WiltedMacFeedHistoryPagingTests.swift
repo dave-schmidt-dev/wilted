@@ -49,30 +49,33 @@ final class WiltedMacFeedHistoryPagingTests: XCTestCase {
         try await fixture.store.savePodcastEpisodes([fight, news], admission: .backfill)
         _ = try await fixture.store.retireEpisodes([fight.itemID, news.itemID], at: fixture.at(1))
         let recorder = WiltedMacHistoryFetchRecorder(store: fixture.store)
-        let loader = WiltedMacFeedHistoryLoader(fetch: recorder.fetch, preferences: WiltedMacTestPreferences.ephemeral())
+        // The debounce waits on a clock the test controls, so the keystrokes land inside one wait by
+        // construction and no real time passes.
+        let clock = ManualDebounceClock()
+        let loader = WiltedMacFeedHistoryLoader(
+            fetch: recorder.fetch, preferences: WiltedMacTestPreferences.ephemeral(), sleep: clock.sleep)
         await loader.start(feedID: nil)
         XCTAssertEqual(recorder.requests.count, 1)
 
-        let typingStarted = ContinuousClock.now
         loader.setSearchText("m")
-        try await Task.sleep(for: .milliseconds(20))
         loader.setSearchText("mm")
-        try await Task.sleep(for: .milliseconds(20))
         loader.setSearchText("mma")
-        XCTAssertLessThan(ContinuousClock.now - typingStarted, .milliseconds(300), "the keystrokes fell inside one debounce")
-        try await Task.sleep(for: .milliseconds(100))
+        await WiltedMacHeadless.eventually("every keystroke started its debounce wait") { clock.requested.count == 3 }
+        XCTAssertEqual(clock.requested, Array(repeating: WiltedMacFeedHistoryLoader.searchDebounce, count: 3),
+                       "each keystroke waits the search debounce")
         XCTAssertEqual(recorder.requests.count, 1, "nothing is asked while typing continues")
+        clock.fire()
         await loader.settle()
         XCTAssertEqual(recorder.requests.count, 2, "three keystrokes issue one store query")
         XCTAssertEqual(recorder.requests.last?.search, "mma")
         XCTAssertEqual(loader.rows.map(\.episodeID), [fight.itemID])
         XCTAssertEqual(loader.total, 1)
 
-        // A filter change does not wait for the debounce.
+        // A filter change does not wait for the debounce: the clock stays closed, so a debounced load
+        // would never reach the recorder.
         loader.setStatusFilter(.played)
-        try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(recorder.requests.count, 3, "a filter change loads at once")
-        XCTAssertEqual(recorder.requests.last?.status, .played)
+        await WiltedMacHeadless.eventually("the filter change loads at once") { recorder.requests.count == 3 }
+        XCTAssertEqual(recorder.requests.last?.status, .played, "a filter change loads at once")
         await loader.settle()
         XCTAssertEqual(loader.rows, [])
         XCTAssertEqual(loader.total, 0)
@@ -102,8 +105,9 @@ final class WiltedMacFeedHistoryPagingTests: XCTestCase {
 
         recorder.release()
         await WiltedMacHeadless.eventually("the held Played page to return") { recorder.heldPageReturned }
-        // Give the stale load its turn to publish, which it must not.
-        try await Task.sleep(for: .milliseconds(50))
+        // Give the stale load its turn to publish, which it must not: settle waits for every load,
+        // including the one a newer load replaced.
+        await loader.settle()
         XCTAssertEqual(loader.rows.map(\.episodeID), [passed.itemID], "the older Played page arrived last and was dropped")
         XCTAssertEqual(loader.statusFilter, .skipped)
         XCTAssertFalse(loader.isLoading)
@@ -239,6 +243,27 @@ final class WiltedMacFeedHistoryPagingTests: XCTestCase {
         XCTAssertEqual(decision?.decision, .keep)
         XCTAssertEqual(decision?.source, .manual)
     }
+}
+
+/// A debounce clock for the loader: each wait stays pending until `fire()` releases every wait asked for
+/// so far. A cancelled wait ends at once, as a cancelled `Task.sleep` does.
+@MainActor
+final class ManualDebounceClock {
+    private(set) var requested: [Duration] = []
+    private var firedThrough = 0
+
+    var sleep: WiltedMacFeedHistoryLoader.Sleep {
+        { [self] duration in
+            requested.append(duration)
+            let ticket = requested.count
+            while ticket > firedThrough {
+                try Task.checkCancellation()
+                await Task.yield()
+            }
+        }
+    }
+
+    func fire() { firedThrough = requested.count }
 }
 
 /// A fresh library store for History tests, and a page fetch that reads it.
