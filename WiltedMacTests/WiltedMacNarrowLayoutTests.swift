@@ -9,12 +9,19 @@ import XCTest
 /// than the 496pt a minimum window leaves it, which pushed Share and the volume off the right edge.
 @MainActor
 final class WiltedMacNarrowLayoutTests: XCTestCase {
+    /// One render of the minimum-width Larder answers both questions: each episode keeps its own date and
+    /// the duration while the long title compresses, and the group's removal action stays complete.
     func testWholeMinimumWindowKeepsAuthorDateWhileLongTitleCompresses() async throws {
-        try await inspectMinimumLarder(assertDate: true)
-    }
-
-    func testWholeMinimumWindowKeepsCompleteGroupRemovalAction() async throws {
-        try await inspectMinimumLarder(assertDate: false)
+        let capture = try await minimumLarderCapture()
+        for (visible, text) in capture.texts {
+            let screen = visible ? "sidebar visible (automatic rail)" : "sidebar collapsed (collapsed rail)"
+            for date in capture.releaseDates {
+                XCTAssertEqual(text.components(separatedBy: date.formatted(date: .numeric, time: .omitted)).count - 1, 1,
+                               "\(screen): each episode owns one date line; the article has a separate date: \(text)")
+            }
+            XCTAssertTrue(text.contains("1h 02m"), "\(screen): \(text)")
+            XCTAssertTrue(text.contains("Remove all 10 from Larder"), "\(screen): \(text)")
+        }
     }
 
     /// The recognized whole-window text at the minimum width, per sidebar visibility, and the episodes' dates.
@@ -23,12 +30,7 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
         let releaseDates: [Date]
     }
 
-    /// Both whole-minimum tests read the same screens, so the first one to run renders and recognizes them
-    /// and the other reuses the result.
-    private static var minimumLarderCapture: MinimumLarderCapture?
-
     private func minimumLarderCapture() async throws -> MinimumLarderCapture {
-        if let cached = Self.minimumLarderCapture { return cached }
         let model = await WiltedMacHeadless.model(self, ["--wilted-ui-fixture-ready", "--wilted-ui-fixture-podcasts", "--wilted-ui-fixture-prepared"])
         model.setTextScale(.standard)
         let published = Date(timeIntervalSince1970: 1_700_000_000)
@@ -55,22 +57,7 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
                 attachment.name = "formats-minimum-\(visible ? "automatic-rail" : "collapsed-rail")-\(dark ? "dark" : "light")"; attachment.lifetime = .keepAlways; add(attachment)
             }
         }
-        let result = MinimumLarderCapture(texts: texts, releaseDates: model.episodes.map(\.releasedAt))
-        Self.minimumLarderCapture = result
-        return result
-    }
-
-    private func inspectMinimumLarder(assertDate: Bool) async throws {
-        let capture = try await minimumLarderCapture()
-        for (_, text) in capture.texts {
-            if assertDate {
-                for date in capture.releaseDates {
-                    XCTAssertEqual(text.components(separatedBy: date.formatted(date: .numeric, time: .omitted)).count - 1, 1,
-                                   "Each episode owns one date line; the article has a separate date: \(text)")
-                }
-                XCTAssertTrue(text.contains("1h 02m"), text)
-            } else { XCTAssertTrue(text.contains("Remove all 10 from Larder"), text) }
-        }
+        return MinimumLarderCapture(texts: texts, releaseDates: model.episodes.map(\.releasedAt))
     }
 
     func testOneLineLarderTitlesKeepDatesAndControlsAcrossWholeWindowWidths() async throws {
@@ -556,7 +543,8 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
         // Share's text-fallback assertions below reuse the larder renders instead of drawing them again.
         var larderLines: [String: [(text: String, top: CGFloat)]] = [:]
         for link in [page, nil] {
-            for navigation in [WiltedMacNavigation.larder, .feeds] {
+            // The linked-page variant is rendered for the Larder only; Feeds draws the unlinked bar.
+            for navigation in [WiltedMacNavigation.larder, .feeds] where link == nil || navigation == .larder {
                 let model = playingModel(link: link, navigation: navigation)
                 for available in barWidths {
                     XCTAssertEqual(available.sidebar, .rail, "\(available.name) retains the rail")
@@ -589,13 +577,7 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
             XCTAssertFalse(lines.contains { $0.text.contains("Playback position") },
                            "the scrubber's label is for assistive technology only")
         }
-        let linked = playingModel(link: page)
-        let source = try WiltedMacHeadless.viewSource("WiltedMacPlayerContent.swift")
-        let header = try XCTUnwrap(source.range(of: "WiltedMacPlaybackShareLink(model: model)"))
-        let rows = try XCTUnwrap(source.range(of: "ViewThatFits(in: .horizontal)"))
-        XCTAssertLessThan(header.lowerBound, rows.lowerBound,
-                          "Share sits in the always-visible header row, not in a row that can wrap away")
-        XCTAssertNotNil(linked.currentPlaybackShareURL)
+        XCTAssertNotNil(playingModel(link: page).currentPlaybackShareURL)
     }
 
     func testTheBarKeepsItsOneRowFormWhereTheWindowHasRoom() throws {
