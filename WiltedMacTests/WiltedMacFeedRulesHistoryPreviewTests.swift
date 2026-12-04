@@ -174,15 +174,21 @@ final class WiltedMacFeedRulesHistoryPreviewTests: XCTestCase {
         let editor = fixture.editor
         let counter = EvaluationCounter()
         editor.stepHookForTesting = { done in _ = counter.step(done) }
+        // The delay waits on a clock the test controls, so the three edits land inside one wait by
+        // construction and no real time passes.
+        let clock = ManualDebounceClock()
+        editor.previewDelaySleepForTesting = clock.sleep
 
         // Only the last pattern matches, so the verdict shows which rules ran.
         editor.update(skipFights) { $0.include = "Fight Night" }
-        try await Task.sleep(for: .milliseconds(30))
         editor.update(skipFights) { $0.include = "Fight Night Live" }
-        try await Task.sleep(for: .milliseconds(30))
         editor.update(skipFights) { $0.include = "Fight Companion - March" }
         XCTAssertNil(editor.plan, "nothing is evaluated while editing continues")
         XCTAssertEqual(counter.evaluations, 0)
+        try await eventually("each edit's delay is waiting on the clock") { clock.requested.count == 3 }
+        XCTAssertEqual(clock.requested, Array(repeating: WiltedMacFeedRulesEditor.livePreviewDelay, count: 3))
+        XCTAssertEqual(counter.evaluations, 0, "no evaluation starts before a delay elapses")
+        clock.fire()
 
         await editor.task?.value
         XCTAssertEqual(counter.evaluations, 1)
@@ -200,6 +206,9 @@ final class WiltedMacFeedRulesHistoryPreviewTests: XCTestCase {
         ])
         let editor = fixture.editor
         let counter = EvaluationCounter()
+        // The edit's delay waits on a clock the test controls; the stall below ends only by cancel.
+        let clock = ManualDebounceClock()
+        editor.previewDelaySleepForTesting = clock.sleep
         editor.stepHookForTesting = { done in
             // The first evaluation stalls on its first episode until it is cancelled.
             guard counter.step(done) == 1, done == 1 else { return }
@@ -212,6 +221,9 @@ final class WiltedMacFeedRulesHistoryPreviewTests: XCTestCase {
         XCTAssertFalse(editor.canRun, "an explicit Preview waits for the running one")
         editor.update(skipFights) { $0.include = "Fight Night" }
         XCTAssertFalse(editor.isBusy, "an edit is never blocked by the running preview")
+        try await eventually("the edit's delay is waiting on the clock") { clock.requested.count == 1 }
+        XCTAssertEqual(clock.requested, [WiltedMacFeedRulesEditor.livePreviewDelay])
+        clock.fire()
 
         await editor.task?.value
         try await eventually("the replaced evaluation was cancelled") { counter.cancelled }
