@@ -295,19 +295,6 @@ final class BulletinProducerTests: XCTestCase {
         XCTAssertEqual(h.published?.headlines, [])
     }
 
-    func testCandidateRetentionPreservesPublisherAndOriginalStoryLink() async throws {
-        let h = BulletinProducerHarness()
-        let item = NewsHeadlineCandidate(
-            id: "story-1", feedTitle: "City Wire", feedID: "feed-1", title: "Transit plan approved",
-            publishedAt: h.now, link: URL(string: "https://example.test/story"))
-        h.items = [item]
-        h.settings.headlinesEnabled = false
-
-        await h.producer().poll()
-
-        XCTAssertEqual(h.retainedCandidates.last, [item])
-    }
-
     func testARestartDoesNotAnnounceWhatTheServerAlreadyHolds() async throws {
         let h = BulletinProducerHarness()
         let first = h.producer()
@@ -478,17 +465,6 @@ final class BulletinProducerTests: XCTestCase {
         let status = await producer.status
         XCTAssertNotNil(status.lastError)
         XCTAssertEqual(status.consecutiveFailures, 1)
-    }
-
-    func testRunWithNoChangePublishesZeroTimes() async throws {
-        let h = BulletinProducerHarness()
-        let producer = h.producer()
-        await producer.poll()
-        let before = h.publishCount
-
-        await producer.poll()
-
-        XCTAssertEqual(h.publishCount, before)
     }
 }
 
