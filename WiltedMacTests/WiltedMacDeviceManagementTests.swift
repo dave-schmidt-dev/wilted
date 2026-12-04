@@ -11,54 +11,90 @@ final class WiltedMacDeviceManagementTests: XCTestCase {
     private let secondID = "synthetic-ipad-b"
     private let start = Date(timeIntervalSince1970: 1_800_000_000)
 
-    func testAnnouncedDeviceRowsKeepUnknownRecordsInHistory() throws {
-        let entry = try ItemID(rawValue: "synthetic-episode")
-        let request = LibraryMediaRequestStatus(
-            intentID: "synthetic-request", entryID: entry, stage: .sending, updatedAt: start)
-        let devices = [
-            WiltedMacLinkedDevice(
-                deviceID: firstID, kind: "iPhone", isLinked: true, inFlight: [request],
-                displayName: "Kitchen phone", lastAnnouncedAt: start),
-            WiltedMacLinkedDevice(deviceID: secondID, kind: "iPad", isLinked: true, inFlight: []),
-            WiltedMacLinkedDevice(deviceID: "synthetic-unknown", kind: nil, isLinked: true, inFlight: []),
-        ]
-        let rows = WiltedMacLibrarySyncStatus.deviceRows(devices)
-
-        XCTAssertEqual(rows.map(\.label), ["Kitchen phone"])
-        XCTAssertEqual(rows[0].lastAnnouncedLabel, start.formatted(date: .abbreviated, time: .shortened))
-        XCTAssertTrue(rows[0].hasInFlightTransfer)
-        let historyRows = WiltedMacLibrarySyncStatus.earlierSyncActivityRows(devices)
-        XCTAssertEqual(historyRows.map(\.label), ["Unidentified device 1", "Unidentified device 2"])
-        XCTAssertEqual(historyRows.map(\.value), ["Status unavailable", "Status unavailable"])
+    /// What `WiltedMacLibrarySyncStatus` makes of a device list. A nil field is not checked for that case.
+    private struct RowsCase {
+        let label: String
+        let devices: [WiltedMacLinkedDevice]
+        var rowLabels: [String]?
+        var rowValues: [String]?
+        var rowStopped: [Bool]?
+        var rowInFlight: [Bool]?
+        var firstLastAnnounced: String?
+        var activeIDs: [String]?
+        var activeLabels: [String]?
+        var activeValues: [String]?
+        var activeInFlight: [Bool]?
+        var historyIDs: [String]?
+        var historyLabels: [String]?
+        var historyValues: [String]?
+        var historyCount: Int?
     }
 
-    func testUnannouncedActiveRequestsRemainVisibleWithManagementRows() throws {
-        let entry = try ItemID(rawValue: "synthetic-current-episode")
-        let request = LibraryMediaRequestStatus(
-            intentID: "synthetic-current-request", entryID: entry, stage: .sending, updatedAt: start)
-        let devices = [
-            WiltedMacLinkedDevice(
-                deviceID: firstID, kind: "iPhone", isLinked: true, inFlight: [request],
-                isDirectDownloadsStopped: true, displayName: "Kitchen phone", lastAnnouncedAt: start),
-            WiltedMacLinkedDevice(deviceID: secondID, kind: "iPad", isLinked: false, inFlight: []),
-            WiltedMacLinkedDevice(deviceID: "synthetic-active", kind: nil, isLinked: true, inFlight: [request]),
+    /// The device rows, active-request rows and history rows for each device list. A failing case names
+    /// itself and the others still run.
+    func testAnnouncedDeviceRowsKeepUnknownRecordsInHistory() throws {
+        let item = try ItemID(rawValue: "synthetic-episode")
+        func status(_ id: String, _ stage: LibraryMediaRequestStatus.Stage) -> LibraryMediaRequestStatus {
+            LibraryMediaRequestStatus(intentID: id, entryID: item, stage: stage, updatedAt: start)
+        }
+        let request = status("synthetic-request", .sending)
+        let cases = [
+            RowsCase(label: "announced rows keep unknown records in history", devices: [
+                WiltedMacLinkedDevice(
+                    deviceID: firstID, kind: "iPhone", isLinked: true, inFlight: [request],
+                    displayName: "Kitchen phone", lastAnnouncedAt: start),
+                WiltedMacLinkedDevice(deviceID: secondID, kind: "iPad", isLinked: true, inFlight: []),
+                WiltedMacLinkedDevice(deviceID: "synthetic-unknown", kind: nil, isLinked: true, inFlight: []),
+            ], rowLabels: ["Kitchen phone"], rowInFlight: [true],
+                     firstLastAnnounced: start.formatted(date: .abbreviated, time: .shortened),
+                     historyLabels: ["Unidentified device 1", "Unidentified device 2"],
+                     historyValues: ["Status unavailable", "Status unavailable"]),
+            RowsCase(label: "unannounced active requests stay visible with management rows", devices: [
+                WiltedMacLinkedDevice(
+                    deviceID: firstID, kind: "iPhone", isLinked: true, inFlight: [request],
+                    isDirectDownloadsStopped: true, displayName: "Kitchen phone", lastAnnouncedAt: start),
+                WiltedMacLinkedDevice(deviceID: secondID, kind: "iPad", isLinked: false, inFlight: []),
+                WiltedMacLinkedDevice(deviceID: "synthetic-active", kind: nil, isLinked: true, inFlight: [request]),
+            ], rowLabels: ["Kitchen phone"], rowValues: ["Linked · sending 1 episode"], rowStopped: [true],
+                     rowInFlight: [true], activeIDs: ["synthetic-active"],
+                     activeLabels: ["Unidentified request 1"], activeValues: ["1 active request"],
+                     activeInFlight: [true], historyIDs: [secondID], historyLabels: ["Unidentified device 1"],
+                     historyValues: ["Status unavailable"]),
+            RowsCase(label: "stopped state does not change live status", devices: [
+                WiltedMacLinkedDevice(deviceID: "phone", kind: "iPhone", isLinked: true,
+                                      inFlight: [status("r-row", .sending)], isDirectDownloadsStopped: true,
+                                      lastAnnouncedAt: start),
+                WiltedMacLinkedDevice(deviceID: "other", kind: nil, isLinked: false, inFlight: []),
+            ], rowLabels: ["iPhone"], rowValues: ["Linked · sending 1 episode"], rowStopped: [true],
+                     historyCount: 1),
+            RowsCase(label: "the sync card names each device once and its requests", devices: [
+                WiltedMacLinkedDevice(deviceID: "a", kind: "iPad", isLinked: true,
+                                      inFlight: [status("1", .sending), status("2", .received), status("3", .received)],
+                                      lastAnnouncedAt: start),
+                WiltedMacLinkedDevice(deviceID: "b", kind: "iPad", isLinked: false, inFlight: [], lastAnnouncedAt: start),
+                WiltedMacLinkedDevice(deviceID: "c", kind: "iPhone", isLinked: true, inFlight: [], lastAnnouncedAt: start),
+            ], rowLabels: ["iPad 1", "iPad 2", "iPhone"],
+                     rowValues: ["Linked · sending 1 episode, 2 episodes queued", "Linking…", "Linked"]),
         ]
-
-        let rows = WiltedMacLibrarySyncStatus.deviceRows(devices)
-
-        XCTAssertEqual(rows.map(\.label), ["Kitchen phone"])
-        XCTAssertEqual(rows.map(\.value), ["Linked · sending 1 episode"])
-        XCTAssertEqual(rows.map(\.isDirectDownloadsStopped), [true])
-        XCTAssertEqual(rows.map(\.hasInFlightTransfer), [true])
-        let activeRows = WiltedMacLibrarySyncStatus.unidentifiedRequestRows(devices)
-        XCTAssertEqual(activeRows.map(\.id), ["synthetic-active"])
-        XCTAssertEqual(activeRows.map(\.label), ["Unidentified request 1"])
-        XCTAssertEqual(activeRows.map(\.value), ["1 active request"])
-        XCTAssertEqual(activeRows.map(\.hasInFlightTransfer), [true])
-        let historyRows = WiltedMacLibrarySyncStatus.earlierSyncActivityRows(devices)
-        XCTAssertEqual(historyRows.map(\.id), [secondID])
-        XCTAssertEqual(historyRows.map(\.label), ["Unidentified device 1"])
-        XCTAssertEqual(historyRows.map(\.value), ["Status unavailable"])
+        for c in cases {
+            let l = "[\(c.label)]"
+            let rows = WiltedMacLibrarySyncStatus.deviceRows(c.devices)
+            let active = WiltedMacLibrarySyncStatus.unidentifiedRequestRows(c.devices)
+            let history = WiltedMacLibrarySyncStatus.earlierSyncActivityRows(c.devices)
+            if let expected = c.rowLabels { XCTAssertEqual(rows.map(\.label), expected, l) }
+            if let expected = c.rowValues { XCTAssertEqual(rows.map(\.value), expected, l) }
+            if let expected = c.rowStopped { XCTAssertEqual(rows.map(\.isDirectDownloadsStopped), expected, l) }
+            if let expected = c.rowInFlight { XCTAssertEqual(rows.map(\.hasInFlightTransfer), expected, l) }
+            if let expected = c.firstLastAnnounced { XCTAssertEqual(rows.first?.lastAnnouncedLabel, expected, l) }
+            if let expected = c.activeIDs { XCTAssertEqual(active.map(\.id), expected, l) }
+            if let expected = c.activeLabels { XCTAssertEqual(active.map(\.label), expected, l) }
+            if let expected = c.activeValues { XCTAssertEqual(active.map(\.value), expected, l) }
+            if let expected = c.activeInFlight { XCTAssertEqual(active.map(\.hasInFlightTransfer), expected, l) }
+            if let expected = c.historyIDs { XCTAssertEqual(history.map(\.id), expected, l) }
+            if let expected = c.historyLabels { XCTAssertEqual(history.map(\.label), expected, l) }
+            if let expected = c.historyValues { XCTAssertEqual(history.map(\.value), expected, l) }
+            if let expected = c.historyCount { XCTAssertEqual(history.count, expected, l) }
+        }
     }
 
     func testRenameRoundTripsAcrossDeviceLinksRelaunch() async throws {

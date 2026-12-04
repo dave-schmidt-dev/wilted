@@ -297,22 +297,6 @@ final class WiltedMacDeviceLinkTests: XCTestCase {
         XCTAssertFalse(detail.contains("LibraryTransportError") || detail.contains("rejected"), "no typed cause leaves the Mac")
     }
 
-    func testTheSyncCardNamesEachDeviceOnceAndItsRequests() throws {
-        let item = try entry("ep-1")
-        func status(_ id: String, _ stage: LibraryMediaRequestStatus.Stage) -> LibraryMediaRequestStatus {
-            LibraryMediaRequestStatus(intentID: id, entryID: item, stage: stage, updatedAt: start)
-        }
-        let rows = WiltedMacLibrarySyncStatus.deviceRows([
-            WiltedMacLinkedDevice(deviceID: "a", kind: "iPad", isLinked: true,
-                                  inFlight: [status("1", .sending), status("2", .received), status("3", .received)],
-                                  lastAnnouncedAt: start),
-            WiltedMacLinkedDevice(deviceID: "b", kind: "iPad", isLinked: false, inFlight: [], lastAnnouncedAt: start),
-            WiltedMacLinkedDevice(deviceID: "c", kind: "iPhone", isLinked: true, inFlight: [], lastAnnouncedAt: start),
-        ])
-        XCTAssertEqual(rows.map(\.label), ["iPad 1", "iPad 2", "iPhone"])
-        XCTAssertEqual(rows.map(\.value), ["Linked · sending 1 episode, 2 episodes queued", "Linking…", "Linked"])
-    }
-
     func testStoppingDirectDownloadsClearsOnlyLinkKeysAndKeepsRequestStatus() async throws {
         let server = InMemoryLibraryServer(writerDeviceID: macID)
         await server.setClock(start)
@@ -358,23 +342,6 @@ final class WiltedMacDeviceLinkTests: XCTestCase {
         let device = try XCTUnwrap(devices.first)
         XCTAssertEqual(device.inFlight.map(\.stage), [.sending])
         XCTAssertTrue(device.isDirectDownloadsStopped)
-    }
-
-    func testDeviceRowsCarryStoppedStateWithoutChangingLiveStatus() throws {
-        let item = try entry("ep-row")
-        let sending = LibraryMediaRequestStatus(intentID: "r-row", entryID: item, stage: .sending, updatedAt: start)
-        let rows = WiltedMacLibrarySyncStatus.deviceRows([
-            WiltedMacLinkedDevice(deviceID: "phone", kind: "iPhone", isLinked: true,
-                                  inFlight: [sending], isDirectDownloadsStopped: true, lastAnnouncedAt: start),
-            WiltedMacLinkedDevice(deviceID: "other", kind: nil, isLinked: false, inFlight: []),
-        ])
-
-        XCTAssertEqual(rows.map(\.label), ["iPhone"])
-        XCTAssertEqual(rows.map(\.value), ["Linked · sending 1 episode"])
-        XCTAssertEqual(rows.map(\.isDirectDownloadsStopped), [true])
-        XCTAssertEqual(WiltedMacLibrarySyncStatus.earlierSyncActivityRows([
-            WiltedMacLinkedDevice(deviceID: "other", kind: nil, isLinked: false, inFlight: [])
-        ]).count, 1)
     }
 
     /// A Mac linked only to an iPad names the iPad, and its copy about devices in general names no phone.
