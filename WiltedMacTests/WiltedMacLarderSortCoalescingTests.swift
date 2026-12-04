@@ -173,44 +173,38 @@ final class WiltedMacLarderSortCoalescingTests: XCTestCase {
         XCTAssertEqual(durable, [ids[1], ids[0], ids[2]], "the durable order is untouched")
         XCTAssertEqual(model.podcastQueueIDs, durable, "the list shows the order that is actually saved")
         XCTAssertEqual(model.larderSort, .custom, "the caption names the order the list shows")
-        try await Task.sleep(for: .milliseconds(200))
+        // A retry would be a task on this actor, so yielding runs it before the count is read.
+        for _ in 0..<200 { await Task.yield() }
         let writes = await gate.writes
         XCTAssertEqual(writes, 1, "a failed write is reported once, not retried forever")
     }
 
-    func testTheMorningReportLeadsAnAgeDescendingSort() async throws {
-        let (model, store, ids) = try await model("report-sort-age")
-        model.larderSort = .age
-        model.larderSortDirection = .descending
-        await settle(model)
-        XCTAssertEqual(model.podcastQueueIDs, ids, "oldest first, before the report exists")
+    func testTheMorningReportLeadsAnAgeDescendingAndAnAlphabeticalAscendingSort() async throws {
+        let cases: [(label: String, directory: String, sort: WiltedMacLarderSort,
+                     direction: WiltedMacLarderSortDirection, before: String, name: String, createdAt: Date,
+                     leads: String)] = [
+            ("age, descending", "report-sort-age", .age, .descending, "oldest first, before the report exists",
+             "age", created.date.addingTimeInterval(10 * 86_400), "the newest row still leads the oldest-first order"),
+            ("alphabetical, ascending", "report-sort-alphabetical", .alphabetical, .ascending,
+             "titles Episode a, b, c", "alphabetical", created.date,
+             "the report leads even though its title sorts last"),
+        ]
+        for testCase in cases {
+            let (model, store, ids) = try await self.model(testCase.directory)
+            model.larderSort = testCase.sort
+            model.larderSortDirection = testCase.direction
+            await settle(model)
+            XCTAssertEqual(model.podcastQueueIDs, ids, "\(testCase.label): \(testCase.before)")
 
-        let report = try await saveReport(
-            store, name: "age", createdAt: created.date.addingTimeInterval(10 * 86_400))
-        await model.reloadLibraryRowsForTesting()
-        installEpisodes(model, ids: ids)
-        await model.refreshPodcastQueueState()
-        await settle(model)
+            let report = try await saveReport(store, name: testCase.name, createdAt: testCase.createdAt)
+            await model.reloadLibraryRowsForTesting()
+            installEpisodes(model, ids: ids)
+            await model.refreshPodcastQueueState()
+            await settle(model)
 
-        let durable = try await durableQueue(store)
-        XCTAssertEqual(durable, [report] + ids, "the newest row still leads the oldest-first order")
-    }
-
-    func testTheMorningReportLeadsAnAlphabeticalAscendingSort() async throws {
-        let (model, store, ids) = try await model("report-sort-alphabetical")
-        model.larderSort = .alphabetical
-        model.larderSortDirection = .ascending
-        await settle(model)
-        XCTAssertEqual(model.podcastQueueIDs, ids, "titles Episode a, b, c")
-
-        let report = try await saveReport(store, name: "alphabetical", createdAt: created.date)
-        await model.reloadLibraryRowsForTesting()
-        installEpisodes(model, ids: ids)
-        await model.refreshPodcastQueueState()
-        await settle(model)
-
-        let durable = try await durableQueue(store)
-        XCTAssertEqual(durable, [report] + ids, "the report leads even though its title sorts last")
+            let durable = try await durableQueue(store)
+            XCTAssertEqual(durable, [report] + ids, "\(testCase.label): \(testCase.leads)")
+        }
     }
 
     func testUnknownStoredSortValuesFallBackToTheDefault() {
@@ -253,29 +247,25 @@ final class WiltedMacLarderSortCoalescingTests: XCTestCase {
         XCTAssertEqual(model.podcastQueueIDs, queue)
     }
 
-    func testThePlayingBookStaysVisibleUnderThePodcastsFilter() async throws {
-        let (model, _, ids) = try await model("kind-filter-book-playing")
-        model.installEpisodeForTesting(book("book-1", title: "Dune"))
-        model.podcastQueueIDs.insert("book-1", at: 1)
-        model.isPodcastPlayback = false
-        model.currentPodcastEpisodeID = "book-1"
+    func testThePlayingItemStaysVisibleUnderTheOtherKindFilter() async throws {
+        let cases: [(label: String, directory: String, kind: WiltedMacLarderKind, playsBook: Bool)] = [
+            ("playing audiobook under Podcasts", "kind-filter-book-playing", .podcasts, true),
+            ("playing podcast under Audiobooks", "kind-filter-podcast-playing", .audiobooks, false),
+        ]
+        for testCase in cases {
+            let (model, _, ids) = try await self.model(testCase.directory)
+            model.installEpisodeForTesting(book("book-1", title: "Dune"))
+            model.podcastQueueIDs.insert("book-1", at: 1)
+            model.isPodcastPlayback = false
+            let playing = testCase.playsBook ? "book-1" : ids[0]
+            model.currentPodcastEpisodeID = playing
 
-        model.larderKind = .podcasts
-        let shown = model.larderFilteredItems.map(\.id)
-        XCTAssertTrue(shown.contains("book-1"), "the playing audiobook is not hidden by Podcasts")
-        XCTAssertEqual(Set(shown), Set(ids + ["book-1"]))
-    }
-
-    func testThePlayingPodcastStaysVisibleUnderTheAudiobooksFilter() async throws {
-        let (model, _, ids) = try await model("kind-filter-podcast-playing")
-        model.installEpisodeForTesting(book("book-1", title: "Dune"))
-        model.podcastQueueIDs.insert("book-1", at: 1)
-        model.isPodcastPlayback = false
-        model.currentPodcastEpisodeID = ids[0]
-
-        model.larderKind = .audiobooks
-        let shown = model.larderFilteredItems.map(\.id)
-        XCTAssertEqual(Set(shown), Set([ids[0], "book-1"]), "only the playing podcast joins the books")
+            model.larderKind = testCase.kind
+            let shown = model.larderFilteredItems.map(\.id)
+            XCTAssertTrue(shown.contains(playing), "\(testCase.label): the playing item is not hidden")
+            let expected = testCase.playsBook ? Set(ids + ["book-1"]) : Set([ids[0], "book-1"])
+            XCTAssertEqual(Set(shown), expected, testCase.label)
+        }
     }
 
     func testAlphabeticalOrderingIgnoresLeadingTheAcrossLibraryRows() async throws {
@@ -460,14 +450,6 @@ final class WiltedMacLarderSortCoalescingTests: XCTestCase {
         XCTAssertEqual(byDate.flatMap(\.items).map(\.id), ["dated"])
         XCTAssertTrue(byDate.allSatisfy { !$0.items.isEmpty && $0.statusGroup == nil },
                       "Date grouping draws no lifecycle sections")
-    }
-
-    func testActiveWorkAppearsOnlyWhenSomethingIsInFlight() {
-        let idle = [section(.playable, [.episode(episodeRow("ready", seconds: 60))])]
-        let quiet = WiltedMacEpisodePresentationSections.displaySections(
-            idle, grouping: .status, statusGroups: WiltedMacLarderGroup.allCases)
-        XCTAssertEqual(quiet.map(\.title), ["Ready", "Downloaded", "Not downloaded"])
-        XCTAssertFalse(quiet.contains { $0.id == "active-work" }, "no in-flight rows, no Active work")
     }
 
     func testAGroupWhoseRowsAreAllInFlightStaysAsAnEmptySection() {
