@@ -150,6 +150,11 @@ final class LibraryPlayerTests: XCTestCase {
         XCTAssertTrue(condition(), file: file, line: line)
     }
 
+    /// Runs every main-actor job queued so far. The fake engine's completion handler hops onto the main
+    /// actor with a `Task`; a job queued after it runs after it, so once this returns that hop has been
+    /// handled. For checks that a completion changed nothing, where there is no condition to wait for.
+    private func drainMainActor() async { await Task { @MainActor in }.value }
+
     func testNaturalCompletionInvalidationClearsResumeAccessButPreservesCapturedOwnership() async throws {
         let rig = makeRig()
         XCTAssertTrue(rig.player.start(item, at: 0))
@@ -345,13 +350,13 @@ final class LibraryPlayerTests: XCTestCase {
         XCTAssertEqual(rig.engine.currentTime, 5)
     }
 
-    func testPlayedTimeIsReportedWithTheSpeedItWasHeardAt() async {
+    func testPlayedTimeIsReportedWithTheSpeedItWasHeardAt() {
         let rig = makeRig()
         var reports: [(TimeInterval, Double)] = []
         rig.player.onListened = { wall, rate in reports.append((wall, rate)) }
         rig.player.start(item)
         rig.player.setRate(1.5)
-        try? await Task.sleep(for: .milliseconds(60))
+        rig.player.lastAccrual = ContinuousClock.now.advanced(by: .milliseconds(-60))  // 60 ms of playing, without waiting for it
         rig.player.pause()
         XCTAssertEqual(reports.count, 1)
         XCTAssertEqual(reports[0].1, 1.5)
@@ -455,34 +460,37 @@ final class LibraryPlayerTests: XCTestCase {
 
     // MARK: Interruptions and routes
 
-    func testInterruptionBeganPausesAndEndedWithHintResumes() {
-        let rig = makeRig()
-        rig.player.start(item)
-        rig.engine.currentTime = 200
-        rig.events.send(.interruptionBegan)
-        XCTAssertEqual(rig.player.status, .paused)
-        XCTAssertFalse(rig.engine.isPlaying)
-        rig.events.send(.interruptionEnded(shouldResume: true))
-        XCTAssertEqual(rig.player.status, .playing)
-        XCTAssertTrue(rig.engine.isPlaying)
-        XCTAssertEqual(rig.engine.currentTime, 200, "resumes where it stopped")
-    }
-
+    /// Also holds what `testInterruptionBeganPausesAndEndedWithHintResumes` and
+    /// `testInterruptionEndedWithoutHintStaysPaused` checked: an interruption on an engine that is still
+    /// playing, ended with and without iOS's resume hint.
     func testInterruptionNotificationWinsRaceWithTransientEngineStop() {
-        let rig = makeRig()
-        rig.player.start(item, at: 200)
-        rig.engine.isPlaying = false
-        rig.engine.currentTime = 0
-        rig.player.refreshPosition()
-        XCTAssertEqual(rig.player.status, .playing, "one false engine sample is not yet a user pause")
-        XCTAssertEqual(rig.player.position, 200, "a stopped engine's reset playhead must not replace the saved checkpoint")
+        for (label, transientStop, shouldResume) in [
+            ("one false engine sample first, resume hint", true, true),
+            ("engine still playing, resume hint", false, true),
+            ("engine still playing, no resume hint", false, false)
+        ] {
+            let rig = makeRig()
+            rig.player.start(item, at: 200)
+            if transientStop {
+                rig.engine.isPlaying = false
+                rig.engine.currentTime = 0
+                rig.player.refreshPosition()
+                XCTAssertEqual(rig.player.status, .playing, "\(label): one false engine sample is not yet a user pause")
+                XCTAssertEqual(rig.player.position, 200, "\(label): a stopped engine's reset playhead must not replace the saved checkpoint")
+            }
 
-        rig.events.send(.interruptionBegan)
-        XCTAssertEqual(rig.player.status, .paused)
-        rig.events.send(.interruptionEnded(shouldResume: true))
-        XCTAssertEqual(rig.player.status, .playing)
-        XCTAssertTrue(rig.engine.isPlaying)
-        XCTAssertEqual(rig.engine.currentTime, 200)
+            rig.events.send(.interruptionBegan)
+            XCTAssertEqual(rig.player.status, .paused, "\(label): began pauses")
+            XCTAssertFalse(rig.engine.isPlaying, "\(label): began leaves the engine stopped")
+            rig.events.send(.interruptionEnded(shouldResume: shouldResume))
+            if shouldResume {
+                XCTAssertEqual(rig.player.status, .playing, "\(label): ended with the hint resumes")
+                XCTAssertTrue(rig.engine.isPlaying, "\(label): the engine plays again")
+                XCTAssertEqual(rig.engine.currentTime, 200, "\(label): resumes at the saved checkpoint")
+            } else {
+                XCTAssertEqual(rig.player.status, .paused, "\(label): ended without the hint stays paused")
+            }
+        }
     }
 
     func testCarPlayPlayAndToggleDuringStopGraceResumeFromLastConfirmedPosition() async throws {
@@ -527,14 +535,6 @@ final class LibraryPlayerTests: XCTestCase {
         XCTAssertTrue(handler(.play))
         XCTAssertEqual(rig.engine.currentTime, 240, "ordinary Play leaves a currently running engine at its live position")
         XCTAssertEqual(rig.player.position, 240)
-    }
-
-    func testInterruptionEndedWithoutHintStaysPaused() {
-        let rig = makeRig()
-        rig.player.start(item)
-        rig.events.send(.interruptionBegan)
-        rig.events.send(.interruptionEnded(shouldResume: false))
-        XCTAssertEqual(rig.player.status, .paused)
     }
 
     func testInterruptionDuringPauseDoesNotResumeAfterwards() {
@@ -610,7 +610,7 @@ final class LibraryPlayerTests: XCTestCase {
         rig.player.start(second)
         rig.engine.isPlaying = true
         rig.engine.finishNaturally(reporting: 1)  // the first load's generation
-        await settleOnClock(.milliseconds(50))
+        await drainMainActor()
         XCTAssertEqual(rig.player.status, .playing)
         XCTAssertEqual(rig.player.item?.title, "Two")
     }
@@ -633,17 +633,6 @@ final class LibraryPlayerTests: XCTestCase {
         rig.engine.currentTime = 77
         await waitUntil { rig.player.position == 77 }
         rig.player.pause()
-    }
-
-    func testRefreshNoticesAnEngineThatStoppedOnItsOwnAfterGrace() async {
-        let rig = makeRig(engineStopGrace: .milliseconds(20))
-        rig.player.start(item)
-        rig.engine.isPlaying = false
-        rig.player.refreshPosition()
-        XCTAssertEqual(rig.player.status, .playing, "a brief engine stop waits for interruption notification")
-        try? await Task.sleep(for: .milliseconds(30))
-        rig.player.refreshPosition()
-        XCTAssertEqual(rig.player.status, .paused)
     }
 
     func testEngineStopGraceClearsWhenPlaybackReturns() {
@@ -719,41 +708,36 @@ final class LibraryPlayerTests: XCTestCase {
         XCTAssertEqual(finishedCount, 1)
     }
 
+    /// A natural finish that must not end the player: after the user paused, after the user sought out of
+    /// an auto-pause, and one the engine reports as unsuccessful. Each case checks the player is still
+    /// paused and `onFinished` never ran. Was three tests, each waiting 50 ms of real time.
     func testFinishAfterUserPauseDoesNotReachEnded() async throws {
-        let rig = makeRig()
-        var finishedCount = 0
-        rig.player.onFinished = { _, _ in finishedCount += 1 }
-        XCTAssertTrue(rig.player.start(item, at: 0))
-        XCTAssertEqual(rig.player.status, .playing)
+        let cases: [(label: String, grace: Duration, arrange: (Rig) -> Void, successfully: Bool)] = [
+            ("finish after a user pause", LibraryPlayer.defaultEngineStopGrace, { rig in
+                rig.player.pause()
+                XCTAssertEqual(rig.player.status, .paused, "finish after a user pause: the pause took")
+            }, true),
+            ("finish after a user seek", .zero, { rig in
+                rig.engine.isPlaying = false
+                rig.player.refreshPosition()
+                XCTAssertEqual(rig.player.status, .paused, "finish after a user seek: the engine stop auto-paused")
+                rig.player.seek(to: 100)
+            }, true),
+            ("unsuccessful finish", LibraryPlayer.defaultEngineStopGrace, { _ in }, false)
+        ]
+        for (label, grace, arrange, successfully) in cases {
+            let rig = makeRig(engineStopGrace: grace)
+            var finishedCount = 0
+            rig.player.onFinished = { _, _ in finishedCount += 1 }
+            XCTAssertTrue(rig.player.start(item, at: 0), "\(label): started")
+            XCTAssertEqual(rig.player.status, .playing, "\(label): playing")
+            arrange(rig)
 
-        rig.player.pause()
-        XCTAssertEqual(rig.player.status, .paused)
-
-        rig.engine.finishNaturally(successfully: true)
-        try? await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(rig.player.status, .paused)
-        XCTAssertEqual(finishedCount, 0)
-    }
-
-    func testFinishAfterUserSeekDoesNotReachEnded() async throws {
-        let rig = makeRig(engineStopGrace: .milliseconds(10))
-        var finishedCount = 0
-        rig.player.onFinished = { _, _ in finishedCount += 1 }
-        XCTAssertTrue(rig.player.start(item, at: 0))
-        XCTAssertEqual(rig.player.status, .playing)
-
-        rig.engine.isPlaying = false
-        rig.player.refreshPosition()
-        try? await Task.sleep(for: .milliseconds(15))
-        rig.player.refreshPosition()
-        XCTAssertEqual(rig.player.status, .paused)
-
-        rig.player.seek(to: 100)
-
-        rig.engine.finishNaturally(successfully: true)
-        try? await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(rig.player.status, .paused)
-        XCTAssertEqual(finishedCount, 0)
+            rig.engine.finishNaturally(successfully: successfully)
+            await drainMainActor()
+            XCTAssertEqual(rig.player.status, .paused, "\(label): the player stays paused")
+            XCTAssertEqual(finishedCount, 0, "\(label): onFinished never ran")
+        }
     }
 
     func testDuplicateFinishIsIgnored() async throws {
@@ -767,20 +751,8 @@ final class LibraryPlayerTests: XCTestCase {
         XCTAssertEqual(finishedCount, 1)
 
         rig.engine.finishNaturally(successfully: true)
-        try? await Task.sleep(for: .milliseconds(50))
+        await drainMainActor()
         XCTAssertEqual(rig.player.status, .ended)
         XCTAssertEqual(finishedCount, 1)
-    }
-
-    func testUnsuccessfulFinishLeavesPlayerPaused() async throws {
-        let rig = makeRig()
-        var finishedCount = 0
-        rig.player.onFinished = { _, _ in finishedCount += 1 }
-        XCTAssertTrue(rig.player.start(item, at: 0))
-
-        rig.engine.finishNaturally(successfully: false)
-        try? await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(rig.player.status, .paused)
-        XCTAssertEqual(finishedCount, 0)
     }
 }

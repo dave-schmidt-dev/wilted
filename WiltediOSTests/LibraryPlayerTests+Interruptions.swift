@@ -293,6 +293,8 @@ final class LibraryPlayerInterruptionTests: XCTestCase {
         XCTAssertTrue(rig.speaker.spoken.isEmpty, "a late transcript load does not announce a passed cut")
     }
 
+    /// Also holds `testFinishedSpeechRestoresAndResumes`, whose flow is the first half of this one: finished
+    /// speech releases the hold, restores the playhead and resumes the engine.
     func testBulletinsArrivingDuringABatchWaitForTheFollowingAdBreak() async {
         let rig = makeInterruptionRig(
             channel: headlineChannel(alerts: true), defaults: defaults, adBreakSeams: [42.5, 80])
@@ -305,6 +307,8 @@ final class LibraryPlayerInterruptionTests: XCTestCase {
         rig.speaker.completeSpeech()
         XCTAssertEqual(rig.speaker.spoken, ["Spoken text for headline-1."])
         XCTAssertFalse(rig.player.isHoldingForSpeech)
+        XCTAssertTrue(rig.engine.isPlaying, "finished speech resumes the engine")
+        XCTAssertEqual(rig.player.position, 42.75, "and restores the playhead")
 
         rig.crossAdBreak(to: 79.5)
         rig.crossAdBreak(to: 80.25)
@@ -418,17 +422,6 @@ final class LibraryPlayerInterruptionTests: XCTestCase {
         XCTAssertNil(rig.controller.activeSpokenHeadline)
         XCTAssertEqual(rig.controller.lastSpokenHeadline?.storyID, "newer-story")
         XCTAssertEqual(rig.controller.nowPlayingHeadline?.headline, "The newer story")
-    }
-
-    func testFinishedSpeechRestoresAndResumes() async {
-        let rig = makeInterruptionRig(channel: headlineChannel(), defaults: defaults)
-        await rig.play(at: 42)
-        await rig.controller.syncTick()
-        rig.crossAdBreak()
-        rig.speaker.completeSpeech()
-        XCTAssertFalse(rig.player.isHoldingForSpeech)
-        XCTAssertTrue(rig.engine.isPlaying)
-        XCTAssertEqual(rig.player.position, 42.75)
     }
 
     func testMediaInterruptionAfterHeadlineResumesFromPostBulletinPosition() async throws {
