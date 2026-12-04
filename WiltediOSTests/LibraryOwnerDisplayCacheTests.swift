@@ -124,22 +124,50 @@ final class LibraryOwnerDisplayCacheTests: XCTestCase {
         XCTAssertTrue(cold.visibleRows.isEmpty)
     }
 
+    /// A Mac answer of "not ready" hides the row at once and durably, for one entry and for two; each case
+    /// starts from an empty scratch folder.
     func testNegativeOfferHidesImmediatelyAndDurablyAcrossReopen() async throws {
-        let (store, online) = try await seed()
-        let transport = try XCTUnwrap(seededTransport)
-        let negative = try LibraryMediaOffer(entryID: id("old"), revisionID: nil,
-            contentHash: "", byteCount: 0, mediaType: "", state: .notReady)
-        await transport.replaceOffers([negative])
-        online.startMediaRequest(entryID: id("old"))
-        try await eventually("the negative offer") { online.mediaState(for: self.id("old")) == .notPrepared }
-        XCTAssertEqual(online.mediaState(for: id("old")), .notPrepared)
-        XCTAssertTrue(online.visibleRows.isEmpty)
-        try await eventually("the durable display removal") { await store.state().displayPreparedIDs?.isEmpty == true }
-        let state = await FileLibraryStore(url: url).state()
-        XCTAssertEqual(state.displayPreparedIDs, [])
-        let cold = model(OwnerCacheTransport(batch: try batch(), failFetch: true))
-        await cold.loadLocalState()
-        XCTAssertTrue(cold.visibleRows.isEmpty)
+        let cases: [(label: String, names: [String])] = [
+            ("one entry", ["old"]),
+            ("two entries", ["old", "new"]),
+        ]
+        for (index, testCase) in cases.enumerated() {
+            let label = testCase.label
+            do {
+                if index > 0 {
+                    try FileManager.default.removeItem(at: scratch)
+                    try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+                }
+                let store = FileLibraryStore(url: url)
+                let transport = OwnerCacheTransport(
+                    batch: try batch(testCase.names), offers: try testCase.names.map { try offer($0) })
+                let online = model(transport, store: store)
+                await online.refresh()
+                XCTAssertEqual(Set(online.visibleRows.map(\.id)), Set(testCase.names.map(id)), "\(label): shown before the answer")
+                let negatives = try testCase.names.map { try LibraryMediaOffer(entryID: id($0), revisionID: nil,
+                    contentHash: "", byteCount: 0, mediaType: "", state: .notReady) }
+                await transport.replaceOffers(negatives)
+                for name in testCase.names { online.startMediaRequest(entryID: id(name)) }
+                // A fixed yield count ran out under a loaded gate; wait on the clock like the sibling tests.
+                try await eventually("\(label): the negative offers") {
+                    testCase.names.allSatisfy { online.mediaState(for: self.id($0)) == .notPrepared }
+                }
+                for name in testCase.names {
+                    XCTAssertEqual(online.mediaState(for: id(name)), .notPrepared, "\(label): \(name)")
+                }
+                XCTAssertTrue(online.visibleRows.isEmpty, "\(label): hidden immediately")
+                try await eventually("\(label): the durable display removals") {
+                    await store.state().displayPreparedIDs?.isEmpty == true
+                }
+                let saved = await FileLibraryStore(url: url).state()
+                XCTAssertEqual(saved.displayPreparedIDs, [], "\(label): removed durably")
+                let cold = model(OwnerCacheTransport(batch: try batch(), failFetch: true))
+                await cold.loadLocalState()
+                XCTAssertTrue(cold.visibleRows.isEmpty, "\(label): still hidden after reopen")
+            } catch {
+                XCTFail("\(label): the case could not run: \(error)")
+            }
+        }
     }
 
     func testHoldRejectsOfferReplacementAndNegativeRemovalWithoutChangingBytes() async throws {
@@ -239,30 +267,6 @@ final class LibraryOwnerDisplayCacheTests: XCTestCase {
         let final = await store.state()
         XCTAssertEqual(final.ownerToken, "new-owner")
         XCTAssertEqual(final.displayPreparedIDs, [id("old")])
-    }
-
-    func testTwoActualNegativeResponsesPersistBothRemovalsAcrossReopen() async throws {
-        let store = FileLibraryStore(url: url)
-        let transport = OwnerCacheTransport(batch: try batch(["old", "new"]), offers: [try offer(), try offer("new")])
-        let online = model(transport, store: store)
-        await online.refresh()
-        let negatives = try ["old", "new"].map { try LibraryMediaOffer(entryID: id($0), revisionID: nil,
-            contentHash: "", byteCount: 0, mediaType: "", state: .notReady) }
-        await transport.replaceOffers(negatives)
-        online.startMediaRequest(entryID: id("old"))
-        online.startMediaRequest(entryID: id("new"))
-        // A fixed yield count ran out under a loaded gate; wait on the clock like the sibling tests.
-        try await eventually("both negative offers") {
-            online.mediaState(for: self.id("old")) == .notPrepared && online.mediaState(for: self.id("new")) == .notPrepared
-        }
-        XCTAssertEqual(online.mediaState(for: id("old")), .notPrepared)
-        XCTAssertEqual(online.mediaState(for: id("new")), .notPrepared)
-        try await eventually("both durable display removals") { await store.state().displayPreparedIDs?.isEmpty == true }
-        let saved = await store.state()
-        XCTAssertEqual(saved.displayPreparedIDs, [])
-        let cold = model(OwnerCacheTransport(batch: try batch(), failFetch: true))
-        await cold.loadLocalState()
-        XCTAssertTrue(cold.visibleRows.isEmpty)
     }
 
     func testSuccessfulOldStoreCallbackCannotRemoveRecoveredSameRevisionDisplay() async throws {
