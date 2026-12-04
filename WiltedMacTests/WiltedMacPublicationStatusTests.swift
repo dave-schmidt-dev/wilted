@@ -18,11 +18,11 @@ final class WiltedMacPublicationStatusTests: XCTestCase {
             let sidebar = WiltedMacSidebar(model: model, mode: .full, onSelect: { _ in })
                 .environment(\.wiltedTextScale, scale)
             model.librarySyncActivity.publication = nil
-            let unknown = try capturePublicationEvidence(sidebar, model: model, size: CGSize(width: width, height: 700), name: "isolated-unknown-\(scale)")
+            let unknown = try capturePublicationEvidence(sidebar, model: model, size: CGSize(width: width, height: 700), name: "isolated-unknown-\(scale)").text
             XCTAssertTrue(unknown.localizedCaseInsensitiveContains("Sync activity"), "actual width=\(width): \(unknown)")
             model.librarySyncActivity.publication = try LibraryPublication(id: "sidebar-known",
                 publishedAt: Date().addingTimeInterval(-300), writerDeviceID: "synthetic-mac")
-            let known = try capturePublicationEvidence(sidebar, model: model, size: CGSize(width: width, height: 700), name: "isolated-known-\(scale)")
+            let known = try capturePublicationEvidence(sidebar, model: model, size: CGSize(width: width, height: 700), name: "isolated-known-\(scale)").text
             let expected = WiltedPublicationAge.macSidebarSummary(
                 model.librarySyncActivity.publication?.publishedAt, verified: model.libraryPublicationVerified,
                 held: model.libraryAccountStatus?.needsReview == true)
@@ -40,28 +40,6 @@ final class WiltedMacPublicationStatusTests: XCTestCase {
         XCTAssertTrue(sidebar.contains("wilted-sidebar-publication-status"))
     }
 
-    private func rootText(pending: Bool = false, failed: Bool = false) async throws -> String {
-        let model = await WiltedMacHeadless.model(self, ["--wilted-ui-fixture-ready", "--wilted-ui-fixture-podcasts", "--wilted-ui-fixture-library-sync", "sent"])
-        model.librarySyncActivity.isSyncing = pending
-        model.librarySyncActivity.sendFailed = failed
-        let text = try capturePublicationEvidence(WiltedMacRootView(model: model), model: model, size: CGSize(width: 1400, height: 900), name: "root-pending-\(pending)-failed-\(failed)")
-        await model.close()
-        return text.lowercased()
-    }
-    func testStartupOffersSyncActivityWithoutAnUnknownStatus() async throws {
-        let text = try await rootText()
-        XCTAssertTrue(text.contains("sync activity"), text)
-    }
-    func testPendingRoundDisclosesSavedLibrary() async throws {
-        let text = try await rootText(pending: true)
-        XCTAssertTrue(text.contains("sync activity"), text)
-        XCTAssertTrue(WiltedPublicationAge.qualifier(verified: false, pending: true, failed: false, held: false)?.contains("pending") == true)
-    }
-    func testFailedRoundDisclosesSavedLibrary() async throws {
-        let text = try await rootText(failed: true)
-        XCTAssertTrue(text.contains("sync activity"), text)
-        XCTAssertTrue(WiltedPublicationAge.qualifier(verified: false, pending: false, failed: true, held: false)?.contains("failed") == true)
-    }
     func testColdBoundReceiptIsShownSavedUnverifiedWithoutOpeningAccountGate() async throws {
         let model = WiltedMacModel(arguments: [], stateDirectoryOverride: wiltedTemporaryDirectory("publication-status-cold"), storeBootstrap: { try LocalLibraryStore(url: $0) }, preferences: WiltedMacTestPreferences.ephemeral())
         model.startStoreBootstrap(); await model.waitForStoreBootstrap()
@@ -76,7 +54,7 @@ final class WiltedMacPublicationStatusTests: XCTestCase {
         await WiltedMacHeadless.eventually("binding hydrated") { model.libraryAccount?.binding != nil }
         await model.librarySyncController?.publicationHydration?.value
         XCTAssertEqual(model.librarySyncActivity.publication, receipt)
-        let text = try capturePublicationEvidence(WiltedMacRootView(model: model), model: model, size: CGSize(width: 1400, height: 900), name: "root-cold").lowercased()
+        let text = try capturePublicationEvidence(WiltedMacRootView(model: model), model: model, size: CGSize(width: 1400, height: 900), name: "root-cold").text.lowercased()
         XCTAssertTrue(text.contains("sync activity"), text)
         XCTAssertTrue(model.libraryPublicationQualifier?.contains("unverified") == true)
         XCTAssertFalse(model.libraryAccount?.gate.isOpen ?? true)
@@ -141,17 +119,15 @@ final class WiltedMacPublicationStatusTests: XCTestCase {
                 model.textScale = scale
                 for scheme in [ColorScheme.light, .dark] {
                     let root = WiltedMacRootView(model: model).environment(\.colorScheme, scheme)
-                    let bitmap = try WiltedMacHeadless.render(root, size: CGSize(width: width, height: 900))
-                    let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])), uniformTypeIdentifier: "public.png")
-                    attachment.name = "publication-root-\(context)-\(Int(width))-\(scheme == .dark ? "dark" : "light")"
-                    attachment.lifetime = .keepAlways; add(attachment)
-                    let text = try capturePublicationEvidence(root, model: model, size: CGSize(width: width, height: 900), name: "root-\(context)-\(scale)-\(Int(width))-\(scheme)", fullSidebar: width == 1400).lowercased()
+                    // One render per state: the helper's PNG attachment and its bitmap serve the width check below.
+                    let evidence = try capturePublicationEvidence(root, model: model, size: CGSize(width: width, height: 900), name: "root-\(context)-\(scale)-\(Int(width))-\(scheme)", fullSidebar: width == 1400)
+                    let text = evidence.text.lowercased()
                     let expected = WiltedPublicationAge.macSidebarSummary(
                         model.librarySyncActivity.publication?.publishedAt, verified: model.libraryPublicationVerified,
                         held: model.libraryAccountStatus?.needsReview == true).lowercased()
                     // The icon rail has a status glyph; native help and accessibility retain the exact status.
                     if width == 1400 { XCTAssertTrue(text.contains(expected), text) }
-                    XCTAssertEqual(bitmap.pixelsWide, Int(width))
+                    XCTAssertEqual(evidence.bitmap.pixelsWide, Int(width))
                     if context == "pending" { XCTAssertTrue(model.libraryPublicationQualifier?.contains("refresh pending") == true) }
                     if context == "failed" { XCTAssertTrue(model.libraryPublicationQualifier?.contains("refresh failed") == true) }
                     if context == "held" { XCTAssertTrue(model.libraryPublicationQualifier?.contains("account review required") == true) }
@@ -164,7 +140,7 @@ final class WiltedMacPublicationStatusTests: XCTestCase {
     /// would turn a 168-point sidebar into a 120-point sidebar and create test-only clipping.
     private func capturePublicationEvidence<V: View>(
         _ view: V, model: WiltedMacModel, size: CGSize, name: String, fullSidebar: Bool = true
-    ) throws -> String {
+    ) throws -> (text: String, bitmap: NSBitmapImageRep) {
         let content = view.frame(width: size.width, height: size.height)
         let bitmap = try WiltedMacHeadless.render(content, size: size)
         let image = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])), uniformTypeIdentifier: "public.png")
@@ -197,7 +173,7 @@ final class WiltedMacPublicationStatusTests: XCTestCase {
 
         // Only the full-sidebar capture asserts on the recognized text, so the doubled render and OCR
         // pass is skipped for the narrower widths, where nothing reads its result.
-        guard fullSidebar else { return "" }
+        guard fullSidebar else { return ("", bitmap) }
         // Upscale only the drawing; the shipping view still receives its actual point dimensions.
         // English language correction distinguishes a low-resolution y from v without changing UI.
         let doubled = try WiltedMacHeadless.render(
@@ -218,7 +194,7 @@ final class WiltedMacPublicationStatusTests: XCTestCase {
         ocr.name = "footer-OCR-\(name)"; ocr.lifetime = .keepAlways; add(ocr)
         // Where AppKit vends the native tree, AX establishes exact spelling. Pixel capture and
         // font/bounds checks above independently establish fit; absent AX still requires exact OCR.
-        return lines.joined(separator: " ") + (footer.map { " " + $0.label } ?? "")
+        return (lines.joined(separator: " ") + (footer.map { " " + $0.label } ?? ""), bitmap)
     }
 
     private func nativeAccessibilityNodes(_ root: Any) -> [(identifier: String, label: String, frame: CGRect)] {
