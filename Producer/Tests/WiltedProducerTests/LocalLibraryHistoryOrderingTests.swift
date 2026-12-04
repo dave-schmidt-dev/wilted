@@ -15,6 +15,10 @@ final class LocalLibraryHistoryOrderingTests: XCTestCase {
         super.tearDown()
     }
 
+    /// The 256-row scalar-key batch boundary is crossed by the fixture's size, not by the page size,
+    /// so the six sort and direction passes use pages large enough to keep the page count low.
+    private static let sweepPageSize = 100
+
     func testCalculatedOrdersPageGloballyAcrossAllFeedsAndOneFeed() async throws {
         let store = try makeStore()
         let firstFeed = try Feed("ordering-first")
@@ -31,7 +35,7 @@ final class LocalLibraryHistoryOrderingTests: XCTestCase {
         for sort in [LibraryEpisodeOrdering.Sort.length, .age, .alphabetical] {
             for direction in LibraryEpisodeOrdering.Direction.allCases {
                 let everyFeed = try await collectPages(
-                    store, feed: nil, sort: sort, direction: direction, expectedTotal: episodes.count
+                    store, feed: nil, sort: sort, direction: direction, expectedTotal: episodes.count, pageSize: Self.sweepPageSize
                 )
                 let allKeys = episodes.map(Self.key)
                 let expected = LibraryEpisodeOrdering.ordered(allKeys, sort: sort, direction: direction).map(\.id)
@@ -40,7 +44,7 @@ final class LocalLibraryHistoryOrderingTests: XCTestCase {
                 XCTAssertTrue(everyFeed.allSatisfy { $0.retiredAt == removedAt })
 
                 let firstFeedRows = try await collectPages(
-                    store, feed: firstFeed.id, sort: sort, direction: direction, expectedTotal: first.count
+                    store, feed: firstFeed.id, sort: sort, direction: direction, expectedTotal: first.count, pageSize: Self.sweepPageSize
                 )
                 let expectedFirst = LibraryEpisodeOrdering.ordered(
                     first.map(Self.key), sort: sort, direction: direction
@@ -125,17 +129,18 @@ final class LocalLibraryHistoryOrderingTests: XCTestCase {
         feed: ItemID?,
         sort: LibraryEpisodeOrdering.Sort,
         direction: LibraryEpisodeOrdering.Direction,
-        expectedTotal: Int
+        expectedTotal: Int,
+        pageSize: Int = 25
     ) async throws -> [LocalLibraryStore.HistoryRow] {
         var rows: [LocalLibraryStore.HistoryRow] = []
         var offset = 0
         while offset < expectedTotal {
             let page = try await store.historyPage(
-                feedID: feed, sort: sort, direction: direction, offset: offset, limit: 25
+                feedID: feed, sort: sort, direction: direction, offset: offset, limit: pageSize
             )
             XCTAssertEqual(page.total, expectedTotal)
             XCTAssertEqual(page.offset, offset)
-            XCTAssertLessThanOrEqual(page.rows.count, 25)
+            XCTAssertLessThanOrEqual(page.rows.count, pageSize)
             rows.append(contentsOf: page.rows)
             offset += page.rows.count
             XCTAssertGreaterThan(page.rows.count, 0, "a calculated page cannot stop before the total")
