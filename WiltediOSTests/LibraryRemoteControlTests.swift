@@ -71,26 +71,22 @@ final class LibraryRemoteControlTests: XCTestCase {
         XCTAssertFalse(r.engine.isPlaying)
     }
 
+    /// With admission withdrawn mid-hold, neither a skip nor the hold's release brings the player back (was
+    /// `testHoldReleaseCannotResumeAfterAdmissionIsWithdrawn` as well).
     func testSkipCannotResumeAnActiveHoldAfterAdmissionIsWithdrawn() async {
-        let r = rig(); defer { r.player.stop() }
-        XCTAssertTrue(r.player.handle(.beginSeeking(.forward)))
-        r.player.authorizePlayback = { _ in false }
-        XCTAssertTrue(r.player.handle(.skipForward(30)))
-        _ = await waitOnClock { r.player.item == nil }
-        XCTAssertNil(r.player.item)
-        XCTAssertFalse(r.engine.isPlaying)
-        XCTAssertFalse(r.player.isRemoteSeeking)
-    }
-
-    func testHoldReleaseCannotResumeAfterAdmissionIsWithdrawn() async {
-        let r = rig(); defer { r.player.stop() }
-        XCTAssertTrue(r.player.handle(.beginSeeking(.forward)))
-        r.player.authorizePlayback = { _ in false }
-        XCTAssertTrue(r.player.handle(.endSeeking(.forward)))
-        _ = await waitOnClock { r.player.item == nil }
-        XCTAssertNil(r.player.item)
-        XCTAssertFalse(r.engine.isPlaying)
-        XCTAssertFalse(r.player.isRemoteSeeking)
+        let commands: [(label: String, command: LibraryRemoteCommand)] = [
+            ("skip", .skipForward(30)), ("hold release", .endSeeking(.forward))
+        ]
+        for (label, command) in commands {
+            let r = rig(); defer { r.player.stop() }
+            XCTAssertTrue(r.player.handle(.beginSeeking(.forward)), "\(label): the hold begins")
+            r.player.authorizePlayback = { _ in false }
+            XCTAssertTrue(r.player.handle(command), "\(label): the command is taken")
+            _ = await waitOnClock { r.player.item == nil }
+            XCTAssertNil(r.player.item, "\(label): the item is unloaded")
+            XCTAssertFalse(r.engine.isPlaying, "\(label): the engine stays stopped")
+            XCTAssertFalse(r.player.isRemoteSeeking, "\(label): the hold is over")
+        }
     }
 
     func testProductionAdapterRegistersSteeringAndHoldCommands() {
