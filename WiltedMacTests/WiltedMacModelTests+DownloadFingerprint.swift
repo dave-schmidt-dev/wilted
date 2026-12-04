@@ -5,54 +5,93 @@ import WiltedProducer
 @testable import WiltedMac
 
 extension WiltedMacModelTests {
-    func testDownloadCheckpointAwaitsInjectedFingerprintAfterBootstrap() async throws {
-        let entered = expectation(description: "download resolver entered")
+    /// The download checkpoint's fingerprint comes from one of three places,
+    /// each over the same fixture: an explicit fingerprint (which bypasses
+    /// resolution), an injected resolver gated until the test releases it (the
+    /// forced marker must persist until then, with exactly one resolution), and
+    /// a resolver that yields nothing (the forced marker and verified bytes
+    /// stay, with a failure message).
+    func testDownloadCheckpointExplicitFingerprintPrecedesInjectedResolver() async throws {
+        for variant in [CheckpointVariant.explicit, .gatedResolver, .nilResolver] {
+            do {
+                try await runCheckpointVariant(variant)
+            } catch {
+                XCTFail("[\(variant.label)] threw \(error)")
+            }
+        }
+    }
+
+    private enum CheckpointVariant {
+        case explicit, gatedResolver, nilResolver
+
+        var label: String {
+            switch self {
+            case .explicit: "explicit fingerprint"
+            case .gatedResolver: "gated injected resolver"
+            case .nilResolver: "resolver yields nothing"
+            }
+        }
+
+        var suffix: String {
+            switch self {
+            case .explicit: "explicit"
+            case .gatedResolver: "delayed"
+            case .nilResolver: "nil"
+            }
+        }
+    }
+
+    private func runCheckpointVariant(_ variant: CheckpointVariant) async throws {
+        let label = variant.label
+        let entered: XCTestExpectation? = variant == .gatedResolver
+            ? expectation(description: "download resolver entered") : nil
         let released = FingerprintGate()
         defer { Task { await released.open() } }
-        let resolver = DownloadCheckpointResolver(value: "download-resolved", gate: released,
-                                                   entered: { entered.fulfill() })
-        let fixture = try await checkpointDownloadFixture("delayed", resolver: resolver)
+        let resolver: DownloadCheckpointResolver
+        switch variant {
+        case .explicit:
+            resolver = DownloadCheckpointResolver(value: "must-not-win")
+        case .gatedResolver:
+            resolver = DownloadCheckpointResolver(value: "download-resolved", gate: released,
+                                                  entered: { entered?.fulfill() })
+        case .nilResolver:
+            resolver = DownloadCheckpointResolver(value: nil)
+        }
+        let fixture = try await checkpointDownloadFixture(
+            variant.suffix, resolver: resolver,
+            explicitFingerprint: variant == .explicit ? "explicit-download" : nil
+        )
         let callsAfterLaunch = await resolver.calls
-        XCTAssertEqual(callsAfterLaunch, 0, "launch has no rule and no override, so it resolves nothing")
+        XCTAssertEqual(callsAfterLaunch, 0,
+                       "[\(label)] launch has no rule and no override, so it resolves nothing")
         fixture.model.downloadEpisode(fixture.episode)
-        await fulfillment(of: [entered], timeout: 5)
-        let pending = try await fixture.store.requiresForcedRedownload(for: fixture.id)
-        XCTAssertTrue(pending, "the checkpoint cannot commit before resolution")
-        XCTAssertFalse(fixture.model.isClosingTemporaryState, "the main actor remains responsive")
-        await released.open()
-        await fixture.model.waitForPodcastOperations()
-        try await assertCheckpointDownload(fixture, fingerprint: "download-resolved")
-        let calls = await resolver.calls
-        XCTAssertEqual(calls, 1, "exactly one download resolution")
-        try await fixture.model.close()
-    }
 
-    func testDownloadCheckpointExplicitFingerprintPrecedesInjectedResolver() async throws {
-        let resolver = DownloadCheckpointResolver(value: "must-not-win")
-        let fixture = try await checkpointDownloadFixture("explicit", resolver: resolver,
-                                                         explicitFingerprint: "explicit-download")
-        let callsAfterLaunch = await resolver.calls
-        XCTAssertEqual(callsAfterLaunch, 0, "launch has no rule and no override, so it resolves nothing")
-        fixture.model.downloadEpisode(fixture.episode)
-        await fixture.model.waitForPodcastOperations()
-        try await assertCheckpointDownload(fixture, fingerprint: "explicit-download")
-        let calls = await resolver.calls
-        XCTAssertEqual(calls, 0, "the explicit fingerprint bypasses download resolution")
-        try await fixture.model.close()
-    }
-
-    func testDownloadCheckpointNilResolverKeepsForcedMarkerAndVerifiedBytes() async throws {
-        let resolver = DownloadCheckpointResolver(value: nil)
-        let fixture = try await checkpointDownloadFixture("nil", resolver: resolver)
-        let callsAfterLaunch = await resolver.calls
-        XCTAssertEqual(callsAfterLaunch, 0, "launch has no rule and no override, so it resolves nothing")
-        fixture.model.downloadEpisode(fixture.episode)
-        await fixture.model.waitForPodcastOperations()
-        try await assertCheckpointDownload(fixture, fingerprint: nil)
-        let message = try XCTUnwrap(fixture.model.podcastOperationMessage)
-        XCTAssertTrue(message.contains("recovery checkpoint could not be saved"))
-        let calls = await resolver.calls
-        XCTAssertEqual(calls, 1)
+        switch variant {
+        case .explicit:
+            await fixture.model.waitForPodcastOperations()
+            try await assertCheckpointDownload(fixture, fingerprint: "explicit-download", label: label)
+            let calls = await resolver.calls
+            XCTAssertEqual(calls, 0, "[\(label)] the explicit fingerprint bypasses download resolution")
+        case .gatedResolver:
+            if let entered { await fulfillment(of: [entered], timeout: 5) }
+            let pending = try await fixture.store.requiresForcedRedownload(for: fixture.id)
+            XCTAssertTrue(pending, "[\(label)] the checkpoint cannot commit before resolution")
+            XCTAssertFalse(fixture.model.isClosingTemporaryState,
+                           "[\(label)] the main actor remains responsive")
+            await released.open()
+            await fixture.model.waitForPodcastOperations()
+            try await assertCheckpointDownload(fixture, fingerprint: "download-resolved", label: label)
+            let calls = await resolver.calls
+            XCTAssertEqual(calls, 1, "[\(label)] exactly one download resolution")
+        case .nilResolver:
+            await fixture.model.waitForPodcastOperations()
+            try await assertCheckpointDownload(fixture, fingerprint: nil, label: label)
+            let message = try XCTUnwrap(fixture.model.podcastOperationMessage)
+            XCTAssertTrue(message.contains("recovery checkpoint could not be saved"),
+                          "[\(label)] the failure is named")
+            let calls = await resolver.calls
+            XCTAssertEqual(calls, 1, "[\(label)] one resolver call")
+        }
         try await fixture.model.close()
     }
 
@@ -129,21 +168,21 @@ extension WiltedMacModelTests {
     }
 
     private func assertCheckpointDownload(_ fixture: CheckpointDownloadFixture,
-                                          fingerprint: String?) async throws {
+                                          fingerprint: String?, label: String) async throws {
         let download = try await fixture.store.download(for: fixture.id)
-        XCTAssertEqual(download?.status, .completed)
+        XCTAssertEqual(download?.status, .completed, "[\(label)] the download completed")
         let revisions = try await fixture.store.revisions(for: fixture.id)
         let revision = try XCTUnwrap(revisions.first)
-        XCTAssertEqual(try Data(contentsOf: revision.mediaURL), fixture.bytes)
+        XCTAssertEqual(try Data(contentsOf: revision.mediaURL), fixture.bytes, "[\(label)] the verified bytes are kept")
         let forced = try await fixture.store.requiresForcedRedownload(for: fixture.id)
-        XCTAssertEqual(forced, fingerprint == nil)
+        XCTAssertEqual(forced, fingerprint == nil, "[\(label)] the forced marker matches resolution")
         let journal = try await fixture.store.preparationJournal(
             for: LocalLibraryStore.resetPreparationRequestPrefix + fixture.id.rawValue)
         if let fingerprint {
-            XCTAssertEqual(journal.last?.status.evidence?.fields["fingerprint"], fingerprint)
-            XCTAssertEqual(journal.last?.status.evidence?.fields["requiresRedownload"], "false")
+            XCTAssertEqual(journal.last?.status.evidence?.fields["fingerprint"], fingerprint, "[\(label)] fingerprint recorded")
+            XCTAssertEqual(journal.last?.status.evidence?.fields["requiresRedownload"], "false", "[\(label)] marker cleared")
         } else {
-            XCTAssertTrue(journal.isEmpty, "unresolved provenance cannot create a reset marker")
+            XCTAssertTrue(journal.isEmpty, "[\(label)] unresolved provenance cannot create a reset marker")
         }
     }
 
