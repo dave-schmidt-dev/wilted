@@ -122,12 +122,13 @@ final class WiltedMacLibraryShutdownTests: XCTestCase {
         await poller.stop()
     }
 
-    func testModelCloseDrainsBlockedMaintenanceBeforeRemovingRoot() async throws {
-        try await checkMaintenanceDrain(explicitStop: false)
-    }
-
-    func testExplicitStopThenModelCloseStillDrainsBlockedMaintenance() async throws {
-        try await checkMaintenanceDrain(explicitStop: true)
+    /// Closing the model drains a blocked maintenance writer before the root goes, with or without an explicit stop first.
+    func testModelCloseDrainsBlockedMaintenanceBeforeRemovingRoot() async {
+        for explicitStop in [false, true] {
+            let label = explicitStop ? "explicit stop then model close" : "model close only"
+            do { try await checkMaintenanceDrain(explicitStop: explicitStop, label: label) }
+            catch { XCTFail("\(label): threw \(error)") }
+        }
     }
 
     /// The quit path's network step cancels the library controllers, then
@@ -167,7 +168,7 @@ final class WiltedMacLibraryShutdownTests: XCTestCase {
         XCTAssertNil(model.librarySyncController)
     }
 
-    private func checkMaintenanceDrain(explicitStop: Bool) async throws {
+    private func checkMaintenanceDrain(explicitStop: Bool, label: String) async throws {
         let directory = wiltedTemporaryDirectory("library-shutdown-maintenance")
         let root = directory.deletingLastPathComponent()
         let accounting = directory.appendingPathComponent("controlled-maintenance-\(UUID().uuidString).txt")
@@ -196,7 +197,7 @@ final class WiltedMacLibraryShutdownTests: XCTestCase {
         await gate.waitUntilHeld()
         if explicitStop {
             model.stopLibrarySync()
-            XCTAssertNil(model.librarySyncController, "synchronous stop still clears the UI association immediately")
+            XCTAssertNil(model.librarySyncController, "\(label): synchronous stop still clears the UI association immediately")
         }
         let identifier = ObjectIdentifier(self)
         let closing = Task { try await WiltedMacTestTemporaryState.close(root: root, identifier: identifier) }
@@ -206,17 +207,17 @@ final class WiltedMacLibraryShutdownTests: XCTestCase {
         let writerFinishedAtClose = await gate.writerFinished
         await gate.release()
         await fulfillment(of: [writerFinished], timeout: 3)
-        XCTAssertTrue(writerFinishedAtClose, "close must finish the writer before returning")
+        XCTAssertTrue(writerFinishedAtClose, "\(label): close must finish the writer before returning")
         XCTAssertEqual(accountingBytesAtClose, Data("controlled-maintenance".utf8),
-                       "the controlled write must be complete at the close-return boundary")
+                       "\(label): the controlled write must be complete at the close-return boundary")
         let drainObserved = await gate.drainObserved
         let rootExistedAtDrain = await gate.rootExistedAtDrain
-        XCTAssertTrue(drainObserved, "model close must retain and await a stopped controller")
-        XCTAssertTrue(rootExistedAtDrain, "the root must remain owned while maintenance is pending")
+        XCTAssertTrue(drainObserved, "\(label): model close must retain and await a stopped controller")
+        XCTAssertTrue(rootExistedAtDrain, "\(label): the root must remain owned while maintenance is pending")
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.path),
-                      "the managed SQLite root remains retained until terminal host cleanup")
+                      "\(label): the managed SQLite root remains retained until terminal host cleanup")
         XCTAssertTrue(try WiltedMacTestRootOwnership.isManaged(root),
-                      "close must preserve the exact managed root and its ownership marker")
+                      "\(label): close must preserve the exact managed root and its ownership marker")
     }
 
     func testCloseWithPreuploadBlockedInTransportReturnsWithinBudget() async throws {
