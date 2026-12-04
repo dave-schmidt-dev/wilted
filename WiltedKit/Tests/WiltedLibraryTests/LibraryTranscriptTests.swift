@@ -77,7 +77,7 @@ final class LibraryTranscriptTests: XCTestCase {
     }
 
     func testCappedTimedTranscriptKeepsALeadingPrefixWithinTheCapAndFlagsTruncation() throws {
-        let many = cues(30_000, text: String(repeating: "word ", count: 6))
+        let many = cues(5_600, text: String(repeating: "word ", count: 12))
         let value = try XCTUnwrap(LibraryTranscript.capped(entryID: entry(), revisionID: revision(), cues: many))
         XCTAssertTrue(value.isTruncated)
         XCTAssertLessThan(value.cues.count, many.count)
@@ -89,7 +89,7 @@ final class LibraryTranscriptTests: XCTestCase {
     }
 
     func testCappedPlainTextTruncatesOnACharacterBoundaryWithinTheCap() throws {
-        let long = String(repeating: "héllo \"quoted\" wörld 🌱 ", count: 40_000)
+        let long = String(repeating: "héllo \"quoted\" wörld 🌱 ", count: 20_000)
         let value = try XCTUnwrap(LibraryTranscript.capped(entryID: entry(), revisionID: revision(), plainText: long))
         XCTAssertTrue(value.isTruncated)
         XCTAssertTrue(long.hasPrefix(try XCTUnwrap(value.plainText)))
