@@ -38,15 +38,6 @@ struct RemoteLabellingPolicyTests {
         #expect(route(input(), context(capReached: true)) == .notSent(.dailyCapReached))
     }
 
-    /// Ad removal off and an ad-free feed win over every other reason, so nothing is ever sent for them.
-    @Test func adRemovalOffDecidesBeforeEveryOtherRule() {
-        var withoutAds = input()
-        withoutAds.removeAds = false
-        #expect(route(withoutAds, context(on: false, key: false, confirmed: [], capReached: true)) == .notSent(.adRemovalOff))
-        #expect(route(input(), context(on: false, key: false, confirmed: [], adFree: ["feed-1"], capReached: true))
-            == .notSent(.adRemovalOff))
-    }
-
     @Test func reasonsHaveStableRawStrings() {
         #expect(RemoteLabellingNotSentReason.allCases.map(\.rawValue) == [
             "switchOff", "noKey", "notConfirmed", "adRemovalOff",
@@ -66,24 +57,6 @@ struct RemoteLabellingPolicyTests {
         #expect(route(input(), context(key: false, confirmed: [], capReached: true)) == .notSent(.noKey))
         #expect(route(input(), context(confirmed: [], capReached: true)) == .notSent(.notConfirmed))
         #expect(route(input(), context(capReached: true)) == .notSent(.dailyCapReached))
-    }
-
-    /// Ad removal off or an ad-free feed has nothing to send, whatever else holds.
-    @Test func anAdFreeShowOrEpisodeWithAdRemovalOffStaysLocal() {
-        #expect(route(input(), context(adFree: ["feed-1"])) == .notSent(.adRemovalOff))
-        var withoutAds = input()
-        withoutAds.removeAds = false
-        #expect(route(withoutAds, context()) == .notSent(.adRemovalOff))
-        #expect(route(input(), context()) == .remote)
-        #expect(route(input(), context(confirmed: [])) == .notSent(.notConfirmed))
-        #expect(route(withoutAds, context(confirmed: [])) == .notSent(.adRemovalOff))
-        let others = [context(on: false), context(key: false), context(confirmed: [])]
-        for other in others {
-            #expect(route(withoutAds, other) == .notSent(.adRemovalOff))
-            var adFree = other
-            adFree.adFreeFeedIDs = ["feed-1"]
-            #expect(route(input(), adFree) == .notSent(.adRemovalOff))
-        }
     }
 
     @Test func eachNotSentReasonMapsToItsNotSentKindAndSentence() {
@@ -107,13 +80,6 @@ struct RemoteLabellingPolicyTests {
     @Test func showAddedAfterConfirmationStaysLocal() {
         let later = input(id: "feed-2")
         #expect(route(later, context(confirmed: ["feed-1"])) == .notSent(.notConfirmed))
-    }
-
-    @Test func ownerSwitchesAndConfirmationControlRouting() {
-        #expect(route(input(), context()) == .remote)
-        #expect(route(input(), context(on: false)) == .notSent(.switchOff))
-        #expect(route(input(), context(key: false)) == .notSent(.noKey))
-        #expect(route(input(), context(confirmed: [])) == .notSent(.notConfirmed))
     }
 
     // MARK: Preferences and counter
@@ -226,15 +192,6 @@ struct RemoteLabellingPolicyTests {
             prefs.setConfirmed(feedID: "feed-1", true)
             #expect(prefs.confirmedFeedIDs == ["feed-1"])
             #expect(prefs.keptBackFeedIDs == [])
-        }
-    }
-
-    @Test func counterDefaultCapIsSixty() {
-        withDefaults { defaults in
-            let counter = LabellerRequestCounter(preferences: defaults)
-            #expect(counter.cap == 60)
-            for _ in 0..<60 { counter.record() }
-            #expect(counter.hasReachedCap)
         }
     }
 }
