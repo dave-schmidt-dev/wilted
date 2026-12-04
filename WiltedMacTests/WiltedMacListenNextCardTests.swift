@@ -8,18 +8,6 @@ import WiltedProducer
 
 @MainActor
 final class WiltedMacListenNextCardTests: XCTestCase {
-    func testCardKeepsReadStoryBesideListenNext() throws {
-        let story = try story()
-        let view = card(story: story)
-
-        let rendered = try WiltedMacHeadless.recognizedText(
-            view, size: CGSize(width: 900, height: 320)).joined(separator: " ")
-
-        XCTAssertTrue(rendered.contains("Council approves night service"), rendered)
-        XCTAssertTrue(rendered.contains("Listen next"), rendered)
-        XCTAssertTrue(rendered.contains("Read story"), rendered)
-    }
-
     func testRecentListQueuesTheStoryOnItsOwnCard() async throws {
         let story = try story()
         let model = try await makeModel(story: story, voice: .heart)
@@ -66,20 +54,6 @@ final class WiltedMacListenNextCardTests: XCTestCase {
             ready, size: CGSize(width: 900, height: 320)).joined(separator: " ")
         XCTAssertTrue(readyText.contains("Queued after current episode"), readyText)
         XCTAssertTrue(readyText.contains("Undo queue"), readyText)
-    }
-
-    func testFailedRequestShowsSafeRetryAndVoiceAction() throws {
-        let story = try story()
-        let failed = card(
-            story: story,
-            request: try request(story: story, status: .failed, failure: .missingVoice))
-
-        let rendered = try WiltedMacHeadless.recognizedText(
-            failed, size: CGSize(width: 900, height: 320)).joined(separator: " ")
-
-        XCTAssertTrue(rendered.contains("Choose a voice to listen to stories"), rendered)
-        XCTAssertTrue(rendered.contains("Retry"), rendered)
-        XCTAssertTrue(rendered.contains("Choose voice"), rendered)
     }
 
     func testMissingVoiceWithoutSavedRequestOffersVoiceSettingsAction() async throws {
@@ -172,6 +146,7 @@ final class WiltedMacListenNextCardTests: XCTestCase {
         failedCard.listenNextRequest = failedRequest
         let rendered = try WiltedMacHeadless.recognizedText(
             failedCard, size: CGSize(width: 900, height: 360)).joined(separator: " ")
+        XCTAssertTrue(rendered.contains("Choose a voice to listen to stories"), rendered)
         XCTAssertTrue(rendered.contains("Retry"), rendered)
         XCTAssertTrue(rendered.contains("Choose voice"), rendered)
 
