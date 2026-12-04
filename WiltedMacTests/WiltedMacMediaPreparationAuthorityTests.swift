@@ -19,15 +19,6 @@ final class WiltedMacMediaPreparationAuthorityTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: rig.rawURL.path))
     }
 
-    func testMatchingPreparedOutcomeAllowsUnchangedDownloadedBytes() async throws {
-        let rig = try await makeRig("unchanged-prepared")
-        try await prepareUnchanged(rig)
-
-        try await assertExported(rig, revision: rig.raw, url: rig.rawURL)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: rig.rawURL.path),
-                      "successful preparation need not cut or rename the original bytes")
-    }
-
     func testChangedPreparedCutExportsAfterOriginalReclaimed() async throws {
         let rig = try await makeRig("cut-prepared")
         let (cut, cutURL) = try makeRevision(rig, name: "cut", byte: 2, offset: 10)
@@ -77,6 +68,8 @@ final class WiltedMacMediaPreparationAuthorityTests: XCTestCase {
         let rig = try await makeRig("off-larder")
         try await prepareUnchanged(rig)
         try await assertExported(rig, revision: rig.raw, url: rig.rawURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: rig.rawURL.path),
+                      "successful preparation need not cut or rename the original bytes")
         try await rig.store.removePodcastQueueEpisode(rig.entryID)
         let queue = try await rig.store.podcastQueueState()
         XCTAssertFalse(queue.episodeIDs.contains(rig.entryID))
