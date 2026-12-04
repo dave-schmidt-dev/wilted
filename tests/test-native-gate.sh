@@ -20,7 +20,7 @@ wilted_sweep_stale_temp_dirs
 # shellcheck source=../scripts/lib/test-temp-state.sh
 source "$repo_root/scripts/lib/test-temp-state.sh"
 tmp_dir="$(mktemp -d "${TMPDIR:?TMPDIR must be set}/wilted-native-gate-meta.XXXXXX")"; wilted_temp_mark_owned "$tmp_dir"
-trap 'rm -rf "$tmp_dir"' EXIT
+trap 'wait 2>/dev/null || true; rm -rf "$tmp_dir"' EXIT
 
 run_case() {
   local label="$1"
@@ -74,23 +74,6 @@ assert_block_contains() {
   }
 }
 
-source "$repo_root/tests/lib/native-gate-static-contracts.sh"
-
-ui_wait_helper="$(sed -n '/^wait_macos_ui_supervisor()/,/^}/p' "$gate")"
-set +e; bash -c 'eval "$1"; WILTED_UI_LOCK_PID_FILE=fixture; wilted_wait_active_supervisor() { return 42; }; wait_macos_ui_supervisor; status=$?; [[ -z "$WILTED_UI_LOCK_PID_FILE" ]] || exit 99; exit "$status"' _ "$ui_wait_helper"
-ui_wait_status=$?; set -e
-[[ "$ui_wait_status" -eq 42 ]] || { printf 'assertion failed: UI supervisor status was masked (%s)\n' "$ui_wait_status" >&2; exit 1; }
-
-# The retained failure bundle is the only record of why a macOS UI journey
-# failed, and it is written by a run that cannot be repeated cheaply. Prove the
-# meta-test leaves it alone rather than trusting the override above.
-real_diagnostics="$repo_root/.logs/native-gate-diagnostics"
-real_bundle="$real_diagnostics/macos-ui-tests.xcresult"
-retained_bundle_before=absent
-if [[ -e "$real_bundle" ]]; then
-  retained_bundle_before=present
-fi
-
 # A gate copy cut off right after one of its EXIT traps and ending in a parse
 # error must fail. Bash leaves $? at 0 for a parse error, so a trap that only
 # returned $? let an edit made during a run turn a failed leg into a pass.
@@ -112,20 +95,81 @@ truncated_gate_status() {
   printf '%s\n' "$result"
 }
 
-for truncation in "trap 'cleanup_initialization; exit 129' HUP|during initialization" "trap 'cleanup; exit 129' HUP|before its verdict"; do
-  truncated_status="$(truncated_gate_status "$gate" "${truncation%%|*}" "$tmp_dir/truncated-${truncation##*|}")"
-  [[ "$truncated_status" -ne 0 ]] || { cat "$tmp_dir/truncated-${truncation##*|}/output.log" >&2; printf 'a truncated gate passed\n' >&2; exit 1; }
-  assert_contains "native.error stopped ${truncation##*|}" "$tmp_dir/truncated-${truncation##*|}/output.log"
+check_truncated_gates() {
+  local truncation fixture truncated_status
+  for truncation in "${truncations[@]}"; do
+    fixture="$tmp_dir/truncated-${truncation##*|}"
+    truncated_status="$(cat "$fixture.status")"
+    [[ "$truncated_status" -ne 0 ]] || { cat "$fixture/output.log" >&2; printf 'a truncated gate passed\n' >&2; exit 1; }
+    assert_contains "native.error stopped ${truncation##*|}" "$fixture/output.log"
+  done
+}
+
+# The retained failure bundle is the only record of why a macOS UI journey
+# failed, and it is written by a run that cannot be repeated cheaply. Prove the
+# meta-test leaves it alone rather than trusting the override above.
+real_diagnostics="$repo_root/.logs/native-gate-diagnostics"
+real_bundle="$real_diagnostics/macos-ui-tests.xcresult"
+retained_bundle_before=absent
+if [[ -e "$real_bundle" ]]; then
+  retained_bundle_before=present
+fi
+
+# Every gate run below is independent (own TMPDIR, own diagnostics directory, own
+# log), so they all start now in the background and overlap with each other and
+# with the static contract checks. Their verdicts are read and asserted in the
+# original order after `wait`; a status file stands in for run_case's stdout.
+launch_case() {
+  local label="$1"
+  shift
+  ( run_case "$label" "$tmp_dir/$label.log" "$@" >"$tmp_dir/$label.status" ) &
+}
+launch_gate() { launch_case "$1" env "${@:2}" bash "$gate"; }
+
+truncations=("trap 'cleanup_initialization; exit 129' HUP|during initialization" "trap 'cleanup; exit 129' HUP|before its verdict")
+for truncation in "${truncations[@]}"; do
+  ( truncated_gate_status "$gate" "${truncation%%|*}" "$tmp_dir/truncated-${truncation##*|}" \
+      >"$tmp_dir/truncated-${truncation##*|}.status" ) &
 done
+
+success_diagnostics="$tmp_dir/success-diagnostics"
+mkdir -p "$success_diagnostics/macos-ui-tests.xcresult"
+printf '%s\n' stale >"$success_diagnostics/macos-ui-tests.xcresult/stale"
+launch_gate success WILTED_MAC_UI=1 WILTED_MAC_UI_FAILURE_DIAGNOSTICS_DIR="$success_diagnostics"
+launch_gate unit-zero-and-mvp-missing NATIVE_FORCE_ZERO_TEST_LEG=ios-unit-tests \
+  NATIVE_FORCE_FAIL_LEG=macos-unit-tests NATIVE_FORCE_MISSING_IOS_MVP_JOURNEY=1
+launch_gate appintents-zero-and-ui-summary NATIVE_FORCE_ZERO_TEST_LEG=ios27-appintents-tests \
+  NATIVE_FORCE_FAIL_LEG=cloudsync-tests NATIVE_FORCE_FAILED_RESULT_SUMMARY_LEG=macos-ui-tests
+launch_gate pixel-zero-and-playback-failure NATIVE_FORCE_ZERO_TEST_LEG=ios-pixel-snapshot-tests \
+  NATIVE_FORCE_FAIL_LEG=playback-tests
+launch_gate producer-zero-and-ui-failure NATIVE_FORCE_ZERO_TEST_LEG=wiltedproducer-tests \
+  NATIVE_FORCE_FAIL_LEG=macos-ui-tests
+launch_gate cloudsync-zero-and-producer-failure NATIVE_FORCE_ZERO_TEST_LEG=cloudsync-tests \
+  NATIVE_FORCE_FAIL_LEG=wiltedproducer-tests
+launch_gate mac-ui-zero NATIVE_FORCE_ZERO_TEST_LEG=macos-ui-tests
+for snapshot_failure in missing zero malformed; do
+  launch_gate "snapshot-$snapshot_failure" NATIVE_FORCE_SNAPSHOT_BASELINE="$snapshot_failure" \
+    WILTED_GATE_LEGS=ios-pixel-snapshot-tests
+done
+launch_gate mac-ui-deferred WILTED_MAC_UI=0 \
+  WILTED_MAC_UI_FAILURE_DIAGNOSTICS_DIR="$tmp_dir/mac-ui-deferred-diagnostics"
+launch_gate mac-ui-locked WILTED_MAC_UI=1 NATIVE_FORCE_SCREEN_LOCKED=1
+
+source "$repo_root/tests/lib/native-gate-static-contracts.sh"
+
+ui_wait_helper="$(sed -n '/^wait_macos_ui_supervisor()/,/^}/p' "$gate")"
+set +e; bash -c 'eval "$1"; WILTED_UI_LOCK_PID_FILE=fixture; wilted_wait_active_supervisor() { return 42; }; wait_macos_ui_supervisor; status=$?; [[ -z "$WILTED_UI_LOCK_PID_FILE" ]] || exit 99; exit "$status"' _ "$ui_wait_helper"
+ui_wait_status=$?; set -e
+[[ "$ui_wait_status" -eq 42 ]] || { printf 'assertion failed: UI supervisor status was masked (%s)\n' "$ui_wait_status" >&2; exit 1; }
+
+
+wait
+check_truncated_gates
 
 # Opted in: the leg actually runs, the summary claims no deferral, and a prior
 # failure bundle for a leg that now passes is cleared. One run observes all of it.
 success_log="$tmp_dir/success.log"
-success_diagnostics="$tmp_dir/success-diagnostics"
-mkdir -p "$success_diagnostics/macos-ui-tests.xcresult"
-printf '%s\n' stale >"$success_diagnostics/macos-ui-tests.xcresult/stale"
-success_status="$(run_case success "$success_log" \
-  env WILTED_MAC_UI=1 WILTED_MAC_UI_FAILURE_DIAGNOSTICS_DIR="$success_diagnostics" bash "$gate")"
+success_status="$(cat "$tmp_dir/success.status")"
 [[ "$success_status" -eq 0 ]] || { cat "$success_log" >&2; exit 1; }
 assert_contains 'native.passed count=10' "$success_log"
 assert_contains 'native.tests label=macos-unit-tests reported=30' "$success_log"
@@ -154,11 +198,10 @@ fi
 # by name.
 run_failing_case() {
   local label="$1" failed_count="$2"
-  shift 2
   failing_log="$tmp_dir/$label.log"
   failing_diagnostics="$tmp_dir/diagnostics/$label"
   local failing_status
-  failing_status="$(run_case "$label" "$failing_log" env "$@" bash "$gate")"
+  failing_status="$(cat "$tmp_dir/$label.status")"
   [[ "$failing_status" -ne 0 ]] || { cat "$failing_log" >&2; exit 1; }
   assert_contains "native.failed count=$failed_count" "$failing_log"
 }
@@ -174,30 +217,26 @@ assert_xctest_zero() {
 }
 
 # iOS unit zero tests, a forced macOS unit failure, and the missing MVP journey.
-run_failing_case unit-zero-and-mvp-missing 3 NATIVE_FORCE_ZERO_TEST_LEG=ios-unit-tests \
-  NATIVE_FORCE_FAIL_LEG=macos-unit-tests NATIVE_FORCE_MISSING_IOS_MVP_JOURNEY=1
+run_failing_case unit-zero-and-mvp-missing 3
 assert_result_bundle_zero ios-unit-tests
 assert_leg_forced_failure macos-unit-tests
 assert_contains 'native.insufficient-tests label=ios-pixel-snapshot-tests reported=13 expected_minimum=14' "$failing_log"
 
 # App Intents zero tests, a forced CloudSync failure, and a failed macOS UI result summary.
-run_failing_case appintents-zero-and-ui-summary 3 NATIVE_FORCE_ZERO_TEST_LEG=ios27-appintents-tests \
-  NATIVE_FORCE_FAIL_LEG=cloudsync-tests NATIVE_FORCE_FAILED_RESULT_SUMMARY_LEG=macos-ui-tests
+run_failing_case appintents-zero-and-ui-summary 3
 assert_result_bundle_zero ios27-appintents-tests
 assert_leg_forced_failure cloudsync-tests
 assert_contains 'native.result-summary-failed label=macos-ui-tests' "$failing_log"
 [[ -f "$failing_diagnostics/macos-ui-tests.xcresult/self-test-evidence" ]] || { cat "$failing_log" >&2; exit 1; }
 
 # Pixel zero tests and a forced Playback failure.
-run_failing_case pixel-zero-and-playback-failure 2 NATIVE_FORCE_ZERO_TEST_LEG=ios-pixel-snapshot-tests \
-  NATIVE_FORCE_FAIL_LEG=playback-tests
+run_failing_case pixel-zero-and-playback-failure 2
 assert_result_bundle_zero ios-pixel-snapshot-tests
 assert_leg_forced_failure playback-tests
 
 # Producer zero tests and a forced macOS UI failure. Deferral must not become a
 # way to hide a real failure: the opted-in failure fails the gate and keeps its result bundle.
-run_failing_case producer-zero-and-ui-failure 2 NATIVE_FORCE_ZERO_TEST_LEG=wiltedproducer-tests \
-  NATIVE_FORCE_FAIL_LEG=macos-ui-tests
+run_failing_case producer-zero-and-ui-failure 2
 assert_xctest_zero wiltedproducer-tests
 assert_leg_forced_failure macos-ui-tests
 assert_contains 'native.ui-leg.failure-bundle leg=macos-ui-tests path=' "$failing_log"
@@ -209,14 +248,13 @@ assert_contains 'self_test_macos_ui_failure_evidence' \
   "$failing_diagnostics/macos-ui-tests.xcresult/self-test-evidence"
 
 # CloudSync zero tests and a forced Producer failure.
-run_failing_case cloudsync-zero-and-producer-failure 2 NATIVE_FORCE_ZERO_TEST_LEG=cloudsync-tests \
-  NATIVE_FORCE_FAIL_LEG=wiltedproducer-tests
+run_failing_case cloudsync-zero-and-producer-failure 2
 assert_xctest_zero cloudsync-tests
 assert_leg_forced_failure wiltedproducer-tests
 
 # A zero-test result is a failed UI leg even when xcodebuild itself exited 0,
 # and its result bundle is equally necessary for diagnosis.
-run_failing_case mac-ui-zero 1 NATIVE_FORCE_ZERO_TEST_LEG=macos-ui-tests
+run_failing_case mac-ui-zero 1
 assert_result_bundle_zero macos-ui-tests
 assert_contains 'native.ui-leg.failure-bundle leg=macos-ui-tests path=' "$failing_log"
 assert_contains 'self_test_macos_ui_zero_test_evidence' \
@@ -225,9 +263,7 @@ assert_contains 'self_test_macos_ui_zero_test_evidence' \
 # The baseline check runs before any leg, so one narrowed leg is enough to reach it.
 for snapshot_failure in missing zero malformed; do
   snapshot_log="$tmp_dir/snapshot-$snapshot_failure.log"
-  snapshot_status="$(run_case "snapshot-$snapshot_failure" "$snapshot_log" \
-    env NATIVE_FORCE_SNAPSHOT_BASELINE="$snapshot_failure" \
-    WILTED_GATE_LEGS=ios-pixel-snapshot-tests bash "$gate")"
+  snapshot_status="$(cat "$tmp_dir/snapshot-$snapshot_failure.status")"
   [[ "$snapshot_status" -ne 0 ]] || { cat "$snapshot_log" >&2; exit 1; }
   assert_contains 'native.error' "$snapshot_log"
 done
@@ -257,8 +293,7 @@ assert_deferred_mac_ui_contract
 # Default: the leg defers, says so by name, and the summary carries the debt.
 mac_ui_deferred_log="$tmp_dir/mac-ui-deferred.log"
 mac_ui_deferred_diagnostics="$tmp_dir/mac-ui-deferred-diagnostics"
-mac_ui_deferred_status="$(run_case mac-ui-deferred "$mac_ui_deferred_log" \
-  env WILTED_MAC_UI=0 WILTED_MAC_UI_FAILURE_DIAGNOSTICS_DIR="$mac_ui_deferred_diagnostics" bash "$gate")"
+mac_ui_deferred_status="$(cat "$tmp_dir/mac-ui-deferred.status")"
 [[ "$mac_ui_deferred_status" -eq 0 ]] || { cat "$mac_ui_deferred_log" >&2; exit 1; }
 assert_contains 'native.leg.deferred name=macos-ui-tests' "$mac_ui_deferred_log"
 assert_contains 'native.deferred count=1 legs=macos-ui-tests' "$mac_ui_deferred_log"
@@ -285,8 +320,7 @@ fi
 # reads as a broken application. The leg must say so before it spends twenty
 # minutes proving it.
 mac_ui_locked_log="$tmp_dir/mac-ui-locked.log"
-mac_ui_locked_status="$(run_case mac-ui-locked "$mac_ui_locked_log" \
-  env WILTED_MAC_UI=1 NATIVE_FORCE_SCREEN_LOCKED=1 bash "$gate")"
+mac_ui_locked_status="$(cat "$tmp_dir/mac-ui-locked.status")"
 [[ "$mac_ui_locked_status" -ne 0 ]] || { cat "$mac_ui_locked_log" >&2; exit 1; }
 assert_contains 'native.macos-ui.screen-locked' "$mac_ui_locked_log"
 assert_contains 'cannot activate an application while the screen is locked' "$mac_ui_locked_log"
