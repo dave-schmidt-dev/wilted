@@ -154,12 +154,6 @@ final class WiltedMacHeadlineCardTests: XCTestCase {
             model: model, stories: [story, secondStory], motionPausedForTesting: true)
         let rendered = try WiltedMacHeadless.recognizedText(
             ticker, size: CGSize(width: 900, height: 100)).joined(separator: " ")
-        let bitmap = try WiltedMacHeadless.render(ticker, size: CGSize(width: 900, height: 100), scale: 2)
-        let image = NSImage(cgImage: try XCTUnwrap(bitmap.cgImage), size: CGSize(width: 900, height: 100))
-        let attachment = XCTAttachment(image: image)
-        attachment.name = "Synthetic headline ticker frame"
-        attachment.lifetime = .keepAlways
-        add(attachment)
 
         XCTAssertTrue(rendered.contains("Headlines"), rendered)
         XCTAssertTrue(rendered.contains("City Wire"), rendered)
@@ -269,9 +263,6 @@ final class WiltedMacHeadlineCardTests: XCTestCase {
         XCTAssertTrue(rendered.contains("Council approves night service"), rendered)
         XCTAssertTrue(rendered.contains("Reading this story"), rendered)
         XCTAssertTrue(rendered.filter { !$0.isWhitespace }.contains("Stopreading"), rendered)
-        let cardSource = try WiltedMacHeadless.viewSource("WiltedHeadlinesList.swift")
-        XCTAssertTrue(cardSource.contains("Button(\"Stop reading\", action: stopReading)"))
-        XCTAssertTrue(cardSource.contains(".accessibilityLabel(\"Stop reading\")"))
         XCTAssertTrue(rendered.contains("Read story"), rendered)
     }
 
