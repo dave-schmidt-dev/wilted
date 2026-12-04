@@ -258,11 +258,10 @@ extension LocalLibraryStoreTests {
         let retained = try LocalLibraryStore(url: preflight.retainedURL)
         let retainedArticle = try await retained.article(for: item.itemID)
         XCTAssertEqual(retainedArticle, item)
+        // The preflight left the source migratable; the V5-rows test below checks the migrated rows.
         let migrated = try LocalLibraryStore(url: url)
         let migratedArticle = try await migrated.article(for: item.itemID)
-        let migratedPlayback = try await migrated.playbackState(for: item.itemID, revisionID: rev.revisionID)
         XCTAssertEqual(migratedArticle, item)
-        XCTAssertEqual(migratedPlayback?.positionSeconds, 21)
     }
 
     func testMigrationPreflightRenamesRetainedSidecarsAndRejectsSourceDirectoryDestination() throws {

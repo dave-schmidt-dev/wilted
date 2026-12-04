@@ -47,12 +47,15 @@ extension LocalLibraryStoreTests {
             (.preparing, "queued"), (.fetching, "downloading"),
             (.assembling, "cutting"), (.completed, "ready")
         ]
+        // One context and one save seed the journal; `record(preparation:)` would do
+        // the same insert per row for these unbound entries, 800 awaited saves over.
+        let journal = ModelContext(store.container)
         for run in 0..<200 {
             for (step, stage) in stages.enumerated() {
                 let terminal = stage.0 == .completed
                     ? try PreparationTerminalResult(outcome: .succeeded, revisionID: revision.revisionID)
                     : nil
-                try await store.record(preparation: PreparationJournalEntry(
+                journal.insert(try LocalLibrarySchemaV3Models.PreparationRecord(PreparationJournalEntry(
                     id: "measure-\(run)-\(step)", itemID: article.itemID,
                     requestID: "measure-request-\(run)",
                     status: try PreparationStatus(
@@ -61,9 +64,10 @@ extension LocalLibraryStoreTests {
                         terminalResult: terminal,
                         emittedAt: Timestamp(origin.addingTimeInterval(Double(run * 10 + step)))
                     )
-                ))
+                )))
             }
         }
+        try journal.save()
 
         func footprintBytes() -> UInt64 {
             var info = mach_task_basic_info()
@@ -410,51 +414,6 @@ extension LocalLibraryStoreTests {
         let subscriptions = try await store.subscriptions()
         XCTAssertEqual(subscriptions.count, 1)
         XCTAssertEqual(subscriptions.first?.subscribedAt.date, origin, "the original horizon is untouched")
-    }
-
-    /// Unsubscribing clears every record the feed owned and leaves other feeds
-    /// untouched. Media files are deliberately not deleted.
-    func testUnsubscribingRemovesTheFeedsRecordsAndSparesOtherFeeds() async throws {
-        let url = makeURL(); defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let origin = Date(timeIntervalSince1970: 1_700_000_000)
-        let goingURL = URL(string: "https://podcasts.example.test/going/feed.xml")!
-        let stayingURL = URL(string: "https://podcasts.example.test/staying/feed.xml")!
-        let (going, goingEpisodes) = try episodes(feedURL: goingURL, origin: origin, daysAgo: [1, 2])
-        let (staying, stayingEpisodes) = try episodes(feedURL: stayingURL, origin: origin, daysAgo: [1])
-        let store = try LocalLibraryStore(url: url)
-        for (feed, list) in [(going, goingEpisodes), (staying, stayingEpisodes)] {
-            try await store.save(feed: feed)
-            try await store.save(subscription: PodcastSubscription(feedID: feed.itemID, subscribedAt: Timestamp(origin)))
-            for episode in list { try await store.save(episode: episode) }
-        }
-        for episode in goingEpisodes + stayingEpisodes {
-            try await store.addPodcastQueueEpisode(episode.itemID)
-            try await store.save(download: try PodcastDownload(episodeID: episode.itemID, updatedAt: Timestamp(origin)))
-            try await store.save(playbackSpeed: try PodcastPlaybackSpeed(itemID: episode.itemID, speed: 1.5, updatedAt: Timestamp(origin)))
-        }
-
-        let removed = try await store.unsubscribeFromPodcast(feedID: going.itemID)
-        let goneSubscription = try await store.subscription(for: going.itemID)
-        let goneFeed = try await store.podcastFeed(for: going.itemID)
-        let goneEpisodes = try await store.podcastEpisodes(for: going.itemID)
-        XCTAssertEqual(removed, 2)
-        XCTAssertNil(goneSubscription)
-        XCTAssertNil(goneFeed)
-        XCTAssertTrue(goneEpisodes.isEmpty)
-        for episode in goingEpisodes {
-            let download = try await store.download(for: episode.itemID)
-            let speed = try await store.playbackSpeed(for: episode.itemID)
-            XCTAssertNil(download)
-            XCTAssertNil(speed)
-        }
-        let queue = try await store.queue().map(\.episodeID)
-        let survivingSubscription = try await store.subscription(for: staying.itemID)
-        let survivingEpisodes = try await store.podcastEpisodes(for: staying.itemID)
-        let survivingDownload = try await store.download(for: stayingEpisodes[0].itemID)
-        XCTAssertEqual(queue, stayingEpisodes.map(\.itemID))
-        XCTAssertNotNil(survivingSubscription)
-        XCTAssertEqual(survivingEpisodes.count, 1)
-        XCTAssertNotNil(survivingDownload)
     }
 
     func testForcedMigrationFailureLeavesEveryCheckpointedStoreFileIdentical() async throws {

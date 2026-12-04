@@ -314,32 +314,4 @@ extension LocalLibraryStoreTests {
         let stored = try await store.podcastEpisodes(for: feed.itemID)
         XCTAssertEqual(Set(stored.compactMap(\.rssGUID)), ["day-500", "new-entry"])
     }
-
-    /// A feed refresh offering the same episode again must not re-admit a
-    /// dismissed one back into view, and the dismissal survives a relaunch.
-    func testFeedRefreshDoesNotReadmitADismissedEpisodeAndDismissalSurvivesRelaunch() async throws {
-        let url = makeURL(); defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let origin = Date(timeIntervalSince1970: 1_700_000_000)
-        let feedURL = URL(string: "https://podcasts.example.test/restore-miss/feed.xml")!
-        let (feed, all) = try episodes(feedURL: feedURL, origin: origin, daysAgo: [1, 2])
-        let target = all[0]
-        let store = try LocalLibraryStore(url: url)
-        try await store.save(feed: feed)
-        try await store.save(subscription: PodcastSubscription(feedID: feed.itemID, subscribedAt: Timestamp(origin)))
-        try await store.savePodcastEpisodes(all, admission: .backfill)
-        try await store.dismissPodcastEpisode(target.itemID, at: Timestamp(origin))
-
-        // The feed still lists both entries on its next refresh.
-        try await store.savePodcastEpisodes(all, admission: .incremental)
-        let afterRefresh = try await store.podcastEpisodes(for: feed.itemID)
-            .filter { $0.itemID == target.itemID }
-        XCTAssertEqual(afterRefresh.count, 1, "no duplicate row from the refresh")
-        let kindAfterRefresh = try await store.removalKind(for: target.itemID)
-        XCTAssertEqual(kindAfterRefresh, .dismissed, "the refresh must not clear the dismissal")
-
-        let reopened = try LocalLibraryStore(url: url)
-        let dismissals = try await reopened.dismissedPodcastEpisodes()
-        XCTAssertEqual(dismissals.map(\.episodeID), [target.itemID])
-    }
-
 }

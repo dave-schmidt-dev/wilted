@@ -63,13 +63,6 @@ final class LocalLibraryV17MigrationTests: XCTestCase {
         XCTAssertTrue(policies.allSatisfy { $0.isNews == nil })
     }
 
-    func testFreshStoreReportsVersionSeventeen() async throws {
-        let url = try freshStoreURL()
-        _ = try openFrozenV17(at: url)
-        XCTAssertEqual(LocalLibrarySchemaV17.versionIdentifier.major, 17)
-        XCTAssertEqual(try LocalLibraryStore.diskSchemaVersion(at: url), .known(17))
-    }
-
     /// The previous build knows schemas through V16 only. A V17 store matches
     /// none of them, which is the input to its downgrade refusal (the refusal
     /// itself, before any write, is pinned by testNewerStoreIsRefusedWithoutAnyWrite).

@@ -232,7 +232,11 @@ final class LocalLibraryLifetimeEventTests: XCTestCase {
         }
         let smallRead = try await fetches { _ = try await store.lifetimeStatisticsSummary() }
 
-        for index in 0..<2_000 {
+        // Fetch counts do not depend on how many rows the ledger holds, so the bulk only has to be
+        // large enough to span several rebuild pages below (the largest page is 256 rows).
+        let bulk = 400
+        XCTAssertGreaterThan(bulk, 256, "the bulk ledger must outgrow the largest rebuild page")
+        for index in 0..<bulk {
             _ = try await store.recordLifetimeMeasure(id: "bulk|\(index)", try bytes(1), at: at)
         }
         let largeCheckpoint = try await fetches {
@@ -265,7 +269,7 @@ final class LocalLibraryLifetimeEventTests: XCTestCase {
             try await group.waitForAll()
         }
 
-        let expected = LifetimeMeasuredTotals(playedMilliseconds: 2_000, receivedBytes: 1 + 2_000 + 4 * 2_500)
+        let expected = LifetimeMeasuredTotals(playedMilliseconds: 2_000, receivedBytes: Int64(1 + bulk + 4 * 2_500))
         let live = try await store.lifetimeStatisticsSummary()
         XCTAssertEqual(live.measured, expected)
         let rebuilt = try await store.rebuildLifetimeStatisticsSummary(batchSize: 256)

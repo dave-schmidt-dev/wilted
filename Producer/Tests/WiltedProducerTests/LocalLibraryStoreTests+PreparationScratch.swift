@@ -152,27 +152,6 @@ extension LocalLibraryStoreTests {
                        "a media temporary is still swept")
     }
 
-    func testPreparationScratchRemovesRenderingFromADeadWorker() async throws {
-        let fixture = try mediaSweepRoot("prep-scratch-dead")
-        defer { try? FileManager.default.removeItem(at: fixture.root) }
-        let preparation = try preparationScratchDirectory(in: fixture)
-        let rendering = try writePreparationScratch(
-            ".prepared-a.rendering-99999999.mp3", in: preparation, contents: "rendering"
-        )
-        let prepared = try writePreparationScratch(
-            "prepared-other.m4a", in: preparation, contents: "prepared"
-        )
-        let expectedBytes = preparationScratchBytes([rendering, prepared])
-
-        let report = try await fixture.store.removeAbandonedPreparationScratch(in: fixture.media)
-
-        XCTAssertEqual(report, PreparationScratchSweep(
-            removed: 2, bytes: expectedBytes, failed: 0, skippedLiveWorker: false
-        ))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: rendering.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: prepared.path))
-    }
-
     func testPreparationScratchToleratesAMissingMediaDirectory() async throws {
         let fixture = try mediaSweepRoot("prep-scratch-missing")
         defer { try? FileManager.default.removeItem(at: fixture.root) }

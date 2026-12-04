@@ -17,25 +17,26 @@ final class LocalLibraryFeedAutomationTests: XCTestCase {
         XCTAssertEqual(try LocalLibraryStore.diskSchemaVersion(at: fixtureURL("library-v15.store")), .known(15))
     }
 
-    func testV13V14AndV15FixturesMigrateToV17WithBackupAndRowsIntact() async throws {
-        for name in ["library-v13.store", "library-v14.store", "library-v15.store"] {
-            let source = fixtureURL(name)
-            let before = try LocalLibraryStore.tableRowCounts(at: source)
-            let copied = try copiedFixture(name)
-            let backup: URL
-            do {
-                let store = try LocalLibraryStore(url: copied)
-                let backupValue = await store.migrationBackupURL
-                backup = try XCTUnwrap(backupValue)
-            }
-            XCTAssertEqual(try LocalLibraryStoreCompatibilityTests.sha256(of: backup),
-                           try LocalLibraryStoreCompatibilityTests.sha256(of: source))
-            XCTAssertEqual(try LocalLibraryStore.diskSchemaVersion(at: copied),
-                           .known(LocalLibrarySchemaVersion.current.rawValue))
-            let after = try LocalLibraryStore.tableRowCounts(at: copied)
-            for (table, count) in before where !LocalLibraryStore.retiredTables.contains(table) {
-                XCTAssertEqual(after[table], count, "\(name): \(table)")
-            }
+    /// V15 is the only start no other test migrates: the V13 and V14 starts are
+    /// migrated, with backup and row checks, by the compatibility and episode link tests.
+    func testV15FixtureMigratesToV17WithBackupAndRowsIntact() async throws {
+        let name = "library-v15.store"
+        let source = fixtureURL(name)
+        let before = try LocalLibraryStore.tableRowCounts(at: source)
+        let copied = try copiedFixture(name)
+        let backup: URL
+        do {
+            let store = try LocalLibraryStore(url: copied)
+            let backupValue = await store.migrationBackupURL
+            backup = try XCTUnwrap(backupValue)
+        }
+        XCTAssertEqual(try LocalLibraryStoreCompatibilityTests.sha256(of: backup),
+                       try LocalLibraryStoreCompatibilityTests.sha256(of: source))
+        XCTAssertEqual(try LocalLibraryStore.diskSchemaVersion(at: copied),
+                       .known(LocalLibrarySchemaVersion.current.rawValue))
+        let after = try LocalLibraryStore.tableRowCounts(at: copied)
+        for (table, count) in before where !LocalLibraryStore.retiredTables.contains(table) {
+            XCTAssertEqual(after[table], count, "\(name): \(table)")
         }
     }
 

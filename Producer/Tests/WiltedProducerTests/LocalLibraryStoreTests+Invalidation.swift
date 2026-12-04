@@ -278,31 +278,50 @@ extension LocalLibraryStoreTests {
         XCTAssertTrue(neverJournal.isEmpty)
     }
 
-    func testFingerprintDriftWithAnEmptyRuleTableInvalidatesNothing() async throws {
-        let url = makeURL(); defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let store = try LocalLibraryStore(url: url)
-        let (_, episode) = try podcastValues()
-        let requestID = PodcastPreparationPipeline.requestID(for: episode.itemID)
-        let evidence = try PreparationEvidence(kind: LocalLibraryStore.pipelineProvenanceEvidenceKind, fields: [
-            "fingerprint": "old", "sourceRevisionID": "source", "sourceHash": "sha256:" + String(repeating: "d", count: 64)
-        ])
-        let status = try PreparationStatus(
-            stage: .failed, detail: "old failure", cancellable: false,
-            terminalResult: try PreparationTerminalResult(
-                outcome: .failed, error: try ProducerError(code: .failed, message: "old failure", retryable: true)
-            ), emittedAt: Timestamp(Date()), evidence: evidence
+    /// A fingerprint mismatch alone condemns nothing: with an empty rule table, or
+    /// with a rule table that names only other fingerprints, the failed journal
+    /// group and the forced-redownload marker state are left untouched.
+    func testFingerprintDriftWithNoMatchingRuleInvalidatesNothing() async throws {
+        let onlyMatchesKnownBad = PodcastPreparationInvalidationRule(
+            id: "known-bad-v1", consequence: .resetPreparation,
+            applies: { $0.pipelineFingerprint == "known-bad-fingerprint" }
         )
-        try await store.record(preparation: PreparationJournalEntry(
-            id: requestID + "|terminal", itemID: episode.itemID, requestID: requestID, status: status
-        ))
+        let cases: [(label: String, storedFingerprint: String, rules: [PodcastPreparationInvalidationRule], message: String)] = [
+            ("empty rule table", "old", [],
+             "a bare fingerprint mismatch with no rule must invalidate nothing"),
+            ("rule naming another fingerprint", "harmless-drift", [onlyMatchesKnownBad],
+             "a rule table that names other fingerprints must not condemn an uninvolved drift"),
+        ]
+        for testCase in cases {
+            let url = makeURL(testCase.label); defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+            let store = try LocalLibraryStore(url: url)
+            let (_, episode) = try podcastValues()
+            let requestID = PodcastPreparationPipeline.requestID(for: episode.itemID)
+            let evidence = try PreparationEvidence(kind: LocalLibraryStore.pipelineProvenanceEvidenceKind, fields: [
+                "fingerprint": testCase.storedFingerprint, "sourceRevisionID": "source",
+                "sourceHash": "sha256:" + String(repeating: "d", count: 64)
+            ])
+            let status = try PreparationStatus(
+                stage: .failed, detail: "old failure", cancellable: false,
+                terminalResult: try PreparationTerminalResult(
+                    outcome: .failed, error: try ProducerError(code: .failed, message: "old failure", retryable: true)
+                ), emittedAt: Timestamp(Date()), evidence: evidence
+            )
+            try await store.record(preparation: PreparationJournalEntry(
+                id: requestID + "|terminal", itemID: episode.itemID, requestID: requestID, status: status
+            ))
 
-        let result = try await store.invalidateStalePodcastPreparations(currentFingerprint: "new", rules: [])
-        XCTAssertEqual(result, PodcastPreparationInvalidationResult(),
-                       "a bare fingerprint mismatch with no rule must invalidate nothing")
-        let journalAfter = try await store.preparationJournal(for: requestID)
-        XCTAssertEqual(journalAfter.count, 1, "the journal group survives untouched, not just its effects")
-        let requiresForcedRedownload = try await store.requiresForcedRedownload(for: episode.itemID)
-        XCTAssertFalse(requiresForcedRedownload, "no marker should be written when no rule fires")
+            let result = try await store.invalidateStalePodcastPreparations(
+                currentFingerprint: "new", rules: testCase.rules
+            )
+            XCTAssertEqual(result, PodcastPreparationInvalidationResult(), "\(testCase.label): \(testCase.message)")
+            let journalAfter = try await store.preparationJournal(for: requestID)
+            XCTAssertEqual(journalAfter.count, 1,
+                           "\(testCase.label): the journal group survives untouched, not just its effects")
+            let requiresForcedRedownload = try await store.requiresForcedRedownload(for: episode.itemID)
+            XCTAssertFalse(requiresForcedRedownload,
+                           "\(testCase.label): no marker should be written when no rule fires")
+        }
     }
 
     func testSeededInvalidationRuleInvalidatesTheOutcomeRowAndSchedulesRecovery() async throws {
@@ -432,37 +451,4 @@ extension LocalLibraryStoreTests {
         XCTAssertEqual(survived?.eligibility, .invalid)
         XCTAssertEqual(survived?.invalidationRuleID, "known-bad-v1")
     }
-
-    func testUnrelatedFingerprintDriftIsUntouchedWhileASeededRuleInvalidatesItsOwnTarget() async throws {
-        let url = makeURL(); defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let store = try LocalLibraryStore(url: url)
-        let (_, matchingEpisode) = try podcastValues()
-        let requestID = PodcastPreparationPipeline.requestID(for: matchingEpisode.itemID)
-        let evidence = try PreparationEvidence(kind: LocalLibraryStore.pipelineProvenanceEvidenceKind, fields: [
-            "fingerprint": "harmless-drift", "sourceRevisionID": "source",
-            "sourceHash": "sha256:" + String(repeating: "d", count: 64)
-        ])
-        let status = try PreparationStatus(
-            stage: .failed, detail: "old failure", cancellable: false,
-            terminalResult: try PreparationTerminalResult(
-                outcome: .failed, error: try ProducerError(code: .failed, message: "old failure", retryable: true)
-            ), emittedAt: Timestamp(Date()), evidence: evidence
-        )
-        try await store.record(preparation: PreparationJournalEntry(
-            id: requestID + "|terminal", itemID: matchingEpisode.itemID, requestID: requestID, status: status
-        ))
-
-        let onlyMatchesKnownBad = PodcastPreparationInvalidationRule(
-            id: "known-bad-v1", consequence: .resetPreparation,
-            applies: { $0.pipelineFingerprint == "known-bad-fingerprint" }
-        )
-        let result = try await store.invalidateStalePodcastPreparations(
-            currentFingerprint: "new", rules: [onlyMatchesKnownBad]
-        )
-        XCTAssertEqual(result, PodcastPreparationInvalidationResult(),
-                       "a rule table that names other fingerprints must not condemn an uninvolved drift")
-        let journalAfter = try await store.preparationJournal(for: requestID)
-        XCTAssertEqual(journalAfter.count, 1)
-    }
-
 }

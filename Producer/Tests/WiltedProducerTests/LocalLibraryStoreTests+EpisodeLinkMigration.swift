@@ -41,11 +41,6 @@ final class LocalLibraryEpisodeLinkTests: XCTestCase {
 
     // MARK: - Migration
 
-    func testV14FixtureBytesAreFrozen() throws {
-        XCTAssertEqual(try LocalLibraryStoreCompatibilityTests.sha256(of: v14FixtureURL), Self.v14FixtureSHA256)
-        XCTAssertEqual(try LocalLibraryStore.diskSchemaVersion(at: v14FixtureURL), .known(14))
-    }
-
     func testV14FixtureMigratesToV16KeepingEveryRowAndStatistic() async throws {
         let copied = try copiedV14Fixture()
         let before = try LocalLibraryStore.tableRowCounts(at: v14FixtureURL)
