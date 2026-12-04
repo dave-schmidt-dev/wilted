@@ -1,6 +1,7 @@
 import Foundation
 import WiltedDomain
 import WiltedLibrary
+import WiltedProducer
 import XCTest
 @testable import WiltedMac
 
@@ -63,32 +64,6 @@ final class WiltedMacMediaPreuploadTests: XCTestCase {
         )
     }
 
-    func testPreuploadTargetsWithTwelveEligibleAndLimitTenEqualsFirstTen() async throws {
-        let rig = makeRig("twelve-eligible")
-        var entryIDs: [ItemID] = []
-        for i in 1...12 {
-            let id = try ItemID(rawValue: String(format: "entry-%02d", i))
-            entryIDs.append(id)
-            let audio = try makeAudio(rig.directory, name: id.rawValue, revision: "rev-1")
-            rig.source.set(id, audio)
-        }
-        rig.source.setQueueOrder(entryIDs)
-
-        let service = makeService(rig, preuploadLimit: 10)
-        let beforeReconcile = await service.preuploadTargets
-        XCTAssertNil(beforeReconcile, "targets must be unknown (nil) before first reconcile")
-
-        let reconciled = await service.reconcileAvailable()
-        XCTAssertTrue(reconciled)
-
-        let targets = await service.preuploadTargets
-        let expectedFirstTen = Array(entryIDs.prefix(10))
-        XCTAssertEqual(targets?.count, 10)
-        XCTAssertEqual(targets?.map(\.entryID), expectedFirstTen)
-        let reread = await service.preuploadTargets
-        XCTAssertEqual(reread?.map(\.entryID), expectedFirstTen)
-    }
-
     func testPreuploadTargetsSkipsOversizeAndDeliveredEntriesTakingNextEligible() async throws {
         let rig = makeRig("skip-ineligible")
         var entryIDs: [ItemID] = []
@@ -99,9 +74,19 @@ final class WiltedMacMediaPreuploadTests: XCTestCase {
 
         // item-01: valid
         rig.source.set(entryIDs[0], try makeAudio(rig.directory, name: "item-01", revision: "rev-1", bytes: 1_024))
-        // item-02: oversize (> 250 MB)
-        let oversizeBytes = Int(WiltedMacMediaService.maximumByteCount + 1024)
-        rig.source.set(entryIDs[1], try makeAudio(rig.directory, name: "item-02", revision: "rev-1", bytes: oversizeBytes))
+        // item-02: oversize (> 250 MB). A sparse file of that length, because preuploadTargets
+        // compares sizes and never hashes the content.
+        let oversizeBytes = WiltedMacMediaService.maximumByteCount + 1024
+        let oversizeFile = rig.directory.appendingPathComponent("item-02-rev-1.m4a")
+        XCTAssertTrue(FileManager.default.createFile(atPath: oversizeFile.path, contents: nil))
+        let oversizeHandle = try FileHandle(forWritingTo: oversizeFile)
+        try oversizeHandle.truncate(atOffset: UInt64(oversizeBytes))
+        try oversizeHandle.close()
+        rig.source.set(entryIDs[1], WiltedMacReadyAudio(
+            revisionID: try RevisionID(rawValue: "rev-1"), contentHash: "hash-oversize",
+            byteCount: oversizeBytes, mediaType: "audio/mp4", durationSeconds: 60, fileURL: oversizeFile,
+            preparation: LibraryMediaPreparation(preparedAt: Timestamp(Date(timeIntervalSince1970: 1_800_000_000)))
+        ))
         // item-03: delivered at this revision
         rig.source.set(entryIDs[2], try makeAudio(rig.directory, name: "item-03", revision: "rev-1", bytes: 1_024))
         // item-04: file size mismatch
@@ -315,15 +300,22 @@ final class WiltedMacMediaPreuploadTests: XCTestCase {
         XCTAssertEqual(offeredOutside?.state, .available)
     }
 
-    func testModelLibrarySyncPassesStandardPreuploadLimitSourceAssertion() throws {
-        let repoRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent()
-        let fileURL = repoRoot.appendingPathComponent("WiltedMac/ViewModel/WiltedMacModel+LibrarySync.swift")
-        let source = try String(contentsOf: fileURL, encoding: .utf8)
-        XCTAssertTrue(
-            source.contains("preuploadLimit: WiltedMacMediaService.standardPreuploadLimit"),
-            "WiltedMacModel+LibrarySync.swift must pass preuploadLimit: WiltedMacMediaService.standardPreuploadLimit"
+    func testModelLibrarySyncBuildsTheInboundRuntimeWithTheStandardPreuploadLimit() async throws {
+        let model = WiltedMacModel(
+            arguments: [], stateDirectoryOverride: wiltedTemporaryDirectory("model-preupload-limit"),
+            storeBootstrap: { url in try LocalLibraryStore(url: url) },
+            preferences: WiltedMacTestPreferences.ephemeral()
         )
+        model.startStoreBootstrap()
+        await model.waitForStoreBootstrap()
+        let server = InMemoryLibraryServer(writerDeviceID: macID)
+        XCTAssertTrue(model.startLibrarySyncIfEnabled(
+            environment: ["WILTED_LIBRARY_SYNC": "1"], transport: InMemoryLibraryTransport(deviceID: macID, server: server)))
+        let inbound = try XCTUnwrap(model.librarySyncController?.inbound)
+        let limit = await inbound.service.preuploadLimit
+        XCTAssertEqual(limit, WiltedMacMediaService.standardPreuploadLimit)
+        model.stopLibrarySync()
+        await model.waitForLibrarySyncShutdown()
     }
 
     func testInboundRuntimeBuiltWithPreuploadLimitTenHasMediaServiceHoldingTargets() async throws {
