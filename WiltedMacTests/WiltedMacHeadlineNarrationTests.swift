@@ -297,66 +297,77 @@ final class WiltedMacHeadlineNarrationTests: XCTestCase {
 
     func testExpiredWeatherAlertCancelsItsLocalRender() async throws {
         let alert = try makeAlert(id: "alert-expiring", text: "Expiring alert", expiresAfter: 0.12)
+        let clock = NarrationTestClock(alert.issuedAt)
+        let events = WeatherRenderCapture()
         let narration = WiltedMacWeatherAlertNarration(
             render: { text, voiceID, outputURL in
-                try await Task.sleep(for: .seconds(2))
+                await events.record("started")
+                do { try await Task.sleep(for: .seconds(2)) } catch {
+                    await events.record("cancelled")
+                    throw error
+                }
                 try Data(repeating: 0x6d, count: 128).write(to: outputURL)
                 return ArticleNarrationAudio(
                     audioURL: outputURL, duration: 1,
                     voiceRevision: ArticleNarrationCoordinator.shortTextVoiceRevision(for: voiceID))
-            }, availability: { _ in .available })
+            }, availability: { _ in .available }, now: { clock.now })
         defer { narration.shutdown() }
         narration.update(current: [alert], enabled: true, selectedVoice: .heart)
 
-        try await Task.sleep(for: .milliseconds(300))
+        // The alert's clock is the test's: it passes the expiry once the render is running. The expiry
+        // timer itself is the product's real one (the alert's 0.12 s), so the wait is that long.
+        var seen = await events.texts
+        for _ in 0..<500 where !seen.contains("started") {
+            try await Task.sleep(for: .milliseconds(10))
+            seen = await events.texts
+        }
+        XCTAssertEqual(seen, ["started"])
+        clock.set(alert.expiresAt.addingTimeInterval(1))
+        for _ in 0..<500 where !seen.contains("cancelled") {
+            try await Task.sleep(for: .milliseconds(10))
+            seen = await events.texts
+        }
+        XCTAssertEqual(seen, ["started", "cancelled"], "the expired alert's render is cancelled")
         XCTAssertNil(narration.audioURL(for: alert))
         XCTAssertTrue(narration.readyBulletins.isEmpty)
     }
 
+    /// The Settings test bulletin renders with the selected voice, and an unusable render result (a file
+    /// outside the output path, or no file at all) releases the button with nothing played.
     func testSettingsTestBulletinUsesSelectedVoiceAndCompletesOnWrongOutput() async throws {
-        let library = try await AccountingLibrary.make(in: wiltedTemporaryDirectory("local-test-bulletin"))
-        addTeardownBlock { await library.model.close() }
-        let player = NarrationTestAudioPlayer()
-        let capture = WeatherRenderCapture()
-        library.model.selectReadingVoice(ApprovedReadingVoiceID.heart.rawValue)
-        let hub = WiltedMacBulletinHub(
-            model: library.model, makeHeadlineAudioPlayer: { player },
-            renderShortTextNarration: { text, voiceID, _ in
-                await capture.record("\(voiceID.rawValue):\(text)")
-                return ArticleNarrationAudio(
-                    audioURL: URL(fileURLWithPath: "/private/tmp/wrong-test-bulletin-output.m4a"), duration: 1,
-                    voiceRevision: ArticleNarrationCoordinator.shortTextVoiceRevision(for: voiceID))
-            })
-        defer { hub.shutdown() }
+        let cases: [(label: String, directory: String, wrongOutputURL: URL?)] = [
+            ("wrong output file", "local-test-bulletin", URL(fileURLWithPath: "/private/tmp/wrong-test-bulletin-output.m4a")),
+            ("rendered file missing", "missing-test-bulletin", nil),
+        ]
+        for testCase in cases {
+            let library = try await AccountingLibrary.make(in: wiltedTemporaryDirectory(testCase.directory))
+            addTeardownBlock { await library.model.close() }
+            let player = NarrationTestAudioPlayer()
+            let capture = WeatherRenderCapture()
+            library.model.selectReadingVoice(ApprovedReadingVoiceID.heart.rawValue)
+            let wrongOutputURL = testCase.wrongOutputURL
+            let hub = WiltedMacBulletinHub(
+                model: library.model, makeHeadlineAudioPlayer: { player },
+                renderShortTextNarration: { text, voiceID, outputURL in
+                    await capture.record("\(voiceID.rawValue):\(text)")
+                    return ArticleNarrationAudio(
+                        audioURL: wrongOutputURL ?? outputURL, duration: 1,
+                        voiceRevision: ArticleNarrationCoordinator.shortTextVoiceRevision(for: voiceID))
+                })
+            defer { hub.shutdown() }
 
-        XCTAssertTrue(hub.playTestBulletin())
-        XCTAssertTrue(hub.testBulletinIsActive)
-        for _ in 0..<100 where hub.testBulletinIsActive {
-            try await Task.sleep(for: .milliseconds(10))
+            XCTAssertTrue(hub.playTestBulletin(), testCase.label)
+            XCTAssertTrue(hub.testBulletinIsActive, testCase.label)
+            await WiltedMacHeadless.eventually("\(testCase.label): the test bulletin completes") {
+                !hub.testBulletinIsActive
+            }
+            let calls = await capture.texts
+            XCTAssertEqual(calls, ["\(ApprovedReadingVoiceID.heart.rawValue):\(WiltedMacBulletinHub.testBulletinText)"],
+                           testCase.label)
+            XCTAssertFalse(hub.testBulletinIsActive,
+                           "\(testCase.label): an invalid local render completes and releases the Settings button")
+            XCTAssertEqual(player.playCalls, 0, testCase.label)
         }
-        let calls = await capture.texts
-        XCTAssertEqual(calls, ["\(ApprovedReadingVoiceID.heart.rawValue):\(WiltedMacBulletinHub.testBulletinText)"])
-        XCTAssertFalse(hub.testBulletinIsActive, "an invalid local render completes and releases the Settings button")
-        XCTAssertEqual(player.playCalls, 0)
-    }
-
-    func testSettingsTestBulletinCompletesWhenRenderedFileIsMissing() async throws {
-        let library = try await AccountingLibrary.make(in: wiltedTemporaryDirectory("missing-test-bulletin"))
-        addTeardownBlock { await library.model.close() }
-        let player = NarrationTestAudioPlayer()
-        library.model.selectReadingVoice(ApprovedReadingVoiceID.heart.rawValue)
-        let hub = WiltedMacBulletinHub(
-            model: library.model, makeHeadlineAudioPlayer: { player },
-            renderShortTextNarration: { _, voiceID, outputURL in
-                ArticleNarrationAudio(
-                    audioURL: outputURL, duration: 1,
-                    voiceRevision: ArticleNarrationCoordinator.shortTextVoiceRevision(for: voiceID))
-            })
-        defer { hub.shutdown() }
-
-        XCTAssertTrue(hub.playTestBulletin())
-        await WiltedMacHeadless.eventually("missing test-bulletin audio completes") { !hub.testBulletinIsActive }
-        XCTAssertEqual(player.playCalls, 0)
     }
 
     private func makeHeadline(id: String, title: String, now: Date) throws -> Bulletin {
@@ -429,4 +440,13 @@ private final class NarrationTestAudioPlayer: WiltedMacHeadlineAudioPlaying {
     }
     func stop() { stopCalls += 1; completion = nil }
     func finish() { let finished = completion; completion = nil; finished?() }
+}
+
+/// A wall clock the test moves by hand.
+private final class NarrationTestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Date
+    init(_ start: Date) { value = start }
+    var now: Date { lock.withLock { value } }
+    func set(_ date: Date) { lock.withLock { value = date } }
 }
