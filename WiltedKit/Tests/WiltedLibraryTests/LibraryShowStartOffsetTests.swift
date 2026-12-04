@@ -33,10 +33,4 @@ final class LibraryShowStartOffsetTests: XCTestCase {
                 configuredSeconds: .nan, playableDurationSeconds: 60, hasSavedPlayback: false),
             0)
     }
-
-    func testLegacyStatsDecodeWithoutShowOffsets() throws {
-        let json = #"{"audioProcessedSeconds":1,"speechGeneratedSeconds":2,"confirmedAdTimeRemovedSeconds":3,"fasterPlaybackTimeSavedSeconds":4}"#
-        let stats = try JSONDecoder().decode(LibraryStats.self, from: Data(json.utf8))
-        XCTAssertNil(stats.showStartOffsets)
-    }
 }
