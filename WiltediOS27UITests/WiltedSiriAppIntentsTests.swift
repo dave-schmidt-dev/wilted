@@ -97,48 +97,41 @@ final class WiltedSiriAppIntentsTests: XCTestCase {
                        "MediaPlayer Now Playing must publish both episode and show entity identifiers")
     }
 
+    /// One launch, two ambiguous queries (same-named shows, same-titled episodes). Both are only candidate lists,
+    /// so nothing plays until both are checked; then each chosen entity is played in turn. Assertion messages
+    /// carry the case name ("show" or "episode").
     func testAmbiguousShowWaitsForChosenEntityAndPlaysLatest() async throws {
         let (_, definitions) = try await launchSiriFixture()
-        let result = try await definitions.entities["WiltedPodcastShowEntity"].entities(matching: "Twin Show")
 
-        XCTAssertEqual(result.count, 2, "both same-named shows must remain available for system disambiguation")
-        let identifiers = result.map { $0.identifier.instanceIdentifier }
-        XCTAssertEqual(Set(identifiers), ["siri-show-twin-a", "siri-show-twin-b"])
+        let shows = try await definitions.entities["WiltedPodcastShowEntity"].entities(matching: "Twin Show")
+        XCTAssertEqual(shows.count, 2, "show: both same-named shows must remain available for system disambiguation")
+        let showIdentifiers = shows.map { $0.identifier.instanceIdentifier }
+        XCTAssertEqual(Set(showIdentifiers), ["siri-show-twin-a", "siri-show-twin-b"], "show: candidate identifiers")
+        let beforeShowSelection = try await probe(using: definitions)
+        XCTAssertNil(beforeShowSelection.nowPlayingID, "show: an ambiguous query cannot play before the system/user selects a show")
 
-        let beforeSelection = try await probe(using: definitions)
-        XCTAssertNil(beforeSelection.nowPlayingID, "an ambiguous query cannot play before the system/user selects a show")
-
-        let selectedIndex = try XCTUnwrap(identifiers.firstIndex(of: "siri-show-twin-a"))
-        let selectedShow = result[selectedIndex]
-        try await play(selectedShow, using: definitions)
-
-        let afterSelection = try await probe(using: definitions)
-        XCTAssertEqual(afterSelection.nowPlayingID, "siri-twin-a-new", "choosing the first Twin Show must play its newest downloaded episode")
-    }
-
-    func testDuplicateEpisodeTitlesAreDisambiguatedByShow() async throws {
-        let (_, definitions) = try await launchSiriFixture()
-        let result = try await definitions.entities["WiltedPodcastEpisodeEntity"].entities(matching: "Twin Episode")
-
-        XCTAssertEqual(result.count, 2, "same-title episodes from different shows must not collapse")
-        let identifiers = result.map { $0.identifier.instanceIdentifier }
+        let episodes = try await definitions.entities["WiltedPodcastEpisodeEntity"].entities(matching: "Twin Episode")
+        XCTAssertEqual(episodes.count, 2, "episode: same-title episodes from different shows must not collapse")
+        let episodeIdentifiers = episodes.map { $0.identifier.instanceIdentifier }
         var showNames: [String?] = []
-        for index in 0..<result.count {
-            let showName: String? = try result[index].showName
+        for index in 0..<episodes.count {
+            let showName: String? = try episodes[index].showName
             showNames.append(showName)
         }
-        XCTAssertEqual(Set(identifiers), ["siri-twin-b-episode", "siri-twin-c-episode"])
-        XCTAssertEqual(Set(showNames.compactMap { $0 }), ["Twin Show", "Second Twin Show"])
+        XCTAssertEqual(Set(episodeIdentifiers), ["siri-twin-b-episode", "siri-twin-c-episode"], "episode: candidate identifiers")
+        XCTAssertEqual(Set(showNames.compactMap { $0 }), ["Twin Show", "Second Twin Show"], "episode: show names disambiguate")
+        let beforeEpisodeSelection = try await probe(using: definitions)
+        XCTAssertNil(beforeEpisodeSelection.nowPlayingID, "episode: episode search is only a candidate list")
 
-        let beforeSelection = try await probe(using: definitions)
-        XCTAssertNil(beforeSelection.nowPlayingID, "episode search is only a candidate list")
+        let selectedShowIndex = try XCTUnwrap(showIdentifiers.firstIndex(of: "siri-show-twin-a"))
+        try await play(shows[selectedShowIndex], using: definitions)
+        let afterShowSelection = try await probe(using: definitions)
+        XCTAssertEqual(afterShowSelection.nowPlayingID, "siri-twin-a-new", "show: choosing the first Twin Show must play its newest downloaded episode")
 
-        let selectedIndex = try XCTUnwrap(identifiers.firstIndex(of: "siri-twin-c-episode"))
-        let selectedEpisode = result[selectedIndex]
-        try await play(selectedEpisode, using: definitions)
-
-        let afterSelection = try await probe(using: definitions)
-        XCTAssertEqual(afterSelection.nowPlayingID, "siri-twin-c-episode", "the chosen show-specific episode must be the one played")
+        let selectedEpisodeIndex = try XCTUnwrap(episodeIdentifiers.firstIndex(of: "siri-twin-c-episode"))
+        try await play(episodes[selectedEpisodeIndex], using: definitions)
+        let afterEpisodeSelection = try await probe(using: definitions)
+        XCTAssertEqual(afterEpisodeSelection.nowPlayingID, "siri-twin-c-episode", "episode: the chosen show-specific episode must be the one played")
     }
 
     func testMarkCompletedIntentPersistsOutboxBeforeTransportAck() async throws {
