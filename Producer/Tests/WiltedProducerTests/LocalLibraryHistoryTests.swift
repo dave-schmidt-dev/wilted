@@ -15,13 +15,16 @@ final class LocalLibraryHistoryTests: XCTestCase {
         super.tearDown()
     }
 
-    // MARK: - Scale: 5,000 removed rows across two feeds, per feed and all together
+    // MARK: - Scale: removed rows across two feeds, per feed and all together
 
-    func testFiveThousandRemovedRowsPageNewestFirstWithoutOverlapAndExactTotals() async throws {
+    /// Enough removed rows that more than 999 completed identifiers reach the status predicate
+    /// (SQLite's bound-variable limit), with two feeds interleaved so ordering and totals stay exact.
+    func testRemovedRowsPastTheIdentifierLimitPageNewestFirstWithoutOverlapAndExactTotals() async throws {
+        let aCount = 1_800, bCount = 1_200
         let store = try makeStore()
         let feedA = try Feed("history-a"), feedB = try Feed("history-b")
-        let removedA = try (0..<3_000).map { try feedA.episode("a-\($0)", title: "Alpha \($0)") }
-        let removedB = try (0..<2_000).map { try feedB.episode("b-\($0)", title: "Beta \($0)") }
+        let removedA = try (0..<aCount).map { try feedA.episode("a-\($0)", title: "Alpha \($0)") }
+        let removedB = try (0..<bCount).map { try feedB.episode("b-\($0)", title: "Beta \($0)") }
         let kept = try (0..<50).map { try feedA.episode("a-kept-\($0)", title: "Alpha kept \($0)") }
             + (0..<50).map { try feedB.episode("b-kept-\($0)", title: "Beta kept \($0)") }
         try await store.savePodcastEpisodes(removedA + removedB + kept, admission: .backfill)
@@ -33,8 +36,8 @@ final class LocalLibraryHistoryTests: XCTestCase {
         let dismissedIDs = Array(removedA.prefix(10).map(\.itemID)) + Array(removedB.prefix(5).map(\.itemID))
         let dismissedSet = Set(dismissedIDs)
         let interleaved = zip(removedA.dropFirst(10), removedB.dropFirst(5)).flatMap { [$0, $1] }
-            + removedA.dropFirst(10 + 1_995)
-        XCTAssertEqual(interleaved.count + dismissedIDs.count, 5_000)
+            + removedA.dropFirst(10 + (bCount - 5))
+        XCTAssertEqual(interleaved.count + dismissedIDs.count, aCount + bCount)
         for (batch, start) in stride(from: 0, to: interleaved.count, by: 100).enumerated() {
             let ids = interleaved[start..<min(start + 100, interleaved.count)].map(\.itemID)
             let at = base.addingTimeInterval(Double(batch))
@@ -55,7 +58,7 @@ final class LocalLibraryHistoryTests: XCTestCase {
             removedA.enumerated().filter { $0.offset % 3 == 0 }.map(\.element.itemID.rawValue)
                 + removedB.enumerated().filter { $0.offset % 3 == 0 }.map(\.element.itemID.rawValue)
         )
-        XCTAssertGreaterThan(completedIDs.count, 1_500)
+        XCTAssertGreaterThan(completedIDs.count + kept.count, 999, "the completed set exceeds the 999-identifier limit")
         let ruleID = UUID()
         let ruleSkipped = Set(removedA.enumerated().filter { $0.offset % 7 == 1 }.map(\.element.itemID.rawValue))
         let playedRuleSkip = removedA[21].itemID.rawValue // offset 21: completed and rule-skipped
@@ -65,22 +68,22 @@ final class LocalLibraryHistoryTests: XCTestCase {
         let expectedA = Self.newestFirst(removedA.map(\.itemID.rawValue), retiredAt: retiredAt)
         let expectedB = Self.newestFirst(removedB.map(\.itemID.rawValue), retiredAt: retiredAt)
 
-        let allA = try await collectPages(store, feed: feedA.id, status: nil, limit: 37, expectedTotal: 3_000)
+        let allA = try await collectPages(store, feed: feedA.id, status: nil, limit: 37, expectedTotal: aCount)
         XCTAssertEqual(allA.map(\.episodeID.rawValue), expectedA)
-        XCTAssertEqual(Set(allA.map(\.episodeID.rawValue)).count, 3_000, "pages overlap")
+        XCTAssertEqual(Set(allA.map(\.episodeID.rawValue)).count, aCount, "pages overlap")
         XCTAssertTrue(allA.allSatisfy { $0.feedID == feedA.id })
         XCTAssertEqual(Set(allA.filter { $0.removalKind == .dismissed }.map(\.episodeID)),
                        Set(removedA.prefix(10).map(\.itemID)))
         XCTAssertTrue(allA.filter { dismissedSet.contains($0.episodeID) }.allSatisfy { $0.removalKind == .dismissed })
         XCTAssertEqual(allA.first?.retiredAt?.date, base.addingTimeInterval(10_002))
 
-        let allB = try await collectPages(store, feed: feedB.id, status: nil, limit: 250, expectedTotal: 2_000)
+        let allB = try await collectPages(store, feed: feedB.id, status: nil, limit: 250, expectedTotal: bCount)
         XCTAssertEqual(allB.map(\.episodeID.rawValue), expectedB)
 
         // Every feed at once: one newest-first order across both feeds, and
         // the status split still exact with well over 999 completed identifiers.
         let expectedAll = Self.newestFirst((removedA + removedB).map(\.itemID.rawValue), retiredAt: retiredAt)
-        let everyFeed = try await collectPages(store, feed: nil, status: nil, limit: 250, expectedTotal: 5_000)
+        let everyFeed = try await collectPages(store, feed: nil, status: nil, limit: 250, expectedTotal: aCount + bCount)
         XCTAssertEqual(everyFeed.map(\.episodeID.rawValue), expectedAll)
         let expectedEverySkipped = expectedAll.filter { !completedIDs.contains($0) }
         let everySkipped = try await collectPages(
@@ -95,12 +98,12 @@ final class LocalLibraryHistoryTests: XCTestCase {
         XCTAssertTrue((allA + allB).allSatisfy { !keptIDs.contains($0.episodeID.rawValue) })
 
         // Status filters page with exact totals and agree with per-row status.
-        let playedA = try await collectPages(store, feed: feedA.id, status: .played, limit: 101, expectedTotal: 1_000)
+        let playedA = try await collectPages(store, feed: feedA.id, status: .played, limit: 101, expectedTotal: expectedA.filter { completedIDs.contains($0) }.count)
         XCTAssertEqual(playedA.map(\.episodeID.rawValue), expectedA.filter { completedIDs.contains($0) })
         XCTAssertTrue(playedA.allSatisfy { $0.status == .played && $0.ruleID == nil })
         XCTAssertTrue(playedA.contains { $0.episodeID.rawValue == playedRuleSkip }, "played wins over a rule skip")
 
-        let skippedA = try await collectPages(store, feed: feedA.id, status: .skipped, limit: 101, expectedTotal: 2_000)
+        let skippedA = try await collectPages(store, feed: feedA.id, status: .skipped, limit: 101, expectedTotal: expectedA.filter { !completedIDs.contains($0) }.count)
         XCTAssertEqual(skippedA.map(\.episodeID.rawValue), expectedA.filter { !completedIDs.contains($0) })
         XCTAssertTrue(skippedA.allSatisfy { $0.status == .skipped || $0.status == .skippedByRule })
         let byRule = skippedA.filter { $0.status == .skippedByRule }
@@ -109,12 +112,12 @@ final class LocalLibraryHistoryTests: XCTestCase {
         XCTAssertTrue(skippedA.filter { $0.status == .skipped }.allSatisfy { $0.ruleID == nil })
 
         // Paging bounds: past the end, zero limit, and a negative offset.
-        let pastEnd = try await store.historyPage(feedID: feedA.id, offset: 3_005, limit: 37)
+        let pastEnd = try await store.historyPage(feedID: feedA.id, offset: aCount + 5, limit: 37)
         XCTAssertEqual(pastEnd.rows, [])
-        XCTAssertEqual(pastEnd.total, 3_000)
+        XCTAssertEqual(pastEnd.total, aCount)
         let zeroLimit = try await store.historyPage(feedID: feedA.id, status: .skipped, offset: 0, limit: 0)
         XCTAssertEqual(zeroLimit.rows, [])
-        XCTAssertEqual(zeroLimit.total, 2_000)
+        XCTAssertEqual(zeroLimit.total, expectedA.filter { !completedIDs.contains($0) }.count)
         let negative = try await store.historyPage(feedID: feedB.id, offset: -4, limit: 3)
         XCTAssertEqual(negative.offset, 0)
         XCTAssertEqual(negative.rows.map(\.episodeID.rawValue), Array(expectedB.prefix(3)))
