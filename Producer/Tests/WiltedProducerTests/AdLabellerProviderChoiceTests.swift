@@ -16,26 +16,19 @@ struct AdLabellerProviderChoiceTests {
         #expect(prefs.usesOpenCodeCLI == false)
     }
 
-    @Test func legacyUseOpenCodeCLITrueMigratesToOpenCodeCLIProvider() {
+    @Test(arguments: [
+        (true, AdLabellerProvider.openCodeCLI),
+        (false, AdLabellerProvider.opencodeGoKey),
+    ])
+    func legacyUseOpenCodeCLITrueMigratesToOpenCodeCLIProvider(legacyFlag: Bool, expected: AdLabellerProvider) {
         let suite = "test-prefs-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        defaults.set(true, forKey: "wilted.adLabeller.useOpenCodeCLI")
+        defaults.set(legacyFlag, forKey: "wilted.adLabeller.useOpenCodeCLI")
         let prefs = AdLabellerPreferences(preferences: defaults)
-        #expect(prefs.provider == .openCodeCLI)
-        #expect(prefs.usesOpenCodeCLI == true)
-    }
-
-    @Test func legacyUseOpenCodeCLIFalseMigratesToOpenCodeGoKeyProvider() {
-        let suite = "test-prefs-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
-
-        defaults.set(false, forKey: "wilted.adLabeller.useOpenCodeCLI")
-        let prefs = AdLabellerPreferences(preferences: defaults)
-        #expect(prefs.provider == .opencodeGoKey)
-        #expect(prefs.usesOpenCodeCLI == false)
+        #expect(prefs.provider == expected, "legacy useOpenCodeCLI=\(legacyFlag)")
+        #expect(prefs.usesOpenCodeCLI == legacyFlag, "legacy useOpenCodeCLI=\(legacyFlag)")
     }
 
     @Test func settingProviderUpdatesStoredChoiceAndKeepsLegacyBooleanConsistent() {
