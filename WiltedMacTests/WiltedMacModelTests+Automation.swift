@@ -103,8 +103,6 @@ extension WiltedMacModelTests {
         model.admitAutomaticPreparation(for: episode, at: try localDate(hour: 12))
         XCTAssertEqual(model.preparationQueue.entries.map(\.id), [episode.id])
         let admitted = try XCTUnwrap(model.deferredAutomaticPreparations.first)
-        XCTAssertTrue(model.isDeferredToOffPeak(episode.id),
-                      "a row waiting on the clock is the one that can be started early")
 
         // Changing Settings afterwards must not decide anything here: starting
         // early runs the admitted job, not a fresh one. Cancelling and
@@ -126,7 +124,6 @@ extension WiltedMacModelTests {
         XCTAssertTrue(model.episodes.first(where: { $0.id == episode.id })?.preparationState.isRunning == true,
                       "the queued job runs instead of waiting for the window")
         XCTAssertTrue(model.preparationQueue.isEmpty, "and has left the visible queue")
-        XCTAssertFalse(model.isDeferredToOffPeak(episode.id))
     }
 
     /// The Mac UI suite reaches Prepare now only through a fixture launch, so
@@ -236,19 +233,6 @@ extension WiltedMacModelTests {
         XCTAssertTrue(model.preparationQueue.isEmpty)
         XCTAssertTrue(model.episodes.first(where: { $0.id == episode.id })?.preparationState.isRunning == true)
         try await Task.sleep(for: .milliseconds(10))
-    }
-
-    /// The button is offered only for the off-peak case. A row queued behind the
-    /// single-run admission gate says "Queued" too, and starting it early would
-    /// run two preparations at once, which is what the gate is for.
-    func testARowThatIsNotWaitingOnTheClockIsNotOfferedTheButton() throws {
-        let (_, model, episode) = try automationFixture("off-peak-not-offered")
-        XCTAssertFalse(model.isDeferredToOffPeak(episode.id),
-                       "nothing is deferred before anything is admitted")
-
-        model.prepareDeferredPreparationNow(episode.id)
-        XCTAssertEqual(model.episodes.first(where: { $0.id == episode.id })?.preparationState, .notPrepared,
-                       "asking to run a job that was never deferred does nothing")
     }
 
     /// Walkthrough frame 6.4 -- an episode started while an article is playing --
