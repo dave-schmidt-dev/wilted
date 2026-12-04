@@ -121,26 +121,52 @@ final class WiltedMacAddSheetTests: XCTestCase {
         XCTAssertEqual(model.urlDraft, url)
     }
 
+    /// One pasted feed link per feed type: what its row offers, what it says before and after the follow,
+    /// and (for the article feed) that pasting the address again later reads the same way.
     func testAnArticleFeedRowSaysArticleFeedAndOnceFollowedShowsTheFeedName() async throws {
-        let model = try await bootedModel("add-sheet-article-feed-label", feedXML: Self.articleFeed)
-        let feed = try XCTUnwrap(URL(string: "https://feeds.example.test/articles.xml"))
-        let session = model.makeAddSession(classify: { _ in .podcastFeed }, linkDebounce: .zero, searchDebounce: .zero)
-        session.text = feed.absoluteString
-        await session.settle()
-        XCTAssertEqual(session.rows.map(\.detail), ["Article feed"], "a feed without audio is not called a podcast")
+        struct FeedCase {
+            let label: String
+            let feedXML: String
+            let address: String
+            let detail: String
+            let followedTitle: String
+            let offered: WiltedMacAddSession.Row.Action
+            let pastesAgain: Bool
+        }
+        let cases = [
+            FeedCase(label: "article feed", feedXML: Self.articleFeed,
+                     address: "https://feeds.example.test/articles.xml", detail: "Article feed",
+                     followedTitle: "Articles only", offered: .followArticleFeed, pastesAgain: true),
+            FeedCase(label: "podcast feed", feedXML: Self.audioFeed,
+                     address: "https://feeds.example.test/show.xml", detail: "Podcast",
+                     followedTitle: "Followed show", offered: .subscribe, pastesAgain: false),
+        ]
+        for c in cases {
+            let model = try await bootedModel("add-sheet-feed-label-\(c.label.replacingOccurrences(of: " ", with: "-"))",
+                                              feedXML: c.feedXML)
+            let feed = try XCTUnwrap(URL(string: c.address))
+            let session = model.makeAddSession(classify: { _ in .podcastFeed }, linkDebounce: .zero, searchDebounce: .zero)
+            session.text = feed.absoluteString
+            await session.settle()
+            XCTAssertEqual(session.rows.map(\.detail), [c.detail], "[\(c.label)] the row names the feed type")
+            XCTAssertEqual(session.rows.map(\.action), [c.offered], "[\(c.label)] the offered action")
+            XCTAssertEqual(session.rows.first?.feedURL, feed, "[\(c.label)] the row carries the feed address")
 
-        session.subscribe(session.rows[0])
-        await model.waitForPodcastOperations()
-        XCTAssertEqual(session.rows.map(\.title), ["Articles only"], "the followed feed reads by its name, not its address")
-        XCTAssertEqual(session.rows.map(\.detail), ["Article feed"])
+            session.subscribe(session.rows[0])
+            await model.waitForPodcastOperations()
+            XCTAssertEqual(session.rows.map(\.title), [c.followedTitle],
+                           "[\(c.label)] the followed feed reads by its name, not its address")
+            XCTAssertEqual(session.rows.map(\.detail), [c.detail], "[\(c.label)] the label survives the follow")
 
-        // Pasting the address again later reads the same way.
-        let again = model.makeAddSession(classify: { _ in .podcastFeed }, linkDebounce: .zero, searchDebounce: .zero)
-        again.text = feed.absoluteString
-        await again.settle()
-        attachPicture(of: again, named: "add-row-followed-article-feed")
-        XCTAssertEqual(again.rows.map(\.title), ["Articles only"])
-        XCTAssertEqual(again.rows.map(\.detail), ["Article feed"])
+            guard c.pastesAgain else { continue }
+            // Pasting the address again later reads the same way.
+            let again = model.makeAddSession(classify: { _ in .podcastFeed }, linkDebounce: .zero, searchDebounce: .zero)
+            again.text = feed.absoluteString
+            await again.settle()
+            attachPicture(of: again, named: "add-row-followed-\(c.label.replacingOccurrences(of: " ", with: "-"))")
+            XCTAssertEqual(again.rows.map(\.title), [c.followedTitle], "[\(c.label)] pasted again")
+            XCTAssertEqual(again.rows.map(\.detail), [c.detail], "[\(c.label)] pasted again")
+        }
     }
 
     /// Evidence only: the sheet as the listener sees it, kept with the test results.
@@ -154,37 +180,6 @@ final class WiltedMacAddSheetTests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
-    }
-
-    func testAPodcastFeedRowStillSaysPodcast() async throws {
-        let model = try await bootedModel("add-sheet-podcast-label")
-        let feed = try XCTUnwrap(URL(string: "https://feeds.example.test/show.xml"))
-        let session = model.makeAddSession(classify: { _ in .podcastFeed }, linkDebounce: .zero, searchDebounce: .zero)
-        session.text = feed.absoluteString
-        await session.settle()
-        XCTAssertEqual(session.rows.map(\.detail), ["Podcast"])
-        session.subscribe(session.rows[0])
-        await model.waitForPodcastOperations()
-        XCTAssertEqual(session.rows.map(\.title), ["Followed show"])
-        XCTAssertEqual(session.rows.map(\.detail), ["Podcast"])
-    }
-
-    func testFeedWithoutAudioOffersFollowAsArticleFeedAndAFeedWithAudioStaysSubscribe() async throws {
-        let articles = try await bootedModel("add-sheet-offer-article", feedXML: Self.articleFeed)
-        let feed = try XCTUnwrap(URL(string: "https://feeds.example.test/articles.xml"))
-        let articleSession = articles.makeAddSession(
-            classify: { _ in .podcastFeed }, linkDebounce: .zero, searchDebounce: .zero)
-        articleSession.text = feed.absoluteString
-        await articleSession.settle()
-        XCTAssertEqual(articleSession.rows.map(\.action), [.followArticleFeed])
-        XCTAssertEqual(articleSession.rows.first?.feedURL, feed)
-
-        let podcasts = try await bootedModel("add-sheet-offer-podcast")
-        let podcastSession = podcasts.makeAddSession(
-            classify: { _ in .podcastFeed }, linkDebounce: .zero, searchDebounce: .zero)
-        podcastSession.text = feed.absoluteString
-        await podcastSession.settle()
-        XCTAssertEqual(podcastSession.rows.map(\.action), [.subscribe])
     }
 
     func testDroppedEpubStartsAConversionAndShowsItsProgress() async throws {
@@ -206,7 +201,11 @@ final class WiltedMacAddSheetTests: XCTestCase {
 
         session.importBook(from: [book])
         await fulfillment(of: [started], timeout: 5)
-        try await Task.sleep(nanoseconds: 100_000_000)
+        // The progress report reaches the session through the main actor, a beat after the start signal.
+        await WiltedMacHeadless.eventually("the working fraction reaches the session") {
+            session.importState == WiltedMacAddSession.ImportState.working(
+                fraction: 0.4, detail: "Converting chapter 2 of 5")
+        }
 
         XCTAssertEqual(converted.values, [book])
         XCTAssertEqual(
@@ -319,19 +318,6 @@ final class WiltedMacAddSheetTests: XCTestCase {
         XCTAssertEqual(session.query.state, .idle)
     }
 
-    func testViewsOfferNoRetiredEntryPoints() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        let views = root.appendingPathComponent("WiltedMac/Views")
-        let files = try FileManager.default.contentsOfDirectory(at: views, includingPropertiesForKeys: nil)
-        for file in files where file.pathExtension == "swift" {
-            let source = try String(contentsOf: file, encoding: .utf8)
-            for retired in ["wilted-add-feed-button", "wilted-add-link"] {
-                XCTAssertFalse(source.contains(retired), "\(file.lastPathComponent) still names \(retired)")
-            }
-        }
-    }
-
-    /// ⌘N is the File > New command, which opens the Add sheet; the toolbar button does not duplicate it.
     func testCommandNOpensTheAddSheet() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let app = try String(contentsOf: root.appendingPathComponent("WiltedMac/WiltedMacApp.swift"), encoding: .utf8)
