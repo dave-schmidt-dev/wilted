@@ -35,16 +35,39 @@ extension LibraryVoiceTargetTests {
         try await checkRuntimeAutoContinuation(removingCompleted: false, pausing: false, selectingC: true)
     }
 
-    func testRuntimeNaturalFinishContinuesWithoutMacRemoval() async throws {
-        try await checkRuntimeAutoContinuation(removingCompleted: false, pausing: false)
+    /// Natural finish with and without the Mac's removal, and an explicit pause during the held continuation.
+    /// Every case starts from a clean Mac and library, and a failure names its case.
+    func testRuntimeNaturalFinishAndExplicitPauseCases() async throws {
+        let cases: [(label: String, removingCompleted: Bool, pausing: Bool)] = [
+            ("natural finish without Mac removal", false, false),
+            ("natural finish after the Mac processes completion", true, false),
+            ("explicit pause cancels held natural continuation", false, true),
+        ]
+        defer { voiceTargetCaseLabel.withLock { $0 = "" } }
+        for (index, testCase) in cases.enumerated() {
+            if index > 0 { try await resetFixtureForNextCase() }
+            voiceTargetCaseLabel.withLock { $0 = testCase.label }
+            do {
+                try await checkRuntimeAutoContinuation(
+                    removingCompleted: testCase.removingCompleted, pausing: testCase.pausing)
+            } catch {
+                XCTFail("threw \(error)")
+            }
+        }
     }
 
-    func testRuntimeNaturalFinishContinuesAfterMacProcessesCompletion() async throws {
-        try await checkRuntimeAutoContinuation(removingCompleted: true, pausing: false)
-    }
-
-    func testRuntimeExplicitPauseCancelsHeldNaturalContinuation() async throws {
-        try await checkRuntimeAutoContinuation(removingCompleted: false, pausing: true)
+    /// Gives the next table case a clean Mac server, version counters, scratch folder and defaults.
+    private func resetFixtureForNextCase() async throws {
+        await sleeper.cancelAll()
+        UserDefaults(suiteName: suite)!.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: scratch)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        server = InMemoryLibraryServer(writerDeviceID: "mac")
+        mac = InMemoryLibraryTransport(deviceID: "mac", server: server)
+        phoneTransport = InMemoryLibraryTransport(deviceID: "phone", server: server)
+        versions = [:]
+        localSeq = 0
+        await server.setClock(Date(timeIntervalSince1970: 1_000))
     }
 
     func testRuntimeVoiceMarkDoneUnloadsImmediatelyAndRejectedDecisionRestoresOnlyRow() async throws {

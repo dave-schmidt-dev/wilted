@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 import WiltedDomain
 import WiltedLibrary
 import WiltedPlayback
@@ -8,12 +9,15 @@ import XCTest
 
 // MARK: - Tests
 
+/// The label of the table case that is running, so a failure inside a shared helper names its case.
+let voiceTargetCaseLabel = OSAllocatedUnfairLock<String>(initialState: "")
+
 /// `LibraryVoiceTarget` against a real `LibraryAppModel` and `LibraryPlayer`, on the same rig the
 /// handoff and media tests use: an in-memory Mac and phone, a file media cache and a fake engine.
 @MainActor
 final class LibraryVoiceTargetTests: XCTestCase {
     var scratch: URL!
-    let server = InMemoryLibraryServer(writerDeviceID: "mac")
+    var server = InMemoryLibraryServer(writerDeviceID: "mac")
     lazy var mac = InMemoryLibraryTransport(deviceID: "mac", server: server)
     lazy var phoneTransport = InMemoryLibraryTransport(deviceID: "phone", server: server)
     let sleeper = VoiceSleeper()
@@ -33,6 +37,14 @@ final class LibraryVoiceTargetTests: XCTestCase {
         await sleeper.cancelAll()
         UserDefaults(suiteName: suite)!.removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: scratch)
+    }
+
+    override nonisolated func record(_ issue: XCTIssue) {
+        let label = voiceTargetCaseLabel.withLock { $0 }
+        guard !label.isEmpty else { return super.record(issue) }
+        var tagged = issue
+        tagged.compactDescription = "[\(label)] " + issue.compactDescription
+        super.record(tagged)
     }
 
     func testResumeAndRestartRejectMissingCachedBytesBeforePlayerEffect() async throws {
