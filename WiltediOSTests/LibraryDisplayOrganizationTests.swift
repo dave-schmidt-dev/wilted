@@ -98,8 +98,17 @@ final class LibraryDisplayOrganizationTests: XCTestCase {
 
     func testSortAndGroupDefaultToPlayOrderAndNone() {
         let store = LibrarySettingsStore(defaults: defaults)
-        XCTAssertEqual(store.listSort, .playOrder)
-        XCTAssertEqual(store.listGroup, .none)
+        XCTAssertEqual(store.listSort, .playOrder, "nothing stored")
+        XCTAssertEqual(store.listGroup, .none, "nothing stored")
+
+        // Unknown stored values fall back the same way.
+        defaults.set("random", forKey: LibrarySettingsStore.listSortKey)
+        defaults.set("series", forKey: LibrarySettingsStore.listGroupKey)
+        let unknown = LibrarySettingsStore(defaults: defaults)
+        XCTAssertEqual(unknown.listSort, .playOrder, "unknown stored text")
+        XCTAssertEqual(unknown.listGroup, .none, "unknown stored text")
+        defaults.set(7, forKey: LibrarySettingsStore.listSortKey)
+        XCTAssertEqual(LibrarySettingsStore(defaults: defaults).listSort, .playOrder, "stored number")
     }
 
     func testEachSortAndGroupOptionPersistsAcrossLaunches() {
@@ -113,16 +122,6 @@ final class LibraryDisplayOrganizationTests: XCTestCase {
                 XCTAssertEqual(reopened.listGroup, group)
             }
         }
-    }
-
-    func testUnknownStoredValuesFallBackToPlayOrderAndNoGrouping() {
-        defaults.set("random", forKey: LibrarySettingsStore.listSortKey)
-        defaults.set("series", forKey: LibrarySettingsStore.listGroupKey)
-        let store = LibrarySettingsStore(defaults: defaults)
-        XCTAssertEqual(store.listSort, .playOrder)
-        XCTAssertEqual(store.listGroup, .none)
-        defaults.set(7, forKey: LibrarySettingsStore.listSortKey)
-        XCTAssertEqual(LibrarySettingsStore(defaults: defaults).listSort, .playOrder)
     }
 
     func testTheSixSortsAndTwoGroupsAreExactlyTheOnesOffered() {
