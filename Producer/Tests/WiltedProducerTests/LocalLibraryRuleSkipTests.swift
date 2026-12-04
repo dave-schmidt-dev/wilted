@@ -104,15 +104,20 @@ final class LocalLibraryRuleSkipTests: XCTestCase {
     }
 
     func testRuleSkipLeavesTheEpisodeAndItsAudioWhenItHasASavedPosition() async throws {
-        let fixture = try await makeFixture()
-        try insertPlayback(fixture, positionSeconds: 42, completed: false)
-        try await assertLeftAlone(fixture)
-    }
-
-    func testRuleSkipLeavesTheEpisodeAndItsAudioWhenItWasFinished() async throws {
-        let fixture = try await makeFixture()
-        try insertPlayback(fixture, positionSeconds: 0, completed: true)
-        try await assertLeftAlone(fixture)
+        // Saved position above zero, and a finished listen at position zero: each alone blocks the skip.
+        let cases: [(label: String, positionSeconds: Double, completed: Bool)] = [
+            ("saved position", 42, false),
+            ("finished", 0, true),
+        ]
+        for testCase in cases {
+            do {
+                let fixture = try await makeFixture()
+                try insertPlayback(fixture, positionSeconds: testCase.positionSeconds, completed: testCase.completed)
+                try await assertLeftAlone(fixture, caseName: testCase.label)
+            } catch {
+                XCTFail("\(testCase.label): \(error)")
+            }
+        }
     }
 
     /// A listen can finish with no saved position and no queue marker: only the listening record says so.
@@ -172,17 +177,20 @@ final class LocalLibraryRuleSkipTests: XCTestCase {
         try context.save()
     }
 
-    private func assertLeftAlone(_ fixture: Fixture, protecting: Set<ItemID> = [], line: UInt = #line) async throws {
+    private func assertLeftAlone(
+        _ fixture: Fixture, protecting: Set<ItemID> = [], caseName: String = "", line: UInt = #line
+    ) async throws {
+        let prefix = caseName.isEmpty ? "" : "\(caseName): "
         let skipped = try await fixture.store.retireEpisodeBySkipRule(
             fixture.episodeID, ruleID: UUID(), protecting: protecting)
-        XCTAssertFalse(skipped, line: line)
+        XCTAssertFalse(skipped, "\(prefix)the skip is refused", line: line)
         let removal = try await fixture.store.removalKind(for: fixture.episodeID)
         let decision = try await fixture.store.episodeDecision(for: fixture.episodeID)
         let download = try await fixture.store.download(for: fixture.episodeID)
-        XCTAssertNil(removal, "the episode is not retired", line: line)
-        XCTAssertNil(decision, "no rule decision is written", line: line)
-        XCTAssertNotNil(download, "its download record stays", line: line)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.mediaURL.path), "and so does its audio", line: line)
+        XCTAssertNil(removal, "\(prefix)the episode is not retired", line: line)
+        XCTAssertNil(decision, "\(prefix)no rule decision is written", line: line)
+        XCTAssertNotNil(download, "\(prefix)its download record stays", line: line)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.mediaURL.path), "\(prefix)and so does its audio", line: line)
     }
 
     // MARK: - Undo and rollback
