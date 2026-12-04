@@ -180,23 +180,6 @@ extension LibraryListenNextPhoneModelTests {
         XCTAssertFalse(newManager.canSpeak(updated), "new audio stays unavailable until the Mac attests it")
     }
 
-    func testOlderMacCapabilityDoesNotReceiveAutomaticBulletinRequests() async throws {
-        let transport = transport(OutboxSendScript(.deliver))
-        let model = model(transport)
-        await model.loadLocalState()
-        model.macAddActions = ["listenNext", "cancelListenNext"]
-        let bulletin = try Bulletin(
-            id: "headline:older-mac", kind: .headline, text: "A queued headline",
-            issuedAt: now, expiresAt: now.addingTimeInterval(300))
-
-        model.bulletinAudioManager.prepare(bulletin)
-        await model.bulletinAudioManager.refreshPreparedAudio()
-
-        let intents = await server.allIntents()
-        XCTAssertTrue(intents.isEmpty)
-        XCTAssertFalse(model.bulletinAudioManager.canSpeak(bulletin))
-    }
-
     func testOlderMacOfferWithoutTextDigestIsRejectedBeforeDownload() async throws {
         let transport = transport(OutboxSendScript(.deliver))
         let model = model(transport)
@@ -363,33 +346,48 @@ extension LibraryListenNextPhoneModelTests {
         XCTAssertEqual(unsupportedSpeaker.textFallbackCalls, 0)
     }
 
+    /// An older Mac (one that does not advertise `requestBulletinAudio`) is sent nothing and nothing speaks; the
+    /// message names the update, and after the update a retry issues a fresh request that becomes usable.
     func testOlderMacMessageRecoversAfterUpdateAndFreshVerifiedClip() async throws {
-        let transport = transport(OutboxSendScript(.deliver), autoReadyBulletinAudio: true)
-        let model = model(transport)
-        await model.loadLocalState()
-        model.macAddActions = ["listenNext"]
-        let bulletin = try Bulletin(
-            id: "weather-old-mac-retry", kind: .alert, text: "A current alert copy.",
-            issuedAt: now, expiresAt: now.addingTimeInterval(600))
-        let manager = model.bulletinAudioManager
-        manager.prepare(bulletin)
+        let cases: [(label: String, autoReady: Bool, actions: Set<String>, bulletinID: String, kind: BulletinKind,
+                     text: String, lifetime: TimeInterval, issue: String?, recovers: Bool)] = [
+            ("headline, listen-next only", false, ["listenNext", "cancelListenNext"], "headline:older-mac", .headline,
+             "A queued headline", 300, nil, false),
+            ("alert, then the Mac updates", true, ["listenNext"], "weather-old-mac-retry", .alert,
+             "A current alert copy.", 600, "Update Wilted on both devices to use verified bulletin audio, then retry.", true),
+        ]
+        for testCase in cases {
+            let label = testCase.label
+            let transport = transport(OutboxSendScript(.deliver), autoReadyBulletinAudio: testCase.autoReady)
+            let model = model(transport)
+            await model.loadLocalState()
+            model.macAddActions = testCase.actions
+            let bulletin = try Bulletin(
+                id: testCase.bulletinID, kind: testCase.kind, text: testCase.text,
+                issuedAt: now, expiresAt: now.addingTimeInterval(testCase.lifetime))
+            let manager = model.bulletinAudioManager
+            manager.prepare(bulletin)
 
-        XCTAssertEqual(
-            manager.issue(for: bulletin),
-            "Update Wilted on both devices to use verified bulletin audio, then retry.")
-        await manager.refreshPreparedAudio()
-        let olderMacIntents = await server.allIntents()
-        XCTAssertTrue(olderMacIntents.isEmpty, "an older Mac must not receive the unsupported request")
+            if let issue = testCase.issue {
+                XCTAssertEqual(manager.issue(for: bulletin), issue, "[\(label)]")
+            }
+            await manager.refreshPreparedAudio()
+            let olderMacIntents = await server.allIntents()
+            XCTAssertTrue(olderMacIntents.isEmpty, "[\(label)] an older Mac must not receive the unsupported request")
+            XCTAssertFalse(manager.canSpeak(bulletin), "[\(label)] nothing is spoken for an older Mac")
+            guard testCase.recovers else { continue }
 
-        model.macAddActions = ["requestBulletinAudio"]
-        manager.retry(bulletin)
-        await manager.refreshPreparedAudio()
+            model.macAddActions = ["requestBulletinAudio"]
+            manager.retry(bulletin)
+            await manager.refreshPreparedAudio()
 
-        let intents = await server.allIntents()
-        let request = try XCTUnwrap(intents.first { if case .requestBulletinAudio = $0.action { true } else { false } })
-        XCTAssertTrue(request.id.hasPrefix("bulletin-audio-retry-"))
-        XCTAssertTrue(manager.canSpeak(bulletin), "a new digest-matched clip becomes usable after the Mac update")
-        XCTAssertNil(manager.issue(for: bulletin))
+            let intents = await server.allIntents()
+            let request = try XCTUnwrap(intents.first { if case .requestBulletinAudio = $0.action { true } else { false } },
+                                        "[\(label)]")
+            XCTAssertTrue(request.id.hasPrefix("bulletin-audio-retry-"), "[\(label)]")
+            XCTAssertTrue(manager.canSpeak(bulletin), "[\(label)] a new digest-matched clip becomes usable after the Mac update")
+            XCTAssertNil(manager.issue(for: bulletin), "[\(label)]")
+        }
     }
 
     func testChangedMacCopyShowsExactCauseAndManualRetryAcceptsMatchingClip() async throws {
