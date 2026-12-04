@@ -56,30 +56,24 @@ final class WiltedMacPreparationQueueTests: XCTestCase {
     /// the store reports it as not prepared. Every download that lands reloads
     /// the whole library, so one episode finishing its transfer put another
     /// episode's `Queued` row back to offering `Prepare`.
-    func testAQueuedRowSurvivesTheReloadAnotherDownloadTriggers() {
-        let queued = episode("queued", preparation: .preparing(stage: WiltedMacModel.preparationQueuedStage))
-        let reloaded = episode("queued", preparation: .notPrepared)
-
-        let applied = WiltedMacModel.applyingRunningPreparations(
-            to: [reloaded], from: [queued], running: ["queued"]
-        )
-
-        XCTAssertEqual(applied.first?.preparationState,
-                       .preparing(stage: WiltedMacModel.preparationQueuedStage))
-    }
-
+    ///
     /// The same gap closes over a run that has been admitted but whose worker
-    /// has not written its first journal entry yet.
-    func testAnAdmittedRunThatHasNotJournalledYetKeepsSayingSo() {
-        let running = episode("running", preparation: .preparing(stage: WiltedMacModel.preparingStage))
-        let reloaded = episode("running", preparation: .notPrepared)
+    /// has not written its first journal entry yet, so it is the second case.
+    func testAQueuedRowSurvivesTheReloadAnotherDownloadTriggers() {
+        let cases: [(label: String, id: String, stage: String)] = [
+            ("queued for the run slot", "queued", WiltedMacModel.preparationQueuedStage),
+            ("admitted, not journalled yet", "running", WiltedMacModel.preparingStage)
+        ]
+        for (label, id, stage) in cases {
+            let held = episode(id, preparation: .preparing(stage: stage))
+            let reloaded = episode(id, preparation: .notPrepared)
 
-        let applied = WiltedMacModel.applyingRunningPreparations(
-            to: [reloaded], from: [running], running: ["running"]
-        )
+            let applied = WiltedMacModel.applyingRunningPreparations(
+                to: [reloaded], from: [held], running: [id]
+            )
 
-        XCTAssertEqual(applied.first?.preparationState,
-                       .preparing(stage: WiltedMacModel.preparingStage))
+            XCTAssertEqual(applied.first?.preparationState, .preparing(stage: stage), label)
+        }
     }
 
     /// Only a run this process is holding open is carried over. An episode
