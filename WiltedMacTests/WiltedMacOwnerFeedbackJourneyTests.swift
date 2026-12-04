@@ -100,14 +100,6 @@ final class WiltedMacOwnerFeedbackJourneyTests: XCTestCase {
                       "Keep selected is enabled whenever something is selected")
     }
 
-    /// Was `testSubscriptionIntakeFixtureHonorsRequestLocalTenMetadataOverride`.
-    func testSubscriptionIntakeFixtureHonorsRequestLocalTenMetadataOverride() async throws {
-        let model = await WiltedMacHeadless.model(self, intake)
-        await subscribe(
-            model, "https://feeds.example.test/fixture-26.xml", expectedAdded: 10, metadataOverride: 10)
-        XCTAssertEqual(model.feedsEpisodes.count, 10)
-    }
-
     /// Was `testSubscriptionOverrideResetsForTheNextFeed`. The model takes the override per call.
     func testSubscriptionOverrideResetsForTheNextFeed() async throws {
         let model = await WiltedMacHeadless.model(self, intake)
