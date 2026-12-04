@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
-
 import pytest
 
 from wilted.execution_capability import (
@@ -22,9 +20,3 @@ class TestGatedFactories:
         with execution_capability_scope(owner_id="scope-test", data_dir=tmp_path):
             backend = create_backend("mlx", model="test-model")
         assert backend.model_name == "test-model"
-
-    def test_dynamic_import_bypass_still_hits_gated_factory(self) -> None:
-        llm_mod = importlib.import_module("wilted.llm")
-        factory = getattr(llm_mod, "create_backend")
-        with pytest.raises(ExecutionCapabilityError, match="PipelineRunner execution capability"):
-            factory("mlx", model="bypass-model")

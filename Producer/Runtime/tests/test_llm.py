@@ -12,7 +12,6 @@ from wilted.llm import (
     MlxBackend,
     _resolve_model_spec,
     create_backend,
-    resolve_gguf_path,
 )
 
 # ---------------------------------------------------------------------------
@@ -27,15 +26,18 @@ class TestCreateBackend:
         backend = create_backend("mlx", model="test-model")
         assert isinstance(backend, MlxBackend)
         assert backend.model_name == "test-model"
+        assert backend._model is None  # constructing never loads the model
 
-    def test_create_gguf(self):
-        backend = create_backend("gguf", model="/path/to/model.gguf")
-        assert isinstance(backend, GgufBackend)
-        assert backend.model_path == "/path/to/model.gguf"
-
-    def test_default_backend_is_gguf(self):
-        # llama.cpp GGUF is the default backend after the MLX migration.
-        backend = create_backend(model="/path/to/model.gguf")
+    @pytest.mark.parametrize(
+        "positional",
+        [
+            pytest.param(("gguf",), id="explicit"),
+            # llama.cpp GGUF is the default backend after the MLX migration.
+            pytest.param((), id="default"),
+        ],
+    )
+    def test_create_gguf(self, positional):
+        backend = create_backend(*positional, model="/path/to/model.gguf")
         assert isinstance(backend, GgufBackend)
         assert backend.model_path == "/path/to/model.gguf"
 
@@ -43,37 +45,31 @@ class TestCreateBackend:
         with pytest.raises(ValueError, match="Unknown backend"):
             create_backend("openai", model="gpt-4")
 
-    def test_mlx_default_params(self):
-        backend = create_backend("mlx", model="m")
-        assert backend.max_tokens == 2048
-        assert backend.temperature == 0.1
-
-    def test_custom_params(self):
-        backend = create_backend(
-            "mlx",
-            model="m",
-            max_tokens=512,
-            temperature=0.5,
-        )
-        assert backend.max_tokens == 512
-        assert backend.temperature == 0.5
-
-    def test_gguf_custom_params(self):
-        backend = create_backend(
-            "gguf",
-            model="/path/m.gguf",
-            n_gpu_layers=0,
-            n_ctx=8192,
-            seed=17,
-        )
-        assert backend.n_gpu_layers == 0
-        assert backend.n_ctx == 8192
-        assert backend.seed == 17
-
-    def test_gguf_default_seed_is_fixed(self):
-        backend = create_backend("gguf", model="/path/m.gguf")
-
-        assert backend.seed == 0
+    @pytest.mark.parametrize(
+        ("backend_name", "model", "params", "expected"),
+        [
+            pytest.param("mlx", "m", {}, {"max_tokens": 2048, "temperature": 0.1}, id="mlx-defaults"),
+            pytest.param(
+                "mlx",
+                "m",
+                {"max_tokens": 512, "temperature": 0.5},
+                {"max_tokens": 512, "temperature": 0.5},
+                id="mlx-custom",
+            ),
+            pytest.param(
+                "gguf",
+                "/path/m.gguf",
+                {"n_gpu_layers": 0, "n_ctx": 8192, "seed": 17},
+                {"n_gpu_layers": 0, "n_ctx": 8192, "seed": 17},
+                id="gguf-custom",
+            ),
+            pytest.param("gguf", "/path/m.gguf", {}, {"seed": 0}, id="gguf-default-seed-is-fixed"),
+        ],
+    )
+    def test_factory_parameters(self, backend_name, model, params, expected):
+        backend = create_backend(backend_name, model=model, **params)
+        for attribute, value in expected.items():
+            assert getattr(backend, attribute) == value
 
     def test_mlx_factory_ignores_gguf_seed_without_changing_protocol(self):
         backend = create_backend("mlx", model="m", seed=17)
@@ -101,11 +97,6 @@ class TestMlxBackendNoModel:
     def test_close_without_load_is_noop(self):
         backend = MlxBackend(model="test")
         backend.close()  # Should not raise
-
-    def test_load_sets_model_name(self):
-        backend = MlxBackend(model="my-model")
-        assert backend.model_name == "my-model"
-        assert backend._model is None
 
 
 class TestGgufBackendNoModel:
@@ -357,15 +348,6 @@ class TestResolveGgufPath:
         fake.hf_hub_download = fake_download
         monkeypatch.setitem(sys.modules, "huggingface_hub", fake)
 
-    def test_resolve_gguf_path_calls_hf_hub_download(self, monkeypatch):
-        calls = []
-        self._mock_hf_hub(monkeypatch, calls)
-
-        path = resolve_gguf_path(self._REPO, self._FILE)
-
-        assert path == f"/fake/cache/{self._REPO}/{self._FILE}"
-        assert calls == [(self._REPO, self._FILE)]
-
     def test_hf_spec_resolved_via_factory(self, monkeypatch):
         calls = []
         self._mock_hf_hub(monkeypatch, calls)
@@ -385,9 +367,6 @@ class TestResolveGgufPath:
 
         assert backend.model_path == "/path/to/model.gguf"
         assert calls == []  # a real path never triggers a download
-
-    def test_resolve_model_spec_passthrough(self):
-        assert _resolve_model_spec("/local/model.gguf") == "/local/model.gguf"
 
     def test_malformed_hf_spec_raises(self):
         with pytest.raises(ValueError, match="Invalid HF GGUF spec"):

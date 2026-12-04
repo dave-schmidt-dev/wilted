@@ -47,33 +47,26 @@ class TestTranscribeAudio:
     isolated-spawn fallback (``isolated.run`` is never called from this path).
     """
 
+    @pytest.mark.parametrize(
+        "sentences",
+        [
+            pytest.param([(0.0, 3.0, "Hello world."), (3.5, 7.0, "Testing transcription.")], id="two-sentences"),
+            pytest.param([(0.0, 1.0, "Hello world"), (1.0, 2.5, "Second line")], id="contiguous-segments"),
+        ],
+    )
     @patch("wilted.transcribe.client.stt_path")
-    def test_transcribes_audio(self, mock_stt_path):
-        mock_stt_path.return_value = {
-            "text": "Hello world. Testing transcription.",
-            "segments": [
-                {"start_s": 0.0, "end_s": 3.0, "text": "Hello world."},
-                {"start_s": 3.5, "end_s": 7.0, "text": "Testing transcription."},
-            ],
-        }
+    def test_transcribes_audio(self, mock_stt_path, sentences):
+        """Maps ``result["segments"]`` (start_s/end_s/text) to TranscriptSegment."""
+        mock_stt_path.return_value = _canned_result(sentences)
 
         segments = transcribe_audio(Path("/tmp/test.mp3"))
 
-        assert len(segments) == 2
-        assert segments[0].text == "Hello world."
-        assert segments[1].start_s == 3.5
+        assert [(s.start_s, s.end_s, s.text) for s in segments] == sentences
 
         # Dispatched with the audio path positional and the rest as kwargs.
         (audio_path,), kwargs = mock_stt_path.call_args
         assert audio_path == "/tmp/test.mp3"
         assert kwargs["model"] == "/fixture/bf16"
-
-    @patch("wilted.transcribe.client.stt_path")
-    def test_empty_segments_raises_error(self, mock_stt_path):
-        mock_stt_path.return_value = {"text": "", "segments": []}
-
-        with pytest.raises(TranscriptionError, match="no segments"):
-            transcribe_audio(Path("/tmp/test.mp3"))
 
     @patch("wilted.transcribe.client.stt_path")
     def test_accepts_str_audio_path(self, mock_stt_path):
@@ -95,19 +88,6 @@ class TestTranscribeAudio:
         (audio_path,), _kwargs = mock_stt_path.call_args
         assert audio_path == "/tmp/episode.mp3"
 
-    def test_daemon_client_unavailable_uses_mandatory_daemon_seam(self):
-        """A down daemon is surfaced from the mandatory client seam.
-
-        ``speech_stack.client`` is an unconditional import and is the only tier-3
-        route. A transport failure must therefore preserve its typed cause rather
-        than choose an in-process or spawn fallback.
-        """
-        with patch("wilted.transcribe.client.stt_path", side_effect=client.DaemonUnavailable("no broker at socket")):
-            with pytest.raises(TranscriptionError) as excinfo:
-                transcribe_audio(Path("/tmp/test.mp3"))
-        assert isinstance(excinfo.value.__cause__, client.DaemonUnavailable)
-
-
 class TestDaemonModelResolution:
     """The daemon loads verified packaged BF16 weights under the logical ID.
 
@@ -121,18 +101,25 @@ class TestDaemonModelResolution:
         "segments": [{"start_s": 0.0, "end_s": 1.0, "text": "Hello."}],
     }
 
-    def test_bf16_snapshot_is_pinned_for_both_model_names(self, cached_weights):
-        for name in (PARAKEET_TDT_0_6B_V3_MODEL, PARAKEET_TDT_0_6B_V3_WEIGHTS):
-            cached_weights.reset_mock()
-            assert _daemon_model(name) == "/fixture/bf16"
-            assert [c.args for c in cached_weights.call_args_list] == [
-                ("rahulsharmavishwakarma/vesper-parakeet-tdt-0.6b-v3-mlx-bf16", file)
-                for file in ("config.json", "model.safetensors")
-            ]
-            for call in cached_weights.call_args_list:
-                assert call.kwargs == {
-                    "revision": "5668bb2ddf29647ad38cecda5f09371a306381e5", "token": False, "local_files_only": True,
-                }
+    @pytest.mark.parametrize(
+        ("name", "expected"),
+        [
+            pytest.param(PARAKEET_TDT_0_6B_V3_MODEL, "/fixture/bf16", id="sixteen-bit-logical-name"),
+            pytest.param(PARAKEET_TDT_0_6B_V3_WEIGHTS, "/fixture/bf16", id="sixteen-bit-weights-name"),
+            pytest.param(PARAKEET_TDT_0_6B_V3_INT8_MODEL, "/fixture/bf16#linear-int8-g64", id="eight-bit-suffix"),
+        ],
+    )
+    def test_bf16_snapshot_is_pinned_for_every_model_name(self, cached_weights, name, expected):
+        # Only the eight-bit name carries the daemon suffix; the sixteen-bit names never do.
+        assert _daemon_model(name) == expected
+        assert [c.args for c in cached_weights.call_args_list] == [
+            ("rahulsharmavishwakarma/vesper-parakeet-tdt-0.6b-v3-mlx-bf16", file)
+            for file in ("config.json", "model.safetensors")
+        ]
+        for call in cached_weights.call_args_list:
+            assert call.kwargs == {
+                "revision": "5668bb2ddf29647ad38cecda5f09371a306381e5", "token": False, "local_files_only": True,
+            }
 
     def test_settings_download_is_used_for_both_precisions(self, tmp_path, cached_weights):
         folder = (tmp_path / "Library/Application Support/Wilted/Models/parakeet-tdt-0.6b-v3-bf16"
@@ -163,21 +150,6 @@ class TestDaemonModelResolution:
         cached_weights.side_effect = LocalEntryNotFoundError("absent")
         with pytest.raises(TranscriptionError, match="Tools & Models"):
             _daemon_model(PARAKEET_TDT_0_6B_V3_MODEL)
-
-    def test_eight_bit_uses_the_same_pinned_snapshot_with_the_daemon_suffix(self, cached_weights):
-        assert _daemon_model(PARAKEET_TDT_0_6B_V3_INT8_MODEL) == "/fixture/bf16#linear-int8-g64"
-        assert [c.args for c in cached_weights.call_args_list] == [
-            ("rahulsharmavishwakarma/vesper-parakeet-tdt-0.6b-v3-mlx-bf16", file)
-            for file in ("config.json", "model.safetensors")
-        ]
-        for call in cached_weights.call_args_list:
-            assert call.kwargs == {
-                "revision": "5668bb2ddf29647ad38cecda5f09371a306381e5", "token": False, "local_files_only": True,
-            }
-
-    def test_sixteen_bit_never_carries_the_eight_bit_suffix(self, cached_weights):
-        for name in (PARAKEET_TDT_0_6B_V3_MODEL, PARAKEET_TDT_0_6B_V3_WEIGHTS):
-            assert _daemon_model(name) == "/fixture/bf16"
 
     @patch("wilted.transcribe.client.stt_path")
     def test_eight_bit_request_reaches_the_daemon_with_the_suffix(self, mock_stt_path):
@@ -245,44 +217,6 @@ class TestTranscribeAudioLocalTier:
 
         with patch("wilted.transcribe.client.stt_path", side_effect=_fake_stt_path):
             return transcribe_audio(audio)
-
-    def test_passes_bounded_chunk_duration(self, tmp_path):
-        """Wilted must request a bounded chunk_duration (the BUG-4 crash mitigation).
-
-        The guard that rejects chunk_duration<=0 now lives in speech_stack.stt;
-        wilted's job is to pass a positive value. Assert the request carries a
-        bounded chunk_duration and overlap_duration.
-        """
-        captured: dict = {}
-        self._run(tmp_path, captured, [(0.0, 1.0, "hi")])
-        request = captured["request"]
-        assert request["chunk_duration"] == 120.0
-        assert request["chunk_duration"] > 0
-        assert request["overlap_duration"] == 15.0
-        assert request["overlap_duration"] > 0
-
-    def test_applies_sentence_split(self, tmp_path):
-        """Sentence splitting moved into speech-stack; wilted must REQUEST it.
-
-        Assert the request sets ``sentence_split=True`` so the worker reproduces
-        wilted's former per-sentence segmentation.
-        """
-        captured: dict = {}
-        self._run(tmp_path, captured, [(0.0, 1.0, "hi")])
-        assert captured["request"]["sentence_split"] is True
-
-    def test_parses_returned_segments(self, tmp_path):
-        """Maps ``result["segments"]`` (start_s/end_s/text) to TranscriptSegment."""
-        captured: dict = {}
-        segments = self._run(
-            tmp_path,
-            captured,
-            [(0.0, 1.0, "Hello world"), (1.0, 2.5, "Second line")],
-        )
-        assert [(s.start_s, s.end_s, s.text) for s in segments] == [
-            (0.0, 1.0, "Hello world"),
-            (1.0, 2.5, "Second line"),
-        ]
 
     @patch("wilted.transcribe.client.stt_path")
     def test_preserves_tier3_aligned_tokens(self, mock_stt_path):

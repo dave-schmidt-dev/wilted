@@ -18,13 +18,6 @@ class TestEditableInstallResolves:
     entry point.
     """
 
-    def test_wilted_package_importable(self):
-        """``import wilted`` must succeed — basic editable-install health check."""
-        import importlib
-
-        mod = importlib.import_module("wilted")
-        assert mod is not None
-
     def test_wilted_package_file_is_under_src(self):
         """__file__ for the installed package must point inside src/, not a wheel cache.
 

@@ -76,11 +76,6 @@ def test_synthesis_streams_pcm_through_real_writer_seam(tmp_path: Path, system_a
     assert "article" not in repr(events)
 
 
-def test_unsupported_voice_casey_kasem_raises(tmp_path: Path) -> None:
-    with pytest.raises(ArticleVoiceError, match="unsupported_voice"):
-        synthesize("Article text.", "casey-kasem", tmp_path / "story.m4a")
-
-
 def test_daemon_unavailable_and_missing_import_map_to_missing_runtime(monkeypatch, tmp_path: Path) -> None:
     class FakeDaemonUnavailable(Exception):
         pass

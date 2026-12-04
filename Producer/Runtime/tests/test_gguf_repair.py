@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import struct
 from typing import TYPE_CHECKING
 
@@ -41,15 +42,11 @@ def _broken_tokens(*, bad_token: bool = False) -> list[str]:
     return tokens
 
 
-def _write_fixture(
-    path: Path,
-    *,
-    padding: int = 10,
-    bad_token: bool = False,
-    wrong_duplicate: bool = False,
-    model: str = "4B_dequant_qat_it_hf",
-    architecture: str = "gemma4",
-) -> bytes:
+@functools.cache
+def _fixture_bytes(
+    padding: int, bad_token: bool, wrong_duplicate: bool, model: str, architecture: str
+) -> tuple[bytes, bytes]:
+    """Build one synthetic GGUF once per distinct input; building 262k tokens is the slow step."""
     tokens = _broken_tokens(bad_token=bad_token)
     if wrong_duplicate:
         tokens[100] = "unexpected-duplicate"
@@ -72,90 +69,166 @@ def _write_fixture(
     header = b"GGUF" + struct.pack("<IQQ", 3, 1, 5) + metadata + descriptor
     header += b"\0" * ((-len(header)) % 32)
     tensors = b"TENSOR-DATA-MUST-NOT-MOVE" * 8
+    return header, tensors
+
+
+def _write_fixture(
+    path: Path,
+    *,
+    padding: int = 10,
+    bad_token: bool = False,
+    wrong_duplicate: bool = False,
+    model: str = "4B_dequant_qat_it_hf",
+    architecture: str = "gemma4",
+) -> bytes:
+    header, tensors = _fixture_bytes(padding, bad_token, wrong_duplicate, model, architecture)
     path.write_bytes(header + tensors)
     return tensors
 
 
-def test_repairs_copy_and_preserves_source_and_tensors(tmp_path: Path) -> None:
+def _write_e2b_fixture(path: Path, **kwargs: object) -> bytes:
+    kwargs.setdefault("padding", 0)
+    kwargs.setdefault("model", "2B_dequant_qat_it_hf")
+    return _write_fixture(path, **kwargs)  # type: ignore[arg-type]
+
+
+# --- 12B / 26B: same defect, ample padding, fixed-offset (tensor never moves) ---
+
+_FIXED_OFFSET_VARIANTS = [
+    ("12B_qat_it_dequant_safetensors", 14, repair_gemma_4_12b_gguf),
+    ("26B_dequant_it_hf", 19, repair_gemma_4_26b_gguf),
+]
+# E4B has 10 bytes of padding and the same fixed-offset repair, so it shares the repair body.
+_REPAIR_VARIANTS = [
+    pytest.param("4B_dequant_qat_it_hf", 10, repair_gemma_4_e4b_gguf, id="e4b"),
+    *(pytest.param(model, padding, repair, id=model) for model, padding, repair in _FIXED_OFFSET_VARIANTS),
+]
+
+
+@pytest.mark.parametrize(("model", "padding", "repair"), _REPAIR_VARIANTS)
+def test_repairs_copy_and_preserves_source_and_tensors(
+    tmp_path: Path, model: str, padding: int, repair: object
+) -> None:
     source = tmp_path / "downloaded.gguf"
     destination = tmp_path / "repaired.gguf"
-    tensors = _write_fixture(source)
+    tensors = _write_fixture(source, padding=padding, model=model)
     original = source.read_bytes()
+    source_offset = _parse_gguf(source).tensor_offset
 
-    assert repair_gemma_4_e4b_gguf(source, destination) == destination
+    assert repair(source, destination) == destination  # type: ignore[operator]
 
-    assert source.read_bytes() == original
+    assert source.read_bytes() == original  # source untouched
     parsed = _parse_gguf(destination)
+    values = [slot.value for slot in parsed.tokens]
+    assert values[135260] == "\ufeff//"
+    assert values[140291] == "\ufeff<?"
+    assert values[208867] == "\ufeff#"
+    assert values[715] == "//"
+    assert values[8510] == "<?"
+    assert values[236865] == "#"  # unchanged member of the # pair
+    assert len(values) == len(set(values))  # unique vocabulary
+    # Fixed-offset: tensor section and file size are unchanged.
+    assert parsed.tensor_offset == source_offset
+    assert destination.stat().st_size == source.stat().st_size
     assert destination.read_bytes()[parsed.tensor_offset :] == tensors
-    assert [slot.value for slot in parsed.tokens][135260] == "\ufeff//"
-    assert [slot.value for slot in parsed.tokens][140291] == "\ufeff<?"
-    assert [slot.value for slot in parsed.tokens][208867] == "\ufeff#"
-    assert parsed.tensor_offset == _parse_gguf(source).tensor_offset
     assert parsed.tensor_offset == destination.stat().st_size - len(tensors)
 
 
 @pytest.mark.parametrize(
-    ("source_exists", "destination_exists", "same_path", "message"),
+    ("repair", "fixture_kind", "source_exists", "destination_exists", "same_path", "message"),
     [
-        (False, False, False, "does not exist"),
-        (True, True, False, "already exists"),
-        (True, False, True, "must differ"),
+        pytest.param(repair_gemma_4_e4b_gguf, "e4b", False, False, False, "does not exist", id="e4b-missing-source"),
+        pytest.param(
+            repair_gemma_4_e4b_gguf, "e4b", True, True, False, "already exists", id="e4b-existing-destination"
+        ),
+        pytest.param(repair_gemma_4_e4b_gguf, "e4b", True, False, True, "must differ", id="e4b-identical-paths"),
+        pytest.param(
+            repair_gemma_4_e2b_gguf, "e2b", True, True, False, "already exists", id="e2b-existing-destination"
+        ),
     ],
 )
 def test_refuses_bad_paths(
-    tmp_path: Path, source_exists: bool, destination_exists: bool, same_path: bool, message: str
+    tmp_path: Path,
+    repair: object,
+    fixture_kind: str,
+    source_exists: bool,
+    destination_exists: bool,
+    same_path: bool,
+    message: str,
 ) -> None:
     source = tmp_path / "source.gguf"
     destination = source if same_path else tmp_path / "destination.gguf"
     if source_exists:
-        _write_fixture(source)
+        (_write_e2b_fixture if fixture_kind == "e2b" else _write_fixture)(source)
     if destination_exists and destination != source:
         destination.write_bytes(b"existing")
 
     with pytest.raises(GGUFRepairError, match=message):
-        repair_gemma_4_e4b_gguf(source, destination)
+        repair(source, destination)  # type: ignore[operator]
+
+    if destination_exists and destination != source:
+        assert destination.read_bytes() == b"existing"
+    assert not list(tmp_path.glob(".destination.gguf.*.tmp"))
 
 
-def test_refuses_unexpected_tokens_and_cleans_no_temp(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("repair", "fixture_kwargs", "message"),
+    [
+        pytest.param(repair_gemma_4_e4b_gguf, {"bad_token": True}, "unexpected token", id="e4b-unexpected-token"),
+        pytest.param(repair_gemma_4_e4b_gguf, {"model": "another-model"}, "expected model name", id="e4b-model"),
+        pytest.param(
+            repair_gemma_4_e4b_gguf,
+            {"architecture": "another-architecture"},
+            "expected architecture",
+            id="e4b-architecture",
+        ),
+        pytest.param(
+            repair_gemma_4_e4b_gguf, {"wrong_duplicate": True}, "duplicates do not match", id="e4b-duplicate-map"
+        ),
+        pytest.param(
+            repair_gemma_4_e2b_gguf,
+            {"padding": 0, "model": "2B_dequant_qat_it_hf", "wrong_duplicate": True},
+            "duplicates do not match",
+            id="e2b-duplicate-map",
+        ),
+    ],
+)
+def test_refuses_bad_token_provenance_or_duplicate_map(
+    tmp_path: Path, repair: object, fixture_kwargs: dict[str, object], message: str
+) -> None:
     source = tmp_path / "broken.gguf"
     destination = tmp_path / "repaired.gguf"
-    _write_fixture(source, bad_token=True)
+    _write_fixture(source, **fixture_kwargs)  # type: ignore[arg-type]
 
-    with pytest.raises(GGUFRepairError, match="unexpected token"):
-        repair_gemma_4_e4b_gguf(source, destination)
+    with pytest.raises(GGUFRepairError, match=message):
+        repair(source, destination)  # type: ignore[operator]
 
     assert not destination.exists()
     assert not list(tmp_path.glob(".repaired.gguf.*.tmp"))
 
 
 @pytest.mark.parametrize(
-    ("fixture_kwargs", "message"),
+    ("model", "fixture_padding", "repair", "message"),
     [
-        ({"model": "another-model"}, "expected model name"),
-        ({"architecture": "another-architecture"}, "expected architecture"),
-        ({"wrong_duplicate": True}, "duplicates do not match"),
+        pytest.param(
+            "4B_dequant_qat_it_hf", 1, repair_gemma_4_e4b_gguf, "10 bytes of metadata padding", id="e4b"
+        ),
+        *(
+            pytest.param(
+                model, padding + 1, repair, f"expected {padding} bytes of metadata padding", id=model
+            )
+            for model, padding, repair in _FIXED_OFFSET_VARIANTS
+        ),
     ],
 )
-def test_refuses_wrong_provenance_or_duplicate_map(
-    tmp_path: Path, fixture_kwargs: dict[str, object], message: str
+def test_refuses_insufficient_padding(
+    tmp_path: Path, model: str, fixture_padding: int, repair: object, message: str
 ) -> None:
     source = tmp_path / "broken.gguf"
-    destination = tmp_path / "repaired.gguf"
-    _write_fixture(source, **fixture_kwargs)
+    _write_fixture(source, padding=fixture_padding, model=model)
 
     with pytest.raises(GGUFRepairError, match=message):
-        repair_gemma_4_e4b_gguf(source, destination)
-
-    assert not destination.exists()
-    assert not list(tmp_path.glob(".repaired.gguf.*.tmp"))
-
-
-def test_refuses_insufficient_padding(tmp_path: Path) -> None:
-    source = tmp_path / "broken.gguf"
-    _write_fixture(source, padding=1)
-
-    with pytest.raises(GGUFRepairError, match="10 bytes of metadata padding"):
-        repair_gemma_4_e4b_gguf(source, tmp_path / "repaired.gguf")
+        repair(source, tmp_path / "repaired.gguf")  # type: ignore[operator]
 
 
 def test_reads_only_metadata_prefix_for_patch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -197,59 +270,42 @@ def test_destination_race_preserves_sentinel(tmp_path: Path, monkeypatch: pytest
     assert not list(tmp_path.glob(".repaired.gguf.*.tmp"))
 
 
-def test_verification_failure_cleans_temporary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _fail_verification(_source: Path, _temporary: Path, _offset: int) -> None:
+    raise GGUFRepairError("verification failed")
+
+
+def _fail_publish(_temporary: Path, _destination: Path) -> None:
+    raise OSError("publish failed")
+
+
+def _fail_copy(_source: Path, _temporary: Path) -> None:
+    raise OSError("copy failed")
+
+
+@pytest.mark.parametrize(
+    ("patched", "failure", "error", "message"),
+    [
+        pytest.param("_verify_repaired", _fail_verification, GGUFRepairError, "verification failed", id="verify"),
+        pytest.param("_publish_no_clobber", _fail_publish, OSError, "publish failed", id="publish"),
+        pytest.param("_copy_source", _fail_copy, OSError, "copy failed", id="copy"),
+    ],
+)
+def test_stage_failure_cleans_temporary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, patched: str, failure: object, error: type, message: str
+) -> None:
     source = tmp_path / "broken.gguf"
     destination = tmp_path / "repaired.gguf"
     _write_fixture(source)
 
-    def fail_verification(_source: Path, _temporary: Path, _offset: int) -> None:
-        raise GGUFRepairError("verification failed")
-
-    monkeypatch.setattr("wilted.gguf_repair._verify_repaired", fail_verification)
-    with pytest.raises(GGUFRepairError, match="verification failed"):
+    monkeypatch.setattr(f"wilted.gguf_repair.{patched}", failure)
+    with pytest.raises(error, match=message):
         repair_gemma_4_e4b_gguf(source, destination)
 
     assert not destination.exists()
-    assert not list(tmp_path.glob(".repaired.gguf.*.tmp"))
-
-
-def test_publish_failure_cleans_temporary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    source = tmp_path / "broken.gguf"
-    destination = tmp_path / "repaired.gguf"
-    _write_fixture(source)
-
-    def fail_publish(_temporary: Path, _destination: Path) -> None:
-        raise OSError("publish failed")
-
-    monkeypatch.setattr("wilted.gguf_repair._publish_no_clobber", fail_publish)
-    with pytest.raises(OSError, match="publish failed"):
-        repair_gemma_4_e4b_gguf(source, destination)
-
-    assert not destination.exists()
-    assert not list(tmp_path.glob(".repaired.gguf.*.tmp"))
-
-
-def test_cleans_temporary_file_when_copy_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    source = tmp_path / "broken.gguf"
-    _write_fixture(source)
-
-    def fail_copy(_source: Path, _temporary: Path) -> None:
-        raise OSError("copy failed")
-
-    monkeypatch.setattr("wilted.gguf_repair._copy_source", fail_copy)
-    with pytest.raises(OSError, match="copy failed"):
-        repair_gemma_4_e4b_gguf(source, tmp_path / "repaired.gguf")
-
     assert not list(tmp_path.glob(".repaired.gguf.*.tmp"))
 
 
 # --- E2B repair: same defect, zero padding, tensor section re-aligned/grown ---
-
-
-def _write_e2b_fixture(path: Path, **kwargs: object) -> bytes:
-    kwargs.setdefault("padding", 0)
-    kwargs.setdefault("model", "2B_dequant_qat_it_hf")
-    return _write_fixture(path, **kwargs)  # type: ignore[arg-type]
 
 
 def test_e2b_repairs_grows_file_and_preserves_tensors(tmp_path: Path) -> None:
@@ -298,70 +354,6 @@ def test_e2b_refuses_nonzero_padding(tmp_path: Path) -> None:
 
     with pytest.raises(GGUFRepairError, match="expected 0 bytes of metadata padding"):
         repair_gemma_4_e2b_gguf(source, tmp_path / "repaired.gguf")
-
-
-def test_e2b_refuses_wrong_duplicate_map(tmp_path: Path) -> None:
-    source = tmp_path / "broken.gguf"
-    _write_e2b_fixture(source, wrong_duplicate=True)
-
-    with pytest.raises(GGUFRepairError, match="duplicates do not match"):
-        repair_gemma_4_e2b_gguf(source, tmp_path / "repaired.gguf")
-
-
-def test_e2b_refuses_existing_destination(tmp_path: Path) -> None:
-    source = tmp_path / "broken.gguf"
-    destination = tmp_path / "repaired.gguf"
-    _write_e2b_fixture(source)
-    destination.write_bytes(b"existing")
-
-    with pytest.raises(GGUFRepairError, match="already exists"):
-        repair_gemma_4_e2b_gguf(source, destination)
-
-    assert destination.read_bytes() == b"existing"
-    assert not list(tmp_path.glob(".repaired.gguf.*.tmp"))
-
-
-# --- 12B / 26B: same defect, ample padding, fixed-offset (tensor never moves) ---
-
-_FIXED_OFFSET_VARIANTS = [
-    ("12B_qat_it_dequant_safetensors", 14, repair_gemma_4_12b_gguf),
-    ("26B_dequant_it_hf", 19, repair_gemma_4_26b_gguf),
-]
-
-
-@pytest.mark.parametrize(("model", "padding", "repair"), _FIXED_OFFSET_VARIANTS)
-def test_fixed_offset_variants_repair_in_place(tmp_path: Path, model: str, padding: int, repair: object) -> None:
-    source = tmp_path / "downloaded.gguf"
-    destination = tmp_path / "repaired.gguf"
-    tensors = _write_fixture(source, padding=padding, model=model)
-    original = source.read_bytes()
-    source_offset = _parse_gguf(source).tensor_offset
-
-    assert repair(source, destination) == destination  # type: ignore[operator]
-
-    assert source.read_bytes() == original  # source untouched
-    parsed = _parse_gguf(destination)
-    values = [slot.value for slot in parsed.tokens]
-    assert values[135260] == "﻿//"
-    assert values[140291] == "﻿<?"
-    assert values[208867] == "﻿#"
-    assert values[715] == "//"
-    assert values[8510] == "<?"
-    assert values[236865] == "#"  # unchanged member of the # pair
-    assert len(values) == len(set(values))  # unique vocabulary
-    # Fixed-offset: tensor section and file size are unchanged.
-    assert parsed.tensor_offset == source_offset
-    assert destination.stat().st_size == source.stat().st_size
-    assert destination.read_bytes()[parsed.tensor_offset :] == tensors
-
-
-@pytest.mark.parametrize(("model", "padding", "repair"), _FIXED_OFFSET_VARIANTS)
-def test_fixed_offset_variants_reject_wrong_padding(tmp_path: Path, model: str, padding: int, repair: object) -> None:
-    source = tmp_path / "broken.gguf"
-    _write_fixture(source, padding=padding + 1, model=model)
-
-    with pytest.raises(GGUFRepairError, match=f"expected {padding} bytes of metadata padding"):
-        repair(source, tmp_path / "repaired.gguf")  # type: ignore[operator]
 
 
 @pytest.mark.parametrize(("model", "padding", "repair"), _FIXED_OFFSET_VARIANTS)

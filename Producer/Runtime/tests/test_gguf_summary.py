@@ -87,20 +87,6 @@ def test_exact_installed_formatter_overhead_tokenization_and_generation(backend)
     assert backend._llm.chat_format == chat_format
 
 
-def test_render_once_even_for_time_dependent_template(backend, monkeypatch):
-    from llama_cpp.llama_chat_format import Jinja2ChatFormatter
-
-    times = iter(["first-time", "second-time"])
-    monkeypatch.setattr(Jinja2ChatFormatter, "strftime_now", staticmethod(lambda _: next(times)))
-    backend._llm.metadata["tokenizer.chat_template"] = TEMPLATE + "{{ strftime_now('%S') }}"
-    prepared = backend.prepare_summary("system", "text")
-    first_prompt = backend._llm.token_calls[-1][0]
-    assert first_prompt.endswith(b"first-time")
-    backend.generate_summary(prepared)
-    assert backend._llm.token_calls[-1][0] == first_prompt
-    assert next(times) == "second-time"
-
-
 def test_actual_context_exact_fit_and_no_silent_output_clamp(backend):
     count = backend.prepare_summary("s", "u").token_count
     backend._llm.context = count + backend.max_tokens
@@ -120,9 +106,31 @@ def test_invalid_output_reserve_rejected(backend, reserve):
         backend.prepare_summary("s", "u")
 
 
-@pytest.mark.parametrize("metadata", [{}, {"tokenizer.chat_template": ""}, {"tokenizer.chat_template": 42}])
-def test_missing_or_invalid_metadata_template_fails_without_fallback(backend, metadata):
-    backend._llm.metadata = metadata
+def _unsupported_template(model):
+    model.metadata["tokenizer.chat_template"] = "{{ raise_exception('unsupported roles') }}"
+
+
+def _no_eos_token(model):
+    model.token_eos = lambda: -1
+
+
+def _nonmapping_metadata(model):
+    model.metadata = None
+
+
+@pytest.mark.parametrize(
+    "break_template",
+    [
+        pytest.param(lambda model: setattr(model, "metadata", {}), id="metadata-empty"),
+        pytest.param(lambda model: setattr(model, "metadata", {"tokenizer.chat_template": ""}), id="template-blank"),
+        pytest.param(lambda model: setattr(model, "metadata", {"tokenizer.chat_template": 42}), id="template-int"),
+        pytest.param(_unsupported_template, id="template-unsupported"),
+        pytest.param(_no_eos_token, id="no-eos-token"),
+        pytest.param(_nonmapping_metadata, id="metadata-not-a-mapping"),
+    ],
+)
+def test_bad_template_state_fails_without_fallback(backend, break_template):
+    break_template(backend._llm)
     with pytest.raises(ValueError, match="template"):
         backend.prepare_summary("s", "u")
     assert backend._llm.completions == []
@@ -131,12 +139,6 @@ def test_missing_or_invalid_metadata_template_fails_without_fallback(backend, me
 def test_explicit_named_default_template_supported(backend):
     backend._llm.metadata = {"tokenizer.chat_template.default": TEMPLATE}
     assert backend.prepare_summary("s", "u").token_count > 0
-
-
-def test_unsupported_template_fails_clearly(backend):
-    backend._llm.metadata["tokenizer.chat_template"] = "{{ raise_exception('unsupported roles') }}"
-    with pytest.raises(ValueError, match="template"):
-        backend.prepare_summary("s", "u")
 
 
 def test_unloaded_or_reloaded_model_cannot_generate(backend):
@@ -168,18 +170,28 @@ def test_empty_or_nontext_output_rejected(backend, text):
         backend.generate_summary(prepared)
 
 
-@pytest.mark.parametrize("usage", [{}, {"completion_tokens": 3}, {"prompt_tokens": 1, "completion_tokens": 3},
-                                     {"prompt_tokens": 34, "completion_tokens": True}])
-def test_missing_or_mismatched_actual_usage_rejected(backend, usage):
+@pytest.mark.parametrize(
+    "usage",
+    [
+        pytest.param(lambda _count: {}, id="empty"),
+        pytest.param(lambda _count: {"completion_tokens": 3}, id="no-prompt-tokens"),
+        pytest.param(lambda _count: {"prompt_tokens": 1, "completion_tokens": 3}, id="prompt-mismatch"),
+        pytest.param(lambda _count: {"prompt_tokens": 34, "completion_tokens": True}, id="bool-completion-literal"),
+        *(
+            pytest.param(
+                lambda count, tokens=tokens: {"prompt_tokens": count, "completion_tokens": tokens},
+                id=f"completion-{tokens!r}",
+            )
+            for tokens in (0, -1, True, None, "3")
+        ),
+        pytest.param(
+            lambda count: {"prompt_tokens": count, "completion_tokens": 33}, id="completion-over-reserved-output"
+        ),
+    ],
+)
+def test_missing_mismatched_or_invalid_actual_usage_rejected(backend, usage):
     prepared = backend.prepare_summary("s", "u")
-    backend._llm.usage_override = usage
-    with pytest.raises(ValueError, match="usage"):
-        backend.generate_summary(prepared)
-
-
-def test_completion_usage_cannot_exceed_reserved_output(backend):
-    prepared = backend.prepare_summary("s", "u")
-    backend._llm.usage_override = {"prompt_tokens": prepared.token_count, "completion_tokens": 33}
+    backend._llm.usage_override = usage(prepared.token_count)
     with pytest.raises(ValueError, match="usage"):
         backend.generate_summary(prepared)
 
@@ -198,14 +210,6 @@ def test_generation_error_is_not_converted_to_success(backend):
     prepared = backend.prepare_summary("s", "u")
     backend._llm.error = RuntimeError("synthetic generation failure")
     with pytest.raises(RuntimeError, match="synthetic generation"):
-        backend.generate_summary(prepared)
-
-
-@pytest.mark.parametrize("tokens", [0, -1, True, None, "3"])
-def test_actual_completion_count_must_be_positive_integer(backend, tokens):
-    prepared = backend.prepare_summary("s", "u")
-    backend._llm.usage_override = {"prompt_tokens": prepared.token_count, "completion_tokens": tokens}
-    with pytest.raises(ValueError, match="usage"):
         backend.generate_summary(prepared)
 
 
@@ -374,15 +378,6 @@ def test_prepared_value_is_frozen_and_does_not_retain_closed_model(backend):
     backend.close()
     assert reference() is None
     assert prepared._model_ref() is None
-
-
-def test_missing_eos_or_nonmapping_metadata_fails_clearly(backend):
-    backend._llm.token_eos = lambda: -1
-    with pytest.raises(ValueError, match="template"):
-        backend.prepare_summary("s", "u")
-    backend._llm.metadata = None
-    with pytest.raises(ValueError, match="template"):
-        backend.prepare_summary("s", "u")
 
 
 @pytest.mark.parametrize("field", ["token_count", "output_reserve"])

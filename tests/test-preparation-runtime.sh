@@ -57,21 +57,37 @@ for tool_path in "$ruff_bin" "$vulture_bin"; do
   }
 done
 
-( cd "$runtime_root" && "$ruff_bin" check src tests ) >&2 || {
-  printf 'preparation runtime lint failed\n' >&2
-  exit 1
-}
-( cd "$runtime_root" && "$vulture_bin" ) >&2 || {
-  printf 'preparation runtime dead-code check failed\n' >&2
-  exit 1
-}
+# Ruff, vulture and pytest are independent, so lint and dead-code run beside the
+# suite instead of before it. Each tool's output goes to its own file and is
+# replayed in the original order; any failure still fails the leg.
+lint_log="$work_dir/ruff.log"
+deadcode_log="$work_dir/vulture.log"
+( cd "$runtime_root" && "$ruff_bin" check src tests ) >"$lint_log" 2>&1 &
+lint_pid=$!
+( cd "$runtime_root" && "$vulture_bin" ) >"$deadcode_log" 2>&1 &
+deadcode_pid=$!
+trap 'kill "$lint_pid" "$deadcode_pid" 2>/dev/null || true; rm -rf "$work_dir"' EXIT
 
-printf '%s\n' 'stage=preparation-runtime-lint.complete' >&2
 printf '%s\n' 'stage=preparation-runtime-tests.start' >&2
 
 status=0
 ( cd "$runtime_root" && "$python_bin" -m pytest -q -p no:randomly ) >"$output_file" 2>&1 || status=$?
 cat "$output_file" >&2
+
+lint_status=0
+deadcode_status=0
+wait "$lint_pid" || lint_status=$?
+wait "$deadcode_pid" || deadcode_status=$?
+cat "$lint_log" "$deadcode_log" >&2
+if (( lint_status != 0 )); then
+  printf 'preparation runtime lint failed\n' >&2
+  exit 1
+fi
+if (( deadcode_status != 0 )); then
+  printf 'preparation runtime dead-code check failed\n' >&2
+  exit 1
+fi
+printf '%s\n' 'stage=preparation-runtime-lint.complete' >&2
 
 # Match the count, not a suffix of it: a greedy leading `.*` silently turns
 # "2140 passed" into "0 passed" and reads as a collection collapse.
