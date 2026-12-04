@@ -298,30 +298,10 @@ extension WiltedMacModelTests {
         )
     }
 
-    /// A failed run is retried from Prep, next to the reason it failed.
-    func testRetryFromPrepPreparesTheRunsEpisode() throws {
-        let directory = temporaryDirectory("retry-run")
-        let model = WiltedMacModel(
-            arguments: ["--wilted-ui-fixture-ready", "--wilted-ui-fixture-podcasts"],
-            stateDirectoryOverride: directory, preferences: WiltedMacTestPreferences.ephemeral()
-        )
-        let episode = try XCTUnwrap(model.episodes.first)
-        XCTAssertEqual(episode.preparationState, .notPrepared)
-        let failed = WiltedMacProcessorRun(
-            id: WiltedMacModel.podcastRequestPrefix + episode.id, itemID: episode.id, isPodcast: true,
-            title: episode.title, source: episode.feedTitle, stage: "failed",
-            detail: "the model failed 30 of 50 requests", fraction: nil, outcome: .failed, updatedAt: Date()
-        )
-        model.retryProcessorRun(failed)
-        XCTAssertTrue(model.episodes.first?.preparationState.isRunning == true, "Retry must start a run")
-
-        let article = WiltedMacProcessorRun(
-            id: "article-request", itemID: "not-an-episode", isPodcast: false, title: "Article", source: "Web",
-            stage: "failed", detail: "Could not fetch", fraction: nil, outcome: .failed, updatedAt: Date()
-        )
-        model.retryProcessorRun(article)  // article runs have their own path; nothing to do
-    }
-
+    /// A failed run is retried from Prep, next to the reason it failed: each
+    /// retry starts a run (one visible running projection, the rest queued in
+    /// order, all drained). An article run has its own path, so retrying one
+    /// changes nothing here.
     func testFourRapidPrepRetriesPublishOneActiveProjectionAndThreeQueuedRows() async throws {
         let directory = temporaryDirectory("retry-projection")
         let model = WiltedMacModel(
@@ -363,6 +343,18 @@ extension WiltedMacModelTests {
         await model.waitForPodcastPreparationOperationsForTesting()
         XCTAssertTrue(model.preparationQueue.isEmpty)
         XCTAssertTrue(model.processorRuns.filter { $0.outcome == .running }.isEmpty)
+
+        // Article runs have their own path; retrying one from here does nothing.
+        let runsBefore = model.processorRuns
+        let article = WiltedMacProcessorRun(
+            id: "article-request", itemID: "not-an-episode", isPodcast: false, title: "Article", source: "Web",
+            stage: "failed", detail: "Could not fetch", fraction: nil, outcome: .failed, updatedAt: Date()
+        )
+        model.retryProcessorRun(article)
+        XCTAssertEqual(model.processorRuns, runsBefore, "retrying an article run leaves the run list alone")
+        XCTAssertTrue(model.preparationQueue.isEmpty, "and queues no preparation")
+        XCTAssertFalse(model.episodes.contains { $0.preparationState.isRunning },
+                       "and starts no episode")
     }
 
 }
