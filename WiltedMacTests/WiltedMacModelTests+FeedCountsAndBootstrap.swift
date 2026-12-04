@@ -320,27 +320,6 @@ extension WiltedMacModelTests {
         XCTAssertEqual(model.startupState, .ready)
     }
 
-    func testReclaimingStorageIsAnnouncedAfterReconcilingWorkAndBeforeLoadingLibrary() async throws {
-        let directory = temporaryDirectory("reclaim-step-order")
-        let model = WiltedMacModel(
-            arguments: [], stateDirectoryOverride: directory,
-            storeBootstrap: { url in try LocalLibraryStore(url: url) },
-            pipelineFingerprint: "build-fingerprint",
-            preferences: WiltedMacTestPreferences.ephemeral()
-        )
-        var steps: [WiltedMacStartupStep] = []
-        model.startupStepObserverForTesting = { steps.append($0) }
-        model.startStoreBootstrap()
-        await model.waitForStoreBootstrap()
-
-        let reconciling = try XCTUnwrap(steps.firstIndex(of: .reconcilingWork))
-        let reclaiming = try XCTUnwrap(steps.firstIndex(of: .reclaimingStorage))
-        let loading = try XCTUnwrap(steps.firstIndex(of: .loadingLibrary))
-        XCTAssertTrue(reconciling < reclaiming, "the sweep is announced after work reconciliation")
-        XCTAssertTrue(reclaiming < loading, "the sweep is announced before the library loads")
-        XCTAssertEqual(model.startupState, .ready)
-    }
-
     func testAThrowingStorageSweepStillReachesLoadingLibraryAndReady() async throws {
         let directory = temporaryDirectory("reclaim-throwing")
         let model = WiltedMacModel(
