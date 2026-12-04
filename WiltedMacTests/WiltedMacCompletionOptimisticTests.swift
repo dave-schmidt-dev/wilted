@@ -154,6 +154,7 @@ final class WiltedMacCompletionOptimisticTests: XCTestCase {
         struct Failure: Error {}
         let fixture = try await fixture("failed")
         let episode = try XCTUnwrap(fixture.model.episodes.first { $0.id == fixture.episodeID })
+        let sequence = fixture.model.registerPreparationRequest(for: fixture.episodeID)
         fixture.model.subscriptionWriteHookForTesting = { throw Failure() }
 
         fixture.model.skipEpisode(episode)
@@ -174,6 +175,8 @@ final class WiltedMacCompletionOptimisticTests: XCTestCase {
                       "a failed completion may not erase media")
         let durableKind = try await fixture.store.removalKind(for: ItemID(rawValue: fixture.episodeID))
         XCTAssertNil(durableKind)
+        XCTAssertEqual(fixture.model.preparationRequestSequences[fixture.episodeID], sequence,
+                       "a failed completion keeps its preparation request")
     }
 
     func testDuplicateCompletionTapsMakeOneWrite() async throws {
@@ -324,21 +327,6 @@ final class WiltedMacCompletionOptimisticTests: XCTestCase {
         XCTAssertNil(fixture.model.currentPodcastEpisodeID)
         let restored = try await fixture.store.listeningState(for: id)
         XCTAssertNil(restored)
-    }
-
-    func testFailedCompletionKeepsItsPreparationRequest() async throws {
-        struct Failure: Error {}
-        let fixture = try await fixture("preparation-failure")
-        let episode = try XCTUnwrap(fixture.model.episodes.first { $0.id == fixture.episodeID })
-        let sequence = fixture.model.registerPreparationRequest(for: fixture.episodeID)
-        fixture.model.subscriptionWriteHookForTesting = { throw Failure() }
-
-        fixture.model.skipEpisode(episode)
-        await WiltedMacHeadless.eventually("the failed completion settles") {
-            fixture.model.episodeCompletionProjections.isEmpty
-        }
-
-        XCTAssertEqual(fixture.model.preparationRequestSequences[fixture.episodeID], sequence)
     }
 
     func testDurableCompletionPreservesItsPreexistingPreparationRequest() async throws {
