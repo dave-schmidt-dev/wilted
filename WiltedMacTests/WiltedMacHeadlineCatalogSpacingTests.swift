@@ -78,10 +78,6 @@ final class WiltedMacHeadlineCatalogSpacingTests: XCTestCase {
         }
     }
 
-    func testSpacingConstantIsFifteenMinutes() {
-        XCTAssertEqual(WiltedMacLibraryPublisher.headlineCatalogMinimumSpacing, 15 * 60)
-    }
-
     func testAutomaticChangesWaitFifteenMinutesAndGoOutTogether() async throws {
         let world = SpacingWorld()
         let pub = publisher(world)
