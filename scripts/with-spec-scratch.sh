@@ -35,7 +35,7 @@ scratch="$(mktemp -d "$scratch_parent/wilted-spec.XXXXXXXX")" || exit 2
 wilted_temp_mark_owned "$scratch" || exit 2
 runner="$script_root/run-bounded.py"
 timeout_seconds="${WILTED_SPEC_SCRATCH_TIMEOUT_SECONDS:-1800}"
-[[ -f "$runner" && "$timeout_seconds" =~ ^[1-9][0-9]*$ ]] || exit 2
+[[ -f "$runner" && "$timeout_seconds" =~ ^([1-9][0-9]*|0\.[0-9]*[1-9][0-9]*)$ ]] || exit 2
 export WILTED_SPEC_SCRATCH="$scratch"
 export TMPDIR="$scratch/"
 launching=1

@@ -45,83 +45,93 @@ printf 'keep\n' >"$test_root/existing/sentinel"
 if python3 "$retainer" "$repo" "$test_root/existing" >/dev/null 2>&1; then fail 'existing destination accepted'; else [[ -f "$test_root/existing/sentinel" ]] && pass 'existing destination preserved' || fail 'existing destination changed'; fi
 ln -s "$test_root/missing-target" "$test_root/dangling-archive"
 if python3 "$retainer" "$repo" "$test_root/dangling-archive" >/dev/null 2>&1; then fail 'dangling destination symlink accepted'; else [[ -L "$test_root/dangling-archive" && ! -e "$test_root/missing-target" ]] && pass 'dangling destination symlink preserved' || fail 'dangling destination changed'; fi
-mkdir -p "$tmp_root/pass" "$tmp_root/fail" "$tmp_root/signal"
-pass_marker="$test_root/pass-path"
-env TMPDIR="$tmp_root/pass" SPEC_MARKER="$pass_marker" bash "$wrapper" bash -c 'printf "%s\n" "$TMPDIR" >"$SPEC_MARKER"; test -d "$WILTED_SPEC_SCRATCH"'
-pass_path="$(cat "$pass_marker")"
-[[ ! -e "$pass_path" ]] && pass 'success exit cleaned scratch' || fail 'success scratch survived'
-invalid_root="$tmp_root/invalid"
-missing_root="$tmp_root/missing"
-mkdir -p "$invalid_root" "$missing_root"
-set +e
-env TMPDIR="$invalid_root" WILTED_SPEC_SCRATCH_TIMEOUT_SECONDS=invalid bash "$wrapper" true
-invalid_status=$?
-set -e
-[[ "$invalid_status" -eq 2 && -z "$(find "$invalid_root" -maxdepth 1 -name 'wilted-spec.*' -print -quit)" ]] && pass 'invalid timeout cleans scratch' || fail 'invalid timeout leaked scratch'
-missing_scripts="$test_root/missing-runner/scripts"
-mkdir -p "$missing_scripts/lib"
-cp "$wrapper" "$missing_scripts/with-spec-scratch.sh"
-cp "$root/scripts/lib/test-temp-state.sh" "$missing_scripts/lib/test-temp-state.sh"
-cp "$root/scripts/lib/canonical-path.sh" "$root/scripts/lib/canonical_path.py" "$missing_scripts/lib/"
-set +e
-env TMPDIR="$missing_root" bash "$missing_scripts/with-spec-scratch.sh" true
-missing_status=$?
-set -e
-[[ "$missing_status" -eq 2 && -z "$(find "$missing_root" -maxdepth 1 -name 'wilted-spec.*' -print -quit)" ]] && pass 'missing runner cleans scratch' || fail 'missing runner leaked scratch'
-success_child="$test_root/success-child.pid"
-env TMPDIR="$tmp_root/pass" SUCCESS_CHILD="$success_child" bash "$wrapper" bash -c 'sleep 20 & echo $! >"$SUCCESS_CHILD"; exit 0'
-[[ ! -e "$pass_path" && ! -e "$tmp_root/pass"/wilted-spec.* ]] || fail 'success wrapper leaked scratch'
-! kill -0 "$(cat "$success_child")" 2>/dev/null && pass 'success exit reaped grandchild' || fail 'success grandchild survived'
+# The wrapper cases and the collector cases touch disjoint fixtures, so the
+# wrapper cases (dominated by the real timeout wait) run beside the collector ones.
+wrap_tmp="$test_root/wrapper-scratch"
+wrapper_cases() {
+    failures=0
+    mkdir -p "$wrap_tmp"
+    mkdir -p "$wrap_tmp/pass" "$wrap_tmp/fail" "$wrap_tmp/signal"
+    pass_marker="$test_root/pass-path"
+    env TMPDIR="$wrap_tmp/pass" SPEC_MARKER="$pass_marker" bash "$wrapper" bash -c 'printf "%s\n" "$TMPDIR" >"$SPEC_MARKER"; test -d "$WILTED_SPEC_SCRATCH"'
+    pass_path="$(cat "$pass_marker")"
+    [[ ! -e "$pass_path" ]] && pass 'success exit cleaned scratch' || fail 'success scratch survived'
+    invalid_root="$wrap_tmp/invalid"
+    missing_root="$wrap_tmp/missing"
+    mkdir -p "$invalid_root" "$missing_root"
+    set +e
+    env TMPDIR="$invalid_root" WILTED_SPEC_SCRATCH_TIMEOUT_SECONDS=invalid bash "$wrapper" true
+    invalid_status=$?
+    set -e
+    [[ "$invalid_status" -eq 2 && -z "$(find "$invalid_root" -maxdepth 1 -name 'wilted-spec.*' -print -quit)" ]] && pass 'invalid timeout cleans scratch' || fail 'invalid timeout leaked scratch'
+    missing_scripts="$test_root/missing-runner/scripts"
+    mkdir -p "$missing_scripts/lib"
+    cp "$wrapper" "$missing_scripts/with-spec-scratch.sh"
+    cp "$root/scripts/lib/test-temp-state.sh" "$missing_scripts/lib/test-temp-state.sh"
+    cp "$root/scripts/lib/canonical-path.sh" "$root/scripts/lib/canonical_path.py" "$missing_scripts/lib/"
+    set +e
+    env TMPDIR="$missing_root" bash "$missing_scripts/with-spec-scratch.sh" true
+    missing_status=$?
+    set -e
+    [[ "$missing_status" -eq 2 && -z "$(find "$missing_root" -maxdepth 1 -name 'wilted-spec.*' -print -quit)" ]] && pass 'missing runner cleans scratch' || fail 'missing runner leaked scratch'
+    success_child="$test_root/success-child.pid"
+    env TMPDIR="$wrap_tmp/pass" SUCCESS_CHILD="$success_child" bash "$wrapper" bash -c 'sleep 20 & echo $! >"$SUCCESS_CHILD"; exit 0'
+    [[ ! -e "$pass_path" && ! -e "$wrap_tmp/pass"/wilted-spec.* ]] || fail 'success wrapper leaked scratch'
+    ! kill -0 "$(cat "$success_child")" 2>/dev/null && pass 'success exit reaped grandchild' || fail 'success grandchild survived'
 
-timeout_marker="$test_root/timeout-path"
-timeout_child="$test_root/timeout-child.pid"
-set +e
-env TMPDIR="$tmp_root/fail" WILTED_SPEC_SCRATCH_TIMEOUT_SECONDS=1 SPEC_MARKER="$timeout_marker" TIMEOUT_CHILD="$timeout_child" bash "$wrapper" bash -c 'printf "%s\n" "$TMPDIR" >"$SPEC_MARKER"; sleep 20 & echo $! >"$TIMEOUT_CHILD"; wait'
-timeout_status=$?
-set -e
-[[ "$timeout_status" -eq 124 ]] && pass 'timeout status reported' || fail "timeout status $timeout_status, expected 124"
-[[ ! -e "$(cat "$timeout_marker")" ]] && pass 'timeout exit cleaned scratch' || fail 'timeout scratch survived'
-! kill -0 "$(cat "$timeout_child")" 2>/dev/null && pass 'timeout exit reaped grandchild' || fail 'timeout grandchild survived'
-fail_marker="$test_root/fail-path"
-set +e
-env TMPDIR="$tmp_root/fail" SPEC_MARKER="$fail_marker" bash "$wrapper" bash -c 'printf "%s\n" "$TMPDIR" >"$SPEC_MARKER"; exit 23'
-fail_status=$?
-set -e
-fail_path="$(cat "$fail_marker")"
-[[ "$fail_status" -eq 23 ]] && pass 'failure exit status preserved' || fail "failure status $fail_status, expected 23"
-[[ ! -e "$fail_path" ]] && pass 'failure exit cleaned scratch' || fail 'failure scratch survived'
-signal_marker="$test_root/signal-path"
-signal_child="$test_root/signal-child.pid"
-signal_order="$test_root/signal-order"
-signal_command="$test_root/signal-command.sh"
-cat >"$signal_command" <<'SH'
+    timeout_marker="$test_root/timeout-path"
+    timeout_child="$test_root/timeout-child.pid"
+    set +e
+    env TMPDIR="$wrap_tmp/fail" WILTED_SPEC_SCRATCH_TIMEOUT_SECONDS=0.5 SPEC_MARKER="$timeout_marker" TIMEOUT_CHILD="$timeout_child" bash "$wrapper" bash -c 'printf "%s\n" "$TMPDIR" >"$SPEC_MARKER"; sleep 20 & echo $! >"$TIMEOUT_CHILD"; wait'
+    timeout_status=$?
+    set -e
+    [[ "$timeout_status" -eq 124 ]] && pass 'timeout status reported' || fail "timeout status $timeout_status, expected 124"
+    [[ ! -e "$(cat "$timeout_marker")" ]] && pass 'timeout exit cleaned scratch' || fail 'timeout scratch survived'
+    ! kill -0 "$(cat "$timeout_child")" 2>/dev/null && pass 'timeout exit reaped grandchild' || fail 'timeout grandchild survived'
+    fail_marker="$test_root/fail-path"
+    set +e
+    env TMPDIR="$wrap_tmp/fail" SPEC_MARKER="$fail_marker" bash "$wrapper" bash -c 'printf "%s\n" "$TMPDIR" >"$SPEC_MARKER"; exit 23'
+    fail_status=$?
+    set -e
+    fail_path="$(cat "$fail_marker")"
+    [[ "$fail_status" -eq 23 ]] && pass 'failure exit status preserved' || fail "failure status $fail_status, expected 23"
+    [[ ! -e "$fail_path" ]] && pass 'failure exit cleaned scratch' || fail 'failure scratch survived'
+    signal_marker="$test_root/signal-path"
+    signal_child="$test_root/signal-child.pid"
+    signal_order="$test_root/signal-order"
+    signal_command="$test_root/signal-command.sh"
+    cat >"$signal_command" <<'SH'
 #!/usr/bin/env bash
 bash -c 'trap '\''test -d "$TMPDIR" && printf retained >"$SIGNAL_ORDER"; sleep .1; exit 0'\'' TERM; printf "%s\n" "$TMPDIR" >"$SPEC_MARKER"; while :; do sleep .1; done' &
 echo $! >"$SIGNAL_CHILD"
 wait
 SH
-env TMPDIR="$tmp_root/signal" SPEC_MARKER="$signal_marker" SIGNAL_CHILD="$signal_child" SIGNAL_ORDER="$signal_order" bash "$wrapper" bash "$signal_command" >"$test_root/signal.log" 2>&1 &
-wrapper_pid=$!
-(
-    sleep 6
-    kill -KILL "$wrapper_pid" 2>/dev/null || true
-) &
-watchdog_pid=$!
-for _ in {1..100}; do [[ -s "$signal_marker" ]] && break; sleep 0.05; done
-if [[ ! -s "$signal_marker" ]]; then fail 'signal child did not start'; kill -TERM "$wrapper_pid" 2>/dev/null || true; else
-    signal_path="$(cat "$signal_marker")"
-    kill -TERM "$wrapper_pid"
-    set +e
-    wait "$wrapper_pid"
-    signal_status=$?
-    set -e
-    [[ "$signal_status" -eq 143 ]] && pass 'TERM status reported' || fail "TERM status $signal_status, expected 143"
-    [[ ! -e "$signal_path" ]] && pass 'TERM exit cleaned scratch' || fail 'TERM scratch survived'
-    ! kill -0 "$(cat "$signal_child")" 2>/dev/null && pass 'TERM exit reaped grandchild' || fail 'TERM grandchild survived'
-    [[ -f "$signal_order" && "$(cat "$signal_order")" == retained ]] && pass 'TERM descendant cleanup precedes parent deletion' || fail 'parent scratch vanished before descendant cleanup'
-fi
-kill "$watchdog_pid" 2>/dev/null || true
-wait "$watchdog_pid" 2>/dev/null || true
+    env TMPDIR="$wrap_tmp/signal" SPEC_MARKER="$signal_marker" SIGNAL_CHILD="$signal_child" SIGNAL_ORDER="$signal_order" bash "$wrapper" bash "$signal_command" >"$test_root/signal.log" 2>&1 &
+    wrapper_pid=$!
+    (
+        sleep 6
+        kill -KILL "$wrapper_pid" 2>/dev/null || true
+    ) &
+    watchdog_pid=$!
+    for _ in {1..100}; do [[ -s "$signal_marker" ]] && break; sleep 0.05; done
+    if [[ ! -s "$signal_marker" ]]; then fail 'signal child did not start'; kill -TERM "$wrapper_pid" 2>/dev/null || true; else
+        signal_path="$(cat "$signal_marker")"
+        kill -TERM "$wrapper_pid"
+        set +e
+        wait "$wrapper_pid"
+        signal_status=$?
+        set -e
+        [[ "$signal_status" -eq 143 ]] && pass 'TERM status reported' || fail "TERM status $signal_status, expected 143"
+        [[ ! -e "$signal_path" ]] && pass 'TERM exit cleaned scratch' || fail 'TERM scratch survived'
+        ! kill -0 "$(cat "$signal_child")" 2>/dev/null && pass 'TERM exit reaped grandchild' || fail 'TERM grandchild survived'
+        [[ -f "$signal_order" && "$(cat "$signal_order")" == retained ]] && pass 'TERM descendant cleanup precedes parent deletion' || fail 'parent scratch vanished before descendant cleanup'
+    fi
+    kill "$watchdog_pid" 2>/dev/null || true
+    wait "$watchdog_pid" 2>/dev/null || true
+    return "$failures"
+}
+wrapper_cases >"$test_root/wrapper-cases.err" 2>&1 &
+wrapper_cases_pid=$!
 mkdir -p "$repo/.logs/delivery/storage-retained-old" "$tmp_root/wilted-spec-old"
 printf 'archive\n' >"$repo/.logs/delivery/storage-retained-old/archive.log"
 printf 'temp\n' >"$tmp_root/wilted-spec-old/output"
@@ -330,5 +340,9 @@ else fail 'successful-removal apply invocation failed'; fi
 if python3 "$collector" --repo "$repo" --tmp-root "$tmp_root" --apply --min-age-hours 0 >/dev/null 2>&1; then
     fail 'apply accepted an age cutoff below 24 hours'
 else pass 'apply enforces the 24-hour minimum age'; fi
+wrapper_cases_status=0
+wait "$wrapper_cases_pid" || wrapper_cases_status=$?
+cat "$test_root/wrapper-cases.err" >&2
+failures=$((failures + wrapper_cases_status))
 if (( failures )); then printf 'storage-retention.failed count=%s\n' "$failures" >&2; exit 1; fi
 printf 'storage-retention.passed\n' >&2
