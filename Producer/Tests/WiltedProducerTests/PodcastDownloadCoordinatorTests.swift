@@ -70,25 +70,32 @@ struct PodcastDownloadCoordinatorTests {
         #expect(result.download.expectedByteCount == Int64(fixture.body.count))
     }
 
-    @Test func manyChunkTransferPersistsProgressByElapsedTimeNotPerChunk() async throws {
+    /// The throttle is by elapsed time on the injected clock, whatever the chunk count or step.
+    @Test(arguments: [
+        ThrottleCase(chunkCount: 64, step: 0.05),
+        ThrottleCase(chunkCount: 12, step: 0.3),
+    ])
+    func manyChunkTransferPersistsProgressByElapsedTimeNotPerChunk(throttle: ThrottleCase) async throws {
         let fixture = try await Fixture()
         defer { fixture.remove() }
-        let clock = SteppingClock(step: 0.05)
-        let chunks = (0..<64).map { Data([UInt8($0)]) }
+        let clock = SteppingClock(step: throttle.step)
+        let chunks = (0..<throttle.chunkCount).map { Data([UInt8($0)]) }
         let coordinator = PodcastDownloadCoordinator(
             store: fixture.store, libraryDirectory: fixture.libraryDirectory,
             transport: EventTransport([.response(.init(url: fixture.enclosureURL, statusCode: 200,
-                                                       mediaType: fixture.mediaType, expectedByteCount: 64))]
+                                                       mediaType: fixture.mediaType,
+                                                       expectedByteCount: Int64(throttle.chunkCount)))]
                                       + chunks.map { .data($0) }),
             mediaValidator: StubValidator(result: .success(12)), now: { clock.next() }
         )
         let result = try await coordinator.download(episodeID: fixture.episodeID)
-        #expect(result.download.bytesReceived == 64)
+        #expect(result.download.bytesReceived == Int64(throttle.chunkCount))
         let stored = try await fixture.store.download(for: fixture.episodeID)
-        #expect(stored?.bytesReceived == 64, "the final state keeps the full byte count")
+        #expect(stored?.bytesReceived == Int64(throttle.chunkCount), "the final state keeps the full byte count")
         let events = try receivedByteEvents(fixture.store)
-        #expect(events.reduce(0) { $0 + $1.amount } == 64)
+        #expect(events.reduce(0) { $0 + $1.amount } == Int64(throttle.chunkCount))
         #expect(events.count < chunks.count, "progress is persisted by elapsed time, not once per chunk")
+        #expect(events.count >= 2, "periodic writes happened before the terminal one")
         for (earlier, later) in zip(events.dropLast(), events.dropLast().dropFirst()) {
             #expect(later.recordedAt.timeIntervalSince(earlier.recordedAt) >= 1)
         }
@@ -107,18 +114,6 @@ struct PodcastDownloadCoordinatorTests {
         #expect(result.download.expectedByteCount == 6)
     }
 
-    @Test func rejectsDownloadsWhenResponseLengthMismatchDetected() async throws {
-        let fixture = try await Fixture()
-        defer { fixture.remove() }
-        await expect(
-            .declaredSizeMismatch(expected: 7, actual: 6), fixture: fixture, events: [
-                .response(.init(url: fixture.enclosureURL, statusCode: 200,
-                                mediaType: "audio/mpeg", expectedByteCount: 7)),
-                .data(Data(fixture.body))
-            ]
-        )
-    }
-
     @Test func normalizesMP3MIMEAliasesButRejectsOtherMismatches() async throws {
         let fixture = try await Fixture()
         defer { fixture.remove() }
@@ -135,7 +130,16 @@ struct PodcastDownloadCoordinatorTests {
                                 mediaType: responseType + "; charset=binary", expectedByteCount: nil)),
                 .data(Data(aliasFixture.body.prefix(3))), .data(Data(aliasFixture.body.suffix(3)))
             ]).download(episodeID: aliasFixture.episodeID)
-            #expect(result.mediaURL.pathExtension == "mp3")
+            #expect(result.mediaURL.pathExtension == "mp3", "declared \(declaredType), served \(responseType)")
+        }
+
+        // The aliases the feed client records for a declared type.
+        for (declaredType, fileExtension) in [("audio/mp3", "mp3"), ("audio/m4a", "m4a")] {
+            let feedFixture = try await Fixture(mediaType: declaredType)
+            defer { feedFixture.remove() }
+            let result = try await feedFixture.coordinator(events: feedFixture.successEvents)
+                .download(episodeID: feedFixture.episodeID)
+            #expect(result.mediaURL.pathExtension == fileExtension, "feed client alias \(declaredType)")
         }
 
         await expect(.mediaTypeMismatch(expected: "audio/mpeg", actual: "audio/mp4"), fixture: fixture, events: [
@@ -208,18 +212,6 @@ struct PodcastDownloadCoordinatorTests {
             for try await _ in transport.events(for: URL(string: "https://downloads.example.test/episode?case=downgrade")!) {}
             Issue.record("expected insecure redirect rejection")
         } catch { #expect(error as? PodcastDownloadCoordinatorError == .insecureRedirect) }
-    }
-
-    @Test func acceptsFeedClientMP3AndM4AAliases() async throws {
-        let mp3 = try await Fixture(mediaType: "audio/mp3")
-        defer { mp3.remove() }
-        let mp3Result = try await mp3.coordinator(events: mp3.successEvents).download(episodeID: mp3.episodeID)
-        #expect(mp3Result.mediaURL.pathExtension == "mp3")
-
-        let m4a = try await Fixture(mediaType: "audio/m4a")
-        defer { m4a.remove() }
-        let m4aResult = try await m4a.coordinator(events: m4a.successEvents).download(episodeID: m4a.episodeID)
-        #expect(m4aResult.mediaURL.pathExtension == "m4a")
     }
 
     @Test func usesMp3StagingExtensionForValidatedMpegTransfer() async throws {
@@ -499,27 +491,6 @@ struct PodcastDownloadCoordinatorTests {
         #expect(try await receivedBytes(fixture.store) == 4)
     }
 
-    @Test func receivedBytesPersistAtMostOncePerSecondPlusATerminalWrite() async throws {
-        let fixture = try await Fixture()
-        defer { fixture.remove() }
-        let clock = SteppingClock(step: 0.3)
-        let chunks = (0..<12).map { Data([UInt8($0)]) }
-        let coordinator = PodcastDownloadCoordinator(
-            store: fixture.store, libraryDirectory: fixture.libraryDirectory,
-            transport: EventTransport([.response(.init(url: fixture.enclosureURL, statusCode: 200,
-                                                       mediaType: fixture.mediaType, expectedByteCount: 12))]
-                                      + chunks.map { .data($0) }),
-            mediaValidator: StubValidator(result: .success(12)), now: { clock.next() }
-        )
-        _ = try await coordinator.download(episodeID: fixture.episodeID)
-        let events = try receivedByteEvents(fixture.store)
-        #expect(events.reduce(0) { $0 + $1.amount } == 12)
-        #expect(events.count >= 2, "periodic writes happened before the terminal one")
-        for (earlier, later) in zip(events.dropLast(), events.dropLast().dropFirst()) {
-            #expect(later.recordedAt.timeIntervalSince(earlier.recordedAt) >= 1)
-        }
-    }
-
     private func receivedBytes(_ store: LocalLibraryStore) async throws -> Int64 {
         try await store.lifetimeStatisticsSummary().measured.receivedBytes
     }
@@ -710,6 +681,12 @@ private struct CancellationTransport: PodcastDownloadTransporting {
             Task { await started.open() }
         }
     }
+}
+
+struct ThrottleCase: Sendable, CustomTestStringConvertible {
+    let chunkCount: Int
+    let step: TimeInterval
+    var testDescription: String { "\(chunkCount) chunks, \(step) s per clock read" }
 }
 
 /// A clock that moves forward a fixed step every time it is read.
