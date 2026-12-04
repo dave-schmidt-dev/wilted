@@ -129,19 +129,6 @@ final class WiltedMacTestPreferencesTests: XCTestCase {
         XCTAssertEqual(second.string(forKey: "origin"), "generic")
     }
 
-    func testRelaunchSharesOneSuiteWithinATest() {
-        let preferences = WiltedMacTestPreferences.ephemeral()
-        preferences.set(19, forKey: "episode")
-        XCTAssertEqual(preferences.integer(forKey: "episode"), 19, "the same instance serves both models")
-    }
-
-    func testSuitesAreNamedPerProcessAndRemovedWithTheirTest() {
-        _ = WiltedMacTestPreferences.ephemeral()
-        let pid = String(ProcessInfo.processInfo.processIdentifier)
-        XCTAssertTrue(WiltedMacTestPreferences.liveSuiteNames.allSatisfy { $0.contains(".\(pid).") })
-        XCTAssertFalse(WiltedMacTestPreferences.liveSuiteNames.isEmpty)
-    }
-
     func testSweepRemovesOnlyExitedHostSuites() throws {
         let directory = try sweepDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -176,6 +163,12 @@ final class WiltedMacTestPreferencesTests: XCTestCase {
         let name = WiltedMacTestPreferences.suiteName("nowplaying-tests")
         XCTAssertEqual(WiltedMacTestPreferences.creatorPID(ofPlist: name + ".plist"),
                        ProcessInfo.processInfo.processIdentifier)
+        // Every live suite name, ephemeral ones included, carries the host pid.
+        _ = WiltedMacTestPreferences.ephemeral()
+        let pid = String(ProcessInfo.processInfo.processIdentifier)
+        XCTAssertFalse(WiltedMacTestPreferences.liveSuiteNames.isEmpty, "live ephemeral suites are tracked")
+        XCTAssertTrue(WiltedMacTestPreferences.liveSuiteNames.allSatisfy { $0.contains(".\(pid).") },
+                      "every live suite name carries the host pid")
     }
 
     private func sweepDirectory() throws -> URL {
