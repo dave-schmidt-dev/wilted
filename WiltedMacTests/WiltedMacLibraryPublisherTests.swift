@@ -79,20 +79,26 @@ final class WiltedMacLibraryPublisherTests: XCTestCase {
         XCTAssertNotNil(receipt, "complete captured library publication must produce author evidence")
     }
 
-    private func assertIncomplete(_ failure: PublicationTransport.Failure) async throws {
+    private func assertIncomplete(_ failure: PublicationTransport.Failure, label: String) async throws {
         let fixture = try PublicationScenario(); await fixture.transport.setFailure(failure)
         let pub = fixture.publisher(); let report = try await pub.sync()
         let observed = try await fixture.transport.readPublication()
         let sidecar = try await fixture.bytes.store.load(owner: "owner")
-        XCTAssertNil(observed); XCTAssertNil(sidecar.fulfilled)
-        XCTAssertNotNil(sidecar.pending); XCTAssertNil(sidecar.pending?.publishedAt)
-        XCTAssertLessThan(report.acknowledged, report.pushed)
-        XCTAssertFalse(report.publicationCompleted, "an incomplete obligation cannot report completion")
+        XCTAssertNil(observed, label); XCTAssertNil(sidecar.fulfilled, label)
+        XCTAssertNotNil(sidecar.pending, label); XCTAssertNil(sidecar.pending?.publishedAt, label)
+        XCTAssertLessThan(report.acknowledged, report.pushed, label)
+        XCTAssertFalse(report.publicationCompleted, "\(label): an incomplete obligation cannot report completion")
     }
-    func testMissingAcknowledgementRetainsAnUndatedObligation() async throws { try await assertIncomplete(.missing) }
-    func testConflictCannotFulfillCapturedPublication() async throws { try await assertIncomplete(.conflict) }
-    func testRetryableFailureCannotFulfillCapturedPublication() async throws { try await assertIncomplete(.retryable) }
-    func testTerminalFailureCannotFulfillCapturedPublication() async throws { try await assertIncomplete(.terminal) }
+    /// A missing acknowledgement, a conflict, and a retryable or terminal failure each leave an undated obligation.
+    func testEveryIncompleteAcknowledgementRetainsAnUndatedObligation() async {
+        let cases: [(label: String, failure: PublicationTransport.Failure)] = [
+            ("missing acknowledgement", .missing), ("conflict", .conflict),
+            ("retryable failure", .retryable), ("terminal failure", .terminal),
+        ]
+        for (label, failure) in cases {
+            do { try await assertIncomplete(failure, label: label) } catch { XCTFail("\(label): threw \(error)") }
+        }
+    }
 
     func testRequiredSlotDeletionMustBeAcknowledgedBeforeNewReceipt() async throws {
         let fixture = try PublicationScenario(); let pub = fixture.publisher()
@@ -188,16 +194,16 @@ final class WiltedMacLibraryPublisherTests: XCTestCase {
         }
         let task = Task { try await pub.sync() }; await barrier.wait()
         await owner.set("new-owner"); await pub.resetForAccount(); await barrier.release()
-        do { _ = try await task.value; XCTFail("old account operation succeeded") }
-        catch { XCTAssertEqual(error as? LibraryTransportError, .superseded) }
-        let current = try await pub.fulfilledPublication(); XCTAssertNil(current)
+        do { _ = try await task.value; XCTFail("\(boundary): old account operation succeeded") }
+        catch { XCTAssertEqual(error as? LibraryTransportError, .superseded, boundary) }
+        let current = try await pub.fulfilledPublication(); XCTAssertNil(current, boundary)
     }
-    func testResetDuringSourceCaptureSupersedesWholePass() async throws { try await assertReset(at: "source") }
-    func testResetDuringSeedSupersedesWholePass() async throws { try await assertReset(at: "seed") }
-    func testResetDuringPushSupersedesWholePass() async throws { try await assertReset(at: "push") }
-    func testResetDuringSentTokenSupersedesWholePass() async throws { try await assertReset(at: "token") }
-    func testResetDuringReceiptSupersedesWholePass() async throws { try await assertReset(at: "receipt") }
-    func testResetDuringLocalCompletionPersistenceCannotExposeOldOwnerReceipt() async throws { try await assertReset(at: "persist") }
+    /// A reset while the pass is held at each boundary supersedes the whole pass and exposes no old-owner receipt.
+    func testResetAtEveryPassBoundarySupersedesWholePass() async {
+        for boundary in ["source", "seed", "push", "token", "receipt", "persist"] {
+            do { try await assertReset(at: boundary) } catch { XCTFail("\(boundary): threw \(error)") }
+        }
+    }
 
     func testUnrelatedFailureCannotDiscardOtherwiseAcknowledgedCapturedObligation() async throws {
         let fixture = try PublicationScenario(); let pub = fixture.publisher()
