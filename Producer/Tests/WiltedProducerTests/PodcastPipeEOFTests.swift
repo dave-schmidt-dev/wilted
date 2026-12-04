@@ -35,9 +35,11 @@ struct PodcastPipeEOFTests {
         do {
             try await waitForFile(directory.appendingPathComponent("worker-ready"))
             let cpuBefore = cpuSeconds()
-            try await Task.sleep(for: .seconds(1.2))
+            try await Task.sleep(for: .seconds(0.5))
             let cpuElapsed = cpuSeconds() - cpuBefore
-            #expect(cpuElapsed < 0.7)
+            // Measured over this half second: about 0.001 s of CPU when the handlers stop at EOF,
+            // about 0.78 s when the EOF handler is left installed and spins.
+            #expect(cpuElapsed < 0.29)
             try Data().write(to: directory.appendingPathComponent("worker-release"))
 
             do {
@@ -57,12 +59,11 @@ struct PodcastPipeEOFTests {
         }
     }
 
-    @Test func cancellationWaitsForTermIgnoringWorkerAndBlockedWriter() async throws {
-        try await assertStoppedWorker(cancel: true)
-    }
-
-    @Test func timeoutWaitsForTermIgnoringWorkerAndBlockedWriter() async throws {
-        try await assertStoppedWorker(cancel: false)
+    /// Cancelled by the caller and stopped by the runner's own timeout take the same road: the runner
+    /// returns only after the TERM-ignoring worker is gone and its blocked stdin writer has quiesced.
+    @Test(arguments: [true, false])
+    func cancellationAndTimeoutWaitForTermIgnoringWorkerAndBlockedWriter(cancel: Bool) async throws {
+        try await assertStoppedWorker(cancel: cancel)
     }
 
     @Test func successfulExitReapsWorkerAndUnblocksLargeStdinWriter() async throws {
@@ -84,7 +85,7 @@ struct PodcastPipeEOFTests {
             interpreterURL: URL(fileURLWithPath: "/usr/bin/python3"), workerURL: worker, timeout: 5
         ))
         let run = Task {
-            try await runner.run(request: Data(repeating: 65, count: 4_000_000)) { _ in }
+            try await runner.run(request: Data(repeating: 65, count: Self.requestLargerThanThePipe)) { _ in }
         }
         let pidFile = directory.appendingPathComponent("worker-pid")
         do {
@@ -102,8 +103,8 @@ struct PodcastPipeEOFTests {
             while kill(pid, 0) == 0 && Date() < deadline { usleep(10_000) }
         }
         #expect(kill(pid, 0) == 0)
-        // Let the 4 MB request fill the stdin pipe while the worker waits.
-        try await Task.sleep(for: .milliseconds(250))
+        // Let the request fill the stdin pipe while the worker waits.
+        try await Task.sleep(for: .milliseconds(60))
         try Data().write(to: directory.appendingPathComponent("worker-release"))
 
         let result = try await run.value
@@ -140,6 +141,10 @@ struct PodcastPipeEOFTests {
         #expect(PodcastPreparationProgress(stage: "prep.default").requestID == nil)
     }
 
+    /// A pipe holds 65,536 bytes on this system (measured by writing to a non-blocking pipe until it
+    /// refused), so a request this size blocks its writer on a worker that never reads.
+    private static let requestLargerThanThePipe = 1_000_000
+
     private func assertStoppedWorker(cancel: Bool) async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -156,11 +161,11 @@ struct PodcastPipeEOFTests {
         """.write(to: worker, atomically: true, encoding: .utf8)
         let runner = SubprocessPodcastPipelineRunner(configuration: .init(
             interpreterURL: URL(fileURLWithPath: "/usr/bin/python3"), workerURL: worker,
-            timeout: cancel ? 60 : 1, terminationGrace: 1
+            timeout: cancel ? 60 : 1, terminationGrace: 0.25
         ))
         // No stdin read: the large request proves the detached writer must
         // quiesce after owned process exit, rather than merely be cancelled.
-        let run = Task { try await runner.run(request: Data(repeating: 65, count: 4_000_000)) { _ in } }
+        let run = Task { try await runner.run(request: Data(repeating: 65, count: Self.requestLargerThanThePipe)) { _ in } }
         let pidFile = directory.appendingPathComponent("worker-pid")
         do { try await waitForFile(pidFile) } catch {
             run.cancel()
