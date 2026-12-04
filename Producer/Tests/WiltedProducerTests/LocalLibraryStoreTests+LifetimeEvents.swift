@@ -8,6 +8,18 @@ import WiltedDomain
 final class LocalLibraryLifetimeEventTests: XCTestCase {
     private var directories: [URL] = []
 
+    /// Migrating the V13 fixture is most of what a rebuild test costs, so the class migrates it once
+    /// and every test that wants a migrated store copies the result.
+    override class func setUp() {
+        super.setUp()
+        MigratedStoreTemplate.build()
+    }
+
+    override class func tearDown() {
+        MigratedStoreTemplate.remove()
+        super.tearDown()
+    }
+
     override func tearDown() {
         for directory in directories { try? FileManager.default.removeItem(at: directory) }
         directories = []
@@ -37,6 +49,18 @@ final class LocalLibraryLifetimeEventTests: XCTestCase {
             .appendingPathComponent("Fixtures/library-v13.store")
         let url = try makeStoreURL()
         try FileManager.default.copyItem(at: fixture, to: url)
+        return (try LocalLibraryStore(url: url), url)
+    }
+
+    /// The same state as `migratedFixtureStore`, from a copy of the once-migrated folder. The shared
+    /// copy is never opened here, so a test cannot change what the next one starts from.
+    private func copiedMigratedStore() throws -> (LocalLibraryStore, URL) {
+        let template = try XCTUnwrap(MigratedStoreTemplate.folder, "the migrated store template was not built")
+        let directory = OwnedTestTemp.root
+            .appendingPathComponent("wilted-lifetime-events-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.copyItem(at: template, to: directory)
+        directories.append(directory)
+        let url = directory.appendingPathComponent("library.sqlite")
         return (try LocalLibraryStore(url: url), url)
     }
 
@@ -138,7 +162,7 @@ final class LocalLibraryLifetimeEventTests: XCTestCase {
     }
 
     func testLegacyTotalsShareTheSummaryAndStayCorrectBeforeRebuild() async throws {
-        let (store, _) = try migratedFixtureStore()
+        let (store, _) = try copiedMigratedStore()
         let pending = try await store.lifetimeStatisticsSummary()
         XCTAssertEqual(pending.state, .rebuildRequired)
         // The legacy API keeps answering from the ledger until the rebuild.
@@ -162,7 +186,7 @@ final class LocalLibraryLifetimeEventTests: XCTestCase {
     }
 
     func testRebuildReportsProgressAndCancellationLeavesSummaryUntouched() async throws {
-        let (store, _) = try migratedFixtureStore()
+        let (store, _) = try copiedMigratedStore()
         for index in 0..<12 {
             _ = try await store.recordLifetimeMeasure(id: "played|\(index)", try time(.playedTime, 1), at: Date())
         }
@@ -196,7 +220,7 @@ final class LocalLibraryLifetimeEventTests: XCTestCase {
     }
 
     func testOnlyOneRebuildRunsAtATime() async throws {
-        let (store, _) = try migratedFixtureStore()
+        let (store, _) = try copiedMigratedStore()
         for index in 0..<20 {
             _ = try await store.recordLifetimeMeasure(id: "bytes|\(index)", try bytes(1), at: Date())
         }
@@ -412,5 +436,40 @@ extension LocalLibraryLifetimeEventTests {
         XCTAssertFalse(duplicate)
         let unchanged = try await store.lifetimeStatisticsSummary()
         XCTAssertEqual(unchanged.updatedAt, backdated, "a deduplicated retry changes nothing")
+    }
+}
+
+/// The V13 fixture, migrated once. Tests copy `folder` into their own directory and never open it.
+private enum MigratedStoreTemplate {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var storedFolder: URL?
+
+    static var folder: URL? { lock.withLock { storedFolder } }
+
+    static func build() {
+        lock.withLock {
+            guard storedFolder == nil else { return }
+            let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("Fixtures/library-v13.store")
+            let directory = OwnedTestTemp.root
+                .appendingPathComponent("wilted-lifetime-events-template-\(UUID().uuidString)", isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let url = directory.appendingPathComponent("library.sqlite")
+                try FileManager.default.copyItem(at: fixture, to: url)
+                // Opening migrates the store; the instance is released before anything copies the folder.
+                _ = try LocalLibraryStore(url: url)
+                storedFolder = directory
+            } catch {
+                try? FileManager.default.removeItem(at: directory)
+            }
+        }
+    }
+
+    static func remove() {
+        lock.withLock {
+            if let storedFolder { try? FileManager.default.removeItem(at: storedFolder) }
+            storedFolder = nil
+        }
     }
 }
