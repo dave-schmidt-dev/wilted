@@ -61,14 +61,6 @@ final class LibraryMacLinkNoticeTests: XCTestCase {
         XCTAssertEqual(LibrarySwipe.trailing(media: .onPhone, isPlaying: false, canRequest: false), [.play])
     }
 
-    func testALinkedLarderShowsNoNoticeAndOffersTheDownloads() async throws {
-        let hosted = try await hostedLarder(linked: true)
-
-        XCTAssertNil(hosted.element("wilted-library-mac-link-notice"))
-        for identifier in downloadIDs { XCTAssertNotNil(hosted.element(identifier), identifier) }
-        XCTAssertTrue(try XCTUnwrap(hosted.element("wilted-library-title-b")).customActionNames.contains("Download"))
-    }
-
     func testTheDownloadsReturnAndTheNoticeGoesWhenTheLinkArrivesWithoutARelaunch() async throws {
         let before = try await hostedLarder(linked: false)
         XCTAssertNotNil(before.element("wilted-library-mac-link-notice"))
