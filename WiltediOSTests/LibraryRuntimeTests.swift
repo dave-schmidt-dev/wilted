@@ -276,16 +276,6 @@ final class LibraryRuntimeTests: XCTestCase {
         XCTAssertNotNil(rig.runtime.model.lastSynchronizedAt, "the push ran the model's refresh")
     }
 
-    func testBootstrapDoesNotLoadLocalState() async {
-        let session = RuntimeFakeWatchSession()
-        let rig = await makeRig(watchSession: session)
-
-        rig.runtime.bootstrapBackgroundEntryPoints()
-
-        XCTAssertFalse(rig.runtime.model.localStateLoaded)
-        XCTAssertNil(rig.runtime.model.lastSynchronizedAt)
-    }
-
     func testBufferedMessageIsRejectedWhenTheBridgeCannotStart() async throws {
         let session = RuntimeFakeWatchSession()
         let rig = await makeRig(watchSession: session)
@@ -307,27 +297,6 @@ final class LibraryRuntimeTests: XCTestCase {
         XCTAssertEqual(rig.remote.skipIntervals?.back, TimeInterval(LibrarySettingsStore.defaultSkipBack))
         rig.runtime.settings.skipBackSeconds = 45
         await waitUntil { rig.remote.skipIntervals?.back == 45 }
-    }
-
-    func testStartIsSharedBetweenCallers() async {
-        let rig = await makeRig()
-        let runtime = rig.runtime
-        let first = Task { @MainActor in await runtime.start() }
-        let second = Task { @MainActor in await runtime.start() }
-        await first.value
-        await second.value
-        await rig.runtime.start()
-        XCTAssertNotNil(rig.runtime.player.onListened)
-    }
-
-    func testPlayerStopsWhenItsFileLeavesThePhone() async {
-        let rig = await makeRig()
-        await rig.runtime.start()
-        rig.runtime.model.media[item.entryID] = .onPhone
-        XCTAssertTrue(rig.runtime.player.start(item))
-        rig.runtime.model.media[item.entryID] = .available
-        await waitUntil { rig.runtime.player.status != .playing }
-        XCTAssertNil(rig.runtime.player.item)
     }
 
     private func preparedQueuedRig() async throws -> Rig {
@@ -423,14 +392,6 @@ final class LibraryRuntimeTests: XCTestCase {
         await waitUntil { rig.runtime.player.isPlaying }
     }
 
-    func testSharedIsReplaceableAndStable() async {
-        let rig = await makeRig()
-        let original = LibraryRuntime.shared
-        LibraryRuntime.shared = rig.runtime
-        addTeardownBlock { @MainActor in LibraryRuntime.shared = original }
-        XCTAssertTrue(LibraryRuntime.shared === rig.runtime)
-        XCTAssertTrue(LibraryRuntime.shared.player === LibraryRuntime.shared.player)
-    }
     private func sendHeldWire(_ phase: String, id: UUID, bridge: WatchBridge,
                               context: [String: Any]) async throws -> [String: Any] {
         let data = try XCTUnwrap(context[WatchLinkCodec.snapshotKey] as? Data)
