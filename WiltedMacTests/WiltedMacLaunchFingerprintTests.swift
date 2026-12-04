@@ -32,6 +32,14 @@ final class WiltedMacLaunchFingerprintTests: XCTestCase {
         XCTAssertEqual(calls, 0, "an empty rule set must not hash the worker and Python trees")
         XCTAssertFalse(steps.contains(.checkingPreparationFingerprint),
                        "the readout must not name a wait that is not happening")
+
+        let resolved = await model.pipelineFingerprintResolution()
+        _ = await model.pipelineFingerprintResolution()
+        XCTAssertEqual(resolved, "must-not-resolve",
+                       "a later recovery must still reach the original resolver")
+        let laterCalls = await resolver.calls
+        XCTAssertEqual(laterCalls, 2,
+                       "the launch must neither replace nor memoize the shared resolver")
     }
 
     func testNonEmptyRulesEnterTheResolverAndHoldTheReadoutUntilReleased() async throws {
@@ -149,31 +157,6 @@ final class WiltedMacLaunchFingerprintTests: XCTestCase {
         let values = await invalidated.values
         XCTAssertEqual(values, ["override-resolved"])
         XCTAssertEqual(model.startupState, .ready)
-    }
-
-    func testEmptyRulesLaunchLeavesTheOriginalResolverForLaterRecovery() async throws {
-        let directory = wiltedTemporaryDirectory("launch-fingerprint-later")
-        let resolver = LaunchFingerprintResolver(value: "later-recovery")
-        let model = WiltedMacModel(
-            arguments: [], stateDirectoryOverride: directory,
-            storeBootstrap: { url in try LocalLibraryStore(url: url) },
-            pipelineFingerprintResolution: { await resolver.resolve() },
-            invalidationRules: [],
-            preferences: WiltedMacTestPreferences.ephemeral()
-        )
-        addTeardownBlock { await model.close() }
-        model.startStoreBootstrap()
-        await model.waitForStoreBootstrap()
-
-        let launchCalls = await resolver.calls
-        XCTAssertEqual(launchCalls, 0)
-        let resolved = await model.pipelineFingerprintResolution()
-        _ = await model.pipelineFingerprintResolution()
-        XCTAssertEqual(resolved, "later-recovery",
-                       "a later recovery must still reach the original resolver")
-        let laterCalls = await resolver.calls
-        XCTAssertEqual(laterCalls, 2,
-                       "the launch must neither replace nor memoize the shared resolver")
     }
 
     private func awaitCondition(
