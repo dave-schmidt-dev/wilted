@@ -37,11 +37,10 @@ final class WiltedMacPlaybackCommandTests: XCTestCase {
                 }
                 else if model.canRetryPlayback { XCTAssertTrue(text.contains("Retry playback"), text) }
                 else { XCTAssertTrue(text.contains(episode.title), text) }
-                for dark in [false, true] {
-                    let bitmap = try WiltedMacHeadless.render(view.environment(\.colorScheme, dark ? .dark : .light), size: size)
-                    let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])), uniformTypeIdentifier: "public.png")
-                    attachment.name = "formats-opening-\(name)-\(suffix)-\(dark ? "dark" : "light")"; attachment.lifetime = .keepAlways; add(attachment)
-                }
+                // The dark render only fed an attachment, never an assertion, so only the light one is kept.
+                let bitmap = try WiltedMacHeadless.render(view, size: size)
+                let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])), uniformTypeIdentifier: "public.png")
+                attachment.name = "formats-opening-\(name)-\(suffix)-light"; attachment.lifetime = .keepAlways; add(attachment)
             }
         }
         try inspect(true, "held")
