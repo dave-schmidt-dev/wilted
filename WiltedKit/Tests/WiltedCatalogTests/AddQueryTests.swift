@@ -19,16 +19,13 @@ struct AddQueryTests {
         #expect(AddQuery.parse("example.com/feed.xml") == .link(URL(string: "https://example.com/feed.xml")!))
     }
 
-    @Test func textWithSpaceAndNoSchemeIsASearch() {
-        #expect(AddQuery.parse("the daily.show") == .search("the daily.show"))
-        #expect(AddQuery.parse("https://example.com two") == .search("https://example.com two"))
-        #expect(AddQuery.parse("Hard Fork") == .search("Hard Fork"))
-    }
-
-    @Test func dotlessOrNonDomainWordsAreSearches() {
-        #expect(AddQuery.parse("serial") == .search("serial"))
-        #expect(AddQuery.parse("Mr.") == .search("Mr."))
-        #expect(AddQuery.parse("v1.2") == .search("v1.2"))
+    /// Text with a space and no scheme, and single words that are not a domain, are searches.
+    @Test(arguments: [
+        "the daily.show", "https://example.com two", "Hard Fork",
+        "serial", "Mr.", "v1.2",
+    ])
+    func textThatIsNotALinkIsASearch(input: String) {
+        #expect(AddQuery.parse(input) == .search(input), "input: \(input)")
     }
 
     @Test func nonHTTPSAndCredentialLinksAreUnsupported() {
