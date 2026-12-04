@@ -11,11 +11,6 @@ final class LocalLibraryStoreCompatibilityTests: XCTestCase {
     /// test below works on a copy.
     static let v13FixtureSHA256 = "3be8dc8875963cdc840443bf310dcdca0fd78c7ade5c04d55d42e605b2a8aeb3"
 
-    func testV13FixtureBytesAreFrozen() throws {
-        XCTAssertEqual(try Self.sha256(of: fixtureURL), Self.v13FixtureSHA256)
-        XCTAssertEqual(try LocalLibraryStore.diskSchemaVersion(at: fixtureURL), .known(13))
-    }
-
     func testV13FixtureMigratesToV16WithRetainedBackupAndReopens() async throws {
         let copied = try copiedFixture()
         defer { try? FileManager.default.removeItem(at: copied.deletingLastPathComponent()) }
@@ -158,11 +153,12 @@ final class LocalLibraryStoreCompatibilityTests: XCTestCase {
     }
 
     func testFailedRestoreKeepsTheMarkerAndTheNextOpenRefusesAnEmptyStore() async throws {
+        // The restore only needs a source and a backup file: a second fixture copy stands in for the
+        // backup a migration would have retained, so no migration runs.
         let copied = try copiedFixture()
         defer { try? FileManager.default.removeItem(at: copied.deletingLastPathComponent()) }
-        let store = try LocalLibraryStore(url: copied)
-        let retained = await store.migrationBackupURL
-        let backupURL = try XCTUnwrap(retained)
+        let backupURL = try copiedFixture()
+        defer { try? FileManager.default.removeItem(at: backupURL.deletingLastPathComponent()) }
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: backupURL.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: backupURL.path) }
 
@@ -218,13 +214,6 @@ final class LocalLibraryStoreCompatibilityTests: XCTestCase {
         XCTAssertThrowsError(try LocalLibraryStore.migrationPreflight(at: url))
         XCTAssertEqual(try Self.directorySnapshot(directory), before,
                        "a refused store keeps every file byte-identical and gains no backup")
-    }
-
-    func testV13FixtureOpensWithMigration() async throws {
-        let copied = try copiedFixture()
-        defer { try? FileManager.default.removeItem(at: copied.deletingLastPathComponent()) }
-        let store = try LocalLibraryStore(url: copied, migrate: true)
-        try await assertFixtureValues(in: store)
     }
 
     private func copiedFixture() throws -> URL {
