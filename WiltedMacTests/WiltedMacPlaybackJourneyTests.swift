@@ -19,7 +19,7 @@ final class WiltedMacPlaybackJourneyTests: XCTestCase {
 
         // The article starts playing, and the fixture does not start faulted.
         await WiltedMacHeadless.eventually("article playing") { model.hasCurrentPlayback && model.isPlaying }
-        try await Task.sleep(for: .milliseconds(300))
+        await model.waitForPlaybackOperationForTesting()
         XCTAssertNil(model.playbackError, "a fixture that starts faulted documents a broken player")
         XCTAssertFalse(model.audioRouteFault)
 
