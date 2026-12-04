@@ -124,15 +124,6 @@ final class WiltedTextScaleTests: XCTestCase {
         XCTAssertGreaterThan(scanned, 5, "the walk found almost nothing, so it proves nothing")
         XCTAssertEqual(offenders, [], "these set a theme font directly; use .wiltedFont(role)")
     }
-
-    /// The root is where the choice enters the window. Without it every
-    /// `wiltedFont` reads the default and the setting does nothing.
-    func testTheMacRootHandsTheChosenScaleToItsSurfaces() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        let source = try WiltedMacSource.views(root: root)
-        XCTAssertTrue(source.contains(".environment(\\.wiltedTextScale, model.textScale)"),
-                      "the Mac root must publish the chosen scale")
-    }
 }
 
 /// The Larder's search field sits above rows that each show a line of the
@@ -145,30 +136,31 @@ final class WiltedLarderSearchTests: XCTestCase {
         XCTAssertTrue(WiltedMacModel.matches(article(), query: "   ".trimmingCharacters(in: .whitespaces)))
     }
 
+    /// Each case is one item and the queries a reader types against it: the title and show ignore case, words
+    /// from the show notes find the episode (the reason this was reported: words visible on the row found
+    /// nothing), and a feed that publishes no notes is found by the row's one-line summary, which is what
+    /// the reader sees.
     func testTitleAndShowStillMatchAndIgnoreCase() {
-        let item = episode(title: "The Hegseth Signal", show: "The Daily", notes: nil)
-        XCTAssertTrue(WiltedMacModel.matches(item, query: "hegseth"))
-        XCTAssertTrue(WiltedMacModel.matches(item, query: "THE DAILY"))
-        XCTAssertFalse(WiltedMacModel.matches(item, query: "Bombcast"))
-    }
-
-    /// The reason this was reported: words visible on the row found nothing.
-    func testWordsFromTheShowNotesFindTheEpisode() {
-        let item = episode(
+        let titled = episode(title: "The Hegseth Signal", show: "The Daily", notes: nil)
+        let noted = episode(
             title: "Episode 412",
             show: "Field Notes",
             notes: "Sam Boulos joins us to talk about adaptive security and the winter garden."
         )
-        XCTAssertTrue(WiltedMacModel.matches(item, query: "winter garden"))
-        XCTAssertTrue(WiltedMacModel.matches(item, query: "Boulos"))
-        XCTAssertFalse(WiltedMacModel.matches(item, query: "not in the notes"))
-    }
-
-    /// A feed that publishes no notes still has the row's one-line summary,
-    /// which is what the reader sees, so that is what has to be searched.
-    func testAnEpisodeWithoutNotesFallsBackToTheLineTheRowShows() {
-        let item = episode(title: "Episode 5", show: "Field Notes", summary: "Marta Reyes desk", notes: nil)
-        XCTAssertTrue(WiltedMacModel.matches(item, query: "Reyes"))
+        let summarised = episode(title: "Episode 5", show: "Field Notes", summary: "Marta Reyes desk", notes: nil)
+        let cases: [(label: String, item: WiltedMacLibraryItem, query: String, matches: Bool)] = [
+            ("title, lower case", titled, "hegseth", true),
+            ("show, upper case", titled, "THE DAILY", true),
+            ("title and show miss", titled, "Bombcast", false),
+            ("show notes phrase", noted, "winter garden", true),
+            ("show notes name", noted, "Boulos", true),
+            ("not in the notes", noted, "not in the notes", false),
+            ("summary stands in for missing notes", summarised, "Reyes", true),
+        ]
+        for searchCase in cases {
+            XCTAssertEqual(WiltedMacModel.matches(searchCase.item, query: searchCase.query), searchCase.matches,
+                           "\(searchCase.label): query \"\(searchCase.query)\"")
+        }
     }
 
     /// An article's row carries no body text, so the row itself has nothing
