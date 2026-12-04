@@ -45,28 +45,23 @@ final class LibraryPlayerHostedTests: XCTestCase {
     // MARK: Artwork wash
 
     func testTheArtworkWashShowsWithCachedArtAndIsAbsentWithout() async throws {
-        let cache = LibraryArtworkCache(directory: scratch)
+        var cache = LibraryArtworkCache(directory: scratch)
+        let fetched = ManualCounter()
+        cache.download = { _ in fetched.bump(); return nil }
         let (player, _) = started("a", artwork: artwork)
         let without = HostedView(LibraryPlayerView(player: player, artworkCache: cache, onClose: {}))
         without.settle(0.6)
         XCTAssertNil(without.element("wilted-player-artwork-backdrop"), "no cached art: the page stays plain")
         XCTAssertNotNil(without.element("wilted-player-title"), "and the screen is otherwise whole")
+        XCTAssertEqual(fetched.value, 0, "local cache only")
+        XCTAssertTrue(try XCTUnwrap(without.element("wilted-player-toggle")).isButton, "controls stay reachable over the wash")
 
         XCTAssertTrue(cache.store(png(), for: artwork))
         let with = HostedView(LibraryPlayerView(player: player, artworkCache: cache, onClose: {}))
         with.settle(0.8)
         XCTAssertNotNil(with.element("wilted-player-artwork-backdrop"))
-    }
-
-    func testTheWashNeverFetchesAndNeverTakesATouch() async throws {
-        var cache = LibraryArtworkCache(directory: scratch)
-        let fetched = ManualCounter()
-        cache.download = { _ in fetched.bump(); return nil }
-        let (player, _) = started("a", artwork: artwork)
-        let hosted = HostedView(LibraryPlayerView(player: player, artworkCache: cache, onClose: {}))
-        hosted.settle(0.6)
-        XCTAssertEqual(fetched.value, 0, "local cache only")
-        XCTAssertTrue(try XCTUnwrap(hosted.element("wilted-player-toggle")).isButton, "controls stay reachable over the wash")
+        XCTAssertEqual(fetched.value, 0, "local cache only, with the art cached too")
+        XCTAssertTrue(try XCTUnwrap(with.element("wilted-player-toggle")).isButton, "controls stay reachable over the wash")
     }
 
     func testTheWashKeepsTextContrastOverTheWorstPixelInBothSchemes() {
