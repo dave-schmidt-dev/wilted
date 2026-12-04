@@ -157,63 +157,48 @@ func recordedOwnerSignInResumes() {
     #expect(resolution == .confirmed)
 }
 
-@Test("a different account signing in requires quarantine")
-func differentAccountSignInQuarantines() {
-    let recordedToken = CloudKitAccountIdentity.token(for: "_owner-one")
-    let currentToken = CloudKitAccountIdentity.token(for: "_owner-two")
-    let identity = CloudKitAccountIdentity(currentOwnerToken: currentToken, hadPreviousOwner: false)
-    let resolution = CloudKitAccountOwnership.resolve(
-        changeType: .signIn,
-        identity: identity,
-        recordedOwnerToken: recordedToken
-    )
-    #expect(resolution == .quarantine)
+/// One input of `CloudKitAccountOwnership.resolve`; each must quarantine.
+private struct QuarantineCase: CustomTestStringConvertible, Sendable {
+    let label: String
+    let changeType: CloudKitAccountChangeType
+    let currentOwnerToken: String?
+    let hadPreviousOwner: Bool
+    let recordedOwnerToken: String?
+
+    var testDescription: String { label }
 }
 
-@Test("an account switch requires quarantine even when the token matches the recorded owner")
-func accountSwitchAlwaysQuarantines() {
-    // No previous owner and a matching token: only the change type can quarantine this.
-    let token = CloudKitAccountIdentity.token(for: "_owner-one")
-    let identity = CloudKitAccountIdentity(currentOwnerToken: token, hadPreviousOwner: false)
-    let resolution = CloudKitAccountOwnership.resolve(
-        changeType: .switchAccounts,
-        identity: identity,
-        recordedOwnerToken: token
-    )
-    #expect(resolution == .quarantine)
-}
+private let quarantineCases: [QuarantineCase] = {
+    let one = CloudKitAccountIdentity.token(for: "_owner-one")
+    let two = CloudKitAccountIdentity.token(for: "_owner-two")
+    return [
+        QuarantineCase(
+            label: "a different account signing in", changeType: .signIn, currentOwnerToken: two,
+            hadPreviousOwner: false, recordedOwnerToken: one),
+        // No previous owner and a matching token: only the change type can quarantine this.
+        QuarantineCase(
+            label: "an account switch even when the token matches the recorded owner", changeType: .switchAccounts,
+            currentOwnerToken: one, hadPreviousOwner: false, recordedOwnerToken: one),
+        QuarantineCase(
+            label: "a sign-out", changeType: .signOut, currentOwnerToken: nil, hadPreviousOwner: true,
+            recordedOwnerToken: one),
+        QuarantineCase(
+            label: "a sign-in with a missing owner token", changeType: .signIn, currentOwnerToken: nil,
+            hadPreviousOwner: false, recordedOwnerToken: nil),
+        QuarantineCase(
+            label: "a sign-in reporting a previous owner", changeType: .signIn, currentOwnerToken: one,
+            hadPreviousOwner: true, recordedOwnerToken: one)
+    ]
+}()
 
-@Test("a sign-out requires quarantine")
-func signOutRequiresQuarantine() {
-    let token = CloudKitAccountIdentity.token(for: "_owner-one")
-    let identity = CloudKitAccountIdentity(currentOwnerToken: nil, hadPreviousOwner: true)
+@Test("a different account signing in requires quarantine", arguments: quarantineCases)
+private func accountChangeRequiresQuarantine(_ testCase: QuarantineCase) {
+    let identity = CloudKitAccountIdentity(
+        currentOwnerToken: testCase.currentOwnerToken, hadPreviousOwner: testCase.hadPreviousOwner)
     let resolution = CloudKitAccountOwnership.resolve(
-        changeType: .signOut,
+        changeType: testCase.changeType,
         identity: identity,
-        recordedOwnerToken: token
+        recordedOwnerToken: testCase.recordedOwnerToken
     )
-    #expect(resolution == .quarantine)
-}
-
-@Test("a sign-in with a missing owner token requires quarantine")
-func signInWithMissingTokenQuarantines() {
-    let identity = CloudKitAccountIdentity(currentOwnerToken: nil, hadPreviousOwner: false)
-    let resolution = CloudKitAccountOwnership.resolve(
-        changeType: .signIn,
-        identity: identity,
-        recordedOwnerToken: nil
-    )
-    #expect(resolution == .quarantine)
-}
-
-@Test("a sign-in reporting a previous owner requires quarantine")
-func signInWithPreviousOwnerQuarantines() {
-    let token = CloudKitAccountIdentity.token(for: "_owner-one")
-    let identity = CloudKitAccountIdentity(currentOwnerToken: token, hadPreviousOwner: true)
-    let resolution = CloudKitAccountOwnership.resolve(
-        changeType: .signIn,
-        identity: identity,
-        recordedOwnerToken: token
-    )
-    #expect(resolution == .quarantine)
+    #expect(resolution == .quarantine, "\(testCase.label)")
 }
