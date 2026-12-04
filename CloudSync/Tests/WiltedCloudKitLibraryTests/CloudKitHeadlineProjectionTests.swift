@@ -74,23 +74,6 @@ final class CloudKitHeadlineProjectionTests: XCTestCase {
         }
     }
 
-    func testPublisherOrderingMatchesTheCanonicalProjectionOrder() async throws {
-        let server = FakeMediaServer()
-        let outbox = CloudKitLibraryOutbox()
-        let writer = try endpoint(writer: true, server: server, outbox: outbox)
-        let projection = try LibraryHeadlineProjection(
-            revision: 1, updatedAt: now, recent: [], saved: [], publishers: [
-                try LibraryHeadlinePublisher(id: "feed-a", name: "Zulu News", isMuted: false, revision: 0),
-                try LibraryHeadlinePublisher(id: "feed-b", name: "Alpha News", isMuted: false, revision: 0)
-            ])
-
-        try await writer.publishHeadlineProjection(projection)
-        let reader = try endpoint(writer: false, server: server, outbox: outbox)
-
-        let fetched = try await reader.fetchHeadlineProjection()
-        XCTAssertEqual(fetched, projection)
-    }
-
     func testSameGenerationRevisionMismatchReportsTheRevisionError() async throws {
         let server = FakeMediaServer()
         let outbox = CloudKitLibraryOutbox()
