@@ -7,10 +7,6 @@ import WiltedProducer
 @MainActor
 final class WiltedMacShowSettingsTests: XCTestCase {
     func testPodcastSettingsShowEveryPodcastControlAndItsDefaultOnce() async throws {
-        let fixture = try makeFixture(isArticle: false)
-        let page = WiltedMacShowSettingsView(
-            model: fixture.model, board: fixture.board, subscription: fixture.subscription
-        )
         let expected: [WiltedMacShowSettingsView.Section: [String]] = [
             .newEpisodes: ["New episodes", "Auto keep", "Auto download", "Auto prepare",
                            "Kept limit", "Default:", "Same as default",
@@ -23,7 +19,7 @@ final class WiltedMacShowSettingsTests: XCTestCase {
             .type: ["Type"], .details: ["Details"],
         ]
         let text = try WiltedMacShowSettingsView.Section.allCases.map { section in
-            let shown = try WiltedMacHeadless.showSectionText(page, section).joined(separator: " ")
+            let shown = try baseSectionLines(isArticle: false, section).joined(separator: " ")
             for label in try XCTUnwrap(expected[section]) {
                 XCTAssertTrue(shown.contains(label), "Expected \(label) in \(shown)")
             }
@@ -39,8 +35,9 @@ final class WiltedMacShowSettingsTests: XCTestCase {
     func testRenderedSectionsHaveRowsInDefaultOrderForBothFeedKinds() throws {
         let headings = ["New episodes", "Playback", "Ads", "Type", "Details"]
         for isArticle in [false, true] {
-            let fixture = try makeFixture(isArticle: isArticle)
-            let lines = try renderedLines(fixture)
+            let lines = try WiltedMacShowSettingsView.Section.allCases.flatMap {
+                try baseSectionLines(isArticle: isArticle, $0)
+            }
             let sections = lines.indices.filter { headings.contains(lines[$0]) }
             let expected = isArticle
                 ? ["New episodes", "Type", "Details"]
@@ -57,11 +54,7 @@ final class WiltedMacShowSettingsTests: XCTestCase {
 
     func testShowTypeAppearsOnceWithoutRepeatingItAsADefault() throws {
         for isArticle in [false, true] {
-            let fixture = try makeFixture(isArticle: isArticle)
-            let page = WiltedMacShowSettingsView(
-                model: fixture.model, board: fixture.board, subscription: fixture.subscription
-            )
-            let type = try WiltedMacHeadless.showSectionText(page, .type).joined(separator: " ")
+            let type = try baseSectionLines(isArticle: isArticle, .type).joined(separator: " ")
             let expectedType = isArticle ? "Articles" : "Podcast"
 
             XCTAssertEqual(WiltedMacHeadless.occurrences(of: expectedType, in: type), 1, type)
@@ -80,8 +73,9 @@ final class WiltedMacShowSettingsTests: XCTestCase {
     }
 
     func testArticleSettingsShowHeadlinesOnlyWithoutPodcastOnlyControls() async throws {
-        let fixture = try makeFixture(isArticle: true)
-        let text = try rendered(fixture)
+        let text = try WiltedMacShowSettingsView.Section.allCases.flatMap {
+            try baseSectionLines(isArticle: true, $0)
+        }.joined(separator: " ")
 
         XCTAssertTrue(text.contains("Keep/Skip inbox"), text)
         XCTAssertTrue(text.contains("Auto keep"), text)
@@ -145,19 +139,27 @@ final class WiltedMacShowSettingsTests: XCTestCase {
         XCTAssertFalse(text.contains("This show is already ad-free"), text)
     }
 
+    /// Both ways of dropping the per-show ad removal revoke ad-finding consent first: the reset action and
+    /// choosing "same as default" (override off). Each case gets its own fixture.
     func testResettingRemoveAdsRevokesConsentBeforeRemovingAnAdFreeProtection() throws {
-        let fixture = try makeFixture(isArticle: false, hasProviderKey: true)
-        let labeller = AdLabellerPreferences(preferences: fixture.model.preferences)
-        labeller.isEnabled = true
-        XCTAssertTrue(fixture.board.setAdFree(true, for: fixture.feedID))
-        XCTAssertTrue(fixture.board.setSendForAdFinding(true, for: fixture.feedID))
-        XCTAssertEqual(fixture.model.automationSettings.removeAds, true)
+        let actions: [(label: String, act: (WiltedMacFeedPolicyBoard, String) -> Void)] = [
+            ("reset", { $0.reset(.removeAds, for: $1) }),
+            ("same as default", { $0.setRemoveAdsOverride(false, for: $1) }),
+        ]
+        for action in actions {
+            let fixture = try makeFixture(isArticle: false, hasProviderKey: true)
+            let labeller = AdLabellerPreferences(preferences: fixture.model.preferences)
+            labeller.isEnabled = true
+            XCTAssertTrue(fixture.board.setAdFree(true, for: fixture.feedID), action.label)
+            XCTAssertTrue(fixture.board.setSendForAdFinding(true, for: fixture.feedID), action.label)
+            XCTAssertEqual(fixture.model.automationSettings.removeAds, true, action.label)
 
-        fixture.board.reset(.removeAds, for: fixture.feedID)
+            action.act(fixture.board, fixture.feedID)
 
-        XCTAssertFalse(fixture.board.isAdFree(fixture.feedID))
-        XCTAssertFalse(fixture.board.sendsForAdFinding(fixture.feedID))
-        XCTAssertEqual(fixture.board.adRoute(for: fixture.feedID), .notSent(.notConfirmed))
+            XCTAssertFalse(fixture.board.isAdFree(fixture.feedID), action.label)
+            XCTAssertFalse(fixture.board.sendsForAdFinding(fixture.feedID), action.label)
+            XCTAssertEqual(fixture.board.adRoute(for: fixture.feedID), .notSent(.notConfirmed), action.label)
+        }
     }
 
     func testResettingRemoveAdsWithGlobalRemovalOffPreservesSeparateConsent() throws {
@@ -185,20 +187,6 @@ final class WiltedMacShowSettingsTests: XCTestCase {
         XCTAssertEqual(fixture.board.adRoute(for: fixture.feedID), .notSent(.adRemovalOff))
     }
 
-    func testChoosingSameAsDefaultForRemoveAdsUsesTheSafeResetPath() throws {
-        let fixture = try makeFixture(isArticle: false, hasProviderKey: true)
-        let labeller = AdLabellerPreferences(preferences: fixture.model.preferences)
-        labeller.isEnabled = true
-        XCTAssertTrue(fixture.board.setAdFree(true, for: fixture.feedID))
-        XCTAssertTrue(fixture.board.setSendForAdFinding(true, for: fixture.feedID))
-
-        fixture.board.setRemoveAdsOverride(false, for: fixture.feedID)
-
-        XCTAssertFalse(fixture.board.isAdFree(fixture.feedID))
-        XCTAssertFalse(fixture.board.sendsForAdFinding(fixture.feedID))
-        XCTAssertEqual(fixture.board.adRoute(for: fixture.feedID), .notSent(.notConfirmed))
-    }
-
     private struct Fixture {
         let model: WiltedMacModel
         let board: WiltedMacFeedPolicyBoard
@@ -224,6 +212,24 @@ final class WiltedMacShowSettingsTests: XCTestCase {
         let board = WiltedMacFeedPolicyBoard(model: model, hasProviderKey: { hasProviderKey })
         board.loadForPreview(feedID: feedID, isArticleFeed: isArticle, isNews: false)
         return Fixture(model: model, board: board, subscription: subscription)
+    }
+
+    /// The recognized lines of one section of an untouched fixture, read once per feed kind and section
+    /// for the whole class. Tests that change policy state render their own fixture instead.
+    private static var baseSectionLines: [String: [String]] = [:]
+
+    private func baseSectionLines(
+        isArticle: Bool, _ section: WiltedMacShowSettingsView.Section
+    ) throws -> [String] {
+        let key = "\(isArticle) \(section)"
+        if let cached = Self.baseSectionLines[key] { return cached }
+        let fixture = try makeFixture(isArticle: isArticle)
+        let view = WiltedMacShowSettingsView(
+            model: fixture.model, board: fixture.board, subscription: fixture.subscription
+        )
+        let lines = try WiltedMacHeadless.showSectionText(view, section)
+        Self.baseSectionLines[key] = lines
+        return lines
     }
 
     private func rendered(_ fixture: Fixture) throws -> String {
