@@ -263,6 +263,10 @@ public final class PlaybackController {
     /// Tests replace it with a fake clock.
     @ObservationIgnored var listeningClock: @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
+    /// Natural-completion handlers started and not yet finished. Tests wait for zero to prove a
+    /// callback did nothing, instead of waiting a fixed time.
+    @ObservationIgnored var completionHandlersInFlightForTesting = 0
+
     public init(
         store: LocalLibraryStore,
         backend: any PlaybackBackend = AVAudioPlayerBackend(),
@@ -283,11 +287,13 @@ public final class PlaybackController {
             let boundarySerial = self.listenNextNaturalBoundarySerial
             let completion = successfully && self.loadedIsPodcastEpisode
                 ? self.podcastNaturalCompletionHandlerFactory?(itemID) : nil
+            self.completionHandlersInFlightForTesting += 1
             Task { @MainActor [weak self] in
                 await self?.handleBackendCompletion(
                     generation: generation, successfully: successfully, holdAtEnd: holdAtEnd,
                     storyHoldAtEnd: storyHoldAtEnd, boundarySerial: boundarySerial,
                     naturalCompletion: completion)
+                self?.completionHandlersInFlightForTesting -= 1
             }
         }
     }
