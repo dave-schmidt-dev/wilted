@@ -267,79 +267,52 @@ class ReleaseStageReadinessV2Tests(unittest.TestCase):
                 ).encode()
             )
 
-    def test_main_emits_readiness_proof_with_atomic_0600_write(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            manifest = self.write_manifest_file(root, candidate_id="0.2.2-1")
-            candidates_root = root / "release-state" / "wilted-ios" / "candidates"
+    def test_main_emits_each_proof_with_atomic_0600_write(self) -> None:
+        cases = {
+            "readiness": {
+                "candidate": "0.2.2-1", "args": [], "env": {}, "file": "readiness.json",
+                "schema": "release.proof.readiness.v2", "operation": "readiness", "extra": {},
+            },
+            "local-gate": {
+                "candidate": "0.2.2-2", "args": ["--local-gate"],
+                "env": {"GATE_LEG_RECEIPTS_SHA256": "ab" * 32}, "file": "local-gate.json",
+                "schema": "release.proof.local-gate.v2", "operation": "localGate",
+                "extra": {"scope": "authoritative", "configuration": "Production",
+                          "legReceiptsSha256": "ab" * 32},
+            },
+        }
+        for name, case in cases.items():
+            with self.subTest(proof=name), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                manifest = self.write_manifest_file(root, candidate_id=case["candidate"])
+                candidates_root = root / "release-state" / "wilted-ios" / "candidates"
 
-            with (
-                patch.dict(os.environ, {"READINESS_MANIFEST": str(manifest)}),
-                patch.object(
-                    release_stage_readiness,
-                    "git_common_candidates_dir",
-                    return_value=candidates_root,
-                ),
-            ):
-                result = release_stage_readiness.main([], root=root)
+                with (
+                    patch.dict(os.environ, {"READINESS_MANIFEST": str(manifest), **case["env"]}),
+                    patch.object(
+                        release_stage_readiness,
+                        "git_common_candidates_dir",
+                        return_value=candidates_root,
+                    ),
+                ):
+                    result = release_stage_readiness.main(case["args"], root=root)
 
-            self.assertEqual(result, 0)
-            proof_file = (
-                root / ".release-state" / "evidence" / "0.2.2-1" / "readiness.json"
-            )
-            self.assertTrue(proof_file.exists())
-            proof = json.loads(proof_file.read_text(encoding="utf-8"))
-            self.assertEqual(proof["proofSchema"], "release.proof.readiness.v2")
-            self.assertEqual(proof["operationClass"], "readiness")
-            self.assertEqual(proof["candidateId"], "0.2.2-1")
-            self.assertIn("environmentClosureSha256", proof)
-            self.assertNotIn("issuedAt", proof)
-            self.assertNotIn("expiresAt", proof)
+                self.assertEqual(result, 0)
+                proof_file = root / ".release-state" / "evidence" / case["candidate"] / case["file"]
+                self.assertTrue(proof_file.exists())
+                proof = json.loads(proof_file.read_text(encoding="utf-8"))
+                self.assertEqual(proof["proofSchema"], case["schema"])
+                self.assertEqual(proof["operationClass"], case["operation"])
+                self.assertEqual(proof["candidateId"], case["candidate"])
+                for key, value in case["extra"].items():
+                    self.assertEqual(proof[key], value)
+                self.assertIn("environmentClosureSha256", proof)
+                self.assertNotIn("issuedAt", proof)
+                self.assertNotIn("expiresAt", proof)
 
-            # Check 0600 permissions
-            mode = stat.S_IMODE(proof_file.stat().st_mode)
-            self.assertEqual(mode, 0o600)
-
-    def test_main_emits_local_gate_proof_with_atomic_0600_write(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            manifest = self.write_manifest_file(root, candidate_id="0.2.2-2")
-            candidates_root = root / "release-state" / "wilted-ios" / "candidates"
-
-            with (
-                patch.dict(
-                    os.environ,
-                    {
-                        "READINESS_MANIFEST": str(manifest),
-                        "GATE_LEG_RECEIPTS_SHA256": "ab" * 32,
-                    },
-                ),
-                patch.object(
-                    release_stage_readiness,
-                    "git_common_candidates_dir",
-                    return_value=candidates_root,
-                ),
-            ):
-                result = release_stage_readiness.main(["--local-gate"], root=root)
-
-            self.assertEqual(result, 0)
-            proof_file = (
-                root / ".release-state" / "evidence" / "0.2.2-2" / "local-gate.json"
-            )
-            self.assertTrue(proof_file.exists())
-            proof = json.loads(proof_file.read_text(encoding="utf-8"))
-            self.assertEqual(proof["proofSchema"], "release.proof.local-gate.v2")
-            self.assertEqual(proof["operationClass"], "localGate")
-            self.assertEqual(proof["candidateId"], "0.2.2-2")
-            self.assertEqual(proof["scope"], "authoritative")
-            self.assertEqual(proof["configuration"], "Production")
-            self.assertEqual(proof["legReceiptsSha256"], "ab" * 32)
-            self.assertIn("environmentClosureSha256", proof)
-            self.assertNotIn("issuedAt", proof)
-            self.assertNotIn("expiresAt", proof)
-
-            mode = stat.S_IMODE(proof_file.stat().st_mode)
-            self.assertEqual(mode, 0o600)
+                # Check 0600 permissions
+                mode = stat.S_IMODE(proof_file.stat().st_mode)
+                self.assertEqual(mode, 0o600)
 
     def test_local_gate_proof_requires_the_bound_leg_receipts_digest(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
