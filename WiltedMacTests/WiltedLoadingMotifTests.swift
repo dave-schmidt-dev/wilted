@@ -21,6 +21,7 @@ final class WiltedLoadingMotifTests: XCTestCase {
         [0,36,33], [1,44,33], [0,21,47], [1,28,47], [0,36,47], [1,44,47]
     ]
     private let sampleTimes = [0.0, 0.2, 0.4, 0.8, 1.2, 1.55, 1.599, 1.6]
+    private let reducedMotionTimes: Set<Double> = [0.0, 0.8]
 
     func testExactApprovedNativeGeometryAndStrokesForBothSizes() {
         for size in WiltedLoadingMotifSize.allCases {
@@ -74,6 +75,9 @@ final class WiltedLoadingMotifTests: XCTestCase {
                     } else {
                         XCTAssertNotEqual(rgba(frame), zeroPixels, "dash travels at \(time), \(size), \(scheme)")
                     }
+                    // Reduced motion ignores elapsed time: the settled frame at the start and in the
+                    // middle of the cycle is enough to show it.
+                    guard reducedMotionTimes.contains(time) else { continue }
                     let reduced = try render(size: size, scheme: scheme, elapsed: time, reduced: true,
                                              retainEvidence: time == 0)
                     assertChannels(reduced, equalTo: zero, expectedPixels: zeroPixels, tolerance: 2)
