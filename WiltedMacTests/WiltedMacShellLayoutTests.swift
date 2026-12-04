@@ -33,6 +33,14 @@ final class WiltedMacShellLayoutTests: XCTestCase {
             XCTAssertEqual(
                 WiltedMacShellLayout.resolve(for: .larder, windowWidth: band.width), band.expected, band.name)
         }
+        // A shown sidebar is automatic: full or rail, exactly as when nothing is passed.
+        for width in stride(from: CGFloat(400), through: 2_000, by: 5) {
+            XCTAssertEqual(WiltedMacShellLayout.resolve(windowWidth: width),
+                           WiltedMacShellLayout.resolve(windowWidth: width, sidebarVisible: true),
+                           "shown sidebar default equals explicit shown, width=\(width)")
+            XCTAssertTrue([WiltedMacSidebarMode.full, .rail].contains(WiltedMacShellLayout.resolve(windowWidth: width).sidebar),
+                          "shown sidebar is full or rail, width=\(width)")
+        }
     }
 
     func testCollapsedSidebarRetainsTheExistingRailAndReservesItsSpace() {
@@ -58,6 +66,16 @@ final class WiltedMacShellLayoutTests: XCTestCase {
                 WiltedTheme.scaled(WiltedMacLarderLayout.listMinimumWidth, scale: scale) + WiltedMacShellLayout.slack,
                 "minimum window geometry includes the rail instead of handing its width to the detail")
         }
+        // A collapsed sidebar keeps the rail at every width and reserves room for it.
+        let side = WiltedMacShellLayout.sidePaneMinimumWidth()
+        for width in stride(from: CGFloat(0), through: 2_500, by: 25) {
+            XCTAssertEqual(WiltedMacShellLayout.resolve(windowWidth: width, sidebarVisible: false).sidebar, .rail,
+                           "collapsed keeps the rail, width=\(width)")
+        }
+        XCTAssertEqual(WiltedMacShellLayout.resolve(windowWidth: side - 1, sidebarVisible: false),
+                       WiltedMacShellLayout(sidebar: .rail, pane: .bottom), "collapsed just below the side threshold")
+        XCTAssertEqual(WiltedMacShellLayout.resolve(windowWidth: side, sidebarVisible: false),
+                       WiltedMacShellLayout(sidebar: .rail, pane: .side), "collapsed at the side threshold")
     }
 
     func testSidebarToggleRetainsNavigationAndRestoresCollapsedRailBeforeExpanding() async {
@@ -87,36 +105,21 @@ final class WiltedMacShellLayoutTests: XCTestCase {
         XCTAssertTrue(preferences.bool(forKey: WiltedMacModel.sidebarVisiblePreferenceKey))
         await restored.close()
         await model.close()
-    }
 
-    func testACollapsedSidebarRetainsTheRailAtEveryWidthAndReservesRoomForIt() {
-        let side = WiltedMacShellLayout.sidePaneMinimumWidth()
-        for width in stride(from: CGFloat(0), through: 2_500, by: 25) {
-            XCTAssertEqual(WiltedMacShellLayout.resolve(windowWidth: width, sidebarVisible: false).sidebar, .rail)
-        }
-        XCTAssertEqual(WiltedMacShellLayout.resolve(windowWidth: side - 1, sidebarVisible: false),
-                       WiltedMacShellLayout(sidebar: .rail, pane: .bottom))
-        XCTAssertEqual(WiltedMacShellLayout.resolve(windowWidth: side, sidebarVisible: false),
-                       WiltedMacShellLayout(sidebar: .rail, pane: .side))
-    }
-
-    func testAShownSidebarIsAutomaticFullOrRailExactlyAsBefore() {
-        for width in stride(from: CGFloat(400), through: 2_000, by: 5) {
-            XCTAssertEqual(WiltedMacShellLayout.resolve(windowWidth: width),
-                           WiltedMacShellLayout.resolve(windowWidth: width, sidebarVisible: true))
-            XCTAssertTrue([WiltedMacSidebarMode.full, .rail].contains(WiltedMacShellLayout.resolve(windowWidth: width).sidebar))
-        }
-    }
-
-    func testSidebarVisibilityPersistsAcrossAFreshModel() {
-        // A fixture launch replaces the preferences with its own, so this uses a plain launch.
-        let preferences = WiltedMacTestPreferences.ephemeral()
-        let first = WiltedMacModel(arguments: [], preferences: preferences)
-        XCTAssertTrue(first.isSidebarVisible, "shown by default")
+        // The visibility setter also persists across fresh models. A fixture launch replaces the
+        // preferences with its own, so this uses a plain launch.
+        let setterPreferences = WiltedMacTestPreferences.ephemeral()
+        let first = WiltedMacModel(arguments: [], preferences: setterPreferences)
+        XCTAssertTrue(first.isSidebarVisible, "setter round trip: shown by default")
         first.isSidebarVisible = false
-        XCTAssertFalse(WiltedMacModel(arguments: [], preferences: preferences).isSidebarVisible)
+        let afterHide = WiltedMacModel(arguments: [], preferences: setterPreferences)
+        XCTAssertFalse(afterHide.isSidebarVisible, "setter round trip: hidden persists")
         first.isSidebarVisible = true
-        XCTAssertTrue(WiltedMacModel(arguments: [], preferences: preferences).isSidebarVisible)
+        let afterShow = WiltedMacModel(arguments: [], preferences: setterPreferences)
+        XCTAssertTrue(afterShow.isSidebarVisible, "setter round trip: shown persists")
+        await afterShow.close()
+        await afterHide.close()
+        await first.close()
     }
 
     func testTheButtonAndTheShortcutBothToggleTheSidebarThroughOneModelAction() async throws {
@@ -165,28 +168,25 @@ final class WiltedMacShellLayoutTests: XCTestCase {
 
     // MARK: Hosted root: the same bar or pane on every destination
 
-    private func rootBitmap(
-        _ destination: WiltedMacNavigation, width: CGFloat, sidebarVisible: Bool = true,
-        appearance: ColorScheme = .light, textScale: WiltedTheme.TextScale? = nil
-    ) async throws -> NSBitmapImageRep {
+    /// One ready fixture model per test; the renders below switch its destination or sidebar state.
+    private func makeRootModel() async -> WiltedMacModel {
         let model = WiltedMacModel(
             arguments: fixture, stateDirectoryOverride: wiltedTemporaryDirectory("shell-layout"),
             preferences: WiltedMacTestPreferences.ephemeral())
         await model.fixtureInstallTask?.value
         await model.fixturePodcastInstallTask?.value
         await model.waitForLifetimeStatisticsForTesting()
-        if let textScale { model.setTextScale(textScale) }
+        return model
+    }
+
+    private func renderRoot(
+        _ model: WiltedMacModel, _ destination: WiltedMacNavigation, width: CGFloat, sidebarVisible: Bool = true,
+        appearance: ColorScheme = .light
+    ) throws -> NSBitmapImageRep {
         model.selectedNavigation = destination
         model.isSidebarVisible = sidebarVisible
-        do {
-            let bitmap = try WiltedMacHeadless.render(
-                WiltedMacRootView(model: model).environment(\.colorScheme, appearance), size: CGSize(width: width, height: 700))
-            await model.close()
-            return bitmap
-        } catch {
-            await model.close()
-            throw error
-        }
+        return try WiltedMacHeadless.render(
+            WiltedMacRootView(model: model).environment(\.colorScheme, appearance), size: CGSize(width: width, height: 700))
     }
 
     private func bytes(_ bitmap: NSBitmapImageRep, in rect: NSRect) -> [UInt8] {
@@ -203,33 +203,47 @@ final class WiltedMacShellLayoutTests: XCTestCase {
 
     func testTheSidePaneIsPixelIdenticalOnEveryDestinationAtWideWidth() async throws {
         var panes: [[UInt8]] = []
-        for destination in destinations {
-            let bitmap = try await rootBitmap(destination, width: 1_200)
-            let region = NSRect(x: 1_200 - 400, y: 0, width: 400, height: 700)
-            XCTAssertGreaterThan(WiltedMacHeadless.distinctColorCount(in: bitmap, region: region), 3,
-                                 "\(destination): the side pane drew")
-            panes.append(bytes(bitmap, in: region))
+        let model = await makeRootModel()
+        do {
+            for destination in destinations {
+                let bitmap = try renderRoot(model, destination, width: 1_200)
+                let region = NSRect(x: 1_200 - 400, y: 0, width: 400, height: 700)
+                XCTAssertGreaterThan(WiltedMacHeadless.distinctColorCount(in: bitmap, region: region), 3,
+                                     "\(destination): the side pane drew")
+                panes.append(bytes(bitmap, in: region))
+            }
+        } catch {
+            await model.close()
+            throw error
         }
+        await model.close()
         XCTAssertTrue(panes.dropFirst().allSatisfy { $0 == panes[0] }, "one pane, same place, every destination")
     }
 
     func testTheBottomBarIsPixelIdenticalOnEveryDestinationAtNarrowWidth() async throws {
         var bars: [[UInt8]] = []
-        for destination in destinations {
-            let bitmap = try await rootBitmap(destination, width: 900)
-            // The bar is the strip under the rail-wide sidebar column, below the destination content.
-            let bar = NSRect(x: 64, y: 700 - 46, width: 900 - 64, height: 46)
-            XCTAssertGreaterThan(WiltedMacHeadless.distinctColorCount(in: bitmap, region: bar), 3,
-                                 "\(destination): the bottom bar drew")
-            bars.append(bytes(bitmap, in: bar))
+        let model = await makeRootModel()
+        do {
+            for destination in destinations {
+                let bitmap = try renderRoot(model, destination, width: 900)
+                // The bar is the strip under the rail-wide sidebar column, below the destination content.
+                let bar = NSRect(x: 64, y: 700 - 46, width: 900 - 64, height: 46)
+                XCTAssertGreaterThan(WiltedMacHeadless.distinctColorCount(in: bitmap, region: bar), 3,
+                                     "\(destination): the bottom bar drew")
+                bars.append(bytes(bitmap, in: bar))
+            }
+        } catch {
+            await model.close()
+            throw error
         }
+        await model.close()
         XCTAssertTrue(bars.dropFirst().allSatisfy { $0 == bars[0] }, "one bar, same place, every destination")
     }
 
     /// Collapse gives the detail the labelled column's surplus width while
     /// retaining the navigation rail and the side player's placement.
     func testCollapsingTheSidebarKeepsItsRailAndPaneAtWideWidth() async throws {
-        let iconModel = await WiltedMacHeadless.model(self, fixture)
+        let iconModel = await makeRootModel()
         let scale = iconModel.textScale
         let fullThreshold = WiltedMacShellLayout.fullSidebarMinimumWidth(scale: scale)
         let width = fullThreshold + 100
@@ -238,11 +252,10 @@ final class WiltedMacShellLayoutTests: XCTestCase {
         XCTAssertEqual(layout.sidebar, .rail)
         XCTAssertEqual(layout.pane, .side)
         XCTAssertEqual(WiltedMacShellLayout.resolve(windowWidth: width, scale: scale).sidebar, .full)
-        iconModel.isSidebarVisible = false
         do {
             for appearance in [ColorScheme.light, .dark] {
-                let expanded = try await rootBitmap(.larder, width: width, appearance: appearance, textScale: scale)
-                let collapsed = try await rootBitmap(.larder, width: width, sidebarVisible: false, appearance: appearance, textScale: scale)
+                let expanded = try renderRoot(iconModel, .larder, width: width, appearance: appearance)
+                let collapsed = try renderRoot(iconModel, .larder, width: width, sidebarVisible: false, appearance: appearance)
                 XCTAssertEqual(collapsed.pixelsWide, Int(width))
                 let column = NSRect(x: 0, y: 0, width: WiltedTheme.scaled(WiltedMacShellLayout.sidebarIdealWidth, scale: scale), height: 700)
                 XCTAssertNotEqual(bytes(expanded, in: column), bytes(collapsed, in: column), "labels collapse but navigation retains its rail")
