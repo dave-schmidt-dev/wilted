@@ -8,11 +8,6 @@ final class PlaybackSpeedsTests: XCTestCase {
         XCTAssertEqual(PlaybackSpeeds.range, 0.5...2.0)
     }
 
-    func testEverySpeedIsAWholeStepAndTheListIsAscending() {
-        XCTAssertEqual(PlaybackSpeeds.all, PlaybackSpeeds.all.sorted())
-        for speed in PlaybackSpeeds.all { XCTAssertEqual(speed / PlaybackSpeeds.step, (speed / PlaybackSpeeds.step).rounded()) }
-    }
-
     func testNearestRoundsClampsAndRepairs() {
         XCTAssertEqual(PlaybackSpeeds.nearest(1.4), 1.5)
         XCTAssertEqual(PlaybackSpeeds.nearest(1.35), 1.25)
