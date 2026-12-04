@@ -35,6 +35,8 @@ final class WiltedMacFeedHistoryLoader {
     /// Reads one page. Production reads the model's library store; tests may
     /// inject their own to count queries.
     typealias Fetch = @MainActor @Sendable (WiltedMacFeedHistoryRequest) async throws -> LocalLibraryStore.HistoryPage
+    /// How a debounced load waits. Production sleeps; a test substitutes a clock it controls.
+    typealias Sleep = @MainActor @Sendable (Duration) async throws -> Void
 
     enum StatusFilter: String, CaseIterable, Identifiable {
         case all = "All statuses"
@@ -80,13 +82,18 @@ final class WiltedMacFeedHistoryLoader {
     @ObservationIgnored private var scopeFeedID: String?
     @ObservationIgnored private var hasScope = false
     @ObservationIgnored private var fetch: Fetch?
+    @ObservationIgnored private let sleep: Sleep
     @ObservationIgnored private var preferences: UserDefaults
     @ObservationIgnored private var generation: UInt64 = 0
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var restoreTasks: [String: Task<Void, Never>] = [:]
 
-    init(fetch: Fetch? = nil, preferences: UserDefaults = .standard) {
+    init(
+        fetch: Fetch? = nil, preferences: UserDefaults = .standard,
+        sleep: @escaping Sleep = { try await Task.sleep(for: $0) }
+    ) {
         self.fetch = fetch
+        self.sleep = sleep
         self.preferences = preferences
         restoreOrdering(from: preferences)
     }
@@ -245,9 +252,10 @@ final class WiltedMacFeedHistoryLoader {
         generation &+= 1
         let token = generation
         guard hasScope, let fetch else { return }
+        let sleep = sleep
         loadTask = Task { [weak self] in
             if let delay {
-                do { try await Task.sleep(for: delay) } catch { return }
+                do { try await sleep(delay) } catch { return }
             }
             await self?.load(token: token, fetch: fetch)
         }
