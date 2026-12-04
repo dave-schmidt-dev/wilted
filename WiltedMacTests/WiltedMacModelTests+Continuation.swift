@@ -11,16 +11,26 @@ extension WiltedMacModelTests {
     /// `.oldest` puts the second episode after the first in the Larder's own
     /// displayed order, matching what "next" means to a listener: forward
     /// through the feed, not `.newest`'s reversal of it.
-    func testANaturallyFinishedEpisodeStartsTheNextReadyOneAndRemovesItself() async throws {
-        try await assertNaturalCompletionStartsReadyEpisode(order: .oldest)
-    }
-
+    /// Two cases of one rule: the successor is the top Ready row whether the
+    /// finished episode is the first one or the latest one (so the successor is
+    /// displayed above it). INVARIANTS.md names this test.
     func testNaturalCompletionStartsThePreparedRowAboveTheFinishedEpisode() async throws {
-        try await assertNaturalCompletionStartsReadyEpisode(order: .oldest, finishLatest: true)
+        for (label, finishLatest) in [
+            ("the first episode finishes", false),
+            ("the latest episode finishes with the prepared row above it", true),
+        ] {
+            do {
+                try await assertNaturalCompletionStartsReadyEpisode(
+                    order: .oldest, finishLatest: finishLatest, label: label
+                )
+            } catch {
+                XCTFail("[\(label)] threw \(error)")
+            }
+        }
     }
 
     private func assertNaturalCompletionStartsReadyEpisode(
-        order: WiltedMacLibraryOrder, finishLatest: Bool = false
+        order: WiltedMacLibraryOrder, finishLatest: Bool = false, label: String
     ) async throws {
         let directory = temporaryDirectory("continue-ready")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -71,13 +81,13 @@ extension WiltedMacModelTests {
         let successorID = finishLatest ? firstID : secondID
         if finishLatest {
             XCTAssertEqual(model.larderDisplayEpisodeIDs, [firstID.rawValue, secondID.rawValue],
-                           "the prepared successor is displayed above the episode that will finish")
+                           "[\(label)] the prepared successor is displayed above the episode that will finish")
         }
         let first = try XCTUnwrap(model.episodes.first { $0.id == finishedID.rawValue })
         model.playEpisode(first)
         await model.waitForPlaybackOperationForTesting()
         try await settle(model)
-        XCTAssertEqual(model.currentEpisode?.id, finishedID.rawValue)
+        XCTAssertEqual(model.currentEpisode?.id, finishedID.rawValue, "[\(label)] the finished episode was playing")
 
         await model.simulatePodcastPlaybackReachedEndForTesting()
         try await settle(model)
@@ -85,17 +95,18 @@ extension WiltedMacModelTests {
         try await settle(model)
 
         XCTAssertEqual(model.currentEpisode?.id, successorID.rawValue,
-                       "the top Ready row starts even when displayed above the finished episode")
-        XCTAssertTrue(model.isPlaying, "natural completion starts the prepared successor playing")
-        XCTAssertTrue(decisionLogs.contains { $0.hasPrefix("advance.decision chosen=\(successorID.rawValue) reason=first_ready_row ") })
+                       "[\(label)] the top Ready row starts even when displayed above the finished episode")
+        XCTAssertTrue(model.isPlaying, "[\(label)] natural completion starts the prepared successor playing")
+        XCTAssertTrue(decisionLogs.contains { $0.hasPrefix("advance.decision chosen=\(successorID.rawValue) reason=first_ready_row ") },
+                      "[\(label)] the decision log names the successor")
         let finished = try XCTUnwrap(model.episodes.first { $0.id == finishedID.rawValue },
-                                     "retirement is not dismissal -- the row survives")
+                                     "[\(label)] retirement is not dismissal -- the row survives")
         XCTAssertNotNil(finished.retiredAt,
-                         "the episode that was listened to all the way through is retired")
+                         "[\(label)] the episode that was listened to all the way through is retired")
         XCTAssertFalse(model.larderVisibleEpisodes.contains { $0.id == finishedID.rawValue },
-                        "and off the Larder shelf")
-        XCTAssertFalse(model.dismissedEpisodes.contains { $0.id == finishedID.rawValue })
-        XCTAssertEqual(model.podcastOperationMessage, "Finished \(first.title).")
+                        "[\(label)] and off the Larder shelf")
+        XCTAssertFalse(model.dismissedEpisodes.contains { $0.id == finishedID.rawValue }, "[\(label)] not dismissed")
+        XCTAssertEqual(model.podcastOperationMessage, "Finished \(first.title).", "[\(label)] the finish message")
     }
 
     /// Coverage-table row: "Prepared episode's media disappears" (Phase 6).
@@ -240,51 +251,20 @@ extension WiltedMacModelTests {
         let reclaimedDownload = try await verifyStore.download(for: episodeID)
         XCTAssertNil(reclaimedDownload, "retiring deletes the download record")
         XCTAssertFalse(FileManager.default.fileExists(atPath: audioURL.path), "retiring deletes the audio file")
-    }
 
-    /// W-INV-025 across a relaunch: once natural completion has reclaimed the
-    /// audio and its revision records, the snapshot still reads the listening
-    /// and retirement facts without any revision row.
-    func testARelaunchAfterNaturalCompletionKeepsTheEpisodePlayedAndRetiredWithItsAudioReclaimed() async throws {
-        let directory = temporaryDirectory("natural-completion-relaunch")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let feedURL = try XCTUnwrap(URL(string: "https://feeds.example.test/natural-relaunch.xml"))
-        let feedID = try ItemID.derivePodcastFeed(from: feedURL)
-        let created = Timestamp(Date(timeIntervalSince1970: 1_700_000_000))
-        let enclosureURL = try XCTUnwrap(URL(string: "https://media.example.test/natural-relaunch-1.mp3"))
-        let episodeID = try ItemID.derivePodcastEpisode(
-            feedURL: feedURL, rssGUID: "natural-relaunch-1", enclosureURL: enclosureURL
-        )
-        let audioURL = directory.appendingPathComponent("natural-relaunch-1.m4a")
+        // Nothing else in the Larder is ready, so the operation message has to
+        // say why playback stopped: silence reads as a stall, not as "nothing
+        // to play". Retiring what was playing empties the player, the same as
+        // taking it off the shelf by hand does.
+        XCTAssertNil(model.currentEpisode, "the finished episode was retired and nothing replaced it")
+        XCTAssertFalse(model.larderVisibleEpisodes.contains { $0.id == episodeID.rawValue },
+                       "and it is off the Larder shelf")
+        XCTAssertEqual(model.podcastOperationMessage,
+                       "Finished \(prepared.title). No other downloaded, prepared episode is ready to play next.")
 
-        let model = WiltedMacModel(
-            arguments: [], stateDirectoryOverride: directory,
-            storeBootstrap: { url in
-                let store = try LocalLibraryStore(url: url)
-                try await store.save(feed: try PodcastFeed(
-                    itemID: feedID, canonicalURL: feedURL, title: "Relaunch", createdAt: created
-                ))
-                try await store.save(subscription: PodcastSubscription(feedID: feedID, subscribedAt: created))
-                try await Self.addReadyEpisode(
-                    episodeID, guid: "natural-relaunch-1", feedID: feedID, feedURL: feedURL,
-                    enclosureURL: enclosureURL, publishedAt: created.date,
-                    directory: directory, store: store, created: created
-                )
-                return store
-            }, preferences: WiltedMacTestPreferences.ephemeral()
-        )
-        model.startStoreBootstrap()
-        await model.waitForStoreBootstrap()
-        let prepared = try XCTUnwrap(model.episodes.first { $0.id == episodeID.rawValue })
-        model.playEpisode(prepared)
-        await model.waitForPlaybackOperationForTesting()
-        try await settle(model)
-        await model.simulatePodcastPlaybackReachedEndForTesting()
-        try await settle(model)
-        model.simulatePodcastPlaybackFinishedForTesting()
-        try await settle(model)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: audioURL.path), "completion reclaimed the audio")
-
+        // W-INV-025 across a relaunch: once natural completion has reclaimed
+        // the audio and its revision records, the snapshot still reads the
+        // listening and retirement facts without any revision row.
         let relaunched = WiltedMacModel(
             arguments: [], stateDirectoryOverride: directory, preferences: WiltedMacTestPreferences.ephemeral()
         )
@@ -351,24 +331,60 @@ extension WiltedMacModelTests {
     }
 
     /// Repeats the Phase 5 HIGH-severity chain (auto-advance skipping the
-    /// finished item) for the media-availability gate added on top of it.
+    /// finished item) for the media-availability gate added on top of it. The
+    /// middle episode is passed over whatever makes it unplayable: its audio
+    /// went missing, it was downloaded but never prepared, or it was never
+    /// downloaded. The search has to keep going past it rather than stopping at
+    /// the first row after the one that finished.
     func testNaturalCompletionSkipsASuccessorWhoseMediaWentMissing() async throws {
-        let directory = temporaryDirectory("continue-media-missing")
+        for state in [MiddleEpisodeState.mediaRemoved, .downloadedUnprepared, .undownloaded] {
+            do {
+                try await assertNaturalCompletionSkipsUnplayableMiddle(state)
+            } catch {
+                XCTFail("[\(state.label)] threw \(error)")
+            }
+        }
+    }
+
+    enum MiddleEpisodeState {
+        case mediaRemoved, downloadedUnprepared, undownloaded
+
+        var label: String {
+            switch self {
+            case .mediaRemoved: "the middle episode's media went missing"
+            case .downloadedUnprepared: "the middle episode is downloaded but unprepared"
+            case .undownloaded: "the middle episode is not downloaded"
+            }
+        }
+
+        var slug: String {
+            switch self {
+            case .mediaRemoved: "continue-media-missing"
+            case .downloadedUnprepared: "continue-skip-unprepared"
+            case .undownloaded: "continue-skip"
+            }
+        }
+    }
+
+    private func assertNaturalCompletionSkipsUnplayableMiddle(_ state: MiddleEpisodeState) async throws {
+        let slug = state.slug
+        let label = state.label
+        let directory = temporaryDirectory(slug)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let feedURL = try XCTUnwrap(URL(string: "https://feeds.example.test/continue-media-missing.xml"))
+        let feedURL = try XCTUnwrap(URL(string: "https://feeds.example.test/\(slug).xml"))
         let feedID = try ItemID.derivePodcastFeed(from: feedURL)
         let created = Timestamp(Date(timeIntervalSince1970: 1_700_000_000))
-        let firstEnclosure = try XCTUnwrap(URL(string: "https://media.example.test/continue-media-missing-1.mp3"))
-        let secondEnclosure = try XCTUnwrap(URL(string: "https://media.example.test/continue-media-missing-2.mp3"))
-        let thirdEnclosure = try XCTUnwrap(URL(string: "https://media.example.test/continue-media-missing-3.mp3"))
+        let firstEnclosure = try XCTUnwrap(URL(string: "https://media.example.test/\(slug)-1.mp3"))
+        let secondEnclosure = try XCTUnwrap(URL(string: "https://media.example.test/\(slug)-2.mp3"))
+        let thirdEnclosure = try XCTUnwrap(URL(string: "https://media.example.test/\(slug)-3.mp3"))
         let firstID = try ItemID.derivePodcastEpisode(
-            feedURL: feedURL, rssGUID: "continue-media-missing-1", enclosureURL: firstEnclosure
+            feedURL: feedURL, rssGUID: "\(slug)-1", enclosureURL: firstEnclosure
         )
         let secondID = try ItemID.derivePodcastEpisode(
-            feedURL: feedURL, rssGUID: "continue-media-missing-2", enclosureURL: secondEnclosure
+            feedURL: feedURL, rssGUID: "\(slug)-2", enclosureURL: secondEnclosure
         )
         let thirdID = try ItemID.derivePodcastEpisode(
-            feedURL: feedURL, rssGUID: "continue-media-missing-3", enclosureURL: thirdEnclosure
+            feedURL: feedURL, rssGUID: "\(slug)-3", enclosureURL: thirdEnclosure
         )
 
         let model = WiltedMacModel(
@@ -376,21 +392,37 @@ extension WiltedMacModelTests {
             storeBootstrap: { url in
                 let store = try LocalLibraryStore(url: url)
                 try await store.save(feed: try PodcastFeed(
-                    itemID: feedID, canonicalURL: feedURL, title: "Missing Media", createdAt: created
+                    itemID: feedID, canonicalURL: feedURL, title: "Skipping", createdAt: created
                 ))
                 try await store.save(subscription: PodcastSubscription(feedID: feedID, subscribedAt: created))
                 try await Self.addReadyEpisode(
-                    firstID, guid: "continue-media-missing-1", feedID: feedID, feedURL: feedURL,
+                    firstID, guid: "\(slug)-1", feedID: feedID, feedURL: feedURL,
                     enclosureURL: firstEnclosure, publishedAt: created.date,
                     directory: directory, store: store, created: created
                 )
+                let secondPublished = created.date.addingTimeInterval(60)
+                switch state {
+                case .mediaRemoved:
+                    try await Self.addReadyEpisode(
+                        secondID, guid: "\(slug)-2", feedID: feedID, feedURL: feedURL,
+                        enclosureURL: secondEnclosure, publishedAt: secondPublished,
+                        directory: directory, store: store, created: created
+                    )
+                case .downloadedUnprepared:
+                    try await Self.addDownloadedUnpreparedEpisode(
+                        secondID, guid: "\(slug)-2", feedID: feedID, feedURL: feedURL,
+                        enclosureURL: secondEnclosure, publishedAt: secondPublished,
+                        directory: directory, store: store, created: created
+                    )
+                case .undownloaded:
+                    try await Self.addUndownloadedEpisode(
+                        secondID, guid: "\(slug)-2", feedID: feedID, feedURL: feedURL,
+                        enclosureURL: secondEnclosure, publishedAt: secondPublished,
+                        store: store, created: created
+                    )
+                }
                 try await Self.addReadyEpisode(
-                    secondID, guid: "continue-media-missing-2", feedID: feedID, feedURL: feedURL,
-                    enclosureURL: secondEnclosure, publishedAt: created.date.addingTimeInterval(60),
-                    directory: directory, store: store, created: created
-                )
-                try await Self.addReadyEpisode(
-                    thirdID, guid: "continue-media-missing-3", feedID: feedID, feedURL: feedURL,
+                    thirdID, guid: "\(slug)-3", feedID: feedID, feedURL: feedURL,
                     enclosureURL: thirdEnclosure, publishedAt: created.date.addingTimeInterval(120),
                     directory: directory, store: store, created: created
                 )
@@ -404,15 +436,15 @@ extension WiltedMacModelTests {
         model.startStoreBootstrap()
         await model.waitForStoreBootstrap()
 
-        try FileManager.default.removeItem(
-            at: directory.appendingPathComponent("continue-media-missing-2.m4a")
-        )
+        if state == .mediaRemoved {
+            try FileManager.default.removeItem(at: directory.appendingPathComponent("\(slug)-2.m4a"))
+        }
 
         let first = try XCTUnwrap(model.episodes.first { $0.id == firstID.rawValue })
         model.playEpisode(first)
         await model.waitForPlaybackOperationForTesting()
         try await settle(model)
-        XCTAssertEqual(model.currentEpisode?.id, firstID.rawValue)
+        XCTAssertEqual(model.currentEpisode?.id, firstID.rawValue, "[\(label)] the first episode is playing")
 
         await model.simulatePodcastPlaybackReachedEndForTesting()
         try await settle(model)
@@ -420,11 +452,18 @@ extension WiltedMacModelTests {
         try await settle(model)
 
         XCTAssertEqual(model.currentEpisode?.id, thirdID.rawValue,
-                       "the successor with missing media must be skipped in favor of the next ready one")
+                       "[\(label)] the unplayable successor must be skipped in favor of the next ready one")
+        let finished = try XCTUnwrap(model.episodes.first { $0.id == firstID.rawValue },
+                                     "[\(label)] retirement is not dismissal -- the finished episode's row survives")
+        XCTAssertNotNil(finished.retiredAt, "[\(label)] the finished episode is retired")
+        XCTAssertFalse(model.larderVisibleEpisodes.contains { $0.id == firstID.rawValue },
+                       "[\(label)] the episode that finished is taken off the shelf")
         let skipped = try XCTUnwrap(model.episodes.first { $0.id == secondID.rawValue })
-        XCTAssertFalse(skipped.isReadyMediaAvailable)
-        XCTAssertFalse(skipped.isPlayed, "skipping past it must not mark it finished")
-        XCTAssertNil(skipped.retiredAt, "skipping past it must not retire it")
+        if state == .mediaRemoved {
+            XCTAssertFalse(skipped.isReadyMediaAvailable, "[\(label)] the missing media is reported as missing")
+        }
+        XCTAssertFalse(skipped.isPlayed, "[\(label)] skipping past it must not mark it finished")
+        XCTAssertNil(skipped.retiredAt, "[\(label)] the one merely passed over is not retired -- it was never listened to")
     }
 
     /// The fault names the episode that failed to load, not the one that just
