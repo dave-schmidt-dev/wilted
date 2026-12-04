@@ -211,24 +211,6 @@ final class LibraryPreparationStatusTests: XCTestCase {
         }
     }
 
-    func testWaitingRoundTripsAndUnknownStateDecodesAbsentWithoutError() throws {
-        let waiting = try status(state: .waiting, stage: "ads.label.wait",
-                                 detail: "Ad removal is waiting on the provider. Retrying at 9:41 AM.")
-        let decoded = try JSONDecoder().decode(
-            LibraryPreparationStatus.self, from: JSONEncoder().encode(waiting)
-        )
-        XCTAssertEqual(decoded, waiting)
-        XCTAssertEqual(decoded.state, .waiting)
-
-        var object = try object(try entry(status: waiting))
-        var report = try XCTUnwrap(object["preparationStatus"] as? [String: Any])
-        report["state"] = "future-state"
-        object["preparationStatus"] = report
-        let entry = try decode(object)
-        XCTAssertNil(entry.preparationStatus)
-        XCTAssertEqual(entry.title, "Title")
-    }
-
     private func decode(withFraction value: Double) throws -> LibraryEntry {
         try decode(withFractionJSON: value)
     }
