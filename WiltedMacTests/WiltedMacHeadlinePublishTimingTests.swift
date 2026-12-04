@@ -17,6 +17,11 @@ final class WiltedMacHeadlinePublishTimingTests: XCTestCase {
             publishedAt: now, link: URL(string: "https://story.example.test/\(id)"), categories: ["Local"])
     }
 
+    /// Lets the controller's trigger loop and any pass it started run to the point where they wait.
+    private func drain() async {
+        for _ in 0..<200 { await Task.yield() }
+    }
+
     func testAutomaticCatalogChangesWaitForTheNextRoundAndOwnerActionsDoNot() async throws {
         let model = WiltedMacModel(
             arguments: [], stateDirectoryOverride: wiltedTemporaryDirectory("headline-publish-timing"),
@@ -35,7 +40,7 @@ final class WiltedMacHeadlinePublishTimingTests: XCTestCase {
         await WiltedMacHeadless.eventually("account gate open") { model.libraryAccountStatus == .active }
         let controller = try XCTUnwrap(model.librarySyncController)
         await controller.tickRound()
-        try await Task.sleep(for: .milliseconds(300))
+        await drain()
         let settled = controller.passCount
 
         let state = model.headlineCatalogState
@@ -43,7 +48,7 @@ final class WiltedMacHeadlinePublishTimingTests: XCTestCase {
         _ = state.reconcileFilteredStories(at: now.addingTimeInterval(48 * 3_600))
         state.refresh(at: now.addingTimeInterval(72 * 3_600))
         _ = state.projectionForPublication(at: now.addingTimeInterval(96 * 3_600))
-        try await Task.sleep(for: .milliseconds(400))
+        await drain()
         XCTAssertEqual(controller.passCount, settled, "no automatic catalog change starts its own pass")
 
         await controller.tickRound()
