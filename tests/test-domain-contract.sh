@@ -17,8 +17,7 @@ trap 'rm -rf "$tmp_dir"' EXIT
 domain_validator="$tmp_dir/validate-domain-contract"
 bash "$root_dir/scripts/build-contract-validator.sh" "$root_dir/scripts/validate-domain-contract.swift" "$domain_validator"
 
-# The domain gate must agree with the existing executable fixture gate.
-bash "$root_dir/tests/test-contract-fixtures.sh"
+# The executable fixture gate is its own leg (scripts/phase0-legs.list), so it is not re-run here.
 "$domain_validator" "$schema" "$fixtures"
 
 # Unknown operations are contractual errors and must fail closed.
