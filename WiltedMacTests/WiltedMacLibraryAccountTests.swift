@@ -352,12 +352,15 @@ final class WiltedMacLibraryAccountTests: XCTestCase {
         let held = HeldCall()
         await transport.setAfterPushHook { await held.hold() }
         try await seed(store)
-        controller.requestPublish()
+        // While the poller runs, a publish request waits for its next real 30 s round, so this runs that
+        // round (`tickRound`, what the poller calls) by hand; the push is held inside it.
+        let heldRound = Task { await controller.tickRound() }
         await held.waitUntilHeld()
 
         fixture.emit(.quarantineRequired(.signOut))
         try await eventually("quarantined") { model.libraryAccountStatus == .reviewRequired(.signOut) }
         await held.release()
+        await heldRound.value
         await controller.tickRound()
         let committed = await transport.committedSentToken
         XCTAssertNil(committed, "a send acknowledged after the change commits nothing locally")
@@ -467,6 +470,7 @@ final class WiltedMacLibraryAccountTests: XCTestCase {
     func testACheckThatFindsNoAccountKeepsSendingClosedWithAClearStatus() async throws {
         let (model, store) = try await launch(wiltedTemporaryDirectory("account-probe-none"))
         let fixture = WiltedMacLibraryAccountFixture()
+        fixture.probeDelay = .milliseconds(5)
         fixture.answerProbe(.noAccount)
         let controller = try startProbed(model, fixture)
         try await eventually("no account reported") { model.libraryAccountStatus == .noAccount }
@@ -474,7 +478,8 @@ final class WiltedMacLibraryAccountTests: XCTestCase {
         XCTAssertNil(controller.inbound?.poller)
         let binding = try await store.libraryAccountBinding()
         XCTAssertNil(binding, "no account binds nothing")
-        try await Task.sleep(for: .milliseconds(200))
+        // A re-check would come one probe delay after the first, so four delays is a window for it.
+        try await Task.sleep(for: fixture.probeDelay * 4)
         XCTAssertEqual(fixture.probes, 1, "a definite answer is not re-checked")
         XCTAssertEqual(model.libraryAccountStatus.map(String.init(describing:)), "no iCloud account")
 
@@ -487,12 +492,13 @@ final class WiltedMacLibraryAccountTests: XCTestCase {
     func testAnUnavailableCheckRetriesThenReportsTheAccountUnavailable() async throws {
         let (model, _) = try await launch(wiltedTemporaryDirectory("account-probe-unavailable"))
         let fixture = WiltedMacLibraryAccountFixture()
+        fixture.probeDelay = .milliseconds(5)
         fixture.answerProbe(.unavailable)
         let controller = try startProbed(model, fixture)
         try await eventually("retries exhausted") { fixture.probes == 3 }
         try await eventually("unavailable reported") { model.libraryAccountStatus == .accountUnavailable }
         XCTAssertFalse(controller.account?.gate.isOpen ?? true)
-        try await Task.sleep(for: .milliseconds(200))
+        try await Task.sleep(for: fixture.probeDelay * 4)
         XCTAssertEqual(fixture.probes, 3, "the check is bounded")
         await relaunchBoundary(model)
     }
