@@ -47,13 +47,22 @@ extension WiltedMacModelTests {
         XCTAssertNil(resolved, "a hosted test run must not migrate the owner's store")
     }
 
+    /// One parked bootstrap, observed two ways: the readout announces the
+    /// fingerprinting step before resolution returns (not after), and the
+    /// invalidation neither runs before the gate opens nor sees anything but
+    /// the resolved value, exactly once.
     func testTheReadoutNamesFingerprintingWhileResolutionIsStillInFlight() async throws {
         let directory = temporaryDirectory("fingerprint-in-flight")
         let released = FingerprintGate()
+        let invalidated = FingerprintRecorder()
         let model = WiltedMacModel(
             arguments: [], stateDirectoryOverride: directory,
             storeBootstrap: { url in try LocalLibraryStore(url: url) },
-            pipelineFingerprintResolution: { await released.wait(); return "build-fingerprint" },
+            pipelineFingerprintResolution: { await released.wait(); return "resolved-fingerprint" },
+            staleInvalidationOverride: { _, fingerprint in
+                await invalidated.record(fingerprint)
+                return PodcastPreparationInvalidationResult()
+            },
             invalidationRules: [PodcastPreparationInvalidationRule(
                 id: "test.readout-fingerprint", consequence: .resetPreparation, applies: { _ in true }
             )],
@@ -65,33 +74,14 @@ extension WiltedMacModelTests {
 
         // The step must be announced before resolution returns, not after.
         try await awaitCondition { steps.contains(.checkingPreparationFingerprint) }
+        try await awaitCondition { model.startupState.loadingStep == .checkingPreparationFingerprint }
         XCTAssertFalse(steps.contains(.closingInterruptedRuns),
                        "bootstrap must still be waiting on the fingerprint")
-        await released.open()
-        await model.waitForStoreBootstrap()
-        XCTAssertEqual(model.startupState, .ready)
-    }
-
-    func testBootstrapAwaitsAResolvedFingerprintBeforeInvalidating() async throws {
-        let directory = temporaryDirectory("fingerprint-await")
-        let released = FingerprintGate()
-        let invalidated = FingerprintRecorder()
-        let model = WiltedMacModel(
-            arguments: [], stateDirectoryOverride: directory,
-            storeBootstrap: { url in try LocalLibraryStore(url: url) },
-            pipelineFingerprintResolution: { await released.wait(); return "resolved-fingerprint" },
-            staleInvalidationOverride: { _, fingerprint in
-                await invalidated.record(fingerprint)
-                return PodcastPreparationInvalidationResult()
-            },
-            preferences: WiltedMacTestPreferences.ephemeral()
-        )
-        model.startStoreBootstrap()
-        try await awaitCondition { model.startupState.loadingStep == .checkingPreparationFingerprint }
         let beforeRelease = await invalidated.values
         XCTAssertEqual(beforeRelease, [], "invalidation ran before the fingerprint resolved")
         await released.open()
         await model.waitForStoreBootstrap()
+        XCTAssertEqual(model.startupState, .ready)
 
         let afterRelease = await invalidated.values
         XCTAssertEqual(afterRelease, ["resolved-fingerprint"],
@@ -185,32 +175,13 @@ extension WiltedMacModelTests {
         return (directory, model, episodeID, directory.appendingPathComponent("skip-\(suffix).m4a"))
     }
 
-    /// Skipping a started episode marks it finished and leaves every artifact
-    /// in place, the reversible exclusion the Larder mockup names.
-    func testSkippingAStartedEpisodeMarksItPlayedAndKeepsItsMedia() async throws {
-        let fixture = try await skipFixture("started")
-        let episode = try XCTUnwrap(fixture.model.episodes.first { $0.id == fixture.episodeID.rawValue })
-        fixture.model.installPlaybackStateForTesting(
-            episode: episode, isPlaying: false, position: 120, duration: 12
-        )
-        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.mediaURL.path))
-
-        fixture.model.skipEpisode(episode)
-        try await settle(fixture.model)
-        await fixture.model.waitForPodcastOperations()
-
-        let skipped = try XCTUnwrap(fixture.model.episodes.first { $0.id == fixture.episodeID.rawValue })
-        XCTAssertTrue(fixture.model.isEpisodeFinished(skipped),
-                      "a skipped episode is finished, so the Larder row cannot offer Play again")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.mediaURL.path),
-                      "skip must not delete the media the undo needs")
-        XCTAssertTrue(fixture.model.dismissedEpisodes.isEmpty, "skip is an exclusion, not a dismissal")
-        XCTAssertEqual(fixture.model.undoableSkip?.id, fixture.episodeID.rawValue)
-    }
-
     /// Completing a started Larder row must retire it immediately, otherwise
-    /// Feeds mistakes the completed episode for a new active row. Undo clears
-    /// that completion and makes the same row active again without a feed read.
+    /// Feeds mistakes the completed episode for a new active row. Skipping it
+    /// is the reversible exclusion the Larder mockup names: the episode is
+    /// finished and every artifact stays in place. Undo clears that completion
+    /// and makes the same row active again from the media already on disk,
+    /// without a feed read (no feed is reachable, so a network-dependent
+    /// restore would fail) and without starting playback.
     func testCompletingLarderRowRetiresItFromFeedsAndUndoRestoresIt() async throws {
         let fixture = try await skipFixture("retired-feeds")
         let episode = try XCTUnwrap(fixture.model.episodes.first { $0.id == fixture.episodeID.rawValue })
@@ -219,6 +190,7 @@ extension WiltedMacModelTests {
         )
         try await fixture.model.store?.addPodcastQueueEpisode(fixture.episodeID)
         await fixture.model.refreshPodcastQueueState()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.mediaURL.path))
         fixture.model.skipEpisode(episode)
         try await settle(fixture.model)
         await fixture.model.waitForPodcastOperations()
@@ -232,6 +204,14 @@ extension WiltedMacModelTests {
                        "a completed Larder row must not remain new in Feeds")
 
         let skipped = try XCTUnwrap(fixture.model.episodes.first { $0.id == episode.id })
+        XCTAssertTrue(skipped.isPlayed)
+        XCTAssertTrue(fixture.model.isEpisodeFinished(skipped),
+                      "a skipped episode is finished, so the Larder row cannot offer Play again")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.mediaURL.path),
+                      "skip must not delete the media the undo needs")
+        XCTAssertTrue(fixture.model.dismissedEpisodes.isEmpty, "skip is an exclusion, not a dismissal")
+        XCTAssertEqual(fixture.model.undoableSkip?.id, fixture.episodeID.rawValue)
+
         fixture.model.undoSkipEpisode(skipped)
         try await settle(fixture.model)
         await fixture.model.waitForPlaybackOperationForTesting()
@@ -242,6 +222,12 @@ extension WiltedMacModelTests {
         XCTAssertNil(restoredListening?.completedAt)
         XCTAssertTrue(fixture.model.podcastQueueIDs.contains(episode.id),
                       "Undo restores its prior Larder membership without starting playback")
+        XCTAssertNil(fixture.model.undoableSkip)
+        let restored = try XCTUnwrap(fixture.model.episodes.first { $0.id == fixture.episodeID.rawValue })
+        XCTAssertFalse(restored.isPlayed, "undo clears the listening record it wrote")
+        XCTAssertNil(fixture.model.currentPodcastEpisodeID, "Undo never starts retained audio")
+        XCTAssertFalse(fixture.model.isPlaying)
+        XCTAssertNil(fixture.model.playbackError)
     }
 
     /// A skip on an episode that was never started changes nothing about it.
@@ -264,32 +250,6 @@ extension WiltedMacModelTests {
         XCTAssertFalse(stored.isPlayed, "nothing may be marked finished")
         XCTAssertNil(stored.retiredAt, "nothing may be retired")
         XCTAssertEqual(stored.downloadState, .completed)
-    }
-
-    /// Undo Skip restores the episode and plays it from the media already on
-    /// disk; no feed is reachable, so a network-dependent restore would fail.
-    func testUndoSkipRestoresPlaybackFromLocalMediaWithoutNetwork() async throws {
-        let fixture = try await skipFixture("undo")
-        let episode = try XCTUnwrap(fixture.model.episodes.first { $0.id == fixture.episodeID.rawValue })
-        fixture.model.installPlaybackStateForTesting(
-            episode: episode, isPlaying: false, position: 120, duration: 12
-        )
-
-        fixture.model.skipEpisode(episode)
-        try await settle(fixture.model)
-        let skipped = try XCTUnwrap(fixture.model.episodes.first { $0.id == fixture.episodeID.rawValue })
-        XCTAssertTrue(skipped.isPlayed)
-
-        fixture.model.undoSkipEpisode(skipped)
-        try await settle(fixture.model)
-        await fixture.model.waitForPlaybackOperationForTesting()
-
-        XCTAssertNil(fixture.model.undoableSkip)
-        let restored = try XCTUnwrap(fixture.model.episodes.first { $0.id == fixture.episodeID.rawValue })
-        XCTAssertFalse(restored.isPlayed, "undo clears the listening record it wrote")
-        XCTAssertNil(fixture.model.currentPodcastEpisodeID, "Undo never starts retained audio")
-        XCTAssertFalse(fixture.model.isPlaying)
-        XCTAssertNil(fixture.model.playbackError)
     }
 
     func testTheSkipButtonCallsTheReversibleExclusionNotRemoval() throws {
