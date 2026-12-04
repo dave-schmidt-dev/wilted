@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import os
 import shutil
 import signal
@@ -182,7 +183,7 @@ class BuildWithCacheTests(unittest.TestCase):
         lock.parent.mkdir(parents=True, exist_ok=True)
         with lock.open("a") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
-            self.env["WILTED_BUILD_LOCK_TIMEOUT_SECONDS"] = "2"
+            self.env["WILTED_BUILD_LOCK_TIMEOUT_SECONDS"] = "0.3"
             bounded = self.run_helper("run", "swiftpm", key, "--", "swift", "build", timeout=15)
             self.assertNotEqual(bounded.returncode, 0)
             self.assertIn("lock-timeout", bounded.stderr)
@@ -401,7 +402,6 @@ class BuildWithCacheTests(unittest.TestCase):
         shutil.copy(HELPER, scripts / "build-with-cache.py")
         shutil.copy(ROOT / "scripts/test-phase0.sh", scripts / "test-phase0.sh")
         shutil.copy(ROOT / "scripts/run-bounded.py", scripts / "run-bounded-real.py")
-        reexec_record = self.temp_path / "reexec-deadline.txt"
         (self.bin_dir / "python3").write_text(
             "#!/bin/sh\n"
             "if [ \"${1:-}\" = \"$REEXEC_RUNNER\" ]; then\n"
@@ -429,14 +429,14 @@ class BuildWithCacheTests(unittest.TestCase):
             "  source \"$repo_root/scripts/lib/test-runner.sh\"\n"
             "  wilted_reexec_bounded \"${BASH_SOURCE[0]}\" \"$@\"\n"
             "fi\n"
-            "exec python3 \"$repo_root/scripts/build-with-cache.py\" run swiftpm deadline-collision -- swift test\n",
+            "exec python3 \"$repo_root/scripts/build-with-cache.py\" run swiftpm \"$DEADLINE_KEY\" -- swift test\n",
             encoding="utf-8",
         )
         (scripts / "entry.sh").chmod(0o755)
         (scripts / "phase-entry.sh").write_text(
             "#!/usr/bin/env bash\nset -euo pipefail\n"
             "repo_root=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")/..\" && pwd)\"\n"
-            "exec python3 \"$repo_root/scripts/build-with-cache.py\" run swiftpm phase-deadline-collision -- swift test\n",
+            "exec python3 \"$repo_root/scripts/build-with-cache.py\" run swiftpm \"$DEADLINE_KEY\" -- swift test\n",
             encoding="utf-8",
         )
         (scripts / "phase-entry.sh").chmod(0o755)
@@ -466,12 +466,11 @@ class BuildWithCacheTests(unittest.TestCase):
                 msg=f"build timeout must deduct measured cleanup time: {work_rows}",
             )
 
-        def invoke(extra: dict[str, str], expected: tuple[str, str], status: int = 0) -> None:
-            deadline_record = self.temp_path / f"deadline-{expected[0]}-{expected[1]}.txt"
-            swift_record = self.temp_path / f"swift-{expected[0]}-{expected[1]}.txt"
-            deadline_record.unlink(missing_ok=True)
-            swift_record.unlink(missing_ok=True)
-            reexec_record.unlink(missing_ok=True)
+        def invoke(case: str, extra: dict[str, str], expected: tuple[str, str],
+                   status: int = 0) -> None:
+            deadline_record = self.temp_path / f"deadline-{case}.txt"
+            swift_record = self.temp_path / f"swift-{case}.txt"
+            reexec_record = self.temp_path / f"reexec-deadline-{case}.txt"
             env = self.env.copy()
             for name in (
                 "WILTED_BOUNDED_ENTRY", "WILTED_TEST_TIMEOUT_SECONDS",
@@ -479,6 +478,7 @@ class BuildWithCacheTests(unittest.TestCase):
             ):
                 env.pop(name, None)
             env |= {
+                "DEADLINE_KEY": f"deadline-collision-{case}",
                 "DEADLINE_RECORD": str(deadline_record),
                 "REEXEC_RECORD": str(reexec_record),
                 "REEXEC_RUNNER": str(scripts / "run-bounded.py"),
@@ -500,12 +500,10 @@ class BuildWithCacheTests(unittest.TestCase):
             ])
             self.assertEqual(swift_record.read_text(), extra.get("WILTED_TEST_TIMEOUT_SECONDS", "absent"))
 
-        def invoke_phase(extra: dict[str, str], command_timeout: str) -> None:
-            deadline_record = self.temp_path / f"phase-deadline-{command_timeout}.txt"
-            swift_record = self.temp_path / f"phase-swift-{command_timeout}.txt"
-            phase_tmp = self.temp_path / f"phase-tmp-{command_timeout}"
-            deadline_record.unlink(missing_ok=True)
-            swift_record.unlink(missing_ok=True)
+        def invoke_phase(case: str, extra: dict[str, str], command_timeout: str) -> None:
+            deadline_record = self.temp_path / f"phase-deadline-{case}.txt"
+            swift_record = self.temp_path / f"phase-swift-{case}.txt"
+            phase_tmp = self.temp_path / f"phase-tmp-{case}"
             phase_tmp.mkdir()
             env = self.env.copy()
             for name in (
@@ -514,6 +512,7 @@ class BuildWithCacheTests(unittest.TestCase):
             ):
                 env.pop(name, None)
             env |= {
+                "DEADLINE_KEY": f"phase-deadline-collision-{case}",
                 "DEADLINE_RECORD": str(deadline_record),
                 "SWIFT_RECORD": str(swift_record),
                 "SWIFT_EXIT_STATUS": "0",
@@ -536,12 +535,24 @@ class BuildWithCacheTests(unittest.TestCase):
             self.assertEqual(swift_record.read_text(), extra.get("WILTED_TEST_TIMEOUT_SECONDS", "absent"))
             self.assertFalse(any(phase_tmp.iterdir()), "phase fixture left a temp directory")
 
-        invoke({}, ("1800", "300"))
-        invoke({"WILTED_TEST_TIMEOUT_SECONDS": "17"}, ("1800", "17"))
-        invoke({"WILTED_TEST_RUNNER_TIMEOUT_SECONDS": "9"}, ("9", "300"))
-        invoke({}, ("1800", "300"), status=23)
-        invoke_phase({}, "300")
-        invoke_phase({"WILTED_TEST_TIMEOUT_SECONDS": "17"}, "17")
+        # Each case has its own key, records and temp directory, so the six chains
+        # run side by side. result() re-raises any assertion failure from a case.
+        cases = {
+            "default": lambda: invoke("default", {}, ("1800", "300")),
+            "test-timeout": lambda: invoke(
+                "test-timeout", {"WILTED_TEST_TIMEOUT_SECONDS": "17"}, ("1800", "17")),
+            "runner-timeout": lambda: invoke(
+                "runner-timeout", {"WILTED_TEST_RUNNER_TIMEOUT_SECONDS": "9"}, ("9", "300")),
+            "failing-child": lambda: invoke("failing-child", {}, ("1800", "300"), status=23),
+            "phase-default": lambda: invoke_phase("default", {}, "300"),
+            "phase-test-timeout": lambda: invoke_phase(
+                "test-timeout", {"WILTED_TEST_TIMEOUT_SECONDS": "17"}, "17"),
+        }
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(cases)) as pool:
+            futures = {name: pool.submit(run) for name, run in cases.items()}
+            for name, future in futures.items():
+                with self.subTest(case=name):
+                    future.result()
 
     def test_native_xcode_keys_build_independently(self) -> None:
         first_key = f"native-first-fixture-{os.getpid()}"
@@ -648,63 +659,65 @@ class BuildWithCacheTests(unittest.TestCase):
             self.assert_installer_xcode_labels_share_a_lock()
 
     def assert_installer_xcode_labels_share_a_lock(self) -> None:
+        self.assert_second_build_waits_for_first("xcode", ("xcodebuild",), "first", "second")
+
+    def assert_second_build_waits_for_first(
+        self, kind: str, tool: tuple[str, ...], first_key: str, second_key: str,
+    ) -> None:
+        """Hold the first build on a release barrier until the second reports waiting."""
+        release = self.temp_path / f"{kind}-{first_key}.release"
         first = subprocess.Popen(
-            [PYTHON, str(HELPER), "run", "xcode", "first", "--", "xcodebuild",
-             "--sleep-seconds", "1.3"],
+            [PYTHON, str(HELPER), "run", kind, first_key, "--", *tool,
+             "--wait-release", str(release)],
             cwd=ROOT, env=self.env, text=True,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
-        try:
-            deadline = time.monotonic() + 5
-            while not self.read_events() and time.monotonic() < deadline:
-                time.sleep(0.02)
-            if not self.read_events():
-                if first.poll() is None:
-                    first.terminate()
-                _, first_stderr = first.communicate(timeout=5)
-                self.fail(f"first fake Xcode build did not start: {first_stderr}")
-            second = self.run_helper(
-                "run", "xcode", "second", "--", "xcodebuild", timeout=8
-            )
-            _, first_stderr = first.communicate(timeout=5)
-            self.assertEqual(first.returncode, 0, first_stderr)
-            self.assertEqual(second.returncode, 0, second.stderr)
-            self.assertIn("waiting kind=xcode", second.stderr)
-        finally:
-            if first.poll() is None:
-                first.terminate()
-                first.communicate(timeout=5)
+        second = None
+        with (self.temp_path / f"{kind}-{second_key}.stderr").open("w+") as second_log:
+            try:
+                deadline = time.monotonic() + 5
+                while not self.read_events() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                if not self.read_events():
+                    if first.poll() is None:
+                        first.terminate()
+                    _, first_stderr = first.communicate(timeout=5)
+                    self.fail(f"first fake {kind} build did not start: {first_stderr}")
+                second = subprocess.Popen(
+                    [PYTHON, str(HELPER), "run", kind, second_key, "--", *tool],
+                    cwd=ROOT, env=self.env, text=True,
+                    stdout=subprocess.PIPE, stderr=second_log,
+                )
+                deadline = time.monotonic() + 8
+                while time.monotonic() < deadline:
+                    second_log.seek(0)
+                    if f"waiting kind={kind}" in second_log.read():
+                        break
+                    time.sleep(0.02)
+                else:
+                    self.fail("second build never reported lock contention")
+                self.assertIsNone(second.poll(), "second build ran while the first held the lock")
+                self.assertEqual(len(self.read_events()), 1)
+                release.touch()
+                _, first_stderr = first.communicate(timeout=8)
+                second.communicate(timeout=8)
+                second_log.seek(0)
+                second_stderr = second_log.read()
+                self.assertEqual(first.returncode, 0, first_stderr)
+                self.assertEqual(second.returncode, 0, second_stderr)
+                self.assertIn(f"waiting kind={kind}", second_stderr)
+                self.assertEqual(len(self.read_events()), 2)
+            finally:
+                release.touch()
+                for process in (first, second):
+                    if process is not None and process.poll() is None:
+                        process.terminate()
+                        process.communicate(timeout=5)
 
     def test_same_key_waits_and_reports_contention(self) -> None:
         key = f"test-lock-{os.getpid()}"
         self.track_fixture_cache("swiftpm", key)
-        first = subprocess.Popen(
-            [PYTHON, str(HELPER), "run", "swiftpm", key, "--", "swift", "build",
-             "--sleep-seconds", "1.3"],
-            cwd=ROOT,
-            env=self.env,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        try:
-            deadline = time.monotonic() + 5
-            while not self.read_events() and time.monotonic() < deadline:
-                time.sleep(0.02)
-            self.assertTrue(self.read_events(), "first fake build did not start")
-
-            second = self.run_helper(
-                "run", "swiftpm", key, "--", "swift", "build", timeout=8
-            )
-            first_stdout, first_stderr = first.communicate(timeout=5)
-            self.assertEqual(first.returncode, 0, first_stderr)
-            self.assertEqual(second.returncode, 0, second.stderr)
-            self.assertIn("waiting kind=swiftpm", second.stderr)
-            self.assertEqual(len(self.read_events()), 2)
-        finally:
-            if first.poll() is None:
-                first.terminate()
-                first.communicate(timeout=5)
+        self.assert_second_build_waits_for_first("swiftpm", ("swift", "build"), key, key)
 
 
 if __name__ == "__main__":

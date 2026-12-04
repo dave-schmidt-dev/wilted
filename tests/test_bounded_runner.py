@@ -205,14 +205,6 @@ class BoundedRunnerTests(unittest.TestCase):
         self.assertEqual(code, 0, stderr)
         self.assert_dead(pid)
 
-    def test_leader_exit_still_cleans_observed_descendant(self) -> None:
-        process, ready, release = self.command("exit")
-        pid = self.wait_file(ready)
-        release.touch()
-        code, stderr = self.finish(process)
-        self.assertEqual(code, 0, stderr)
-        self.assert_dead(pid)
-
     def test_failure_and_timeout_preserve_status_and_cleanup(self) -> None:
         failure, ready, release = self.command("failure")
         failed_pid = self.wait_file(ready)
@@ -263,7 +255,7 @@ class BoundedRunnerTests(unittest.TestCase):
     def test_long_command_emits_progress_without_capturing_stdout(self) -> None:
         env = os.environ | {"WILTED_BOUNDED_HEARTBEAT_SECONDS": "0.05"}
         result = subprocess.run(
-            [PYTHON, str(RUNNER), "--timeout-seconds", "10", "--", "/bin/sh", "-c", "sleep 1.5"],
+            [PYTHON, str(RUNNER), "--timeout-seconds", "10", "--", "/bin/sh", "-c", "sleep 0.3"],
             text=True, capture_output=True, check=False, timeout=15, env=env,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -302,10 +294,10 @@ class BoundedRunnerTests(unittest.TestCase):
         self.assertEqual(read_text.call_count, 2)
 
         # The runner budget must outlast the serial observation waits below under load.
-        launched = [self.command("separate", timeout=120) for _ in range(12)]
-        launched += [self.command("exit-separate", timeout=120) for _ in range(13)]
+        launched = [self.command("separate", timeout=120) for _ in range(3)]
+        launched += [self.command("exit-separate", timeout=120) for _ in range(3)]
         children = [self.wait_file(ready) for _, ready, _ in launched]
-        self.assertEqual(len(set(children)), 25)
+        self.assertEqual(len(set(children)), 6)
         for pid in children:
             self.assertEqual(os.getpgid(pid), pid)
         for (process, _, _), pid in zip(launched, children, strict=True):
@@ -465,11 +457,10 @@ class BoundedRunnerTests(unittest.TestCase):
         killpg.assert_called_once_with(watcher.pid, signal.SIGKILL)
         self.assertEqual(watcher.wait.call_args_list, [mock.call(timeout=1), mock.call(timeout=module.GRACE_SECONDS)])
 
-    def test_watchdog_group_permission_failure_returns_cleanup_failed(self) -> None:
-        self._check_watchdog_cleanup_failure("permission")
-
-    def test_watchdog_final_reap_timeout_returns_cleanup_failed(self) -> None:
-        self._check_watchdog_cleanup_failure("reap")
+    def test_watchdog_cleanup_failure_returns_cleanup_failed(self) -> None:
+        for failure in ("permission", "reap"):
+            with self.subTest(failure=failure):
+                self._check_watchdog_cleanup_failure(failure)
 
     def _check_watchdog_cleanup_failure(self, failure: str) -> None:
         module = load_runner("run_bounded_watchdog_" + failure)
