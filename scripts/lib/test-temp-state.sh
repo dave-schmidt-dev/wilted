@@ -347,7 +347,8 @@ _wilted_full_run_worker() {
         "$wilted_full_run_wait_elapsed" "$wilted_full_run_wait_owner" "$wilted_full_run_wait_age" "$wilted_full_run_lock_timeout" >&2
       wilted_full_run_wait_next=$(( wilted_full_run_wait_elapsed + 10 ))
     fi
-    sleep 1
+    # Poll interval; tests may shorten it. The default stays one second.
+    sleep "${WILTED_FULL_RUN_LOCK_POLL_SECONDS:-1}"
   done
   wilted_full_run_lock_owned=1
   # Write the record atomically so an observer never reads an empty pid file.
