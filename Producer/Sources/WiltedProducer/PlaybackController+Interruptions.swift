@@ -314,10 +314,21 @@ extension PlaybackController {
     func interruptionSnapshot() -> PlaybackSnapshot? {
         guard let engine = interruptions, let itemID, let revisionID else { return nil }
         var generation = commandGeneration
-        if speechHeld, let hold = engine.holdPosition, abs(backend.currentTime - hold) > 0.05 { generation &+= 1 }
+        if speechHeld, let hold = engine.holdPosition {
+            let currentPosition = backend.currentTime
+            if abs(currentPosition - hold) > 0.05,
+               !playheadWrappedAtEnd(holdPosition: hold, currentPosition: currentPosition) {
+                generation &+= 1
+            }
+        }
         return PlaybackSnapshot(
             entryID: itemID, revisionID: revisionID, positionSeconds: livePositionSeconds,
             commandGeneration: generation, isPlaying: backend.isPlaying, now: engine.clock.now())
+    }
+
+    /// A backend can report zero after reaching EOF while a speech hold is active.
+    private func playheadWrappedAtEnd(holdPosition: TimeInterval, currentPosition: TimeInterval) -> Bool {
+        holdPosition >= durationSeconds - 0.5 && currentPosition <= 0.05
     }
 
     private func process(_ event: InterruptionEvent) {

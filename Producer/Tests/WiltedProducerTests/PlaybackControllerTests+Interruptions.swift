@@ -72,12 +72,16 @@ final class InterruptionBackend: PlaybackBackend {
     var isPlaying = false
     var rate: Float = 1
     var volume: Float = 1
+    var resetsPositionWhenPaused = false
     var loadedGeneration: UInt64 = 0
     var completionHandler: (@MainActor @Sendable (UInt64, Bool) -> Void)?
     var playCount = 0
     func load(url: URL) throws { loadedGeneration += 1; currentTime = 0; isPlaying = false }
     func play() -> Bool { playCount += 1; isPlaying = true; return true }
-    func pause() { isPlaying = false }
+    func pause() {
+        isPlaying = false
+        if resetsPositionWhenPaused { currentTime = 0 }
+    }
     func stop() { isPlaying = false }
 }
 
@@ -139,6 +143,31 @@ extension PlaybackControllerTests {
                                root: path.deletingLastPathComponent())
     }
 
+    func podcastInterruptionRig(name: String = #function) async throws -> (rig: InterruptionRig, successorID: ItemID) {
+        let path = storeURL(name)
+        let root = path.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let store = try LocalLibraryStore(url: path)
+        let first = try await queueRevision(index: 7, root: root, store: store)
+        let second = try await queueRevision(index: 8, root: root, store: store)
+        try await store.replacePodcastQueue(try PodcastQueueState(
+            episodeIDs: [first.revision.itemID, second.revision.itemID],
+            currentEpisodeID: first.revision.itemID
+        ))
+        let backend = InterruptionBackend()
+        let controller = PlaybackController(store: store, backend: backend)
+        await controller.restorePodcastQueue()
+        let speaker = StubSpeaker()
+        let wall = TestWallClock()
+        let route = InterruptionRoute()
+        controller.enableInterruptions(speaker: speaker, clock: wall.clock, routeSource: route)
+        return (
+            InterruptionRig(controller: controller, backend: backend, route: route, speaker: speaker, wall: wall,
+                            root: root),
+            second.revision.itemID
+        )
+    }
+
     func bulletin(
         _ id: String, _ kind: BulletinKind = .alert, _ severity: BulletinSeverity = .extreme, at now: Date
     ) throws -> Bulletin {
@@ -167,6 +196,46 @@ extension PlaybackControllerTests {
         XCTAssertEqual(rig.backend.currentTime, 10, accuracy: 0.0001, "at the position it was held at")
         XCTAssertNil(controller.speakingBulletin)
         XCTAssertTrue(controller.isPlaying)
+    }
+
+    func testHeadlineAtEpisodeEndRestoresAfterPauseResetsTheBackendPosition() async throws {
+        let (rig, successorID) = try await podcastInterruptionRig()
+        defer { try? FileManager.default.removeItem(at: rig.root) }
+        try rig.controller.play()
+        rig.backend.currentTime = rig.backend.duration - 0.136
+        rig.backend.resetsPositionWhenPaused = true
+
+        rig.controller.deliverBulletin(try bulletin("last-headline", .headline, .unknown, at: rig.wall.now))
+        rig.controller.adBreakReached()
+        XCTAssertEqual(rig.backend.currentTime, 0, "the backend resets its cursor as the hold begins")
+
+        rig.speaker.finishSpeaking()
+        XCTAssertTrue(rig.backend.isPlaying, "playback resumes after the headline")
+        XCTAssertEqual(rig.backend.currentTime, rig.backend.duration - 0.136, accuracy: 0.0001)
+
+        rig.backend.completionHandler?(rig.backend.loadedGeneration, true)
+        await waitUntil { rig.controller.itemID == successorID }
+        XCTAssertEqual(rig.controller.itemID, successorID, "natural completion loads the queued successor")
+        XCTAssertTrue(rig.backend.isPlaying, "the successor starts automatically")
+    }
+
+    func testHeadlineAtEpisodeEndRestoresAfterTheBackendWrapsToZeroDuringSpeech() async throws {
+        let (rig, successorID) = try await podcastInterruptionRig()
+        defer { try? FileManager.default.removeItem(at: rig.root) }
+        try rig.controller.play()
+        rig.backend.currentTime = rig.backend.duration - 0.136
+
+        rig.controller.deliverBulletin(try bulletin("last-headline", .headline, .unknown, at: rig.wall.now))
+        rig.controller.adBreakReached()
+        rig.backend.currentTime = 0 // The paused player reports an EOF wrap during the headline.
+        rig.speaker.finishSpeaking()
+
+        XCTAssertTrue(rig.backend.isPlaying, "playback resumes after the headline")
+        XCTAssertEqual(rig.backend.currentTime, rig.backend.duration - 0.136, accuracy: 0.0001)
+
+        rig.backend.completionHandler?(rig.backend.loadedGeneration, true)
+        await waitUntil { rig.controller.itemID == successorID }
+        XCTAssertEqual(rig.controller.itemID, successorID, "natural completion loads the queued successor")
     }
 
     func testHeadlineSpeakerReceivesTheCurrentPlaybackVolume() async throws {
