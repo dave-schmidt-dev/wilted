@@ -102,6 +102,22 @@ enum LibraryShowSettingPin {
         guard let basedOnRevision else { return false }
         return statsRevision < basedOnRevision
     }
+
+    /// Whether an applied-edit pin ends for one show after a stats read. The Mac caught up when its
+    /// revision reached the applied one. It was reset when its revision is below the edit's base,
+    /// or when it lists no entry for a show whose edit was based on a real revision (above zero).
+    /// An absent entry for an edit based on revision 0 is still projection lag, so the pin stays.
+    static func clears(
+        appliedRevision: Int64, statsRevision: Int64?, basedOnRevision: Int64?,
+        statsRead: Bool, macSupportsSetting: Bool
+    ) -> Bool {
+        guard let statsRevision else {
+            guard statsRead, macSupportsSetting, let basedOnRevision else { return false }
+            return basedOnRevision > 0
+        }
+        return statsRevision >= appliedRevision
+            || macReset(statsRevision: statsRevision, basedOnRevision: basedOnRevision)
+    }
 }
 
 extension LibraryShowStartOffsetOutbox.Saved {

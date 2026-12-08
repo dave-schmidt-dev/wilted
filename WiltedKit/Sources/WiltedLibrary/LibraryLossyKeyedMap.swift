@@ -17,6 +17,8 @@ public enum LibraryRawJSON: Codable, Equatable, Sendable {
     case null
     case bool(Bool)
     case integer(Int64)
+    /// An integer above `Int64.max`, kept exact instead of rounded to a Double.
+    case unsigned(UInt64)
     case number(Double)
     case string(String)
     case array([LibraryRawJSON])
@@ -27,6 +29,7 @@ public enum LibraryRawJSON: Codable, Equatable, Sendable {
         if single.decodeNil() { self = .null }
         else if let value = try? single.decode(Bool.self) { self = .bool(value) }
         else if let value = try? single.decode(Int64.self) { self = .integer(value) }
+        else if let value = try? single.decode(UInt64.self) { self = .unsigned(value) }
         else if let value = try? single.decode(Double.self) { self = .number(value) }
         else if let value = try? single.decode(String.self) { self = .string(value) }
         else if let value = try? single.decode([LibraryRawJSON].self) { self = .array(value) }
@@ -39,6 +42,7 @@ public enum LibraryRawJSON: Codable, Equatable, Sendable {
         case .null: try single.encodeNil()
         case let .bool(value): try single.encode(value)
         case let .integer(value): try single.encode(value)
+        case let .unsigned(value): try single.encode(value)
         case let .number(value): try single.encode(value)
         case let .string(value): try single.encode(value)
         case let .array(value): try single.encode(value)

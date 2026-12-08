@@ -18,6 +18,7 @@ extension LibraryAppModel {
             showStartOffsetOwnerToken = saved.ownerToken
             showStartOffsetRestoredOwner = saved.ownerToken
             showStartOffsets = saved.offsets
+            showStartOffsetRawEntries = saved.rawOffsets
             var commands = Dictionary(saved.commands.map { ($0.feedID, $0) }, uniquingKeysWith: { _, latest in latest })
             var recoveredReservation = false
             for feedID in commands.keys.sorted() {
@@ -59,6 +60,7 @@ extension LibraryAppModel {
         showStartOffsetOwnerToken = owner
         showStartOffsetRestoredOwner = owner
         showStartOffsets = [:]
+        showStartOffsetRawEntries = [:]
         showStartOffsetCommands = [:]
         showStartOffsetNotices = [:]
         macSupportsShowStartOffsets = nil
@@ -70,7 +72,8 @@ extension LibraryAppModel {
         guard showStartOffsetOutboxWritable else { return false }
         let saved = LibraryShowStartOffsetOutbox.Saved(
             ownerToken: showStartOffsetOwnerToken, offsets: showStartOffsets,
-            commands: showStartOffsetCommands.values.sorted { $0.intent.id < $1.intent.id })
+            commands: showStartOffsetCommands.values.sorted { $0.intent.id < $1.intent.id },
+            rawOffsets: showStartOffsetRawEntries)
         do {
             try showStartOffsetOutbox.save(saved)
             return true
@@ -153,6 +156,9 @@ extension LibraryAppModel {
             showStartOffsetNotices[feedID.rawValue] = "Could not refresh your Mac’s show settings. Try Apply again."
             return
         }
+        // A newer edit may have replaced the conflicted command while the refresh was awaited.
+        guard let current = showStartOffsetCommands[feedID.rawValue], current.conflict,
+              current.intent.id == command.intent.id else { return }
         await setShowStartOffset(seconds, for: feedID)
     }
 
@@ -215,10 +221,10 @@ extension LibraryAppModel {
             macSupportsShowStartOffsets = stats == nil ? nil : actions.contains("setShowStartOffset")
             for (feedID, command) in showStartOffsetCommands {
                 guard let appliedRevision = command.appliedRevision,
-                      let authoritative = showStartOffsets[feedID],
-                      authoritative.revision >= appliedRevision
-                        || LibraryShowSettingPin.macReset(
-                            statsRevision: authoritative.revision, basedOnRevision: command.basedOnRevision)
+                      LibraryShowSettingPin.clears(
+                        appliedRevision: appliedRevision, statsRevision: showStartOffsets[feedID]?.revision,
+                        basedOnRevision: command.basedOnRevision, statsRead: stats != nil,
+                        macSupportsSetting: macSupportsShowStartOffsets == true)
                 else { continue }
                 showStartOffsetCommands.removeValue(forKey: feedID)
                 showStartOffsetNotices[feedID] = nil

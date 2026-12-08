@@ -123,6 +123,8 @@ final class LibraryAppModel: ObservableObject {
     var showStartOffsetOwnerVerified = false
     var showStartOffsetOwnerToken: String?
     var showStartOffsetRestoredOwner: String?
+    /// Saved offset entries this build could not decode, kept for this owner and written back on every save.
+    var showStartOffsetRawEntries: [String: LibraryRawJSON] = [:]
     /// Per-feed sends reserved before transport suspension, to reject concurrent edits and retries.
     var showStartOffsetSendsInFlight: Set<String> = []
     /// Mac-authoritative per-show rates and their durable phone-side edits.
@@ -135,6 +137,8 @@ final class LibraryAppModel: ObservableObject {
     var showPlaybackSpeedOwnerVerified = false
     var showPlaybackSpeedOwnerToken: String?
     var showPlaybackSpeedRestoredOwner: String?
+    /// Saved speed entries this build could not decode, kept for this owner and written back on every save.
+    var showPlaybackSpeedRawEntries: [String: LibraryRawJSON] = [:]
     var showPlaybackSpeedSendsInFlight: Set<String> = []
     /// What is typed in the Add sheet, kept so closing the sheet does not lose it.
     @Published var addDraft = ""

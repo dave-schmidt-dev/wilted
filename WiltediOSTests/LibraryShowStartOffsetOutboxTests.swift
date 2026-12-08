@@ -162,7 +162,9 @@ final class LibraryShowStartOffsetOutboxTests: XCTestCase {
         let outboxURL: URL
     }
 
-    private func makeRig(initial: LibraryShowStartOffset?) async throws -> Rig {
+    private func makeRig(
+        initial: LibraryShowStartOffset?, rawOffsets: [String: LibraryRawJSON] = [:], script: OutboxSendScript? = nil
+    ) async throws -> Rig {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("show-offset-pin-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -175,11 +177,15 @@ final class LibraryShowStartOffsetOutboxTests: XCTestCase {
         try await mac.publishStats(LibraryStats(
             supportedIntentActions: ["setShowStartOffset"],
             showStartOffsets: initial.map { [feed.rawValue: $0] }))
-        let phone = InMemoryLibraryTransport(deviceID: "phone", server: server, verifiedOwnerToken: "fixture-owner")
+        let base = InMemoryLibraryTransport(deviceID: "phone", server: server, verifiedOwnerToken: "fixture-owner")
+        let phone: LibraryTransport = script.map { OutboxScriptedTransport(base: base, script: $0) } ?? base
         let suite = "show-offset-pin-\(UUID().uuidString)"
         let preferences = UserDefaults(suiteName: suite)!
         addTeardownBlock { preferences.removePersistentDomain(forName: suite) }
         let outboxURL = directory.appendingPathComponent("show-offsets.json")
+        if !rawOffsets.isEmpty {
+            try LibraryShowStartOffsetOutbox(url: outboxURL).save(.init(ownerToken: "fixture-owner", rawOffsets: rawOffsets))
+        }
         let model = LibraryAppModel(
             transport: phone, store: FileLibraryStore(url: directory.appendingPathComponent("library.json")),
             deviceID: "phone", preferences: preferences, showStartOffsetOutboxURL: outboxURL)
@@ -292,5 +298,70 @@ final class LibraryShowStartOffsetOutboxTests: XCTestCase {
         XCTAssertNotEqual(reapplied.intent.id, conflict.intent.id)
         XCTAssertEqual(reapplied.seconds, 90)
         XCTAssertEqual(reapplied.basedOnRevision, 7, "reapply refreshed stats before building the new command")
+    }
+
+    func testUndecodableOffsetEntrySurvivesRestoreAnUnrelatedEditAndSave() async throws {
+        let bad: [String: LibraryRawJSON] = ["feed-bad": .object(["feedID": .string("feed-bad"), "seconds": .string("soon"), "huge": .unsigned(UInt64.max)])]
+        let rig = try await makeRig(initial: nil, rawOffsets: bad)
+        await rig.model.setShowStartOffset(90, for: rig.feed)
+        XCTAssertNotNil(rig.model.showStartOffsetCommands[rig.feed.rawValue])
+        guard case let .saved(saved) = LibraryShowStartOffsetOutbox(url: rig.outboxURL).load() else {
+            return XCTFail("the outbox must stay readable")
+        }
+        XCTAssertEqual(saved.rawOffsets, bad, "a bad entry is written back after restore and an unrelated edit")
+        XCTAssertEqual(saved.commands.count, 1)
+    }
+
+    func testUndecodableOffsetEntryIsDroppedWithTheOwnerState() async throws {
+        let rig = try await makeRig(initial: nil, rawOffsets: ["feed-bad": .string("x")])
+        rig.model.discardShowStartOffsetsAfterAccountChange()
+        guard case let .saved(saved) = LibraryShowStartOffsetOutbox(url: rig.outboxURL).load() else {
+            return XCTFail("the outbox must stay readable")
+        }
+        XCTAssertTrue(saved.rawOffsets.isEmpty, "another owner's raw entries are cleared on an account reset")
+    }
+
+    func testMissingMacEntryForAPinnedEditBasedOnARevisionClearsAsAMacReset() async throws {
+        let rig = try await makeRig(initial: try LibraryShowStartOffset(feedID: try ItemID(rawValue: "feed-offset"), seconds: 30, revision: 5))
+        _ = try await applyEdit(rig, seconds: 90)
+        XCTAssertEqual(rig.model.showStartOffsetCommands[rig.feed.rawValue]?.appliedRevision, 6)
+
+        try await rig.mac.publishStats(LibraryStats(supportedIntentActions: ["setShowStartOffset"], showStartOffsets: [:]))
+        await refreshOffsets(rig)
+        XCTAssertNil(rig.model.showStartOffsetCommands[rig.feed.rawValue], "no Mac entry after a based-on revision is a reset")
+        await rig.model.setShowStartOffset(60, for: rig.feed)
+        XCTAssertEqual(rig.model.showStartOffsetCommands[rig.feed.rawValue]?.seconds, 60)
+    }
+
+    func testMissingMacEntryForAPinnedEditBasedOnZeroStaysPinnedAsLag() async throws {
+        let rig = try await makeRig(initial: nil)
+        _ = try await applyEdit(rig, seconds: 90)
+        XCTAssertEqual(rig.model.showStartOffsetCommands[rig.feed.rawValue]?.appliedRevision, 1)
+        await refreshOffsets(rig)
+        XCTAssertEqual(rig.model.showStartOffsetCommands[rig.feed.rawValue]?.appliedRevision, 1,
+                       "a missing entry for a revision-0 edit is projection lag")
+    }
+
+    func testReapplyDoesNotResendWhenANewerEditReplacedTheConflictDuringRefresh() async throws {
+        let script = OutboxSendScript(.deliver)
+        let rig = try await makeRig(initial: try LibraryShowStartOffset(feedID: try ItemID(rawValue: "feed-offset"), seconds: 30, revision: 4), script: script)
+        await rig.model.setShowStartOffset(90, for: rig.feed)
+        let conflict = try XCTUnwrap(rig.model.showStartOffsetCommands[rig.feed.rawValue])
+        rig.model.resolveShowStartOffsetOutcomes([try .rejected(
+            for: conflict.intent, reason: LibraryAppModel.showStartOffsetConflictReason, at: Date())])
+        script.runOnNextStatsRead { [model = rig.model, feed = rig.feed] in
+            await model.setShowStartOffset(120, for: feed)
+            if let newer = model.showStartOffsetCommands[feed.rawValue] {
+                model.resolveShowStartOffsetOutcomes([try! .rejected(
+                    for: newer.intent, reason: LibraryAppModel.showStartOffsetConflictReason, at: Date())])
+            }
+        }
+
+        await rig.model.reapplyShowStartOffset(for: rig.feed)
+
+        let current = try XCTUnwrap(rig.model.showStartOffsetCommands[rig.feed.rawValue])
+        XCTAssertEqual(current.seconds, 120, "the newer edit stays; the stale 90 is not reapplied")
+        XCTAssertNotEqual(current.intent.id, conflict.intent.id)
+        XCTAssertEqual(script.attempts.count, 2, "only the original and the newer edit were sent")
     }
 }
