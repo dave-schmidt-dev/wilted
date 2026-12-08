@@ -196,10 +196,9 @@ run_package_xctest_bundles() {
   for bundle in "${bundles[@]}"; do
     printf 'native.xctest.start label=%s bundle=%s\n' "$label" "$(basename "$bundle")"
     set +e
-    local cache_key="$(basename "$scratch_path")" extra_env=()
-    [[ -z "${WILTED_REAL_AUDIO_TESTS:-}" ]] || extra_env+=("WILTED_REAL_AUDIO_TESTS=$WILTED_REAL_AUDIO_TESTS")
+    local cache_key="$(basename "$scratch_path")"
     wilted_start_supervisor env WILTED_EOF_BOUNDED_RUNNER="$repo_root/scripts/run-bounded.py" \
-      WILTED_TEST_TIMEOUT_SECONDS="$native_leg_timeout_seconds" WILTED_WORK_PHASE=test "${extra_env[@]}" \
+      WILTED_TEST_TIMEOUT_SECONDS="$native_leg_timeout_seconds" WILTED_WORK_PHASE=test \
       python3 "$build_with_cache" run-tests swiftpm "$cache_key" -- xcrun xctest "$bundle" > >(tee -a "$log_path" >&2) 2>&1
     wilted_wait_active_supervisor
     bundle_status=$?

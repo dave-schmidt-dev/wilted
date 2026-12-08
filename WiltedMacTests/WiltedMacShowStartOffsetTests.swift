@@ -170,4 +170,3 @@ final class WiltedMacShowStartOffsetTests: XCTestCase {
         return (model, board, feedID)
     }
 }
-
