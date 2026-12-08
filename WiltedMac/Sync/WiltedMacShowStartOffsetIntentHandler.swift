@@ -31,28 +31,24 @@ actor WiltedMacShowStartOffsetIntentHandler {
     }
 
     /// Returns false for every other action so the regular sink can route it.
+    /// The outcome comes only from the store's complete receipt. A failed publish throws, so the
+    /// sink releases the intent and the next poll republishes the receipt's stored outcome.
     func applyIfOffset(_ intent: LibraryIntent) async throws -> Bool {
         guard case let .setShowStartOffset(feedID, seconds, basedOnRevision) = intent.action else { return false }
-        let generation = await transport.operationGeneration()
-        guard let owner = await ownerProvider(), !owner.isEmpty else {
-            throw WiltedMacLibraryAccountError.notApproved
-        }
-        guard await transport.operationGeneration() == generation,
-              await ownerProvider() == owner else { throw LibraryTransportError.superseded }
+        let fence = try await WiltedMacShowSettingCommandFence.capture(source: sessionSource)
+        try await fence.check()
         guard try await feedValidator(feedID) else {
-            guard await transport.operationGeneration() == generation,
-                  await ownerProvider() == owner else { throw LibraryTransportError.superseded }
+            try await fence.check()
             let rejected = try IntentOutcome.rejected(for: intent, reason: IntentOutcome.reasonNotApplicable, at: now())
             try await transport.publishIntentOutcome(rejected)
+            try await fence.check()
             return true
         }
-        guard await transport.operationGeneration() == generation,
-              await ownerProvider() == owner else { throw LibraryTransportError.superseded }
+        try await fence.check()
         let result = try await store.apply(
-            commandID: intent.id, owner: owner, feedID: feedID,
-            seconds: seconds, basedOnRevision: basedOnRevision)
-        guard await transport.operationGeneration() == generation,
-              await ownerProvider() == owner else { throw LibraryTransportError.superseded }
+            commandID: intent.id, owner: fence.owner, feedID: feedID,
+            seconds: seconds, basedOnRevision: basedOnRevision, fence: fence)
+        try await fence.check()
         let outcome: IntentOutcome
         switch result {
         case .applied:
@@ -61,9 +57,15 @@ actor WiltedMacShowStartOffsetIntentHandler {
         case .conflict:
             outcome = try .rejected(for: intent, reason: Self.conflictReason, at: now())
         }
+        try await fence.check()
         try await transport.publishIntentOutcome(outcome)
-        guard await transport.operationGeneration() == generation,
-              await ownerProvider() == owner else { throw LibraryTransportError.superseded }
+        try await fence.check()
         return true
+    }
+
+    private var sessionSource: WiltedMacShowSettingCommandFence.Source {
+        let transport = transport
+        let ownerProvider = ownerProvider
+        return { .init(owner: await ownerProvider(), generation: await transport.operationGeneration(), identity: nil) }
     }
 }

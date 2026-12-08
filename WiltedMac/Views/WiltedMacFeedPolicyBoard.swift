@@ -50,6 +50,8 @@ final class WiltedMacFeedPolicyBoard {
     var showPlaybackSpeedResetRevisions: [String: Int64] = [:]
     @ObservationIgnored var showStartOffsetEditTasks: [String: Task<LibraryShowStartOffset?, Never>] = [:]
     @ObservationIgnored var showPlaybackSpeedEditTasks: [String: Task<LibraryShowPlaybackSpeed?, Never>] = [:]
+    /// Test seam: runs after a show-setting edit captured its fence and before it writes.
+    @ObservationIgnored var beforeShowSettingWrite: (@MainActor () async -> Void)?
     @ObservationIgnored private var rules: [String: EpisodeMatchRules] = [:]
     @ObservationIgnored private var editors: [String: WiltedMacFeedRulesEditor] = [:]
     @ObservationIgnored private var writeChain: Task<Void, Never>?
@@ -140,9 +142,11 @@ final class WiltedMacFeedPolicyBoard {
         if current.speed == speed { return current }
         let result: WiltedMacShowPlaybackSpeedApplyResult
         do {
+            let fence = try await model.showSettingFence(owner: owner)
+            await beforeShowSettingWrite?()
             result = try await WiltedMacShowPlaybackSpeedStore(store: store).apply(
                 commandID: UUID().uuidString, owner: owner, feedID: id,
-                speed: speed, basedOnRevision: current.revision)
+                speed: speed, basedOnRevision: current.revision, fence: fence)
         } catch {
             Self.log.error("show playback speed save failed: \(LogSafeError.describe(error), privacy: .public)")
             return nil
@@ -183,9 +187,11 @@ final class WiltedMacFeedPolicyBoard {
         guard let current else { return nil }
         let result: WiltedMacShowStartOffsetApplyResult
         do {
+            let fence = try await model.showSettingFence(owner: owner)
+            await beforeShowSettingWrite?()
             result = try await WiltedMacShowStartOffsetStore(store: store).apply(
                 commandID: UUID().uuidString, owner: owner, feedID: id,
-                seconds: seconds, basedOnRevision: current.revision)
+                seconds: seconds, basedOnRevision: current.revision, fence: fence)
         } catch {
             Self.log.error("show start offset save failed: \(LogSafeError.describe(error), privacy: .public)")
             return nil

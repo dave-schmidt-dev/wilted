@@ -85,6 +85,7 @@ extension WiltedMacModel {
             } else {
                 owner = "local-library"
             }
+            let fence = try await showSettingFence(owner: owner)
             let current = try await WiltedMacShowPlaybackSpeedStore(store: store).speeds(owner: owner)
             let value: LibraryShowPlaybackSpeed
             if let configured = current[episode.feedID.rawValue] {
@@ -94,7 +95,7 @@ extension WiltedMacModel {
             }
             let result = try await WiltedMacShowPlaybackSpeedStore(store: store).apply(
                 commandID: UUID().uuidString, owner: owner, feedID: episode.feedID,
-                speed: speed, basedOnRevision: value.revision)
+                speed: speed, basedOnRevision: value.revision, fence: fence)
             if case .applied = result { librarySyncController?.requestPublish() }
         } catch {
             // The live rate already changed; a failed preference save does not undo playback.

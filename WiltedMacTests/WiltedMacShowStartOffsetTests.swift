@@ -68,4 +68,106 @@ final class WiltedMacShowStartOffsetTests: XCTestCase {
         XCTAssertTrue(restored)
         XCTAssertEqual(board.startOffsetSeconds(for: feedID.rawValue), 90)
     }
+
+    // MARK: - Shared fence and serialized store
+
+    func testConcurrentMacEditAndPhoneCommandApplyExactlyOneStartOffset() async throws {
+        let (model, board, feedID) = try await makeBoardModel("concurrent-offset")
+        let store = try XCTUnwrap(model.store)
+        let mac = InMemoryLibraryTransport(
+            deviceID: "mac", server: InMemoryLibraryServer(writerDeviceID: "mac"), verifiedOwnerToken: "local-library")
+        let handler = WiltedMacShowStartOffsetIntentHandler(
+            store: WiltedMacShowStartOffsetStore(store: store), transport: mac,
+            ownerProvider: { "local-library" })
+        let intent = try LibraryIntent.setShowStartOffset(
+            feedID: feedID, seconds: 90, basedOnRevision: 0, deviceID: "phone", id: "concurrent-offset-intent")
+
+        async let edit = board.setStartOffsetSeconds(45, for: feedID.rawValue)
+        async let phone = handler.applyIfOffset(intent)
+        let (edited, handled) = try await (edit, phone)
+
+        XCTAssertTrue(handled)
+        let outcomes = try await mac.intentOutcomes()
+        let phoneApplied = outcomes.first?.disposition == .applied
+        XCTAssertEqual((edited == nil ? 0 : 1) + (phoneApplied ? 1 : 0), 1)
+        let stored = try await WiltedMacShowStartOffsetStore(store: store).offsets(owner: "local-library")
+        XCTAssertEqual(stored[feedID.rawValue]?.revision, 1)
+    }
+
+    func testConcurrentMacEditAndPhoneCommandApplyExactlyOnePlaybackSpeed() async throws {
+        let (model, board, feedID) = try await makeBoardModel("concurrent-speed")
+        let store = try XCTUnwrap(model.store)
+        let mac = InMemoryLibraryTransport(
+            deviceID: "mac", server: InMemoryLibraryServer(writerDeviceID: "mac"), verifiedOwnerToken: "local-library")
+        let handler = WiltedMacShowPlaybackSpeedIntentHandler(
+            store: WiltedMacShowPlaybackSpeedStore(store: store), transport: mac,
+            ownerProvider: { "local-library" })
+        let intent = try LibraryIntent.setShowPlaybackSpeed(
+            feedID: feedID, speed: 1.5, basedOnRevision: 0, deviceID: "phone", id: "concurrent-speed-intent")
+
+        async let edit = board.setShowPlaybackSpeed(1.25, for: feedID.rawValue)
+        async let phone = handler.applyIfShowPlaybackSpeed(intent)
+        let (edited, handled) = try await (edit, phone)
+
+        XCTAssertTrue(handled)
+        let outcomes = try await mac.intentOutcomes()
+        let phoneApplied = outcomes.first?.disposition == .applied
+        XCTAssertEqual((edited == nil ? 0 : 1) + (phoneApplied ? 1 : 0), 1)
+        let stored = try await WiltedMacShowPlaybackSpeedStore(store: store).speeds(owner: "local-library")
+        XCTAssertEqual(stored[feedID.rawValue]?.revision, 1)
+    }
+
+    func testMacStartOffsetEditIsRefusedAfterASyncRestartBetweenFenceAndWrite() async throws {
+        let (model, board, feedID) = try await makeBoardModel("restart-offset")
+        let store = try XCTUnwrap(model.store)
+        try startSync(model, device: "first")
+        board.beforeShowSettingWrite = { [unowned self] in try? self.startSync(model, device: "second") }
+
+        let saved = await board.setStartOffsetSeconds(45, for: feedID.rawValue)
+
+        XCTAssertNil(saved)
+        let stored = try await WiltedMacShowStartOffsetStore(store: store).offsets(owner: "local-library")
+        XCTAssertNil(stored[feedID.rawValue])
+    }
+
+    func testMacPlaybackSpeedEditIsRefusedAfterASyncRestartBetweenFenceAndWrite() async throws {
+        let (model, board, feedID) = try await makeBoardModel("restart-speed")
+        let store = try XCTUnwrap(model.store)
+        try startSync(model, device: "first")
+        board.beforeShowSettingWrite = { [unowned self] in try? self.startSync(model, device: "second") }
+
+        let saved = await board.setShowPlaybackSpeed(1.25, for: feedID.rawValue)
+
+        XCTAssertNil(saved)
+        let stored = try await WiltedMacShowPlaybackSpeedStore(store: store).speeds(owner: "local-library")
+        XCTAssertNil(stored[feedID.rawValue])
+    }
+
+    private func startSync(_ model: WiltedMacModel, device: String) throws {
+        let transport = InMemoryLibraryTransport(deviceID: device, server: InMemoryLibraryServer(writerDeviceID: device))
+        XCTAssertTrue(model.startLibrarySyncIfEnabled(
+            environment: ["WILTED_LIBRARY_SYNC": "1"], transport: transport, debounce: .seconds(3600)))
+    }
+
+    private func makeBoardModel(_ name: String) async throws -> (WiltedMacModel, WiltedMacFeedPolicyBoard, ItemID) {
+        let created = Timestamp(Date(timeIntervalSince1970: 1_700_000_000))
+        let url = URL(string: "https://\(name).example.test/feed.xml")!
+        let feedID = try ItemID.derivePodcastFeed(from: url)
+        let feed = try PodcastFeed(itemID: feedID, canonicalURL: url, title: "Fence Show", createdAt: created)
+        let model = WiltedMacModel(
+            arguments: [], stateDirectoryOverride: wiltedTemporaryDirectory("show-setting-\(name)"),
+            storeBootstrap: { url in
+                let store = try LocalLibraryStore(url: url)
+                try await store.save(feed: feed)
+                try await store.save(subscription: PodcastSubscription(feedID: feedID, subscribedAt: created))
+                return store
+            }, preferences: WiltedMacTestPreferences.ephemeral())
+        addTeardownBlock { await model.close() }
+        model.startStoreBootstrap()
+        await model.waitForStoreBootstrap()
+        let board = WiltedMacFeedPolicyBoard(model: model)
+        await board.reload()
+        return (model, board, feedID)
+    }
 }
+

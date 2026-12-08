@@ -248,6 +248,9 @@ actor WiltedMacLibraryPublisher {
         return loaded.fulfilled
     }
 
+    /// The transport's current operation generation, for fences outside the publisher.
+    func currentOperationGeneration() async -> UInt64 { await transport.operationGeneration() }
+
     private func captureContext() async throws -> Context {
         let start = epoch
         let owner = await approvedOwner?()

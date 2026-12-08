@@ -64,6 +64,8 @@ actor WiltedMacShowStartOffsetStore {
     private let loadBytes: @Sendable (String) async throws -> Data?
     private let saveBytes: @Sendable (String, Data) async throws -> Void
     private let now: @Sendable () -> Date
+    /// Keys the process-wide apply chain: the underlying store, or this instance when built from closures.
+    private let chainOwner: AnyObject
 
     init(
         loadBytes: @escaping @Sendable (String) async throws -> Data?,
@@ -73,6 +75,7 @@ actor WiltedMacShowStartOffsetStore {
         self.loadBytes = loadBytes
         self.saveBytes = saveBytes
         self.now = now
+        self.chainOwner = NSObject()
     }
 
     init(store: LocalLibraryStore) {
@@ -81,6 +84,7 @@ actor WiltedMacShowStartOffsetStore {
             try await store.save(syncState: LocalLibrarySyncState(key: key, engineState: data))
         }
         self.now = { Date() }
+        self.chainOwner = store
     }
 
     static func key(for owner: String) -> String { "library-show-start-offsets:\(owner)" }
@@ -90,13 +94,28 @@ actor WiltedMacShowStartOffsetStore {
     }
 
     /// State and command receipt are saved together, so replay after a crash returns the same result.
+    /// Every call runs through the shared per-store chain, so load, compare and save never interleave.
+    /// A `fence` is checked inside the chain, right before the write, and a superseded call saves nothing.
     func apply(
-        commandID: String, owner: String, feedID: ItemID, seconds: Double, basedOnRevision: Int64
+        commandID: String, owner: String, feedID: ItemID, seconds: Double, basedOnRevision: Int64,
+        fence: WiltedMacShowSettingCommandFence? = nil
     ) async throws -> WiltedMacShowStartOffsetApplyResult {
         guard !commandID.isEmpty, basedOnRevision >= 0,
               seconds.isFinite, (0...LibraryShowStartOffset.maximumSeconds).contains(seconds) else {
             throw LibraryTransportError.transport("show start offset command is invalid")
         }
+        return try await WiltedMacShowSettingApplyChain.run(key: ObjectIdentifier(chainOwner)) {
+            try await self.applySerialized(
+                commandID: commandID, owner: owner, feedID: feedID, seconds: seconds,
+                basedOnRevision: basedOnRevision, fence: fence)
+        }
+    }
+
+    private func applySerialized(
+        commandID: String, owner: String, feedID: ItemID, seconds: Double, basedOnRevision: Int64,
+        fence: WiltedMacShowSettingCommandFence?
+    ) async throws -> WiltedMacShowStartOffsetApplyResult {
+        try await fence?.check()
         var envelope = try await load(owner: owner)
         if let previous = envelope.receipts[commandID] { return previous.result }
         let current = try envelope.offsets[feedID.rawValue]
@@ -120,6 +139,7 @@ actor WiltedMacShowStartOffsetStore {
                 .map(\.commandID)
             for id in oldest { envelope.receipts.removeValue(forKey: id) }
         }
+        try await fence?.check()
         try await save(envelope)
         return result
     }

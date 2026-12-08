@@ -62,6 +62,8 @@ actor WiltedMacShowPlaybackSpeedStore {
     private let loadBytes: @Sendable (String) async throws -> Data?
     private let saveBytes: @Sendable (String, Data) async throws -> Void
     private let now: @Sendable () -> Date
+    /// Keys the process-wide apply chain: the underlying store, or this instance when built from closures.
+    private let chainOwner: AnyObject
 
     init(
         loadBytes: @escaping @Sendable (String) async throws -> Data?,
@@ -71,12 +73,14 @@ actor WiltedMacShowPlaybackSpeedStore {
         self.loadBytes = loadBytes
         self.saveBytes = saveBytes
         self.now = now
+        self.chainOwner = NSObject()
     }
 
     init(store: LocalLibraryStore) {
         loadBytes = { owner in try await store.syncState(for: owner)?.engineState }
         saveBytes = { key, data in try await store.save(syncState: LocalLibrarySyncState(key: key, engineState: data)) }
         now = { Date() }
+        chainOwner = store
     }
 
     static func key(for owner: String) -> String { "library-show-playback-speeds:\(owner)" }
@@ -85,13 +89,28 @@ actor WiltedMacShowPlaybackSpeedStore {
         try await load(owner: owner).speeds
     }
 
+    /// Every call runs through the shared per-store chain, so load, compare and save never interleave.
+    /// A `fence` is checked inside the chain, right before the write, and a superseded call saves nothing.
     func apply(
-        commandID: String, owner: String, feedID: ItemID, speed: Double?, basedOnRevision: Int64
+        commandID: String, owner: String, feedID: ItemID, speed: Double?, basedOnRevision: Int64,
+        fence: WiltedMacShowSettingCommandFence? = nil
     ) async throws -> WiltedMacShowPlaybackSpeedApplyResult {
         guard !commandID.isEmpty, basedOnRevision >= 0,
               speed.map(PlaybackSpeeds.contains) ?? true else {
             throw LibraryTransportError.transport("show playback speed command is invalid")
         }
+        return try await WiltedMacShowSettingApplyChain.run(key: ObjectIdentifier(chainOwner)) {
+            try await self.applySerialized(
+                commandID: commandID, owner: owner, feedID: feedID, speed: speed,
+                basedOnRevision: basedOnRevision, fence: fence)
+        }
+    }
+
+    private func applySerialized(
+        commandID: String, owner: String, feedID: ItemID, speed: Double?, basedOnRevision: Int64,
+        fence: WiltedMacShowSettingCommandFence?
+    ) async throws -> WiltedMacShowPlaybackSpeedApplyResult {
+        try await fence?.check()
         var envelope = try await load(owner: owner)
         if let previous = envelope.receipts[commandID] { return previous.result }
         let current = try envelope.speeds[feedID.rawValue]
@@ -113,6 +132,7 @@ actor WiltedMacShowPlaybackSpeedStore {
                 .prefix(envelope.receipts.count - Self.maximumReceipts).map(\.commandID)
             for id in oldest { envelope.receipts.removeValue(forKey: id) }
         }
+        try await fence?.check()
         try await save(envelope)
         return result
     }
