@@ -143,6 +143,32 @@ final class WiltedMacShowStartOffsetTests: XCTestCase {
         XCTAssertNil(stored[feedID.rawValue])
     }
 
+    func testFenceIsRefusedWhenTheLiveOwnerDiffersFromTheOwnerTheEditRead() async throws {
+        let model = WiltedMacModel(
+            arguments: [], stateDirectoryOverride: wiltedTemporaryDirectory("show-setting-owner-mismatch"),
+            storeBootstrap: { try LocalLibraryStore(url: $0) }, preferences: WiltedMacTestPreferences.ephemeral())
+        addTeardownBlock { await model.close() }
+        model.startStoreBootstrap()
+        await model.waitForStoreBootstrap()
+        let fixture = WiltedMacLibraryAccountFixture()
+        let transport = InMemoryLibraryTransport(deviceID: "mac", server: InMemoryLibraryServer(writerDeviceID: "mac"))
+        XCTAssertTrue(model.startLibrarySyncIfEnabled(
+            environment: ["WILTED_LIBRARY_SYNC": "1"], transport: transport, debounce: .seconds(3600),
+            account: fixture.source))
+        let account = try XCTUnwrap(model.librarySyncController?.account)
+        XCTAssertNil(account.approvedPublicationOwner)
+        fixture.signIn(recordName: "_a71c-raw-icloud-owner-record")
+        for _ in 0..<200 where account.approvedPublicationOwner == nil { try await Task.sleep(for: .milliseconds(20)) }
+        let live = try XCTUnwrap(account.approvedPublicationOwner, "an empty library approves the first sign-in")
+
+        do {
+            _ = try await model.showSettingFence(owner: "stale-owner-read-before-account-change")
+            XCTFail("fence validated an owner other than the one the store would write under")
+        } catch { XCTAssertEqual(error as? LibraryTransportError, .superseded) }
+        let matching = try await model.showSettingFence(owner: live)
+        XCTAssertEqual(matching.owner, live)
+    }
+
     private func startSync(_ model: WiltedMacModel, device: String) throws {
         let transport = InMemoryLibraryTransport(deviceID: device, server: InMemoryLibraryServer(writerDeviceID: device))
         XCTAssertTrue(model.startLibrarySyncIfEnabled(

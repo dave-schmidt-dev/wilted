@@ -16,6 +16,7 @@ extension LibraryAppModel {
             showPlaybackSpeedOwnerToken = saved.ownerToken
             showPlaybackSpeedRestoredOwner = saved.ownerToken
             showPlaybackSpeeds = saved.speeds
+            showPlaybackSpeedRawEntries = saved.rawSpeeds
             var commands = Dictionary(saved.commands.map { ($0.feedID, $0) }, uniquingKeysWith: { _, latest in latest })
             var recoveredReservation = false
             for feedID in commands.keys.sorted() {
@@ -56,6 +57,7 @@ extension LibraryAppModel {
         showPlaybackSpeedOwnerToken = owner
         showPlaybackSpeedRestoredOwner = owner
         showPlaybackSpeeds = [:]
+        showPlaybackSpeedRawEntries = [:]
         showPlaybackSpeedCommands = [:]
         showPlaybackSpeedNotices = [:]
         macSupportsShowPlaybackSpeeds = nil
@@ -68,7 +70,8 @@ extension LibraryAppModel {
         let saved = LibraryShowPlaybackSpeedOutbox.Saved(
             ownerToken: showPlaybackSpeedOwnerToken,
             speeds: showPlaybackSpeeds,
-            commands: showPlaybackSpeedCommands.values.sorted { $0.intent.id < $1.intent.id })
+            commands: showPlaybackSpeedCommands.values.sorted { $0.intent.id < $1.intent.id },
+            rawSpeeds: showPlaybackSpeedRawEntries)
         do {
             try showPlaybackSpeedOutbox.save(saved)
             return true
@@ -149,13 +152,11 @@ extension LibraryAppModel {
             showPlaybackSpeedNotices[feedID.rawValue] = "Could not refresh your Mac’s show settings. Try Apply again."
             return
         }
-        guard let desired = showPlaybackSpeedCommands[feedID.rawValue]?.speed else {
-            // A reset is represented by nil, so keep it distinct from a missing command.
-            guard showPlaybackSpeedCommands[feedID.rawValue] != nil else { return }
-            await setShowPlaybackSpeed(nil, for: feedID)
-            return
-        }
-        await setShowPlaybackSpeed(desired, for: feedID)
+        // A newer edit may have replaced the conflicted command while the refresh was awaited.
+        guard let current = showPlaybackSpeedCommands[feedID.rawValue], current.conflict,
+              current.intent.id == command.intent.id else { return }
+        // A reset is represented by a nil speed, so it stays distinct from a missing command.
+        await setShowPlaybackSpeed(current.speed, for: feedID)
     }
 
     func resolveShowPlaybackSpeedOutcomes(_ outcomes: [IntentOutcome]) {
@@ -225,10 +226,10 @@ extension LibraryAppModel {
             macSupportsShowPlaybackSpeeds = stats == nil ? nil : actions.contains("setShowPlaybackSpeed")
             for (feedID, command) in showPlaybackSpeedCommands {
                 guard let appliedRevision = command.appliedRevision,
-                      let authoritative = showPlaybackSpeeds[feedID],
-                      authoritative.revision >= appliedRevision
-                        || LibraryShowSettingPin.macReset(
-                            statsRevision: authoritative.revision, basedOnRevision: command.basedOnRevision)
+                      LibraryShowSettingPin.clears(
+                        appliedRevision: appliedRevision, statsRevision: showPlaybackSpeeds[feedID]?.revision,
+                        basedOnRevision: command.basedOnRevision, statsRead: stats != nil,
+                        macSupportsSetting: macSupportsShowPlaybackSpeeds == true)
                 else { continue }
                 showPlaybackSpeedCommands.removeValue(forKey: feedID)
                 showPlaybackSpeedNotices[feedID] = nil

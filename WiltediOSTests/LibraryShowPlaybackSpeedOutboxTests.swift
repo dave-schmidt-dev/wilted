@@ -136,7 +136,8 @@ final class LibraryShowPlaybackSpeedOutboxTests: XCTestCase {
     }
 
     private func makeRig(
-        directory: URL, initialSpeed: LibraryShowPlaybackSpeed?, script: OutboxSendScript? = nil
+        directory: URL, initialSpeed: LibraryShowPlaybackSpeed?, script: OutboxSendScript? = nil,
+        rawSpeeds: [String: LibraryRawJSON] = [:]
     ) async throws -> Rig {
         let feed = try ItemID(rawValue: "feed-speed")
         let server = InMemoryLibraryServer(writerDeviceID: "mac")
@@ -152,6 +153,9 @@ final class LibraryShowPlaybackSpeedOutboxTests: XCTestCase {
         let preferences = UserDefaults(suiteName: suite)!
         addTeardownBlock { preferences.removePersistentDomain(forName: suite) }
         let outboxURL = directory.appendingPathComponent("show-playback-speeds.json")
+        if !rawSpeeds.isEmpty {
+            try LibraryShowPlaybackSpeedOutbox(url: outboxURL).save(.init(ownerToken: "fixture-owner", rawSpeeds: rawSpeeds))
+        }
         let model = LibraryAppModel(
             transport: phone, store: FileLibraryStore(url: directory.appendingPathComponent("library.json")),
             deviceID: "phone", preferences: preferences, showPlaybackSpeedOutboxURL: outboxURL)
@@ -195,6 +199,76 @@ final class LibraryShowPlaybackSpeedOutboxTests: XCTestCase {
         guard case let .saved(reloaded) = outbox.load() else { return XCTFail("expected a reload") }
         XCTAssertEqual(reloaded.speeds.keys.sorted(), ["good", "other"])
         XCTAssertNotNil(reloaded.rawSpeeds["bad"])
+    }
+
+    func testUndecodableSpeedEntrySurvivesRestoreAnUnrelatedEditAndSave() async throws {
+        let directory = try makeDirectory("show-speed-raw")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bad: [String: LibraryRawJSON] = ["feed-bad": .object(["feedID": .string("feed-bad"), "speed": .string("fast"), "huge": .unsigned(UInt64.max)])]
+        let rig = try await makeRig(directory: directory, initialSpeed: nil, rawSpeeds: bad)
+        await rig.model.setShowPlaybackSpeed(1.5, for: rig.feed)
+        XCTAssertNotNil(rig.model.showPlaybackSpeedCommands[rig.feed.rawValue])
+        guard case let .saved(saved) = LibraryShowPlaybackSpeedOutbox(url: rig.outboxURL).load() else {
+            return XCTFail("the outbox must stay readable")
+        }
+        XCTAssertEqual(saved.rawSpeeds, bad, "a bad entry is written back after restore and an unrelated edit")
+        rig.model.discardShowPlaybackSpeedsAfterAccountChange()
+        guard case let .saved(cleared) = LibraryShowPlaybackSpeedOutbox(url: rig.outboxURL).load() else {
+            return XCTFail("the outbox must stay readable")
+        }
+        XCTAssertTrue(cleared.rawSpeeds.isEmpty, "raw entries are cleared on an account reset")
+    }
+
+    func testMissingMacEntryForAPinnedSpeedEditClearsOnlyWhenBasedOnARevision() async throws {
+        let directory = try makeDirectory("show-speed-missing")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let rig = try await makeRig(directory: directory, initialSpeed: nil)
+        await rig.model.setShowPlaybackSpeed(1.75, for: rig.feed)
+        let zeroBased = try XCTUnwrap(rig.model.showPlaybackSpeedCommands[rig.feed.rawValue])
+        rig.model.resolveShowPlaybackSpeedOutcomes([try .applied(for: zeroBased.intent, at: Date())])
+        XCTAssertEqual(rig.model.showPlaybackSpeedCommands[rig.feed.rawValue]?.appliedRevision, 1)
+        await refreshSpeedStats(rig)
+        XCTAssertEqual(rig.model.showPlaybackSpeedCommands[rig.feed.rawValue]?.appliedRevision, 1,
+                       "a missing entry for a revision-0 edit is projection lag")
+
+        let based = try await makeRig(
+            directory: try makeDirectory("show-speed-missing-based"),
+            initialSpeed: try LibraryShowPlaybackSpeed(feedID: ItemID(rawValue: "feed-speed"), speed: 1.25, revision: 5))
+        await based.model.setShowPlaybackSpeed(1.75, for: based.feed)
+        let command = try XCTUnwrap(based.model.showPlaybackSpeedCommands[based.feed.rawValue])
+        based.model.resolveShowPlaybackSpeedOutcomes([try .applied(for: command.intent, at: Date())])
+        XCTAssertEqual(based.model.showPlaybackSpeedCommands[based.feed.rawValue]?.appliedRevision, 6)
+        try await based.mac.publishStats(LibraryStats(supportedIntentActions: ["setShowPlaybackSpeed"], showPlaybackSpeeds: [:]))
+        await refreshSpeedStats(based)
+        XCTAssertNil(based.model.showPlaybackSpeedCommands[based.feed.rawValue], "no Mac entry after a based-on revision is a reset")
+    }
+
+    func testReapplyDoesNotResendWhenANewerEditReplacedTheConflictDuringRefresh() async throws {
+        let directory = try makeDirectory("show-speed-reapply")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let script = OutboxSendScript(.deliver)
+        let rig = try await makeRig(
+            directory: directory,
+            initialSpeed: try LibraryShowPlaybackSpeed(feedID: ItemID(rawValue: "feed-speed"), speed: 1.25, revision: 4),
+            script: script)
+        await rig.model.setShowPlaybackSpeed(1.75, for: rig.feed)
+        let conflict = try XCTUnwrap(rig.model.showPlaybackSpeedCommands[rig.feed.rawValue])
+        rig.model.resolveShowPlaybackSpeedOutcomes([try .rejected(
+            for: conflict.intent, reason: LibraryAppModel.showPlaybackSpeedConflictReason, at: Date())])
+        script.runOnNextStatsRead { [model = rig.model, feed = rig.feed] in
+            await model.setShowPlaybackSpeed(2, for: feed)
+            if let newer = model.showPlaybackSpeedCommands[feed.rawValue] {
+                model.resolveShowPlaybackSpeedOutcomes([try! .rejected(
+                    for: newer.intent, reason: LibraryAppModel.showPlaybackSpeedConflictReason, at: Date())])
+            }
+        }
+
+        await rig.model.reapplyShowPlaybackSpeed(for: rig.feed)
+
+        let current = try XCTUnwrap(rig.model.showPlaybackSpeedCommands[rig.feed.rawValue])
+        XCTAssertEqual(current.speed, 2, "the newer edit stays; it is not reapplied behind the user's back")
+        XCTAssertNotEqual(current.intent.id, conflict.intent.id)
+        XCTAssertEqual(script.attempts.count, 2, "only the original and the newer edit were sent")
     }
 
     private func makeDirectory(_ prefix: String) throws -> URL {

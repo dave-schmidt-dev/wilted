@@ -24,6 +24,17 @@ final class OutboxSendScript: @unchecked Sendable {
 
     init(_ mode: Mode) { current = mode }
 
+    private var statsHook: (@MainActor @Sendable () async -> Void)?
+
+    /// Runs once, on the next `readStats()`, so a test can edit while a stats refresh is awaited.
+    func runOnNextStatsRead(_ hook: @escaping @MainActor @Sendable () async -> Void) {
+        lock.withLock { statsHook = hook }
+    }
+
+    func takeStatsHook() -> (@MainActor @Sendable () async -> Void)? {
+        lock.withLock { defer { statsHook = nil }; return statsHook }
+    }
+
     var mode: Mode {
         get { lock.withLock { current } }
         set { lock.withLock { current = newValue } }
@@ -89,7 +100,10 @@ struct OutboxScriptedTransport: LibraryTransport {
     }
     func removeMedia(entryID: ItemID) async throws { try await base.removeMedia(entryID: entryID) }
     func publishStats(_ stats: LibraryStats) async throws { try await base.publishStats(stats) }
-    func readStats() async throws -> LibraryStats? { try await base.readStats() }
+    func readStats() async throws -> LibraryStats? {
+        if let hook = script.takeStatsHook() { await hook() }
+        return try await base.readStats()
+    }
     func publishTranscript(_ transcript: LibraryTranscript) async throws { try await base.publishTranscript(transcript) }
     func transcript(entryID: ItemID, revisionID: RevisionID) async throws -> LibraryTranscript? {
         try await base.transcript(entryID: entryID, revisionID: revisionID)

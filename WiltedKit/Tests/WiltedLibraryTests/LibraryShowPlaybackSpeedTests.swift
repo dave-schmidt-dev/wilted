@@ -41,4 +41,21 @@ final class LibraryShowPlaybackSpeedTests: XCTestCase {
         let again = try JSONDecoder().decode(LibraryLossyKeyedMap<LibraryShowPlaybackSpeed>.self, from: JSONEncoder().encode(map))
         XCTAssertEqual(again, map)
     }
+
+    func testRawJSONKeepsNumbersBeyondInt64ExactAndNumbersAreNeverBools() throws {
+        let decoder = JSONDecoder()
+        let big = try decoder.decode(LibraryRawJSON.self, from: Data("18446744073709551615".utf8))
+        XCTAssertEqual(big, .unsigned(UInt64.max))
+        let encoded = try JSONEncoder().encode(big)
+        XCTAssertEqual(String(decoding: encoded, as: UTF8.self), "18446744073709551615")
+        XCTAssertEqual(try decoder.decode(LibraryRawJSON.self, from: Data("9223372036854775807".utf8)), .integer(Int64.max))
+        XCTAssertEqual(try decoder.decode(LibraryRawJSON.self, from: Data("1.5".utf8)), .number(1.5))
+        XCTAssertEqual(try decoder.decode(LibraryRawJSON.self, from: Data("0".utf8)), .integer(0))
+        XCTAssertEqual(try decoder.decode(LibraryRawJSON.self, from: Data("1".utf8)), .integer(1))
+        XCTAssertEqual(try decoder.decode(LibraryRawJSON.self, from: Data("true".utf8)), .bool(true))
+        XCTAssertEqual(try decoder.decode(LibraryRawJSON.self, from: Data("false".utf8)), .bool(false))
+        let nested = Data(#"{"big":[18446744073709551615,0,1,true]}"#.utf8)
+        let value = try decoder.decode(LibraryRawJSON.self, from: nested)
+        XCTAssertEqual(value, .object(["big": .array([.unsigned(UInt64.max), .integer(0), .integer(1), .bool(true)])]))
+    }
 }
