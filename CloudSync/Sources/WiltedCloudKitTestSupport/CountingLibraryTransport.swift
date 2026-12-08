@@ -64,6 +64,12 @@ public final class CountingLibraryTransport: LibraryTransport, @unchecked Sendab
     public func publishIntentOutcome(_ outcome: IntentOutcome) async throws {
         note("publishIntentOutcome"); try await inner.publishIntentOutcome(outcome)
     }
+    public func send(intents: [LibraryIntent]) async throws -> [String: Result<Void, Error>] {
+        note("send(intents)"); return try await inner.send(intents: intents)
+    }
+    public func publishIntentOutcomes(_ outcomes: [IntentOutcome]) async throws -> [String: Result<Void, Error>] {
+        note("publishIntentOutcomes"); return try await inner.publishIntentOutcomes(outcomes)
+    }
     public func intentOutcomes() async throws -> [IntentOutcome] { note("intentOutcomes"); return try await inner.intentOutcomes() }
     public func publish(_ record: DevicePlaybackPosition, as channel: PlaybackChannel) async throws {
         note("publish"); try await inner.publish(record, as: channel)

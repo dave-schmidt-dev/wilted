@@ -126,6 +126,7 @@ public actor InMemoryCloudKitServer {
     var nextTagCounter: UInt64 = 0
     var nextTimestampSeconds: TimeInterval = 1_700_000_000
     var scriptedOperationFailures: [ScriptedOperationFailure] = []
+    var scriptedFetchHolds: [@Sendable () async -> Void] = []
     var scriptedRecordFailures: [CKRecord.ID: [ScriptedCloudKitRecordFailure]] = [:]
     nonisolated let registry = DriverRegistry()
 
@@ -244,6 +245,10 @@ public actor InMemoryCloudKitServer {
     }
 
     /// Deletes `zoneID` on the server so existing engine state tokens and zone bootstraps see a reset.
+    /// Holds the next targeted fetch after it has read its records and before it returns them, running
+    /// `hold` meanwhile: the caller then receives what the server held when the read began.
+    public func holdNextFetch(_ hold: @escaping @Sendable () async -> Void) { scriptedFetchHolds.append(hold) }
+
     public func resetZone(_ zoneID: CKRecordZone.ID = LibraryRecordMapper().zoneID) {
         guard let owner = ownerToken else { return }
         let key = InMemoryZoneKey(zoneID)

@@ -251,9 +251,17 @@ public protocol LibraryTransport: Sendable {
     func push(changes: [PendingLibraryChange]) async throws -> LibraryPushResult
     /// Idempotent by `LibraryIntent.id`.
     func send(intent: LibraryIntent) async throws
+    /// Sends several intents as one batch and reports each by `LibraryIntent.id`. A backend that can
+    /// write them together does so in as few requests as it can. It throws only when the whole batch
+    /// failed (an account change, a hold, a rate limit): no id has a result then, and the caller
+    /// retries them all. Idempotent by id, like `send(intent:)`.
+    func send(intents: [LibraryIntent]) async throws -> [String: Result<Void, Error>]
     func listIntents() async throws -> [LibraryIntent]
     /// Mac only: records the answer to one intent. Immutable and idempotent by `intentID`.
     func publishIntentOutcome(_ outcome: IntentOutcome) async throws
+    /// Mac only: records several answers as one batch and reports each by `IntentOutcome.intentID`,
+    /// with the same whole-batch rule as `send(intents:)`. Each outcome is immutable and idempotent.
+    func publishIntentOutcomes(_ outcomes: [IntentOutcome]) async throws -> [String: Result<Void, Error>]
     /// Every outcome the Mac has published, oldest first.
     func intentOutcomes() async throws -> [IntentOutcome]
     /// Publishes this device's own record; `record.deviceID` must be this device.
@@ -360,6 +368,24 @@ public extension LibraryTransport {
     }
     func publishIntentOutcome(_ outcome: IntentOutcome) async throws {
         throw LibraryTransportError.transport("intent outcomes are not supported by this transport")
+    }
+    /// One request per intent, for a backend with no batch write. A failed intent does not stop the rest.
+    func send(intents: [LibraryIntent]) async throws -> [String: Result<Void, Error>] {
+        var results: [String: Result<Void, Error>] = [:]
+        for intent in intents {
+            do { try await send(intent: intent); results[intent.id] = .success(()) }
+            catch { results[intent.id] = .failure(error) }
+        }
+        return results
+    }
+    /// One request per outcome, for a backend with no batch write. A failed outcome does not stop the rest.
+    func publishIntentOutcomes(_ outcomes: [IntentOutcome]) async throws -> [String: Result<Void, Error>] {
+        var results: [String: Result<Void, Error>] = [:]
+        for outcome in outcomes {
+            do { try await publishIntentOutcome(outcome); results[outcome.intentID] = .success(()) }
+            catch { results[outcome.intentID] = .failure(error) }
+        }
+        return results
     }
     func intentOutcomes() async throws -> [IntentOutcome] { [] }
     func mediaOffers() async throws -> [LibraryMediaOffer] { [] }

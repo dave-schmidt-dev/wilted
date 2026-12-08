@@ -63,8 +63,13 @@ public actor CloudKitLibraryTransport: LibraryTransport {
     var intentCache: [String: LibraryIntent] = [:]
     /// Outcomes already fetched; an outcome is immutable, so a cached one never needs refreshing.
     var outcomeCache: [String: IntentOutcome] = [:]
-    /// This device's own sent intent ids; nil until first loaded from its index record.
-    var ownIntentIDs: Set<String>?
+    /// Command batches in flight, joined by identical payloads; see `CloudKitLibraryTransport+Commands`.
+    var commandFlights: [CommandFlightKey: CommandFlight] = [:]
+    var nextCommandFlightID: UInt64 = 0
+    /// Moves when a reset invalidates every command result an older batch was about to report.
+    var commandEpoch: UInt64 = 0
+    /// Ids a successful index save put in each index record, by record name. Only that save updates it.
+    var confirmedIndexIDs: [String: Set<String>] = [:]
     /// The last read found no intent index for this device, so it is not asked for again until this
     /// device sends an intent (which creates it). A device that never sends one stops paying for it.
     var ownIntentIndexMissing = false
@@ -228,21 +233,6 @@ public actor CloudKitLibraryTransport: LibraryTransport {
         } catch { throw failure(error) }
     }
 
-    public func send(intent: LibraryIntent) async throws {
-        if case .setNotebookEntry = intent.action, notebookCloudWriteMode == .localOnly {
-            throw LibraryTransportError.transport("Notebook CloudKit writes are disabled in this build")
-        }
-        guard intent.deviceID == deviceID else {
-            throw LibraryTransportError.ownershipViolation("\(deviceID) may not write intents for \(intent.deviceID)")
-        }
-        let id = try mapper.recordID(intent: intent).recordName
-        ownIntentIndexMissing = false
-        // An intent is immutable, so an existing record with this id is the same request.
-        try await write(name: id, conflictIsSuccess: true) { try self.mapper.record(intent: intent, existing: $0) }
-        // Second write: if it fails the caller retries `send`, and the immutable intent above is then a no-op.
-        try await recordOwnIntent(intent.id)
-    }
-
     public func publish(_ record: DevicePlaybackPosition, as channel: PlaybackChannel) async throws {
         try await CloudKitOperationContext.$caller.withValue(.handoff) {
             guard record.deviceID == deviceID else {
@@ -297,6 +287,7 @@ public actor CloudKitLibraryTransport: LibraryTransport {
         enginePosition = nil
         committedFetchToken = nil
         clearRecordCache()
+        clearCommandState()
         peers = LibraryPeerDirectory()
         consecutiveDirectoryFailures = 0
         lastObservedOfferGeneration = nil
@@ -413,11 +404,20 @@ public actor CloudKitLibraryTransport: LibraryTransport {
     /// Sends `saves` and `deletes` through the engine. With `atomic`, they go as one request that
     /// CloudKit applies entirely or not at all (see `CloudKitEngineDriver.sendChangesAtomically`);
     /// the caller must have checked `driver.supportsAtomicSend`.
-    func runSend(saves: [CKRecord], deletes: [CKRecord.ID], atomic: Bool = false) async throws -> LibrarySendAccumulator {
-        let generation = operationGenerationValue
-        let owner = observedOwnerToken
-        // One fresh account lookup per send; the checks after it are synchronous and request-free.
-        let clearance = try await confirmOwnerBeforeSend(generation: generation, owner: owner)
+    ///
+    /// A batch passes the `clearance` its one fresh account lookup earned, so its requests share that
+    /// lookup and each is still checked, synchronously, against the generation and owner it captured.
+    func runSend(saves: [CKRecord], deletes: [CKRecord.ID], atomic: Bool = false,
+                 clearance provided: SendClearance? = nil) async throws -> LibrarySendAccumulator {
+        let generation: UInt64, owner: String?
+        let clearance: SendClearance
+        if let provided {
+            (generation, owner, clearance) = (provided.generation, provided.owner, provided)
+        } else {
+            (generation, owner) = (operationGenerationValue, observedOwnerToken)
+            // One fresh account lookup per send; the checks after it are synchronous and request-free.
+            clearance = try await confirmOwnerBeforeSend(generation: generation, owner: owner)
+        }
         outbox.set(saves)
         defer { outbox.clear() }
         sendAcc = LibrarySendAccumulator()
@@ -482,6 +482,7 @@ public actor CloudKitLibraryTransport: LibraryTransport {
         resetCount += 1
         counters.recordEngineRebuild(.serverReset)
         try await replaceDriver(state: nil)
+        clearCommandState()
         await driver.resetZoneBootstrap()
         committedFetchToken = nil
         provisionalFetchToken = nil
@@ -560,6 +561,7 @@ public actor CloudKitLibraryTransport: LibraryTransport {
             quarantined = true
             await driver.resetZoneBootstrap()
             clearRecordCache()
+            clearCommandState()
             peers = LibraryPeerDirectory()
             enginePosition = nil
             finish(.failure(CloudKitSyncError.accountChanged))
@@ -623,6 +625,7 @@ public actor CloudKitLibraryTransport: LibraryTransport {
     private func baseRecords(for changes: [PendingLibraryChange]) async throws -> [String: CKRecord] {
         var found: [String: CKRecord] = [:]
         var missing: [CKRecord.ID] = []
+        let (generation, owner, epoch) = (operationGenerationValue, observedOwnerToken, commandEpoch)
         for pending in changes {
             let isNotebook: Bool
             if case .notebookEntry = pending.change { isNotebook = true } else { isNotebook = false }
@@ -633,10 +636,14 @@ public actor CloudKitLibraryTransport: LibraryTransport {
                 found[id.recordName] = cached
             } else { missing.append(id) }
         }
-        for id in missing {
-            do { found[id.recordName] = try await driver.fetchRecords([id]).first { $0.recordID == id } }
-            catch let error as CKError where error.code == .unknownItem { continue }
+        for start in stride(from: 0, to: missing.count, by: 100) {
+            let chunk = Array(missing[start..<min(start + 100, missing.count)])
+            for record in try await driver.fetchRecordsIfPresent(chunk, desiredKeys: nil) { found[record.recordID.recordName] = record }
         }
+        // A reset during the reads left these copies from the old account or zone: do not cache them.
+        // A server reset keeps the generation but bumps the command epoch.
+        try verifyFetchContext(generation: generation, owner: owner)
+        guard epoch == commandEpoch else { throw LibraryTransportError.superseded }
         for (name, record) in found { serverRecords[name] = record }
         return found
     }
