@@ -428,6 +428,9 @@ targets:
     sources:
       - path: WiltedMacTests
         optional: true
+      # Shared CloudKit command fixture, compiled into the bundle: linking its package product
+      # would embed a second copy of WiltedCloudKitLibrary and break type checks against the app's.
+      - path: CloudSync/Sources/WiltedCloudKitTestSupport
     dependencies:
       - target: WiltedMac
       - package: WiltedKit
@@ -461,6 +464,8 @@ targets:
     sources:
       - path: WiltediOSTests
         optional: true
+      # Shared CloudKit command fixture (see WiltedMacTests).
+      - path: CloudSync/Sources/WiltedCloudKitTestSupport
       # Compare the phone section titles with the shipping Mac enum.
       - path: WiltedMac/Views/WiltedMacSettingsSections.swift
       # The extension's handler is plain Intents code, so the tests compile it directly.
