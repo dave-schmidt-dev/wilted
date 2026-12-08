@@ -6,23 +6,12 @@ import WiltedProducer
 @testable import WiltedMac
 
 extension WiltedMacModelTests {
-    /// Regression for a lost-update race: `registerPreparationRequest`
-    /// (writes `.pending`) and `consumePreparationRequest` (writes
-    /// `.running`) both dispatch detached `Task`s into
-    /// `recordWorkTicketTransition`, and Swift gives no ordering guarantee
-    /// between them. Calling both back-to-back with no `await` in between --
-    /// no quiescence wait, unlike every other test in this file -- is exactly
-    /// the shape that let the two writes interleave and the later one
-    /// silently clobber the earlier one's `state`/`attemptCount`.
-    ///
-    /// Whichever of the two `Task`s actually lands first at the store, the
-    /// ticket must settle on `.running` with `attemptCount == 1`: consume
-    /// logically follows register (it was called second, on the same
-    /// actor-isolated caller, and it already removed the sequence from
-    /// `preparationRequestSequences`), so `.running` is the only correct
-    /// final state -- a `.pending` win would mean the transition that
-    /// happened later in real dispatch order got discarded.
-    func testInterleavedRegisterAndConsumeSettleOnTheLaterTransition() async throws {
+    /// Consuming a registered request takes its sequence and nothing else:
+    /// `registerPreparationRequest` writes `.pending`, and the run itself
+    /// writes `.running` only once it owns the gate. Calling both back-to-back
+    /// must therefore leave the ticket `.pending` with no attempt spent, on
+    /// exactly the sequence register reserved.
+    func testConsumingARegisteredRequestSpendsNoAttempt() async throws {
         let directory = temporaryDirectory("ticket-interleave")
 
         let libraryURL = directory.appendingPathComponent("library.sqlite")
@@ -54,22 +43,22 @@ extension WiltedMacModelTests {
         }
         var attempts = 0
         var fetched = try await settledTicket()
-        while attempts < 50, fetched?.state != .running {
+        while attempts < 50, fetched == nil {
             try await Task.sleep(nanoseconds: 20_000_000)
             fetched = try await settledTicket()
             attempts += 1
         }
         let ticket = try XCTUnwrap(fetched)
-        XCTAssertEqual(ticket.state, .running, "the later (running) transition must win, never the earlier pending")
-        XCTAssertEqual(ticket.attemptCount, 1, "exactly one attempt recorded, not zero and not double-counted")
+        XCTAssertEqual(ticket.state, .pending, "consume writes nothing, so the registered request stays pending")
+        XCTAssertEqual(ticket.attemptCount, 0, "no run was admitted, so no attempt is spent")
         XCTAssertEqual(ticket.requestSequence, sequence)
 
         // Reopen the store directly, independent of the live model, to prove
         // this is durable and not just an in-memory read.
         let reopenedStore = try LocalLibraryStore(url: libraryURL)
         let reopenedTicket = try await reopenedStore.workTicket(kind: .podcastPreparation, subjectID: "episode-interleaved")
-        XCTAssertEqual(reopenedTicket?.state, .running)
-        XCTAssertEqual(reopenedTicket?.attemptCount, 1)
+        XCTAssertEqual(reopenedTicket?.state, .pending)
+        XCTAssertEqual(reopenedTicket?.attemptCount, 0)
     }
 
     /// Step 5's done-condition: a download that exhausts `withRetries`'
@@ -295,23 +284,22 @@ extension WiltedMacModelTests {
         let retryPolicy = try JSONEncoder().encode(PodcastPreparationPolicySnapshot(
             transcriptPolicy: .bestAvailable, removeAds: true
         ))
-        let sequence = model.consumePreparationRequest(
-            for: "retry-policy-episode", policySnapshot: retryPolicy
-        )
+        let admission = model.reservePreparationAdmission(for: "retry-policy-episode")
+        let sequence = admission.sequence
         XCTAssertGreaterThan(sequence, 1)
+        _ = await model.recordQueuedPreparation(
+            kind: .podcastPreparation, subjectID: "retry-policy-episode", sequence: sequence,
+            policySnapshot: retryPolicy
+        )
+        model.preparationGateForTesting.discard(admission.reservation)
 
-        var attempts = 0
-        var ticket = try await store.workTicket(kind: .podcastPreparation, subjectID: "retry-policy-episode")
-        while attempts < 50, ticket?.requestSequence != sequence {
-            try await Task.sleep(nanoseconds: 20_000_000)
-            ticket = try await store.workTicket(kind: .podcastPreparation, subjectID: "retry-policy-episode")
-            attempts += 1
-        }
+        let ticket = try await store.workTicket(kind: .podcastPreparation, subjectID: "retry-policy-episode")
         let retried = try XCTUnwrap(ticket)
+        XCTAssertEqual(retried.requestSequence, sequence)
         let storedPolicy = try XCTUnwrap(retried.policySnapshot)
         let decodedPolicy = try JSONDecoder().decode(PodcastPreparationPolicySnapshot.self, from: storedPolicy)
-        XCTAssertEqual(retried.state, .running)
-        XCTAssertEqual(retried.attemptCount, 2)
+        XCTAssertEqual(retried.state, .pending)
+        XCTAssertEqual(retried.attemptCount, 0, "the retry is a new request and starts at zero")
         XCTAssertTrue(decodedPolicy.removeAds, "the retry reads its new admission policy, not the failed attempt's")
         XCTAssertNil(retried.failureKind)
         XCTAssertNil(retried.lastFailureMessage)

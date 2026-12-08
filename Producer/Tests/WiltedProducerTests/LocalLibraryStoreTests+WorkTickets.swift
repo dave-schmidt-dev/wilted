@@ -171,7 +171,7 @@ extension LocalLibraryStoreTests {
         )
         XCTAssertEqual(retried.requestSequence, 11)
         XCTAssertEqual(retried.state, .running)
-        XCTAssertEqual(retried.attemptCount, 2, "the retry entered running once")
+        XCTAssertEqual(retried.attemptCount, 1, "a newer request starts at zero and entered running once")
         XCTAssertEqual(retried.policySnapshot, newSnapshot)
         XCTAssertEqual(retried.processingPolicy, newProcessing)
         XCTAssertNil(retried.failureKind)
@@ -184,7 +184,7 @@ extension LocalLibraryStoreTests {
             kind: .podcastPreparation, subjectID: "episode-retry", requestSequence: 11,
             to: .running, at: retryAt
         )
-        XCTAssertEqual(duplicateRunning.attemptCount, 2, "a duplicate running write is not another attempt")
+        XCTAssertEqual(duplicateRunning.attemptCount, 1, "a duplicate running write is not another attempt")
 
         let lateOlderFailure = try await store.applyWorkTicketTransition(
             kind: .podcastPreparation, subjectID: "episode-retry", requestSequence: 10,
@@ -291,8 +291,8 @@ extension LocalLibraryStoreTests {
         let firstSnapshot = try await store.workTickets().sorted { $0.id < $1.id }
         XCTAssertTrue(firstSnapshot.contains { $0.id == untouched.id && $0.state == .pending },
                       "the pre-existing pending ticket must be left alone")
-        XCTAssertTrue(firstSnapshot.contains { $0.id == running.id && $0.state == .pending && $0.attemptCount == 2 },
-                      "the interrupted running ticket retries: pending with attemptCount+1")
+        XCTAssertTrue(firstSnapshot.contains { $0.id == running.id && $0.state == .pending && $0.attemptCount == 1 },
+                      "the interrupted preparation retries: pending, its one admitted run still counted once")
 
         let secondNow = Timestamp(origin.addingTimeInterval(3_660))
         let second = try await store.reconcileWorkTickets(
@@ -737,7 +737,8 @@ extension LocalLibraryStoreTests {
     }
 
     /// A resume spends an attempt, so a ticket that waited three times is on
-    /// attempt 4. Quitting mid-run must return it to pending, not fail it.
+    /// attempt 4. Quitting mid-run must return it to pending, not fail it:
+    /// the three waits do not count toward the worker-attempt bound.
     func testInterruptedRunAfterDeferralsIsNotClosedAsExhausted() async throws {
         let url = makeURL(); defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let store = try LocalLibraryStore(url: url)
@@ -754,7 +755,7 @@ extension LocalLibraryStoreTests {
         _ = try await store.reconcileWorkTickets(now: deferralTime(500), sequenceFloor: 0, importedDeferrals: [])
         let interrupted = try await store.workTicket(kind: .podcastPreparation, subjectID: "ep")
         XCTAssertEqual(interrupted?.state, .pending, "three waits and one interrupted run are not four failures")
-        XCTAssertEqual(interrupted?.attemptCount, 5)
+        XCTAssertEqual(interrupted?.attemptCount, 4, "closing an interrupted run adds no second attempt")
         XCTAssertEqual(interrupted?.deferralCount, 3)
         XCTAssertEqual(interrupted?.firstDeferredAt, deferralTime(101))
     }
