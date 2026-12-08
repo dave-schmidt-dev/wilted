@@ -35,6 +35,10 @@ struct LibraryShowStartOffsetOutbox: Sendable {
         var ownerToken: String?
         var offsets: [String: LibraryShowStartOffset] = [:]
         var commands: [Command] = []
+        /// Entries this build could not decode, written back unchanged so an unrelated save never deletes them.
+        var rawOffsets: [String: LibraryRawJSON] = [:]
+
+        private enum CodingKeys: String, CodingKey { case ownerToken, offsets, commands }
     }
 
     enum Loaded: Equatable, Sendable { case empty, saved(Saved), unreadable }
@@ -97,5 +101,23 @@ enum LibraryShowSettingPin {
     static func macReset(statsRevision: Int64, basedOnRevision: Int64?) -> Bool {
         guard let basedOnRevision else { return false }
         return statsRevision < basedOnRevision
+    }
+}
+
+extension LibraryShowStartOffsetOutbox.Saved {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        ownerToken = try values.decodeIfPresent(String.self, forKey: .ownerToken)
+        let lossy = try values.decodeIfPresent(LibraryLossyKeyedMap<LibraryShowStartOffset>.self, forKey: .offsets)
+        offsets = lossy?.values ?? [:]
+        rawOffsets = lossy?.rawEntries ?? [:]
+        commands = try values.decodeIfPresent([LibraryShowStartOffsetOutbox.Command].self, forKey: .commands) ?? []
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encodeIfPresent(ownerToken, forKey: .ownerToken)
+        try values.encode(LibraryLossyKeyedMap(values: offsets, rawEntries: rawOffsets), forKey: .offsets)
+        try values.encode(commands, forKey: .commands)
     }
 }

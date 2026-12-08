@@ -19,6 +19,38 @@ private struct WiltedMacShowPlaybackSpeedEnvelope: Codable {
     let ownerToken: String
     var speeds: [String: LibraryShowPlaybackSpeed]
     var receipts: [String: Receipt]
+    /// Entries and receipts this build could not decode, written back unchanged on every save.
+    var rawSpeeds: [String: LibraryRawJSON] = [:]
+    var rawReceipts: [String: LibraryRawJSON] = [:]
+
+    private enum CodingKeys: String, CodingKey { case schemaVersion, ownerToken, speeds, receipts }
+
+    init(schemaVersion: Int = 1, ownerToken: String, speeds: [String: LibraryShowPlaybackSpeed], receipts: [String: Receipt]) {
+        self.schemaVersion = schemaVersion
+        self.ownerToken = ownerToken
+        self.speeds = speeds
+        self.receipts = receipts
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
+        ownerToken = try values.decode(String.self, forKey: .ownerToken)
+        let entries = try values.decode(LibraryLossyKeyedMap<LibraryShowPlaybackSpeed>.self, forKey: .speeds)
+        speeds = entries.values
+        rawSpeeds = entries.rawEntries
+        let saved = try values.decode(LibraryLossyKeyedMap<Receipt>.self, forKey: .receipts)
+        receipts = saved.values
+        rawReceipts = saved.rawEntries
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(schemaVersion, forKey: .schemaVersion)
+        try values.encode(ownerToken, forKey: .ownerToken)
+        try values.encode(LibraryLossyKeyedMap(values: speeds, rawEntries: rawSpeeds), forKey: .speeds)
+        try values.encode(LibraryLossyKeyedMap(values: receipts, rawEntries: rawReceipts), forKey: .receipts)
+    }
 
     func validate(owner: String) throws {
         guard schemaVersion == 1, ownerToken == owner, !owner.isEmpty,
@@ -152,3 +184,5 @@ actor WiltedMacShowPlaybackSpeedStore {
         try await saveBytes(Self.key(for: envelope.ownerToken), JSONEncoder().encode(envelope))
     }
 }
+
+extension WiltedMacShowPlaybackSpeedEnvelope.Receipt: LibraryKeyedEntry { var entryKey: String { commandID } }

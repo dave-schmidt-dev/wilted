@@ -19,6 +19,38 @@ private struct WiltedMacShowStartOffsetEnvelope: Codable {
     let ownerToken: String
     var offsets: [String: LibraryShowStartOffset]
     var receipts: [String: Receipt]
+    /// Entries and receipts this build could not decode, written back unchanged on every save.
+    var rawOffsets: [String: LibraryRawJSON] = [:]
+    var rawReceipts: [String: LibraryRawJSON] = [:]
+
+    private enum CodingKeys: String, CodingKey { case schemaVersion, ownerToken, offsets, receipts }
+
+    init(schemaVersion: Int = 1, ownerToken: String, offsets: [String: LibraryShowStartOffset], receipts: [String: Receipt]) {
+        self.schemaVersion = schemaVersion
+        self.ownerToken = ownerToken
+        self.offsets = offsets
+        self.receipts = receipts
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
+        ownerToken = try values.decode(String.self, forKey: .ownerToken)
+        let entries = try values.decode(LibraryLossyKeyedMap<LibraryShowStartOffset>.self, forKey: .offsets)
+        offsets = entries.values
+        rawOffsets = entries.rawEntries
+        let saved = try values.decode(LibraryLossyKeyedMap<Receipt>.self, forKey: .receipts)
+        receipts = saved.values
+        rawReceipts = saved.rawEntries
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(schemaVersion, forKey: .schemaVersion)
+        try values.encode(ownerToken, forKey: .ownerToken)
+        try values.encode(LibraryLossyKeyedMap(values: offsets, rawEntries: rawOffsets), forKey: .offsets)
+        try values.encode(LibraryLossyKeyedMap(values: receipts, rawEntries: rawReceipts), forKey: .receipts)
+    }
 
     func validate(owner: String) throws {
         guard schemaVersion == 1, ownerToken == owner, !owner.isEmpty,
@@ -159,3 +191,5 @@ actor WiltedMacShowStartOffsetStore {
         try await saveBytes(Self.key(for: envelope.ownerToken), JSONEncoder().encode(envelope))
     }
 }
+
+extension WiltedMacShowStartOffsetEnvelope.Receipt: LibraryKeyedEntry { var entryKey: String { commandID } }

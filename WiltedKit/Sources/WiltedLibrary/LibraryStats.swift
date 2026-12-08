@@ -25,6 +25,12 @@ public struct LibraryStats: Codable, Equatable, Sendable {
     /// Mac-authoritative per-feed playback rates. Nil from older Macs means no show overrides.
     public var showPlaybackSpeeds: [String: LibraryShowPlaybackSpeed]?
 
+    private enum CodingKeys: String, CodingKey {
+        case audioProcessedSeconds, speechGeneratedSeconds, confirmedAdTimeRemovedSeconds
+        case fasterPlaybackTimeSavedSeconds, minutesPlayed, gigabytesDownloaded, minutesSkipped
+        case updatedAt, supportedIntentActions, showStartOffsets, showPlaybackSpeeds
+    }
+
     public init(
         audioProcessedSeconds: Double = 0,
         speechGeneratedSeconds: Double = 0,
@@ -71,5 +77,28 @@ public struct LibraryStats: Codable, Equatable, Sendable {
         lhs.updatedAt = nil
         rhs.updatedAt = nil
         return lhs == rhs
+    }
+}
+
+extension LibraryStats {
+    /// Decodes the two show-setting maps entry by entry, so one invalid offset or rate is dropped
+    /// (and logged) without discarding the Mac's other statistics or settings.
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            audioProcessedSeconds: try values.decode(Double.self, forKey: .audioProcessedSeconds),
+            speechGeneratedSeconds: try values.decode(Double.self, forKey: .speechGeneratedSeconds),
+            confirmedAdTimeRemovedSeconds: try values.decode(Double.self, forKey: .confirmedAdTimeRemovedSeconds),
+            fasterPlaybackTimeSavedSeconds: try values.decode(Double.self, forKey: .fasterPlaybackTimeSavedSeconds),
+            minutesPlayed: try values.decodeIfPresent(Double.self, forKey: .minutesPlayed),
+            gigabytesDownloaded: try values.decodeIfPresent(Double.self, forKey: .gigabytesDownloaded),
+            minutesSkipped: try values.decodeIfPresent(Double.self, forKey: .minutesSkipped),
+            updatedAt: try values.decodeIfPresent(Date.self, forKey: .updatedAt),
+            supportedIntentActions: try values.decodeIfPresent([String].self, forKey: .supportedIntentActions),
+            showStartOffsets: try values.decodeIfPresent(
+                LibraryLossyKeyedMap<LibraryShowStartOffset>.self, forKey: .showStartOffsets)?.values,
+            showPlaybackSpeeds: try values.decodeIfPresent(
+                LibraryLossyKeyedMap<LibraryShowPlaybackSpeed>.self, forKey: .showPlaybackSpeeds)?.values
+        )
     }
 }

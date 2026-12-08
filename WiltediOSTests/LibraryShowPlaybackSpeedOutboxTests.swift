@@ -172,6 +172,31 @@ final class LibraryShowPlaybackSpeedOutboxTests: XCTestCase {
             supportedIntentActions: ["setShowPlaybackSpeed"], showPlaybackSpeeds: [rig.feed.rawValue: value]))
     }
 
+    func testOneBadEntryDoesNotSetAsideTheOutbox() throws {
+        let directory = try makeDirectory("show-speed-bad-entry")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("speeds.json")
+        let json = #"{"version":1,"saved":{"ownerToken":"o","commands":[],"speeds":{"good":{"feedID":"good","speed":1.5,"revision":2},"bad":{"feedID":"bad","speed":1.1,"revision":1}}}}"#
+        try Data(json.utf8).write(to: url)
+        let outbox = LibraryShowPlaybackSpeedOutbox(url: url)
+
+        guard case var .saved(saved) = outbox.load() else { return XCTFail("expected the good entry to load") }
+        XCTAssertEqual(saved.speeds["good"]?.speed, 1.5)
+        XCTAssertNil(saved.speeds["bad"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), "the file stays in place")
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: directory.appendingPathComponent("speeds.unreadable.json").path))
+
+        saved.speeds["other"] = try LibraryShowPlaybackSpeed(
+            feedID: ItemID(rawValue: "other"), speed: 2, revision: 1)
+        try outbox.save(saved)
+        let written = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertTrue(written.contains("1.1"), "the undecodable entry is written back unchanged")
+        guard case let .saved(reloaded) = outbox.load() else { return XCTFail("expected a reload") }
+        XCTAssertEqual(reloaded.speeds.keys.sorted(), ["good", "other"])
+        XCTAssertNotNil(reloaded.rawSpeeds["bad"])
+    }
+
     private func makeDirectory(_ prefix: String) throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

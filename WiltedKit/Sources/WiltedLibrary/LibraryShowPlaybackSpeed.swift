@@ -19,4 +19,16 @@ public struct LibraryShowPlaybackSpeed: Codable, Equatable, Sendable {
         self.speed = speed
         self.revision = revision
     }
+
+    private enum CodingKeys: String, CodingKey { case feedID, speed, revision }
+
+    /// Runs the validating initializer, so a stored or received invalid rate is rejected.
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            feedID: values.decode(ItemID.self, forKey: .feedID),
+            speed: values.decodeIfPresent(Double.self, forKey: .speed),
+            revision: values.decode(Int64.self, forKey: .revision)
+        )
+    }
 }

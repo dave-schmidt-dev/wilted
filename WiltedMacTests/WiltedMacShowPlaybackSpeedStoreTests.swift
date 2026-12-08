@@ -53,6 +53,50 @@ final class WiltedMacShowPlaybackSpeedStoreTests: XCTestCase {
         XCTAssertEqual(savedOwner[feed.rawValue]?.speed, 1.25)
     }
 
+    private func storedJSON(speeds: String, receipts: String) -> Data {
+        Data(#"{"schemaVersion":1,"ownerToken":"owner-a","speeds":{\#(speeds)},"receipts":{\#(receipts)}}"#.utf8)
+    }
+
+    private let goodSpeed = #""good":{"feedID":"good","speed":1.5,"revision":2}"#
+    private let badSpeed = #""bad":{"feedID":"bad","speed":1.1,"revision":1}"#
+
+    func testOneBadEntryDoesNotFailTheStore() async throws {
+        let bytes = BytesBox()
+        await bytes.set(storedJSON(speeds: "\(goodSpeed),\(badSpeed)", receipts: ""), for: WiltedMacShowPlaybackSpeedStore.key(for: "owner-a"))
+        let speeds = try await makeStore(bytes).speeds(owner: "owner-a")
+        XCTAssertEqual(speeds.keys.sorted(), ["good"])
+        XCTAssertEqual(speeds["good"]?.speed, 1.5)
+    }
+
+    func testOneBadReceiptDoesNotFailTheStore() async throws {
+        let bytes = BytesBox()
+        let receipts = #""old":{"commandID":"old","appliedAt":0,"result":{"kind":"applied","speed":{"feedID":"x","speed":1.1,"revision":1}}}"#
+        await bytes.set(storedJSON(speeds: goodSpeed, receipts: receipts), for: WiltedMacShowPlaybackSpeedStore.key(for: "owner-a"))
+        let store = makeStore(bytes)
+        let speeds = try await store.speeds(owner: "owner-a")
+        XCTAssertEqual(speeds.keys.sorted(), ["good"])
+        let feed = try ItemID(rawValue: "good")
+        let result = try await store.apply(commandID: "old", owner: "owner-a", feedID: feed, speed: 2, basedOnRevision: 2)
+        XCTAssertEqual(result, .applied(try LibraryShowPlaybackSpeed(feedID: feed, speed: 2, revision: 3)),
+                       "a dropped receipt turns the replay into a revision compare")
+    }
+
+    func testBadEntrySurvivesUnrelatedApply() async throws {
+        let bytes = BytesBox()
+        let key = WiltedMacShowPlaybackSpeedStore.key(for: "owner-a")
+        let receipts = #""old":{"commandID":"old","appliedAt":0,"result":{"kind":"applied","speed":{"feedID":"x","speed":1.1,"revision":1}}}"#
+        await bytes.set(storedJSON(speeds: "\(goodSpeed),\(badSpeed)", receipts: receipts), for: key)
+        let feed = try ItemID(rawValue: "good")
+        _ = try await makeStore(bytes).apply(commandID: "new", owner: "owner-a", feedID: feed, speed: 2, basedOnRevision: 2)
+        let stored = await bytes.value(for: key)
+        let written = try XCTUnwrap(stored)
+        let text = String(decoding: written, as: UTF8.self)
+        XCTAssertTrue(text.contains(#""bad""#) && text.contains("1.1"), "the bad entry is written back unchanged")
+        XCTAssertTrue(text.contains(#""old""#), "the bad receipt is written back unchanged")
+        let speeds = try await makeStore(bytes).speeds(owner: "owner-a")
+        XCTAssertEqual(speeds["good"]?.revision, 3)
+    }
+
     private func makeStore(_ bytes: BytesBox) -> WiltedMacShowPlaybackSpeedStore {
         WiltedMacShowPlaybackSpeedStore(
             loadBytes: { await bytes.value(for: $0) },

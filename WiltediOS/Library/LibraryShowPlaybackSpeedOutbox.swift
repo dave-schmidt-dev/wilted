@@ -34,6 +34,10 @@ struct LibraryShowPlaybackSpeedOutbox: Sendable {
         var ownerToken: String?
         var speeds: [String: LibraryShowPlaybackSpeed] = [:]
         var commands: [Command] = []
+        /// Entries this build could not decode, written back unchanged so an unrelated save never deletes them.
+        var rawSpeeds: [String: LibraryRawJSON] = [:]
+
+        private enum CodingKeys: String, CodingKey { case ownerToken, speeds, commands }
     }
 
     enum Loaded: Equatable, Sendable { case empty, saved(Saved), unreadable }
@@ -88,3 +92,21 @@ struct LibraryShowPlaybackSpeedOutbox: Sendable {
 
 private struct VersionProbe: Decodable { let version: Int }
 private struct File: Codable { let version: Int; let saved: LibraryShowPlaybackSpeedOutbox.Saved }
+
+extension LibraryShowPlaybackSpeedOutbox.Saved {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        ownerToken = try values.decodeIfPresent(String.self, forKey: .ownerToken)
+        let lossy = try values.decodeIfPresent(LibraryLossyKeyedMap<LibraryShowPlaybackSpeed>.self, forKey: .speeds)
+        speeds = lossy?.values ?? [:]
+        rawSpeeds = lossy?.rawEntries ?? [:]
+        commands = try values.decodeIfPresent([LibraryShowPlaybackSpeedOutbox.Command].self, forKey: .commands) ?? []
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encodeIfPresent(ownerToken, forKey: .ownerToken)
+        try values.encode(LibraryLossyKeyedMap(values: speeds, rawEntries: rawSpeeds), forKey: .speeds)
+        try values.encode(commands, forKey: .commands)
+    }
+}
