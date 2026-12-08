@@ -77,7 +77,10 @@ extension WiltedMacModel {
         // commits and advances the generation, proving that old queue bytes
         // cannot publish after the decision.
         await podcastQueueReadBarrierForTesting?()
+        // A reorder in flight shows its optimistic order until its durable move returns; its
+        // own completion refreshes again, so this read is not needed and would redraw it away.
         guard generation == podcastQueueRefreshGeneration, !Task.isCancelled,
+              larderReorderInFlight == 0,
               selectionToken == playbackCommands.selectionToken,
               loadedItemID == playback?.itemID, loadedRevisionID == playback?.revisionID else { return }
         podcastQueueIDs = state.episodeIDs.map(\.rawValue)

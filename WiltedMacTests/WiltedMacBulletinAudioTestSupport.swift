@@ -172,14 +172,15 @@ actor BulletinAudioRenderGate {
 
 @MainActor
 final class BulletinAudioDecisionHost: WiltedMacDecisionHost {
-    var decisionQueue: [ItemID] { [] }
     func decisionState(of entryID: ItemID) -> WiltedMacDecisionEntryState { .unknown }
     func keepEntry(_ entryID: ItemID) async -> Bool { false }
     func skipEntry(_ entryID: ItemID) async -> Bool { false }
     func markEntryDone(_ entryID: ItemID) async -> Bool { false }
     func removeEntryFromLarder(_ entryID: ItemID) async -> Bool { false }
     func restoreEntry(_ entryID: ItemID) async -> Bool { false }
-    func moveQueueEntry(from source: Int, to destination: Int, resulting: [ItemID]) async -> Bool { false }
+    func reorderQueueEntry(_ entryID: ItemID, after anchor: ItemID?) async -> WiltedMacQueueMoveOutcome {
+        .result(.notApplicable(.notQueued))
+    }
     func subscribeFeed(_ url: URL) async -> WiltedMacAddResult { .failed }
     func addArticleLink(_ url: URL) async -> WiltedMacAddResult { .failed }
     func addLink(_ url: URL) async -> WiltedMacAddResult { .failed }

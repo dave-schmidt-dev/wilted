@@ -160,44 +160,46 @@ extension WiltedMacModel {
     /// else: the running writer persists the newest order before it settles.
     func applyLarderSortIfNeeded() {
         guard larderSort != .custom else { return }
-        let sorted = sortedLarderEpisodeIDs(podcastQueueIDs, by: larderSort)
-        guard sorted != podcastQueueIDs else { return }
+        let snapshot = podcastQueueIDs
+        let sorted = sortedLarderEpisodeIDs(snapshot, by: larderSort)
+        guard sorted != snapshot else { return }
         podcastQueueIDs = sorted
 #if canImport(WiltedProducer)
         guard playback != nil, !isApplyingLarderSort else { return }
         isApplyingLarderSort = true
-        Task { [weak self] in await self?.persistLarderOrder() }
+        Task { [weak self] in await self?.persistLarderOrder(expected: snapshot) }
 #endif
     }
 
 #if canImport(WiltedProducer)
     /// Writes the local Larder order until the store holds the newest request.
     ///
-    /// `isApplyingLarderSort` stays set across the refresh that follows each
-    /// write, so that refresh updates the snapshot without starting a second
-    /// writer. Only a changed request, never a store that disagrees with the
-    /// order it was given, starts another pass. A failed write keeps the
-    /// durable order, says so, and does not retry; the sort falls back to
-    /// Custom so the caption names the order the list shows.
-    private func persistLarderOrder() async {
+    /// Each write names the order it sorted (`expected`) and applies only while the durable
+    /// queue still equals it. `isApplyingLarderSort` stays set across the refresh that follows
+    /// each write, so that refresh updates the snapshot without starting a second writer. Only
+    /// a changed request, never a store that disagrees with the order it was given, starts
+    /// another pass. A failed write keeps the durable order, says so, and does not retry; the
+    /// sort falls back to Custom so the caption names the order the list shows. A reorder that
+    /// selects Custom ends the loop: the listener's order outranks the sort.
+    private func persistLarderOrder(expected initial: [String]) async {
         defer { isApplyingLarderSort = false }
         var lastWritten: [String]?
+        var expected = initial
         var settled: (WiltedMacLarderSort, WiltedMacLarderSortDirection)
         repeat {
             settled = (larderSort, larderSortDirection)
-            while let playback, podcastQueueIDs != lastWritten {
+            while larderSort != .custom, let playback, podcastQueueIDs != lastWritten {
                 let order = podcastQueueIDs
-                guard let episodeIDs = try? order.map({ try ItemID(rawValue: $0) }),
-                      let state = try? PodcastQueueState(
-                        episodeIDs: episodeIDs,
-                        currentEpisodeID: currentPodcastEpisodeID.flatMap { try? ItemID(rawValue: $0) }
-                      ) else {
-                    return
-                }
                 do {
                     try await larderSortWriteHookForTesting?()
-                    try await playback.replacePodcastQueue(state)
-                    lastWritten = order
+                    guard let written = try await writeLarderOrder(
+                        expected: expected, ordered: order, playback: playback
+                    ) else {
+                        await refreshPodcastQueueState()
+                        return
+                    }
+                    lastWritten = written
+                    expected = written
                 } catch {
                     podcastOperationMessage = "The Larder order could not be saved."
                     larderSort = .custom
@@ -207,6 +209,34 @@ extension WiltedMacModel {
             }
             await refreshPodcastQueueState()
         } while settled != (larderSort, larderSortDirection)
+    }
+
+    /// Writes a calculated order against the snapshot it was sorted from. A store whose queue
+    /// no longer equals `expected` answers `.stale`; under a calculated sort the order is then
+    /// sorted once more from the fresh durable queue (shown at once) and written against that.
+    /// Returns the order the store now holds, or nil when the write was refused.
+    func writeLarderOrder(
+        expected: [String], ordered: [String], playback: PlaybackController
+    ) async throws -> [String]? {
+        var expected = expected
+        var ordered = ordered
+        for attempt in 0..<2 {
+            guard let expectedIDs = try? expected.map({ try ItemID(rawValue: $0) }),
+                  let orderedIDs = try? ordered.map({ try ItemID(rawValue: $0) }) else { return nil }
+            let result: PodcastQueueMoveResult = Set(expected) == Set(ordered) && expected.count == ordered.count
+                ? try await playback.replacePodcastQueueOrder(expected: expectedIDs, ordered: orderedIDs)
+                : .notApplicable(.stale)
+            switch result {
+            case .moved(let durable): return durable.map(\.rawValue)
+            case .unchanged: return ordered
+            case .notApplicable(let reason):
+                guard reason == .stale, attempt == 0, larderSort != .custom, let store else { return nil }
+                expected = try await store.podcastQueueState().episodeIDs.map(\.rawValue)
+                ordered = sortedLarderEpisodeIDs(expected, by: larderSort)
+                podcastQueueIDs = ordered
+            }
+        }
+        return nil
     }
 #endif
 
