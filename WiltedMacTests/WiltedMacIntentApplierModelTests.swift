@@ -368,16 +368,18 @@ extension WiltedMacIntentApplierTests {
         XCTAssertNil(unknownDecision)
     }
 
-    func testModelHostMovesTheQueueByIndex() async throws {
+    func testModelHostMovesTheQueueEntryRelativeToItsAnchor() async throws {
         let rig = try await modelRig("applier-model-move")
         let e = rig.episodes
-        let move = try XCTUnwrap(WiltedMacIntentApplier.queueMove(of: e[1], after: nil, in: rig.model.decisionQueue)?.change)
 
-        let moved = await rig.model.moveQueueEntry(from: move.from, to: move.to, resulting: move.resulting)
+        let moved = await rig.model.reorderQueueEntry(e[1], after: nil)
 
-        XCTAssertTrue(moved)
+        XCTAssertEqual(moved, .result(.moved([e[1], e[0]])))
         let queue = try await rig.store.podcastQueueState().episodeIDs
         XCTAssertEqual(queue, [e[1], e[0]])
+        let decision = try await rig.store.episodeDecision(for: e[1])
+        XCTAssertEqual(decision?.source, .manual)
+        XCTAssertEqual(decision?.decision, .keep, "a phone reorder records the moved entry's owner Keep")
     }
 
     func testTransportRemoveAcknowledgesMissingLiveTerminalRowsAndRejectsUnknown() async throws {

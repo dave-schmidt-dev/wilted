@@ -213,6 +213,7 @@ extension CloudKitLibraryTransport {
         guard !quarantined else { throw CloudKitSyncError.quarantined }
         let unique = Array(Set(ids))
         let before = Dictionary(uniqueKeysWithValues: unique.map { ($0.recordName, serverRecords[$0.recordName]) })
+        let (generation, owner, epoch) = (operationGenerationValue, observedOwnerToken, commandEpoch)
         var found: [CKRecord] = []
         do {
             for start in stride(from: 0, to: unique.count, by: 100) {
@@ -253,6 +254,10 @@ extension CloudKitLibraryTransport {
             CloudKitNamedReadMetrics(recordType: key.recordType, freshness: key.freshness,
                                      records: value.records, bytes: value.bytes)
         })
+        // A reset that ran while this read was in flight cleared the cache. What came back belongs to the
+        // old account or zone, so it is returned to the caller (who fences it) but never cached.
+        guard !quarantined, generation == operationGenerationValue, owner == observedOwnerToken,
+              epoch == commandEpoch else { return found }
         // A save that landed while this read was in flight is newer than the fetched copy. Keep it,
         // because own pairs are served from this cache rather than read again.
         for record in found where serverRecords[record.recordID.recordName] === before[record.recordID.recordName] ?? nil {
@@ -349,25 +354,6 @@ extension CloudKitLibraryTransport {
             guard case let .offer(offer)? = try? mapper.decode(record) else { return nil }
             return offer
         }.sorted { $0.entryID.rawValue < $1.entryID.rawValue }
-    }
-
-    /// Adds this device's intent id to its index record, loading the stored index first.
-    func recordOwnIntent(_ intentID: String) async throws {
-        let indexID = try mapper.recordID(intentIndexFor: deviceID)
-        if ownIntentIDs == nil {
-            var loaded = Set<String>()
-            let stored = try await fetchPresent([indexID])
-            if case let .intentIndex(index)? = stored.compactMap({ try? mapper.decode($0) }).first { loaded = Set(index.intentIDs) }
-            ownIntentIDs = loaded
-        }
-        ownIntentIDs?.insert(intentID)
-        let mine = ownIntentIDs ?? [intentID]
-        let device = deviceID
-        try await write(name: indexID.recordName, conflictIsSuccess: false) { base in
-            var merged = mine
-            if let base, case let .intentIndex(server)? = try? self.mapper.decode(base) { merged.formUnion(server.intentIDs) }
-            return try self.mapper.record(intentIndex: LibraryIntentIndex(deviceID: device, intentIDs: merged.sorted()), existing: base)
-        }
     }
 }
 

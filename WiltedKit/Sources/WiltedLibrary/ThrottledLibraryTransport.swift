@@ -36,12 +36,21 @@ public struct ThrottledLibraryTransport: LibraryTransport {
         try await gate.run(priority: .ownerAction) { try await inner.send(intent: intent) }
     }
 
+    /// One gate admission for the whole batch, so a rate limit it meets closes the gate once.
+    public func send(intents: [LibraryIntent]) async throws -> [String: Result<Void, Error>] {
+        try await gate.run(priority: .ownerAction) { try await inner.send(intents: intents) }
+    }
+
     public func listIntents() async throws -> [LibraryIntent] {
         try await gate.run(priority: .poll) { try await inner.listIntents() }
     }
 
     public func publishIntentOutcome(_ outcome: IntentOutcome) async throws {
         try await gate.run(priority: .background) { try await inner.publishIntentOutcome(outcome) }
+    }
+
+    public func publishIntentOutcomes(_ outcomes: [IntentOutcome]) async throws -> [String: Result<Void, Error>] {
+        try await gate.run(priority: .background) { try await inner.publishIntentOutcomes(outcomes) }
     }
 
     public func intentOutcomes() async throws -> [IntentOutcome] {

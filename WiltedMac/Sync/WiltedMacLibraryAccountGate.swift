@@ -91,9 +91,16 @@ struct WiltedMacAccountGatedLibraryTransport: LibraryTransport {
         try await run { try await inner.push(changes: changes) }
     }
     func send(intent: LibraryIntent) async throws { try await run { try await inner.send(intent: intent) } }
+    /// One hold check for the whole batch: admitted once, verified once when it returns.
+    func send(intents: [LibraryIntent]) async throws -> [String: Result<Void, Error>] {
+        try await run { try await inner.send(intents: intents) }
+    }
     func listIntents() async throws -> [LibraryIntent] { try await run { try await inner.listIntents() } }
     func publishIntentOutcome(_ outcome: IntentOutcome) async throws {
         try await run { try await inner.publishIntentOutcome(outcome) }
+    }
+    func publishIntentOutcomes(_ outcomes: [IntentOutcome]) async throws -> [String: Result<Void, Error>] {
+        try await run { try await inner.publishIntentOutcomes(outcomes) }
     }
     func intentOutcomes() async throws -> [IntentOutcome] { try await run { try await inner.intentOutcomes() } }
     func publish(_ record: DevicePlaybackPosition, as channel: PlaybackChannel) async throws {

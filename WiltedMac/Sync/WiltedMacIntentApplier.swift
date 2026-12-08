@@ -2,10 +2,7 @@ import Foundation
 import OSLog
 import WiltedDomain
 import WiltedLibrary
-
-#if canImport(WiltedProducer)
 import WiltedProducer
-#endif
 
 private let applierLog = Logger(subsystem: "com.zerodelta.wilted", category: "MacIntentApplier")
 
@@ -22,6 +19,13 @@ enum WiltedMacDecisionEntryState: Equatable, Sendable {
     case dismissed
 }
 
+/// What a phone reorder came to on the Mac: the store's answer, or a storage or owner-Keep failure
+/// that is not a queue precondition failing (the phone must not record it as a final rejection).
+enum WiltedMacQueueMoveOutcome: Equatable {
+    case result(PodcastQueueMoveResult)
+    case failed
+}
+
 /// The Mac model's decision surface. Each mutating call goes through the model's existing
 /// method (so preparation withdrawal, download-on-keep, playback stop and the in-memory refresh
 /// all happen), waits for that method's durable work, and answers whether the entry ended in the
@@ -30,17 +34,16 @@ enum WiltedMacDecisionEntryState: Equatable, Sendable {
 protocol WiltedMacDecisionHost: AnyObject {
     func applyOwnerIntent(_ intent: LibraryIntent) async -> WiltedMacDatedDecisionResult?
     func decisionState(of entryID: ItemID) -> WiltedMacDecisionEntryState
-    /// The full Larder order, including entries the phone does not see.
-    var decisionQueue: [ItemID] { get }
     func keepEntry(_ entryID: ItemID) async -> Bool
     func skipEntry(_ entryID: ItemID) async -> Bool
     func markEntryDone(_ entryID: ItemID) async -> Bool
     /// Takes a queued entry off the Larder through the row's Remove from Larder; true once it is off.
     func removeEntryFromLarder(_ entryID: ItemID) async -> Bool
     func restoreEntry(_ entryID: ItemID) async -> Bool
-    /// Moves within the full queue by the index API (`to` is a post-removal index); true once
-    /// the queue reads `resulting`.
-    func moveQueueEntry(from source: Int, to destination: Int, resulting: [ItemID]) async -> Bool
+    /// Moves `entryID` (every queued member of its group) just after `anchor`, or to the front
+    /// when nil, in one awaited durable save. `.moved` and `.unchanged` have recorded the entry's
+    /// owner Keep; `.notApplicable` changed nothing; `.failed` is a store or Keep failure.
+    func reorderQueueEntry(_ entryID: ItemID, after anchor: ItemID?) async -> WiltedMacQueueMoveOutcome
     /// Classifies `url` and, when it is a podcast feed with audio, subscribes through the model's
     /// subscription intake; answers what became of it. Persists nothing unless it answers `.added`.
     func subscribeFeed(_ url: URL) async -> WiltedMacAddResult
@@ -480,15 +483,12 @@ final class WiltedMacIntentApplier {
         case .restore:
             return try result(await host.restoreEntry(entryID))
         case let .reorder(_, afterEntryID):
-            guard case .live(queued: true, _) = state,
-                  let move = Self.queueMove(of: entryID, after: afterEntryID, in: host.decisionQueue) else {
-                return try rejected(notApplicable)
+            guard case .live(queued: true, _) = state else { return try rejected(notApplicable) }
+            switch await host.reorderQueueEntry(entryID, after: afterEntryID) {
+            case .result(.moved), .result(.unchanged): return try applied()
+            case .result(.notApplicable): return try rejected(notApplicable)
+            case .failed: return try rejected(IntentOutcome.reasonFailed)
             }
-            if let change = move.change {
-                return try result(await host.moveQueueEntry(from: change.from, to: change.to, resulting: change.resulting))
-            }
-            guard let index = host.decisionQueue.firstIndex(of: entryID) else { return try rejected(notApplicable) }
-            return try result(await host.moveQueueEntry(from: index, to: index, resulting: host.decisionQueue))
         case .unsupported:
             return try rejected(IntentOutcome.reasonUnsupportedAction)
         case .requestMedia, .mediaCached, .subscribe, .addArticle, .addLink, .adFeedback,
@@ -503,35 +503,5 @@ final class WiltedMacIntentApplier {
         case .setHeadlineSaved, .setHeadlinePublisherMuted: true
         default: false
         }
-    }
-
-    struct QueueMove: Equatable {
-        struct Change: Equatable {
-            var from: Int
-            var to: Int
-            var resulting: [ItemID]
-        }
-        /// Nil when the entry already sits where it was asked to go.
-        var change: Change?
-    }
-
-    /// Converts the phone's entry-relative request (just after `after`, or the front when nil) to
-    /// the model's index move against the full queue, whose `to` is a post-removal index. Nil when
-    /// the entry or its anchor is not in the queue.
-    static func queueMove(of entryID: ItemID, after anchor: ItemID?, in queue: [ItemID]) -> QueueMove? {
-        guard let source = queue.firstIndex(of: entryID) else { return nil }
-        var rest = queue
-        rest.remove(at: source)
-        let destination: Int
-        if let anchor {
-            guard let index = rest.firstIndex(of: anchor) else { return nil }
-            destination = index + 1
-        } else {
-            destination = 0
-        }
-        var resulting = rest
-        resulting.insert(entryID, at: destination)
-        guard resulting != queue else { return QueueMove(change: nil) }
-        return QueueMove(change: .init(from: source, to: destination, resulting: resulting))
     }
 }

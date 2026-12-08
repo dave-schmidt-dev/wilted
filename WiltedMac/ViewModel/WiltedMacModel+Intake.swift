@@ -522,16 +522,12 @@ extension WiltedMacModel {
                 let isQueued = self.podcastQueueIDs.contains(episode.id)
                 if isLarderIntent && isQueued {
                     if self.larderSort != .custom {
-                        let displayed = self.sortedLarderEpisodeIDs(self.podcastQueueIDs, by: self.larderSort)
-                        if displayed != self.podcastQueueIDs {
+                        let snapshot = self.podcastQueueIDs
+                        let displayed = self.sortedLarderEpisodeIDs(snapshot, by: self.larderSort)
+                        if displayed != snapshot {
                             self.podcastQueueIDs = displayed
-                            if let episodeIDs = try? displayed.map({ try ItemID(rawValue: $0) }),
-                               let state = try? PodcastQueueState(
-                                   episodeIDs: episodeIDs,
-                                   currentEpisodeID: self.currentPodcastEpisodeID.flatMap { try? ItemID(rawValue: $0) }
-                               ) {
-                                try await playback.replacePodcastQueue(state)
-                            }
+                            _ = try await self.writeLarderOrder(
+                                expected: snapshot, ordered: displayed, playback: playback)
                         }
                     }
                     let queueState = try? await self.store?.podcastQueueState()

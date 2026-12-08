@@ -127,6 +127,7 @@ extension InMemoryCloudKitServer {
             }
             found.append(InMemoryStampedCKRecord.clone(stored.record, desiredKeys: desiredKeys))
         }
+        if !scriptedFetchHolds.isEmpty { await scriptedFetchHolds.removeFirst()() }
         return found
     }
 

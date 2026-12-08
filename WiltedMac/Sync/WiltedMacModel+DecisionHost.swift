@@ -8,32 +8,11 @@ import WiltedProducer
 /// The phone's decisions run through the model's existing methods, each awaited to its durable
 /// end, so the answer to the phone reflects what the Mac actually holds afterwards.
 extension WiltedMacModel: WiltedMacDecisionHost {
-    private static let decisionMoveAttempts = 80
     private static let subscribeSlotWaitLimit = 40
-    private static let decisionMovePoll: Duration = .milliseconds(50)
 
     /// Carry the phone's original owner-choice time through the store's atomic guards.
     func applyOwnerIntent(_ intent: LibraryIntent) async -> WiltedMacDatedDecisionResult? {
         let id = intent.action.entryID
-        if case let .reorder(_, after) = intent.action, episodeAssociations[id.rawValue] != nil {
-            let members = logicalMemberIDs(id.rawValue)
-            let queue = decisionQueue
-            let moving = queue.filter { members.contains($0.rawValue) }
-            guard !moving.isEmpty else { return .notApplicable }
-            var rest = queue.filter { !members.contains($0.rawValue) }
-            let insertion: Int
-            if let after {
-                let anchors = logicalMemberIDs(after.rawValue)
-                guard anchors.isDisjoint(with: members), let index = rest.lastIndex(where: { anchors.contains($0.rawValue) }) else { return .notApplicable }
-                insertion = index + 1
-            } else { insertion = 0 }
-            rest.insert(contentsOf: moving, at: insertion)
-            // The model's queue replacement retains all raw slots and current selection.
-            guard let playback, let state = try? PodcastQueueState(episodeIDs: rest,
-                currentEpisodeID: currentPodcastEpisodeID.flatMap { try? ItemID(rawValue: $0) }) else { return .failed }
-            do { try await playback.replacePodcastQueue(state); await refreshPodcastQueueState(); return .applied }
-            catch { return .failed }
-        }
         let choice: EpisodeDecision
         switch intent.action {
         case .keep, .restore: choice = .keep
@@ -191,21 +170,23 @@ extension WiltedMacModel: WiltedMacDecisionHost {
         return await recordOwnerDecision(.keep, for: raw, store: store)
     }
 
-    func moveQueueEntry(from source: Int, to destination: Int, resulting: [ItemID]) async -> Bool {
-        guard decisionQueue.indices.contains(source), let store else { return false }
-        let movedID = decisionQueue[source]
-        let wanted = resulting.map(\.rawValue)
-        if podcastQueueIDs != wanted {
-            // A phone reorder is an explicit custom order; a calculated sort would redraw it away.
-            larderSort = .custom
-            moveEpisodeInUpNext(from: source, to: destination)
-            for _ in 0..<Self.decisionMoveAttempts {
-                if podcastQueueIDs == wanted { break }
-                try? await Task.sleep(for: Self.decisionMovePoll)
+    /// One awaited durable move through `reorderLarder` (grouped and ungrouped entries alike). A
+    /// phone reorder is the owner's explicit choice, so a move that landed, or already matched,
+    /// records the moved entry's manual Keep; a store or Keep failure answers `.failed`, and only a
+    /// queue precondition that no longer holds answers `.result(.notApplicable)`.
+    func reorderQueueEntry(_ entryID: ItemID, after anchor: ItemID?) async -> WiltedMacQueueMoveOutcome {
+        let outcome = await reorderLarderOutcome(moving: entryID.rawValue, after: anchor?.rawValue)
+        switch outcome {
+        case .failed:
+            return .failed
+        case .result(.moved), .result(.unchanged):
+            guard let store, await recordOwnerDecision(.keep, for: entryID.rawValue, store: store) else {
+                return .failed
             }
+            return outcome.moveOutcome
+        case .result(.notApplicable):
+            return outcome.moveOutcome
         }
-        guard podcastQueueIDs == wanted else { return false }
-        return await recordOwnerDecision(.keep, for: movedID.rawValue, store: store)
     }
 
     func subscribeFeed(_ url: URL) async -> WiltedMacAddResult {
