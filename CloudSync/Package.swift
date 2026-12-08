@@ -8,6 +8,7 @@ let package = Package(
     products: [
         .library(name: "WiltedCloudKit", targets: ["WiltedCloudKit"]),
         .library(name: "WiltedCloudKitLibrary", targets: ["WiltedCloudKitLibrary"]),
+        .library(name: "WiltedCloudKitTestSupport", targets: ["WiltedCloudKitTestSupport"]),
     ],
     dependencies: [
         .package(path: "../WiltedKit"),
@@ -21,9 +22,17 @@ let package = Package(
             .product(name: "WiltedLibrary", package: "WiltedKit"),
             .product(name: "WiltedDomain", package: "WiltedKit"),
         ]),
+        .target(name: "WiltedCloudKitTestSupport", dependencies: [
+            "WiltedCloudKit",
+            "WiltedCloudKitLibrary",
+            .product(name: "WiltedLibrary", package: "WiltedKit"),
+            .product(name: "WiltedDomain", package: "WiltedKit"),
+        ]),
         .testTarget(name: "WiltedCloudKitTests", dependencies: ["WiltedCloudKit"]),
         .testTarget(name: "WiltedCloudKitLibraryTests", dependencies: [
+            "WiltedCloudKit",
             "WiltedCloudKitLibrary",
+            "WiltedCloudKitTestSupport",
             .product(name: "WiltedLibrary", package: "WiltedKit"),
             .product(name: "WiltedDomain", package: "WiltedKit"),
         ]),
