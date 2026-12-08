@@ -18,6 +18,8 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- On Mac, headlines in the final tenth of a second now finish the podcast and follow the normal queue order, preventing a replay from the beginning.
+
 - On Mac, a headline at the final ad break can now hand playback back to the episode even if the audio player resets its position to zero. The episode can finish and the next Ready episode can start.
 - A morning report played to the end now leaves the Larder queue, and each new report clears every earlier one from the queue, played or not. Before, a report you had heard stayed queued behind the next day's.
 - The Mac sends the headline bulletin with the 30-second sync instead of on its own timer.

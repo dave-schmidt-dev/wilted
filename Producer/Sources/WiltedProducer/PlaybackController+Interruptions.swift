@@ -352,7 +352,15 @@ extension PlaybackController {
                     return
                 }
                 speechHeld = false
-                if !backend.play() { isPlaying = false }
+                // AVAudioPlayer can restart an MP3 when asked to play its last partial frame.
+                // Treat the final tenth of a second as finished after the bulletin batch.
+                if loadedIsPodcastEpisode, durationSeconds > 0,
+                   let checkpoint = engine.heldCheckpoint,
+                   durationSeconds - checkpoint.positionSeconds <= 0.1 {
+                    backend.completionHandler?(backend.loadedGeneration, true)
+                } else if !backend.play() {
+                    isPlaying = false
+                }
                 meterListening()
             }
         }

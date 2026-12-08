@@ -198,6 +198,25 @@ extension PlaybackControllerTests {
         XCTAssertTrue(controller.isPlaying)
     }
 
+    func testFinalHeadlinesAdvanceWithoutRestartingTheFinishedPodcast() async throws {
+        let (rig, successorID) = try await podcastInterruptionRig()
+        defer { try? FileManager.default.removeItem(at: rig.root) }
+        try rig.controller.play()
+        rig.backend.currentTime = rig.backend.duration - 0.093
+        for id in ["first", "second"] {
+            rig.controller.deliverBulletin(try bulletin(id, .headline, .unknown, at: rig.wall.now))
+        }
+        XCTAssertTrue(rig.controller.adBreakReached())
+        let playsBeforeHeadlines = rig.backend.playCount
+        rig.speaker.finishSpeaking()
+        XCTAssertFalse(rig.backend.isPlaying)
+        rig.speaker.finishSpeaking()
+        XCTAssertEqual(rig.backend.playCount, playsBeforeHeadlines)
+        await waitUntil { rig.controller.itemID == successorID }
+        XCTAssertEqual(rig.controller.itemID, successorID)
+        XCTAssertTrue(rig.backend.isPlaying)
+    }
+
     func testHeadlineAtEpisodeEndRestoresAfterPauseResetsTheBackendPosition() async throws {
         let (rig, successorID) = try await podcastInterruptionRig()
         defer { try? FileManager.default.removeItem(at: rig.root) }
