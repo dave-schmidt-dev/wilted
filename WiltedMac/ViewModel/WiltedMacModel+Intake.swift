@@ -103,18 +103,17 @@ extension WiltedMacModel {
         // directly: two runs could hold the device at once, which is the thing
         // the gate exists to prevent.
         //
+        // Decided now, so the composer can say so now rather than sitting on
+        // "Validating article URL" for as long as the run ahead takes. It is
+        // read before this request reserves its own place, which would make a
+        // free gate read busy.
+        let queued = preparationGate.isBusy || !podcastPreparationTasks.isEmpty
         // The place in line is taken here, where the reader asked, so an article
         // orders against podcast requests by intent rather than by whichever
-        // task happened to reach the gate first.
-        let requestSequence = consumePreparationRequest(
-            for: preparedItemID.rawValue, kind: .articlePreparation
-        )
-        // Decided now, so the composer can say so now rather than sitting on
-        // "Validating article URL" for as long as the run ahead takes. A run
-        // becomes the gate's business only when its task body reaches `admit()`,
-        // one main-actor hop later, so an already-tracked podcast task counts as
-        // ahead of this one even while the gate still reads free.
-        let queued = preparationGate.isBusy || !podcastPreparationTasks.isEmpty
+        // task happened to reach the gate first. The run records `.pending`,
+        // waits for the slot, and only then records `.running`.
+        let admission = reservePreparationAdmission(for: preparedItemID.rawValue)
+        let requestSequence = admission.sequence
         preparation = WiltedMacPreparation(
             phase: .preparing,
             detail: queued ? Self.articlePreparationQueuedDetail : "Validating article URL",
@@ -129,24 +128,77 @@ extension WiltedMacModel {
                 }
             }
             guard let gate = self?.preparationGate else { return }
+            let subjectID = preparedItemID.rawValue
+            guard await self?.recordQueuedPreparation(
+                kind: .articlePreparation, subjectID: subjectID, sequence: requestSequence
+            ) == true else {
+                // The request was never saved, so it must not run: give the place
+                // in line back and say so, rather than working behind a ticket
+                // that does not exist.
+                gate.discard(admission.reservation)
+                guard let self, self.articlePreparationGeneration == generation else { return }
+                self.preparation = WiltedMacPreparation(
+                    phase: .failed, detail: Self.articlePreparationNotSavedDetail,
+                    fraction: nil, cancellable: false
+                )
+                return
+            }
             do {
-                try await gate.admit(sequence: requestSequence)
+                try await gate.admit(admission.reservation)
             } catch {
-                // Cancelled while queued: there is no status stream to carry a
-                // terminal state, so this path reports its own. A newer retry
-                // owns the row now, so an older task cannot overwrite it.
+                // Cancelled while queued. The ticket belongs to this request
+                // whether or not a newer one has since replaced the composer, so
+                // it is closed regardless of the UI generation (the write is
+                // guarded by this request's own sequence). Only the shared
+                // composer state is generation-gated.
+                await self?.recordWorkTicketTransition(
+                    kind: .articlePreparation, subjectID: subjectID,
+                    requestSequence: requestSequence, state: .cancelled
+                )
                 guard let self, self.articlePreparationGeneration == generation else { return }
                 self.preparation = WiltedMacPreparation(
                     phase: .cancelled, detail: "Preparation cancelled.", fraction: nil, cancellable: false
                 )
+                return
+            }
+            defer { gate.release() }
+            guard let self else { return }
+            guard self.articlePreparationGeneration == generation else {
                 await self.recordWorkTicketTransition(
-                    kind: .articlePreparation, subjectID: preparedItemID.rawValue,
+                    kind: .articlePreparation, subjectID: subjectID,
                     requestSequence: requestSequence, state: .cancelled
                 )
                 return
             }
-            defer { gate.release() }
-            guard let self, self.articlePreparationGeneration == generation else { return }
+            // This run owns the slot: the one write that spends its attempt. No
+            // work starts without the persisted running acknowledgement.
+            let runningTicket = await self.recordRunningPreparation(
+                kind: .articlePreparation, subjectID: subjectID, sequence: requestSequence
+            )
+            // The write suspended: a replacement or cancel may have landed. The
+            // running ticket is this sequence's own, so it is closed whatever the
+            // composer now shows, and the shared state is left to the newer run.
+            guard self.articlePreparationGeneration == generation, !Task.isCancelled else {
+                await self.recordWorkTicketTransition(
+                    kind: .articlePreparation, subjectID: subjectID,
+                    requestSequence: requestSequence, state: .cancelled
+                )
+                self.showArticlePreparationCancelled(generation: generation)
+                return
+            }
+            guard runningTicket != nil else {
+                await self.recordWorkTicketTransition(
+                    kind: .articlePreparation, subjectID: subjectID, requestSequence: requestSequence,
+                    state: .failed, failureKind: PodcastDownloadFailureKind.retryable.rawValue,
+                    lastFailureMessage: Self.articlePreparationNotSavedDetail
+                )
+                guard self.articlePreparationGeneration == generation else { return }
+                self.preparation = WiltedMacPreparation(
+                    phase: .failed, detail: Self.articlePreparationNotSavedDetail,
+                    fraction: nil, cancellable: false
+                )
+                return
+            }
             if queued {
                 self.preparation = WiltedMacPreparation(
                     phase: .preparing, detail: "Validating article URL", fraction: 0, cancellable: true
@@ -155,6 +207,10 @@ extension WiltedMacModel {
             let run = await coordinator.start(url: url)
             guard self.articlePreparationGeneration == generation else {
                 await run.cancel()
+                await self.recordWorkTicketTransition(
+                    kind: .articlePreparation, subjectID: subjectID,
+                    requestSequence: requestSequence, state: .cancelled
+                )
                 return
             }
             self.preparationRun = run
@@ -162,6 +218,11 @@ extension WiltedMacModel {
             for await status in run.statuses {
                 guard !Task.isCancelled, self.articlePreparationGeneration == generation else {
                     await run.cancel()
+                    await self.recordWorkTicketTransition(
+                        kind: .articlePreparation, subjectID: subjectID,
+                        requestSequence: requestSequence, state: .cancelled
+                    )
+                    self.showArticlePreparationCancelled(generation: generation)
                     return
                 }
                 self.update(status)
@@ -223,6 +284,15 @@ extension WiltedMacModel {
 #else
         return false
 #endif
+    }
+
+    /// Leaves the composer at "cancelled" for a run that stopped itself, unless a
+    /// newer request has replaced the composer in the meantime.
+    func showArticlePreparationCancelled(generation: Int) {
+        guard articlePreparationGeneration == generation else { return }
+        preparation = WiltedMacPreparation(
+            phase: .cancelled, detail: "Preparation cancelled.", fraction: nil, cancellable: false
+        )
     }
 
     func cancelPreparation() {

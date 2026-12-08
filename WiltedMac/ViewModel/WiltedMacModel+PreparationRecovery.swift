@@ -25,6 +25,11 @@ extension WiltedMacModel {
                 return $0.subjectID < $1.subjectID
             }
             let kept = Set(try await recoveringStore.podcastQueueState().episodeIDs.map(\.rawValue))
+            // Starting a run reserves its place at the gate synchronously. Every
+            // start is collected here, in stored sequence order, and performed
+            // together after the loop: the awaits above and below may not let
+            // one recovered ticket reserve ahead of an earlier one.
+            var starts: [() -> Void] = []
             for ticket in tickets {
                 guard !isClosingTemporaryState, store === recoveringStore, startupAttemptCount == attempt else { return }
                 guard kept.contains(ticket.subjectID), podcastQueueIDs.contains(ticket.subjectID),
@@ -69,11 +74,15 @@ extension WiltedMacModel {
                     switch plan {
                     case .skip: continue
                     case .prepareNow:
-                        adoptAdmittedPreparation(sequence: ticket.requestSequence, for: episode.id)
-                        removeDeferredAutomaticPreparation(episode.id)
-                        prepareEpisode(episode, policySnapshot: snapshot, automatic: true)
+                        starts.append {
+                            self.adoptAdmittedPreparation(sequence: ticket.requestSequence, for: episode.id)
+                            self.removeDeferredAutomaticPreparation(episode.id)
+                            self.prepareEpisode(episode, policySnapshot: snapshot, automatic: true)
+                        }
                     case .deferUntilOffPeak:
-                        parkAdmittedPreparation(episode, ticket: ticket, processing: admittedProcessing, snapshot: snapshot)
+                        starts.append {
+                            self.parkAdmittedPreparation(episode, ticket: ticket, processing: admittedProcessing, snapshot: snapshot)
+                        }
                     }
                 } else {
                     // Unadmitted reservations cannot acquire today's policy
@@ -91,11 +100,15 @@ extension WiltedMacModel {
                     guard automationSettings.prepareEverythingDownloaded
                         || WiltedAutomationCoordinator.preparationPlan(
                             processingPolicy: automationSettings.processingPolicy, at: date) != .skip else { continue }
-                    adoptAdmittedPreparation(sequence: ticket.requestSequence, for: episode.id)
-                    if automationSettings.prepareEverythingDownloaded { prepareEpisode(episode, automatic: true) }
-                    else { admitAutomaticPreparation(for: episode, at: date) }
+                    starts.append {
+                        self.adoptAdmittedPreparation(sequence: ticket.requestSequence, for: episode.id)
+                        if self.automationSettings.prepareEverythingDownloaded { self.prepareEpisode(episode, automatic: true) }
+                        else { self.admitAutomaticPreparation(for: episode, at: date) }
+                    }
                 }
             }
+            guard !isClosingTemporaryState, store === recoveringStore, startupAttemptCount == attempt else { return }
+            for start in starts { start() }
         } catch {
             recoveryFailed = true
             Self.preparationRecoveryLog.warning("Pending preparation recovery stopped: \(String(describing: error), privacy: .public)")

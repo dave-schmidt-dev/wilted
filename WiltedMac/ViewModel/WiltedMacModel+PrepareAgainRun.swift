@@ -101,6 +101,17 @@ extension WiltedMacModel {
         if prepareAgainRows[episodeID]?.isRunning == true { prepareAgainRows[episodeID] = nil }
     }
 
+    /// The staging download's progress callback lands here, hopped to the main
+    /// actor. A delayed report from a cancelled or replaced attempt must not
+    /// repaint the newer attempt's row, so it is dropped unless `attempt` still
+    /// owns this episode.
+    func showPrepareAgainDownload(
+        _ episodeID: String, attempt: PreparationAttemptIdentity, _ progress: PodcastDownloadProgress
+    ) {
+        guard isCurrentPreparationAttempt(attempt, for: episodeID) else { return }
+        showPrepareAgainDownload(episodeID, progress)
+    }
+
     func showPrepareAgainDownload(_ episodeID: String, _ progress: PodcastDownloadProgress) {
         guard let existing = prepareAgainRows[episodeID] else { return }
         switch existing.phase {
@@ -291,7 +302,7 @@ extension WiltedMacModel {
                         coordinator, episodeID: itemID, enclosureURL: again.enclosureURL
                     ) { report in
                         throttle.submit(report) { progress in
-                            Task { @MainActor in self.showPrepareAgainDownload(episodeID, progress) }
+                            Task { @MainActor in self.showPrepareAgainDownload(episodeID, attempt: attempt, progress) }
                         }
                     }
                 },

@@ -156,6 +156,79 @@ final class WiltedPreparationGateTests: XCTestCase {
         XCTAssertEqual(admitted, [1])
     }
 
+    func testReservationsFixTheOrderBeforeAnyCallerAwaits() async throws {
+        // Three requests reserve in one synchronous burst, out of sequence
+        // order, then reach `admit` in yet another order. The reservation, not
+        // the arrival at `admit`, decides who runs next.
+        let gate = WiltedPreparationGate()
+        let holder = gate.reserve(sequence: 0)
+        try await gate.admit(holder)
+
+        let late = gate.reserve(sequence: 30)
+        let early = gate.reserve(sequence: 10)
+        let middle = gate.reserve(sequence: 20)
+        XCTAssertEqual(gate.queueDepth, 3, "a reservation is a place in line from the moment it is made")
+
+        var admitted: [Int] = []
+        let tasks = [middle, late, early].map { reservation in
+            Task { @MainActor in
+                try await gate.admit(reservation)
+                admitted.append(reservation.sequence)
+            }
+        }
+        await settle()
+        XCTAssertTrue(admitted.isEmpty)
+
+        for _ in tasks {
+            gate.release()
+            await settle()
+        }
+        for task in tasks { try await task.value }
+        XCTAssertEqual(admitted, [10, 20, 30])
+    }
+
+    func testAReservationOnAFreeSlotOwnsItBeforeItAwaits() async throws {
+        let gate = WiltedPreparationGate()
+        let first = gate.reserve(sequence: 4)
+        XCTAssertTrue(gate.isBusy)
+        let second = gate.reserve(sequence: 1)
+        XCTAssertEqual(gate.queueDepth, 1, "the free slot belongs to the first reservation made on it")
+
+        try await gate.admit(first)
+        gate.release()
+        try await gate.admit(second)
+        gate.release()
+        XCTAssertFalse(gate.isBusy)
+    }
+
+    func testCancellingBeforeAdmitReturnsTheSlotOrTheQueuePlace() async throws {
+        let gate = WiltedPreparationGate()
+        let owner = gate.reserve(sequence: 1)
+        let waiting = gate.reserve(sequence: 2)
+
+        // The owner is cancelled before it reaches `admit`: the slot passes on.
+        let cancelledOwner = Task { @MainActor () -> Bool in
+            withUnsafeCurrentTask { $0?.cancel() }
+            do { try await gate.admit(owner); return false } catch { return error is CancellationError }
+        }
+        let cancelled = await cancelledOwner.value
+        XCTAssertTrue(cancelled)
+        try await gate.admit(waiting)
+        XCTAssertEqual(gate.queueDepth, 0)
+        gate.release()
+        XCTAssertFalse(gate.isBusy)
+
+        // Discarding a queued reservation removes it without freeing the slot.
+        let holder = gate.reserve(sequence: 1)
+        let queued = gate.reserve(sequence: 2)
+        gate.discard(queued)
+        XCTAssertEqual(gate.queueDepth, 0)
+        XCTAssertTrue(gate.isBusy)
+        try await gate.admit(holder)
+        gate.release()
+        XCTAssertFalse(gate.isBusy)
+    }
+
     /// Lets every already-spawned task reach its suspension point.
     private func settle() async {
         for _ in 0..<20 { await Task.yield() }
