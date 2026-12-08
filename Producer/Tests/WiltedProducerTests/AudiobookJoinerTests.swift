@@ -10,7 +10,8 @@ enum AudiobookTestAudio {
 
     @discardableResult
     static func writeTone(
-        to url: URL, seconds: Double, frequency: Double = 440, container: Container = .aac, channels: Int = 1
+        to url: URL, seconds: Double, frequency: Double = 440, amplitude: Double = 0.3,
+        container: Container = .aac, channels: Int = 1
     ) throws -> URL {
         let rate = 44_100.0
         var settings: [String: Any] = [AVSampleRateKey: rate, AVNumberOfChannelsKey: channels]
@@ -35,7 +36,7 @@ enum AudiobookTestAudio {
             for channel in 0..<channels {
                 let samples = buffer.floatChannelData![channel]
                 for index in 0..<count {
-                    samples[index] = Float(0.3 * sin(2 * .pi * frequency * Double(written + index) / rate))
+                    samples[index] = Float(amplitude * sin(2 * .pi * frequency * Double(written + index) / rate))
                 }
             }
             try file.write(from: buffer)
@@ -162,5 +163,20 @@ struct AudiobookJoinerTests {
         let boundary = AudiobookJoiner.chapters(in: atChapters[1], from: marks)
         #expect(boundary.map(\.startSeconds) == [0, 5])
         #expect(boundary.map(\.title) == ["Chapter 3", "Chapter 4"])
+    }
+
+    @Test func zeroAmplitudeToneWritesSilentWavSamples() throws {
+        let directory = try AudiobookTestAudio.ownedDirectory("joiner-silence")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let wav = try AudiobookTestAudio.writeTone(
+            to: directory.appendingPathComponent("silent.wav"), seconds: 0.1, amplitude: 0, container: .wav
+        )
+        let file = try AVAudioFile(forReading: wav)
+        let count = AVAudioFrameCount(file.length)
+        #expect(count > 0)
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: count))
+        try file.read(into: buffer)
+        let samples = UnsafeBufferPointer(start: buffer.floatChannelData?[0], count: Int(buffer.frameLength))
+        #expect(samples.allSatisfy { $0 == 0 })
     }
 }

@@ -196,9 +196,10 @@ run_package_xctest_bundles() {
   for bundle in "${bundles[@]}"; do
     printf 'native.xctest.start label=%s bundle=%s\n' "$label" "$(basename "$bundle")"
     set +e
-    local cache_key="$(basename "$scratch_path")"
+    local cache_key="$(basename "$scratch_path")" extra_env=()
+    [[ -z "${WILTED_REAL_AUDIO_TESTS:-}" ]] || extra_env+=("WILTED_REAL_AUDIO_TESTS=$WILTED_REAL_AUDIO_TESTS")
     wilted_start_supervisor env WILTED_EOF_BOUNDED_RUNNER="$repo_root/scripts/run-bounded.py" \
-      WILTED_TEST_TIMEOUT_SECONDS="$native_leg_timeout_seconds" WILTED_WORK_PHASE=test \
+      WILTED_TEST_TIMEOUT_SECONDS="$native_leg_timeout_seconds" WILTED_WORK_PHASE=test "${extra_env[@]}" \
       python3 "$build_with_cache" run-tests swiftpm "$cache_key" -- xcrun xctest "$bundle" > >(tee -a "$log_path" >&2) 2>&1
     wilted_wait_active_supervisor
     bundle_status=$?
@@ -479,9 +480,36 @@ leg_wiltedproducer_tests() {
   cache_path="$(build_cache_path swiftpm "$cache_key")"
   run_with_build_cache swiftpm "$cache_key" swift build --package-path "$package" --build-tests || return $?
   set +e
-  run_package_xctest_bundles WiltedProducer "$cache_path" "$tmp_root/wiltedproducer-tests.xctest.log"
+  WILTED_REAL_AUDIO_TESTS=1 run_package_xctest_bundles WiltedProducer "$cache_path" "$tmp_root/wiltedproducer-tests.xctest.log"
   local xctest_status="$?"
   set -e
+  if [[ "$xctest_status" -eq 0 ]]; then
+    python3 - "$tmp_root/wiltedproducer-tests.xctest.log" <<'PYREALAUDIO' || return $?
+import re, sys
+log = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+expected = {
+    "testNaturalEOFCompletesOnceAdvancesAndStopsAtQueueEnd",
+    "testHeadlineAtEndCompletesOnceWithoutReplaying",
+    "testMidEpisodeHeadlineGivesNoCompletionBeforeEOF",
+    "testPauseBetweenEOFAndCompletionTaskRecordsCompletionAndHoldsAdvance",
+    "testNewerPlayCommandGivesNoStaleAdvance",
+}
+reasons = dict(re.findall(r"-\[\S+\.PlaybackControllerRealAudioEOFTests (\w+)\] : Test skipped - (.*)", log))
+outcomes = re.findall(r"Test Case '-\[\S+\.PlaybackControllerRealAudioEOFTests (\w+)\]' (passed|skipped|failed) \(([0-9.]+) seconds\)\.", log)
+if not expected <= {name for name, _, _ in outcomes}:
+    sys.exit(f"native.error missing real-audio EOF cases: {sorted(expected - {name for name, _, _ in outcomes})}")
+route_skips = 0
+for name, state, elapsed in outcomes:
+    if float(elapsed) > 10.0:
+        sys.exit(f"native.error real-audio case {name} exceeded 10s bound ({elapsed}s)")
+    if state == "skipped":
+        if reasons.get(name, "").strip() != "no audio output route":
+            sys.exit(f"native.error real-audio case {name} skipped unexpectedly: {reasons.get(name, 'unknown').strip()}")
+        route_skips += 1
+if route_skips:
+    print(f'native.real-audio.warning leg=wiltedproducer-tests skipped={route_skips} reason="no audio output route"', file=sys.stderr)
+PYREALAUDIO
+  fi
   return "$xctest_status"
 }
 
