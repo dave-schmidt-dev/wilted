@@ -14,6 +14,8 @@ struct LibraryShowStartOffsetOutbox: Sendable {
         /// Durable reservation written before awaiting transport; cleared on relaunch for retry.
         var reservedAt: Date? = nil
         var conflict = false
+        /// Keeps an applied offset effective until the stats projection catches up.
+        var appliedRevision: Int64? = nil
 
         var feedID: String {
             guard case let .setShowStartOffset(feedID, _, _) = intent.action else { return "" }
@@ -22,6 +24,10 @@ struct LibraryShowStartOffsetOutbox: Sendable {
         var seconds: Double? {
             guard case let .setShowStartOffset(_, seconds, _) = intent.action else { return nil }
             return seconds
+        }
+        var basedOnRevision: Int64? {
+            guard case let .setShowStartOffset(_, _, revision) = intent.action else { return nil }
+            return revision
         }
     }
 
@@ -83,3 +89,13 @@ struct LibraryShowStartOffsetOutbox: Sendable {
 
 private struct VersionProbe: Decodable { let version: Int }
 private struct File: Codable { let version: Int; let saved: LibraryShowStartOffsetOutbox.Saved }
+
+/// Shared rule for dropping an applied-edit pin when the Mac's stats go backwards.
+enum LibraryShowSettingPin {
+    /// Stats older than the revision the edit was based on cannot be projection lag:
+    /// the Mac's revisions were reset, so its value wins and edits unblock.
+    static func macReset(statsRevision: Int64, basedOnRevision: Int64?) -> Bool {
+        guard let basedOnRevision else { return false }
+        return statsRevision < basedOnRevision
+    }
+}

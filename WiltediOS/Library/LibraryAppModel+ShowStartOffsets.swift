@@ -21,7 +21,8 @@ extension LibraryAppModel {
             var commands = Dictionary(saved.commands.map { ($0.feedID, $0) }, uniquingKeysWith: { _, latest in latest })
             var recoveredReservation = false
             for feedID in commands.keys.sorted() {
-                guard var command = commands[feedID], command.sentAt == nil, command.reservedAt != nil else { continue }
+                guard var command = commands[feedID], command.sentAt == nil,
+                      command.reservedAt != nil, command.appliedRevision == nil else { continue }
                 command.reservedAt = nil
                 commands[feedID] = command
                 recoveredReservation = true
@@ -120,7 +121,7 @@ extension LibraryAppModel {
             return
         }
         if let pending = showStartOffsetCommands[feedID.rawValue],
-           (pending.reservedAt != nil || pending.sentAt != nil), !pending.conflict {
+           (pending.reservedAt != nil || pending.sentAt != nil || pending.appliedRevision != nil), !pending.conflict {
             showStartOffsetNotices[feedID.rawValue] = "Waiting for your Mac to confirm this setting."
             return
         }
@@ -144,7 +145,14 @@ extension LibraryAppModel {
 
     func reapplyShowStartOffset(for feedID: ItemID) async {
         guard let command = showStartOffsetCommands[feedID.rawValue], command.conflict,
-              let seconds = command.seconds else { return }
+              let seconds = command.seconds, let owner = showStartOffsetOwnerToken else { return }
+        let generation = await transport.operationGeneration()
+        let identity = ObjectIdentifier(store as AnyObject)
+        guard await refreshShowStartOffsetStats(owner: owner, generation: generation, storeIdentity: identity),
+              macSupportsShowStartOffsets == true else {
+            showStartOffsetNotices[feedID.rawValue] = "Could not refresh your Mac’s show settings. Try Apply again."
+            return
+        }
         await setShowStartOffset(seconds, for: feedID)
     }
 
@@ -154,8 +162,24 @@ extension LibraryAppModel {
             guard let pair = showStartOffsetCommands.first(where: { $0.value.intent.id == outcome.intentID }) else { continue }
             var command = pair.value
             if outcome.isApplied {
-                showStartOffsetCommands.removeValue(forKey: pair.key)
-                showStartOffsetNotices[pair.key] = nil
+                let (expectedRevision, overflow) = (command.basedOnRevision ?? Int64.max).addingReportingOverflow(1)
+                guard command.basedOnRevision != nil, !overflow else {
+                    command.conflict = true
+                    command.reservedAt = nil
+                    showStartOffsetCommands[pair.key] = command
+                    showStartOffsetNotices[pair.key] = "Your Mac confirmed an unreadable setting. Refresh show settings before retrying."
+                    changed = true
+                    continue
+                }
+                if let current = showStartOffsets[pair.key], current.revision >= expectedRevision {
+                    showStartOffsetCommands.removeValue(forKey: pair.key)
+                    showStartOffsetNotices[pair.key] = nil
+                } else {
+                    command.appliedRevision = expectedRevision
+                    command.reservedAt = nil
+                    showStartOffsetCommands[pair.key] = command
+                    showStartOffsetNotices[pair.key] = "Saved on your Mac. Updating this phone's settings."
+                }
             } else if outcome.reason == IntentOutcome.reasonUnsupportedAction {
                 showStartOffsetCommands.removeValue(forKey: pair.key)
                 macSupportsShowStartOffsets = false
@@ -176,7 +200,8 @@ extension LibraryAppModel {
     }
 
     /// Saves a Mac stats projection only while its owner and the round generation still match.
-    func refreshShowStartOffsetStats(owner: String, generation: UInt64, storeIdentity: ObjectIdentifier) async {
+    @discardableResult
+    func refreshShowStartOffsetStats(owner: String, generation: UInt64, storeIdentity: ObjectIdentifier) async -> Bool {
         do {
             let stats = try await transport.readStats()
             let liveOwner = await transport.verifiedOwnerToken()
@@ -184,19 +209,31 @@ extension LibraryAppModel {
             let state = await store.state()
             guard ObjectIdentifier(store as AnyObject) == storeIdentity,
                   liveGeneration == generation, state.ownerToken == owner,
-                  liveOwner == owner, !state.reviewHold, !accountQuarantined else { return }
+                  liveOwner == owner, !state.reviewHold, !accountQuarantined else { return false }
             showStartOffsets = stats?.showStartOffsets ?? [:]
             let actions = Set(stats?.supportedIntentActions ?? [])
             macSupportsShowStartOffsets = stats == nil ? nil : actions.contains("setShowStartOffset")
+            for (feedID, command) in showStartOffsetCommands {
+                guard let appliedRevision = command.appliedRevision,
+                      let authoritative = showStartOffsets[feedID],
+                      authoritative.revision >= appliedRevision
+                        || LibraryShowSettingPin.macReset(
+                            statsRevision: authoritative.revision, basedOnRevision: command.basedOnRevision)
+                else { continue }
+                showStartOffsetCommands.removeValue(forKey: feedID)
+                showStartOffsetNotices[feedID] = nil
+            }
             persistShowStartOffsetOutbox()
+            return true
         } catch {
             showStartOffsetLog.error("Could not refresh show start times.")
+            return false
         }
     }
 
     private func sendShowStartOffsetCommand(feedID: String, owner: String) async {
         guard var command = showStartOffsetCommands[feedID], command.sentAt == nil,
-              command.reservedAt == nil, !command.conflict, !accountQuarantined,
+              command.appliedRevision == nil, command.reservedAt == nil, !command.conflict, !accountQuarantined,
               !showStartOffsetSendsInFlight.contains(feedID) else { return }
         let intentID = command.intent.id
         command.reservedAt = now()

@@ -239,6 +239,19 @@ final class LibraryPlaybackCommandTests: XCTestCase {
         XCTAssertEqual(rig.engine.rate, 1.75, "resuming the loaded paused episode keeps its current speed")
     }
 
+    func testFreshStartUsesPendingShowStartOffset() async throws {
+        let rig = try await makeRig()
+        let row = try rig.row("a")
+        let showID = try XCTUnwrap(row.showID)
+        rig.model.showStartOffsets[showID.rawValue] = try LibraryShowStartOffset(feedID: showID, seconds: 10, revision: 1)
+        rig.model.showStartOffsetCommands[showID.rawValue] = .init(intent: try LibraryIntent.setShowStartOffset(
+            feedID: showID, seconds: 45, basedOnRevision: 1, deviceID: "phone", id: "pending-offset"), sentAt: nil)
+
+        let started = await rig.model.startCached(row, kind: .select)
+        XCTAssertEqual(started, .started)
+        XCTAssertEqual(rig.player.position, 45, "a fresh start uses the pending offset, not the stale stats value")
+    }
+
     // MARK: Duplicate and supersession (RACE phone/carplay)
 
     func testASecondPressWhileStartingJoinsTheOneAttemptInsteadOfTogglingItOff() async throws {

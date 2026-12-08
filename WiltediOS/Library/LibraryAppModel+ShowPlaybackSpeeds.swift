@@ -225,7 +225,11 @@ extension LibraryAppModel {
             macSupportsShowPlaybackSpeeds = stats == nil ? nil : actions.contains("setShowPlaybackSpeed")
             for (feedID, command) in showPlaybackSpeedCommands {
                 guard let appliedRevision = command.appliedRevision,
-                      let authoritative = showPlaybackSpeeds[feedID], authoritative.revision >= appliedRevision else { continue }
+                      let authoritative = showPlaybackSpeeds[feedID],
+                      authoritative.revision >= appliedRevision
+                        || LibraryShowSettingPin.macReset(
+                            statsRevision: authoritative.revision, basedOnRevision: command.basedOnRevision)
+                else { continue }
                 showPlaybackSpeedCommands.removeValue(forKey: feedID)
                 showPlaybackSpeedNotices[feedID] = nil
             }

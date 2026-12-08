@@ -433,7 +433,7 @@ extension LibraryAppModel {
         playbackCommand = nil
         let hasSavedPlayback = hasSavedPlaybackState(for: rawID)
         let configuredOffset = row.kind == .podcastEpisode
-            ? row.showID.flatMap { showStartOffsets[$0.rawValue]?.seconds } ?? 0 : 0
+            ? row.showID.map { showStartOffsetSeconds(for: $0) } ?? 0 : 0
         let freshOffset = LibraryShowStartOffsetRules.freshStartPosition(
             configuredSeconds: configuredOffset,
             playableDurationSeconds: row.durationSeconds ?? entryDurations[rawID],

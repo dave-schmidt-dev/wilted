@@ -85,6 +85,30 @@ final class LibraryShowPlaybackSpeedOutboxTests: XCTestCase {
         XCTAssertEqual(basedOnRevision, 5)
     }
 
+    func testResetMacRevisionClearsPinAndAllowsEdit() async throws {
+        let directory = try makeDirectory("show-speed-mac-reset")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let initial = try LibraryShowPlaybackSpeed(feedID: try ItemID(rawValue: "feed-speed"), speed: 1.25, revision: 5)
+        let rig = try await makeRig(directory: directory, initialSpeed: initial)
+        await rig.model.setShowPlaybackSpeed(1.75, for: rig.feed)
+        let command = try XCTUnwrap(rig.model.showPlaybackSpeedCommands[rig.feed.rawValue])
+        rig.model.resolveShowPlaybackSpeedOutcomes([try .applied(for: command.intent, at: Date())])
+        XCTAssertEqual(rig.model.showPlaybackSpeedCommands[rig.feed.rawValue]?.appliedRevision, 6)
+
+        try await publishSpeedStats(rig, speed: 1.5, revision: 1)
+        await refreshSpeedStats(rig)
+        XCTAssertNil(rig.model.showPlaybackSpeedCommands[rig.feed.rawValue], "a Mac reset clears the pin")
+        XCTAssertEqual(rig.model.showPlaybackSpeed(for: rig.feed), 1.5)
+
+        await rig.model.setShowPlaybackSpeed(2, for: rig.feed)
+        guard case let .setShowPlaybackSpeed(_, speed, basedOnRevision)? =
+                rig.model.showPlaybackSpeedCommands[rig.feed.rawValue]?.intent.action else {
+            return XCTFail("the next edit must not be blocked")
+        }
+        XCTAssertEqual(speed, 2)
+        XCTAssertEqual(basedOnRevision, 1)
+    }
+
     func testDelayedSpeedSendKeepsOneDurablePerFeedReservation() async throws {
         let directory = try makeDirectory("show-speed-delay")
         defer { try? FileManager.default.removeItem(at: directory) }

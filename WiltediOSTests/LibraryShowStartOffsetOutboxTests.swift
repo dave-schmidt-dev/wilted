@@ -151,4 +151,146 @@ final class LibraryShowStartOffsetOutboxTests: XCTestCase {
         let accepted = try await mac.listIntents().map(\.id)
         XCTAssertEqual(accepted, [intent.id])
     }
+
+    // MARK: Applied pin
+
+    private struct Rig {
+        let model: LibraryAppModel
+        let mac: InMemoryLibraryTransport
+        let phone: LibraryTransport
+        let feed: ItemID
+        let outboxURL: URL
+    }
+
+    private func makeRig(initial: LibraryShowStartOffset?) async throws -> Rig {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("show-offset-pin-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let feed = try ItemID(rawValue: "feed-offset")
+        let server = InMemoryLibraryServer(writerDeviceID: "mac")
+        let mac = InMemoryLibraryTransport(deviceID: "mac", server: server, verifiedOwnerToken: "fixture-owner")
+        try await mac.push(changes: [PendingLibraryChange(
+            localSeq: 1, change: .source(LibrarySource(id: feed, kind: .podcastFeed, title: "The Show")), baseVersion: 0)])
+        try await mac.publishStats(LibraryStats(
+            supportedIntentActions: ["setShowStartOffset"],
+            showStartOffsets: initial.map { [feed.rawValue: $0] }))
+        let phone = InMemoryLibraryTransport(deviceID: "phone", server: server, verifiedOwnerToken: "fixture-owner")
+        let suite = "show-offset-pin-\(UUID().uuidString)"
+        let preferences = UserDefaults(suiteName: suite)!
+        addTeardownBlock { preferences.removePersistentDomain(forName: suite) }
+        let outboxURL = directory.appendingPathComponent("show-offsets.json")
+        let model = LibraryAppModel(
+            transport: phone, store: FileLibraryStore(url: directory.appendingPathComponent("library.json")),
+            deviceID: "phone", preferences: preferences, showStartOffsetOutboxURL: outboxURL)
+        await model.refresh()
+        return Rig(model: model, mac: mac, phone: phone, feed: feed, outboxURL: outboxURL)
+    }
+
+    private func publishOffset(_ rig: Rig, seconds: Double, revision: Int64) async throws {
+        let value = try LibraryShowStartOffset(feedID: rig.feed, seconds: seconds, revision: revision)
+        try await rig.mac.publishStats(LibraryStats(
+            supportedIntentActions: ["setShowStartOffset"], showStartOffsets: [rig.feed.rawValue: value]))
+    }
+
+    private func refreshOffsets(_ rig: Rig) async {
+        let generation = await rig.phone.operationGeneration()
+        await rig.model.refreshShowStartOffsetStats(
+            owner: "fixture-owner", generation: generation,
+            storeIdentity: ObjectIdentifier(rig.model.store as AnyObject))
+    }
+
+    private func applyEdit(_ rig: Rig, seconds: Double) async throws -> LibraryShowStartOffsetOutbox.Command {
+        await rig.model.setShowStartOffset(seconds, for: rig.feed)
+        let command = try XCTUnwrap(rig.model.showStartOffsetCommands[rig.feed.rawValue])
+        rig.model.resolveShowStartOffsetOutcomes([try .applied(for: command.intent, at: Date())])
+        return command
+    }
+
+    func testAppliedOffsetSurvivesLowerRevisionStats() async throws {
+        let rig = try await makeRig(initial: try LibraryShowStartOffset(feedID: try ItemID(rawValue: "feed-offset"), seconds: 30, revision: 4))
+        _ = try await applyEdit(rig, seconds: 90)
+        XCTAssertEqual(rig.model.showStartOffsetCommands[rig.feed.rawValue]?.appliedRevision, 5)
+        XCTAssertEqual(rig.model.showStartOffsetSeconds(for: rig.feed), 90)
+
+        await refreshOffsets(rig)
+        XCTAssertEqual(rig.model.showStartOffsetCommands[rig.feed.rawValue]?.appliedRevision, 5,
+                       "stats still at the base revision are projection lag")
+        XCTAssertEqual(rig.model.showStartOffsetSeconds(for: rig.feed), 90)
+        guard case let .saved(saved) = LibraryShowStartOffsetOutbox(url: rig.outboxURL).load() else {
+            return XCTFail("the pin must be durable")
+        }
+        XCTAssertEqual(saved.commands.first?.appliedRevision, 5)
+
+        await rig.model.setShowStartOffset(120, for: rig.feed)
+        XCTAssertEqual(rig.model.showStartOffsetCommands[rig.feed.rawValue]?.seconds, 90, "an edit waits for the pin to clear")
+
+        try await publishOffset(rig, seconds: 90, revision: 5)
+        await refreshOffsets(rig)
+        XCTAssertNil(rig.model.showStartOffsetCommands[rig.feed.rawValue])
+        XCTAssertEqual(rig.model.showStartOffsetSeconds(for: rig.feed), 90)
+    }
+
+    func testPlaybackUsesPinnedOffset() async throws {
+        let rig = try await makeRig(initial: try LibraryShowStartOffset(feedID: try ItemID(rawValue: "feed-offset"), seconds: 30, revision: 4))
+        _ = try await applyEdit(rig, seconds: 90)
+        await refreshOffsets(rig)
+        XCTAssertEqual(rig.model.showStartOffsets[rig.feed.rawValue]?.seconds, 30)
+        XCTAssertEqual(rig.model.showStartOffsetSeconds(for: rig.feed), 90,
+                       "the getter playback reads prefers the pinned value over lagging stats")
+    }
+
+    func testResetMacRevisionClearsPinAndAllowsEdit() async throws {
+        let rig = try await makeRig(initial: try LibraryShowStartOffset(feedID: try ItemID(rawValue: "feed-offset"), seconds: 30, revision: 5))
+        _ = try await applyEdit(rig, seconds: 90)
+        XCTAssertEqual(rig.model.showStartOffsetCommands[rig.feed.rawValue]?.appliedRevision, 6)
+
+        try await publishOffset(rig, seconds: 20, revision: 1)
+        await refreshOffsets(rig)
+        XCTAssertNil(rig.model.showStartOffsetCommands[rig.feed.rawValue], "a Mac reset clears the pin")
+        XCTAssertEqual(rig.model.showStartOffsetSeconds(for: rig.feed), 20)
+
+        await rig.model.setShowStartOffset(60, for: rig.feed)
+        let next = try XCTUnwrap(rig.model.showStartOffsetCommands[rig.feed.rawValue])
+        XCTAssertEqual(next.seconds, 60)
+        XCTAssertEqual(next.basedOnRevision, 1)
+    }
+
+    func testVersionOneOutboxFromBeforeAppliedRevisionLoads() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("show-offset-v1-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let feed = try ItemID(rawValue: "feed-offset")
+        let intent = try LibraryIntent.setShowStartOffset(
+            feedID: feed, seconds: 90, basedOnRevision: 4, deviceID: "phone", id: "offset-old")
+        let url = directory.appendingPathComponent("offsets.json")
+        let outbox = LibraryShowStartOffsetOutbox(url: url)
+        try outbox.save(.init(ownerToken: "sha256:owner", commands: [.init(intent: intent, sentAt: nil)]))
+        let written = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
+        let saved = try XCTUnwrap(written?["saved"] as? [String: Any])
+        let commands = try XCTUnwrap(saved["commands"] as? [[String: Any]])
+        XCTAssertFalse(commands.contains { $0.keys.contains("appliedRevision") },
+                       "a command without a pin writes the exact pre-pin shape")
+
+        guard case let .saved(loaded) = outbox.load() else { return XCTFail("a version-1 file without the pin must load") }
+        XCTAssertEqual(loaded.commands.first?.intent.id, "offset-old")
+        XCTAssertNil(loaded.commands.first?.appliedRevision)
+    }
+
+    func testConflictReapplyRefreshesStatsAndSendsRefreshedRevision() async throws {
+        let rig = try await makeRig(initial: try LibraryShowStartOffset(feedID: try ItemID(rawValue: "feed-offset"), seconds: 30, revision: 4))
+        await rig.model.setShowStartOffset(90, for: rig.feed)
+        let conflict = try XCTUnwrap(rig.model.showStartOffsetCommands[rig.feed.rawValue])
+        rig.model.resolveShowStartOffsetOutcomes([try .rejected(
+            for: conflict.intent, reason: LibraryAppModel.showStartOffsetConflictReason, at: Date())])
+        XCTAssertTrue(rig.model.showStartOffsetCommands[rig.feed.rawValue]?.conflict == true)
+
+        try await publishOffset(rig, seconds: 45, revision: 7)
+        await rig.model.reapplyShowStartOffset(for: rig.feed)
+        let reapplied = try XCTUnwrap(rig.model.showStartOffsetCommands[rig.feed.rawValue])
+        XCTAssertNotEqual(reapplied.intent.id, conflict.intent.id)
+        XCTAssertEqual(reapplied.seconds, 90)
+        XCTAssertEqual(reapplied.basedOnRevision, 7, "reapply refreshed stats before building the new command")
+    }
 }
