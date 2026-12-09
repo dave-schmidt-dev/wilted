@@ -21,15 +21,29 @@ extension LibraryDirectMediaTests {
                 words[index] = state
             }
         }
-        let file = scratch.appendingPathComponent("ten-megabytes")
+        // About one phone in 16 has an identity the TLS stack once cut short (a zero byte after a non-zero
+        // first byte), which now goes on the wire encoded; always use one, so the case that broke is the case
+        // this transfer proves.
+        let key = try phoneKey(identity: { $0.first != 0 && $0.dropFirst().contains(0) })
+        try await assertRealTransfer(of: data, named: "ten-megabytes", phoneKey: key)
+    }
+
+    /// The identity most phones have (no zero byte) still goes on the wire raw and transfers for real.
+    func testARealTLSPSKLoopbackTransferWithAnIdentitySentRawAdopts() async throws {
+        let key = try phoneKey(identity: { !$0.contains(0) })
+        try await assertRealTransfer(of: payload, named: "raw-identity", phoneKey: key)
+    }
+
+    /// Serves `data` from a loopback Mac paired with `key`, requests it, and checks it arrived directly.
+    private func assertRealTransfer(of data: Data, named name: String, phoneKey key: LANKeyAgreementKey) async throws {
+        let file = scratch.appendingPathComponent(name)
         try data.write(to: file)
         let target = try offer(state: .available, data: data)
-        let (port, served, serverPeer) = try await startLoopbackMac(serving: file, target: target)
+        let (port, served, serverPeer) = try await startLoopbackMac(serving: file, target: target, phoneKey: key)
         let real = DirectFakeLocator(.found([.hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!)]))
 
         try seedDirect(offers: [target])
         let model = makeModel(direct: false)
-        let key = phoneKey
         let peerProbe = LoopbackPeerProbe(expected: serverPeer)
         model.directState.environment = LibraryDirectEnvironment(
             locator: real, phoneKey: { key },
@@ -91,8 +105,9 @@ extension LibraryDirectMediaTests {
     /// A Mac-side server on loopback with the key the Mac derives on its own from the pairing facts
     /// (owner token, `LibraryPublication.writerDeviceID`, the phone's device id).
     private func startLoopbackMac(
-        serving file: URL, target: LibraryMediaOffer
+        serving file: URL, target: LibraryMediaOffer, phoneKey: LANKeyAgreementKey? = nil
     ) async throws -> (UInt16, LoopbackRequests, LANTLSPeer) {
+        let phoneKey = phoneKey ?? self.phoneKey
         let psk = try LANPairingKey.derive(
             ownKey: macKey, peerPublicKey: phoneKey.publicKey, ownerBindingTag: owner, macDeviceID: "mac",
             phoneDeviceID: "phone", macPublicKey: macKey.publicKey, phonePublicKey: phoneKey.publicKey)
@@ -106,6 +121,13 @@ extension LibraryDirectMediaTests {
         addTeardownBlock { await lan.stop() }
         let port = try await lan.start(peers: [peer])
         return (try XCTUnwrap(port), requests, peer)
+    }
+
+    /// A fresh phone key whose 16-byte TLS identity satisfies `shape`.
+    private func phoneKey(identity shape: (Data) -> Bool) throws -> LANKeyAgreementKey {
+        let found = (0..<5_000).lazy.map { _ in LANKeyAgreementKey() }
+            .first { shape(LANPairingKey.identity(phonePublicKey: $0.publicKey)) }
+        return try XCTUnwrap(found, "no phone key with that identity shape turned up")
     }
 }
 
