@@ -10,8 +10,7 @@ import XCTest
 /// round fixture (`CommandRoundScenario`, compiled into this bundle). Driver counts are what the
 /// counting driver saw; they are not network requests, because CKSyncEngine may split or merge them.
 ///
-/// TODO(Task 3.2, held on the Mac receipts task): "one media acknowledgment per refresh" needs the
-/// upstream Mac receipts and is not asserted here yet.
+/// The media acknowledgment case is in `LibraryMediaAckBoundaryTests`.
 @MainActor
 final class LibraryShowSettingsBoundaryTests: XCTestCase {
     private let owner = InMemoryCloudKitServer.defaultOwnerToken

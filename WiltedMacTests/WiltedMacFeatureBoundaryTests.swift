@@ -11,8 +11,7 @@ import XCTest
 /// round fixture (`CommandRoundScenario`, compiled into this bundle). Per-record results are asserted
 /// per feature; only an account change fails a whole batch.
 ///
-/// TODO(Task 3.2, held on the upstream Mac receipts task): the media cases "phone records are accepted
-/// once" and "withdrawn once after reconcile" are not written here yet.
+/// The media acknowledgment cases are in `WiltedMacFeatureBoundaryTests+Media.swift`.
 final class WiltedMacFeatureBoundaryTests: XCTestCase {
     private let mapper = LibraryRecordMapper()
     private let offsetFeed = try! ItemID(rawValue: "feed-offset")
