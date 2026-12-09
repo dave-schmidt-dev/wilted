@@ -374,6 +374,13 @@ actor WiltedMacMediaService {
             }
             let key = record.key
             if published[key.entryID] == key.revisionID {
+                // A save that was only lenient (or loaded before this launch confirmed it) must not
+                // drive a publish that a crash could then contradict: confirm it, or wait for the next sweep.
+                do { try confirmAccountingDurable() } catch {
+                    lastFailure = String(describing: error)
+                    mediaLog.error("Withdrawal held back, accounting not confirmed durable: \(String(describing: error), privacy: .public)")
+                    return
+                }
                 let withdrawn: LibraryMediaOffer
                 do {
                     let entryID = try ItemID(rawValue: key.entryID)
@@ -411,6 +418,15 @@ actor WiltedMacMediaService {
     // MARK: - Persistence
 
     private var lastDurableData: Data?
+
+    /// Throws unless the accounting on disk is confirmed durable in this process. Loaded state and
+    /// any state whose last save was lenient and uncertain are unconfirmed (`lastDurableData` is
+    /// nil), so this rewrites them with `requireDurable`. Callers act on accounting that a restart
+    /// may have loaded or a lenient save may have left unconfirmed (an accept replay, a withdrawal).
+    func confirmAccountingDurable() throws {
+        guard accountingURL != nil, lastDurableData == nil else { return }
+        try persist(requireDurable: true)
+    }
 
     /// Thrown by `persist(requireDurable: true)` when the file landed but its folder sync is unconfirmed.
     struct DurabilityUncertain: Error, CustomStringConvertible {

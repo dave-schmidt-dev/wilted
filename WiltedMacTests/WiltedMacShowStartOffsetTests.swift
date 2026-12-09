@@ -186,6 +186,34 @@ final class WiltedMacShowStartOffsetTests: XCTestCase {
         XCTAssertFalse(after.isSuperseded)
     }
 
+    func testSessionReadingIsSupersededWhenTheOwnerChangesDuringTheGenerationAwait() async throws {
+        let model = WiltedMacModel(
+            arguments: [], stateDirectoryOverride: wiltedTemporaryDirectory("show-setting-owner-change"),
+            storeBootstrap: { try LocalLibraryStore(url: $0) }, preferences: WiltedMacTestPreferences.ephemeral())
+        addTeardownBlock { await model.close() }
+        model.startStoreBootstrap()
+        await model.waitForStoreBootstrap()
+        let fixture = WiltedMacLibraryAccountFixture()
+        let transport = InMemoryLibraryTransport(deviceID: "mac", server: InMemoryLibraryServer(writerDeviceID: "mac"))
+        XCTAssertTrue(model.startLibrarySyncIfEnabled(
+            environment: ["WILTED_LIBRARY_SYNC": "1"], transport: transport, debounce: .seconds(3600),
+            account: fixture.source))
+        let account = try XCTUnwrap(model.librarySyncController?.account)
+        fixture.signIn(recordName: "_owner-change-first")
+        for _ in 0..<200 where account.approvedPublicationOwner == nil { try await Task.sleep(for: .milliseconds(20)) }
+        let live = try XCTUnwrap(account.approvedPublicationOwner)
+
+        let during = await model.showSettingSession(owner: live, generation: { controller in
+            let generation = await controller.publisher.currentOperationGeneration()
+            fixture.emit(.quarantineRequired)  // the approved owner changes mid-read
+            for _ in 0..<200 where account.approvedPublicationOwner == live { try? await Task.sleep(for: .milliseconds(20)) }
+            return generation
+        })
+
+        XCTAssertNotEqual(account.approvedPublicationOwner, live, "the owner really changed")
+        XCTAssertTrue(during.isSuperseded, "a reading taken across an owner change must not look current")
+    }
+
     private func startSync(_ model: WiltedMacModel, device: String) throws {
         let transport = InMemoryLibraryTransport(deviceID: device, server: InMemoryLibraryServer(writerDeviceID: device))
         XCTAssertTrue(model.startLibrarySyncIfEnabled(

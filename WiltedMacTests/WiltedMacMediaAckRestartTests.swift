@@ -282,6 +282,113 @@ final class WiltedMacMediaAckRestartTests: XCTestCase {
         XCTAssertFalse(held, "the failed booking is rolled back")
     }
 
+    private func uncertainWriter(_ uncertain: FailureSwitch) -> WiltedMacMediaService.AccountingWriter {
+        { data, url in
+            let result = try DurableFile.replace(data, to: url)
+            return uncertain.isOn ? .replacedDirectorySyncUncertain(DurableFile.ReplacementFailure(code: EIO)) : result
+        }
+    }
+
+    /// The same steps `WiltedMacInboundRuntime.admit` runs for a `mediaCached` intent.
+    private func admitAck(_ service: WiltedMacMediaService, _ ledger: WiltedMacIntentLedger,
+                          _ ack: LibraryIntent) async throws -> Bool {
+        if await ledger.contains(ack.id) { return false }
+        try await service.accept(ack)
+        return try await ledger.recordIfNew(ack.id)
+    }
+
+    func testReplayOfAnUncertainAcceptAfterRestartIsNotLedgeredUntilDurable() async throws {
+        let rig = rig("ack-uncertain-then-restart")
+        let (entry, _) = try queuedEntry(rig, "episode-uncertain-restart")
+        let uncertain = FailureSwitch()
+        let first = service(rig, write: uncertainWriter(uncertain))
+        _ = await first.reconcileAvailable()
+        await first.handle(try request(rig, entry, from: phoneID, "r-1"))
+        let ack = try cached(rig, entry, from: phoneID, "ack-1")
+        uncertain.isOn = true
+        do { try await first.accept(ack); XCTFail("uncertain accept must throw") } catch {}
+        // The replacement file landed. The process restarts (no system crash) and loads it.
+        let ledger = WiltedMacIntentLedger(fileURL: rig.directory.appendingPathComponent("intent-ledger.json"), now: { rig.clock.now })
+        let restarted = service(rig, write: uncertainWriter(uncertain))
+        let loaded = await restarted.acceptedAcks
+        XCTAssertEqual(loaded.count, 1, "the landed file is loaded")
+
+        do { _ = try await admitAck(restarted, ledger, ack); XCTFail("a replay must not succeed while durability is unconfirmed") } catch {}
+        let knownWhileUncertain = await ledger.contains("ack-1")
+        XCTAssertFalse(knownWhileUncertain, "no ledger entry while the accounting is unconfirmed")
+
+        uncertain.isOn = false
+        let recorded = try await admitAck(restarted, ledger, ack)
+        XCTAssertTrue(recorded)
+        let again = try await admitAck(restarted, ledger, ack)
+        XCTAssertFalse(again, "ledgered once")
+    }
+
+    /// An offer booked with an uncertain save, then due for withdrawal (expired).
+    private func bookedUncertainly(_ rig: Rig, _ name: String, existing: Bool, transport: HoldingMediaTransport,
+                                   uncertain: FailureSwitch) async throws -> (WiltedMacMediaService, ItemID) {
+        let (entry, _) = try queuedEntry(rig, name)
+        let service = service(rig, transport: transport, write: uncertainWriter(uncertain))
+        _ = await service.reconcileAvailable()
+        if existing {
+            await service.handle(try request(rig, entry, from: phoneID, "r-1"))
+            uncertain.isOn = true
+            await service.handle(try request(rig, entry, from: tabletID, "r-2"))  // adds a requester
+        } else {
+            uncertain.isOn = true
+            await service.handle(try request(rig, entry, from: phoneID, "r-1"))  // books anew
+        }
+        rig.clock.advance(WiltedMacMediaService.timeToLive + 60)
+        return (service, entry)
+    }
+
+    func testSweepWithdrawsNothingAfterAnUncertainNewBookingUntilConfirmed() async throws {
+        let rig = rig("sweep-uncertain-new-booking")
+        let transport = HoldingMediaTransport(rig.mac)
+        let uncertain = FailureSwitch()
+        let (service, entry) = try await bookedUncertainly(rig, "episode-new-booking", existing: false, transport: transport, uncertain: uncertain)
+        let before = transport.audiolessPublishes
+        await service.scheduleSweep().value
+        XCTAssertEqual(transport.audiolessPublishes, before, "no withdrawal on unconfirmed accounting")
+        let held = await service.isHolding(entryID: entry, revisionID: try RevisionID(rawValue: "rev-1"))
+        XCTAssertTrue(held)
+        uncertain.isOn = false
+        await service.scheduleSweep().value
+        XCTAssertEqual(transport.audiolessPublishes, before + 1, "one withdrawal once the save is confirmed")
+        await service.scheduleSweep().value
+        XCTAssertEqual(transport.audiolessPublishes, before + 1)
+    }
+
+    func testSweepWithdrawsNothingAfterAnUncertainRequesterAddedToAnExistingBooking() async throws {
+        let rig = rig("sweep-uncertain-added-requester")
+        let transport = HoldingMediaTransport(rig.mac)
+        let uncertain = FailureSwitch()
+        let (service, _) = try await bookedUncertainly(rig, "episode-added-requester", existing: true, transport: transport, uncertain: uncertain)
+        let before = transport.audiolessPublishes
+        await service.scheduleSweep().value
+        XCTAssertEqual(transport.audiolessPublishes, before)
+        uncertain.isOn = false
+        await service.scheduleSweep().value
+        XCTAssertEqual(transport.audiolessPublishes, before + 1)
+        await service.scheduleSweep().value
+        XCTAssertEqual(transport.audiolessPublishes, before + 1)
+    }
+
+    func testRestartedServiceWithUnconfirmedLoadedAccountingWithdrawsNothingUntilConfirmed() async throws {
+        let rig = rig("sweep-uncertain-restart")
+        let transport = HoldingMediaTransport(rig.mac)
+        let uncertain = FailureSwitch()
+        let (_, _) = try await bookedUncertainly(rig, "episode-restart-sweep", existing: true, transport: transport, uncertain: uncertain)
+        let restarted = service(rig, transport: transport, write: uncertainWriter(uncertain))
+        _ = await restarted.reconcileAvailable()
+        let before = transport.audiolessPublishes
+        await restarted.scheduleSweep().value
+        XCTAssertEqual(transport.audiolessPublishes, before, "loaded accounting is unconfirmed while the writer is uncertain")
+        uncertain.isOn = false
+        await restarted.scheduleSweep().value
+        XCTAssertEqual(transport.audiolessPublishes, before + 1)
+    }
+
     func testTwoRequestersWithACrashBetweenAcksWithdrawOnlyAfterBoth() async throws {
         let rig = rig("ack-two-requesters")
         let (entry, audio) = try queuedEntry(rig, "episode-two-acks")
