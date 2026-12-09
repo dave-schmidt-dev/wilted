@@ -26,6 +26,7 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Some paired phones fell back to iCloud on every local download because the transfer handshake truncated their pairing identifier. Updating both devices enables direct downloads for those pairs. Existing working pairs still connect when one device updates first.
 - The Mac now saves a phone's download acknowledgment before marking the command complete. If the Mac restarts between those steps, it can replay the acknowledgment without counting it twice.
 - Reordering the Mac Larder now moves episodes by ID in one saved step. Drops, keyboard moves, VoiceOver moves and phone reorders keep episodes added at the same moment and hidden entries in place, and a group moves all its queued episodes together. Before, a slow save could report failure and still land, and a calculated sort could redraw a queue you had just moved. A refused move now restores your earlier sort and order.
 - A phone decision (Keep, Skip, Mark completed, Remove, Restore, reorder) is applied on the Mac at most once, even after a crash or restart. The Mac saves the result before it acts and replays that first result instead of answering "failed" for work that already happened. Intents an older build left unanswered are marked failed or expired and are not applied again.
