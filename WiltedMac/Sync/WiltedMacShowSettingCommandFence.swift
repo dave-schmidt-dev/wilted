@@ -13,6 +13,44 @@ struct WiltedMacShowSettingCommandFence: Sendable {
         var generation: UInt64
         /// Names the running sync session, so a restart that reuses a generation number still differs.
         var identity: ObjectIdentifier?
+        /// True when the source already knows this reading belongs to a session that is gone:
+        /// a restart or owner change happened while it was being read, or the reader was created
+        /// by an earlier session. Capture and every check throw `superseded`.
+        var isSuperseded = false
+    }
+
+    /// Ties a handler's session source to the sync session that created it, so a handler that
+    /// starts running after a restart cannot adopt the new session as its own.
+    final class SessionBinding: @unchecked Sendable {
+        private let lock = NSLock()
+        private weak var anchor: AnyObject?
+        private var isBound = false
+
+        init() {}
+
+        /// Binds to `anchor` (the sync controller). Held weakly, so a released session never matches
+        /// a later object that reuses its address.
+        func bind(_ anchor: AnyObject) {
+            lock.withLock { self.anchor = anchor; isBound = true }
+        }
+
+        /// True while unbound (the session is still being built) or while `identity` names the bound session.
+        func matches(_ identity: ObjectIdentifier?) -> Bool {
+            lock.withLock {
+                guard isBound else { return true }
+                guard let anchor else { return false }
+                return identity == ObjectIdentifier(anchor)
+            }
+        }
+    }
+
+    /// Wraps `source` so every reading from a session other than the bound one is marked superseded.
+    static func bound(_ source: @escaping Source, to binding: SessionBinding) -> Source {
+        {
+            var session = await source()
+            if !binding.matches(session.identity) { session.isSuperseded = true }
+            return session
+        }
     }
 
     typealias Source = @Sendable () async -> Session
@@ -32,6 +70,7 @@ struct WiltedMacShowSettingCommandFence: Sendable {
     /// Captures the current session; throws `notApproved` while no owner is approved.
     static func capture(source: @escaping Source) async throws -> WiltedMacShowSettingCommandFence {
         let session = await source()
+        guard !session.isSuperseded else { throw LibraryTransportError.superseded }
         guard let owner = session.owner, !owner.isEmpty else { throw WiltedMacLibraryAccountError.notApproved }
         return WiltedMacShowSettingCommandFence(owner: owner, session: session, source: source)
     }
@@ -39,7 +78,7 @@ struct WiltedMacShowSettingCommandFence: Sendable {
     /// Throws `superseded` when the owner, generation or session differs from the captured one.
     func check() async throws {
         let session = await source()
-        guard session.owner == owner, session.generation == generation, session.identity == identity else {
+        guard !session.isSuperseded, session.owner == owner, session.generation == generation, session.identity == identity else {
             throw LibraryTransportError.superseded
         }
     }

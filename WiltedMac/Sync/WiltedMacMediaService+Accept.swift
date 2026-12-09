@@ -51,7 +51,7 @@ extension WiltedMacMediaService {
         let retained = current.addingTimeInterval(-Self.acceptedAckRetention)
         acceptedAcks.removeAll { $0.acceptedAt < retained }
         acceptedAcks.append(AcceptedAck(intentID: intent.id, key: key, deviceID: deviceID, acceptedAt: current))
-        do { try persist() } catch {
+        do { try persist(requireDurable: true) } catch {
             (records, delivered, acceptedAcks) = saved
             acceptLog.error("Ack \(intent.id, privacy: .public) was not saved and is not accepted: \(String(describing: error), privacy: .public)")
             throw error

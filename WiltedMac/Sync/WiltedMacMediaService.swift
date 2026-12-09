@@ -412,7 +412,15 @@ actor WiltedMacMediaService {
 
     private var lastDurableData: Data?
 
-    func persist() throws {
+    /// Thrown by `persist(requireDurable: true)` when the file landed but its folder sync is unconfirmed.
+    struct DurabilityUncertain: Error, CustomStringConvertible {
+        let underlying: String
+        var description: String { "media accounting landed but its folder sync is uncertain: \(underlying)" }
+    }
+
+    /// Saves the accounting. With `requireDurable`, a replacement whose folder sync is uncertain
+    /// throws (the bytes may not survive a crash), for callers that must not act on a maybe-lost write.
+    func persist(requireDurable: Bool = false) throws {
         guard let accountingURL else { return }
         let stored = Stored(
             records: records.values.sorted { ($0.key.entryID, $0.key.revisionID) < ($1.key.entryID, $1.key.revisionID) },
@@ -439,6 +447,7 @@ actor WiltedMacMediaService {
         case .replacedDirectorySyncUncertain(let failure):
             lastDurableData = nil
             mediaLog.warning("Media accounting landed but its folder sync is uncertain: \(failure.description, privacy: .public)")
+            if requireDurable { throw DurabilityUncertain(underlying: failure.description) }
         }
     }
 

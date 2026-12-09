@@ -178,6 +178,26 @@ final class WiltedMacShowStartOffsetIntentHandlerTests: XCTestCase {
         XCTAssertTrue(outcomes.isEmpty, "the old session must not publish after a restart")
     }
 
+    func testHandlerFromBeforeARestartIsSupersededWhenItStartsAfterTheRestart() async throws {
+        let bytes = WiltedMacShowSettingBytes()
+        let mac = InMemoryLibraryTransport(
+            deviceID: "mac", server: InMemoryLibraryServer(writerDeviceID: "mac"), verifiedOwnerToken: "owner")
+        let session = WiltedMacRestartableShowSettingSession(owner: "owner")
+        let handler = WiltedMacShowStartOffsetIntentHandler(
+            store: Self.store(bytes), transport: mac, ownerProvider: { "owner" }, sessionSource: session.boundSource())
+        session.restart()  // the old session's handler has not started executing yet
+        let intent = try LibraryIntent.setShowStartOffset(
+            feedID: ItemID(rawValue: "offset-late"), seconds: 30, basedOnRevision: 0,
+            deviceID: "phone", id: "offset-late-id")
+
+        await assertSuperseded { _ = try await handler.applyIfOffset(intent) }
+
+        let writes = await bytes.writes
+        let outcomes = try await mac.intentOutcomes()
+        XCTAssertEqual(writes, 0)
+        XCTAssertTrue(outcomes.isEmpty, "a handler of the old session must not publish through its old transport")
+    }
+
     private static func store(_ bytes: WiltedMacShowSettingBytes) -> WiltedMacShowStartOffsetStore {
         WiltedMacShowStartOffsetStore(
             loadBytes: { await bytes.value(for: $0) }, saveBytes: { await bytes.set($1, for: $0) })

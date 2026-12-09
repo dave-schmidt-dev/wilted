@@ -224,6 +224,64 @@ final class WiltedMacMediaAckRestartTests: XCTestCase {
         XCTAssertEqual(after, .available)
     }
 
+    func testAcceptWithUncertainFolderSyncThrowsSoNoLedgerWriteFollowsAndRollsBack() async throws {
+        let rig = rig("ack-uncertain-sync")
+        let (entry, audio) = try queuedEntry(rig, "episode-uncertain-accept")
+        let uncertain = FailureSwitch()
+        let service = service(rig, write: { data, url in
+            let result = try DurableFile.replace(data, to: url)
+            return uncertain.isOn ? .replacedDirectorySyncUncertain(DurableFile.ReplacementFailure(code: EIO)) : result
+        })
+        _ = await service.reconcileAvailable()
+        await service.handle(try request(rig, entry, from: phoneID, "r-1"))
+        let ack = try cached(rig, entry, from: phoneID, "ack-1")
+
+        uncertain.isOn = true
+        do {
+            try await service.accept(ack)  // `admit` writes the ledger only after this returns
+            XCTFail("an accept whose accounting is not confirmed durable must throw")
+        } catch {}
+
+        let acks = await service.acceptedAcks
+        XCTAssertTrue(acks.isEmpty, "memory is rolled back")
+        let delivered = await service.delivered
+        XCTAssertNil(delivered[entry.rawValue])
+        let held = await service.isHolding(entryID: entry, revisionID: audio.revisionID)
+        XCTAssertTrue(held)
+
+        uncertain.isOn = false  // the next round hands the intent over again
+        try await service.accept(ack)
+        let acksNow = await service.acceptedAcks
+        XCTAssertEqual(acksNow.count, 1)
+    }
+
+    func testBookingPersistFailureLeavesNoUnsavedBooksForASweepToWithdraw() async throws {
+        let rig = rig("ack-booking-persist-fails")
+        let (entry, audio) = try queuedEntry(rig, "episode-booking-fails")
+        let transport = HoldingMediaTransport(rig.mac)
+        let failing = FailureSwitch()
+        let service = service(rig, transport: transport, write: { data, url in
+            if failing.isOn { throw POSIXError(.ENOSPC) }
+            return try DurableFile.replace(data, to: url)
+        })
+        _ = await service.reconcileAvailable()
+        transport.holdUploads()
+        let served = await service.enqueue(try request(rig, entry, from: phoneID, "r-1"))
+        try await eventually("the upload to start") { transport.uploadsStarted == 1 }
+        rig.clock.advance(5)
+        try await service.accept(try cached(rig, entry, from: phoneID, "ack-1"))
+        let publishesBefore = transport.audiolessPublishes
+
+        failing.isOn = true  // the booking save fails after the audio reached the transport
+        transport.releaseUploads()
+        await served.value
+        await service.scheduleSweep().value
+
+        XCTAssertEqual(transport.audiolessPublishes, publishesBefore, "the sweep withdraws nothing from unsaved books")
+        let held = await service.isHolding(entryID: entry, revisionID: audio.revisionID)
+        XCTAssertFalse(held, "the failed booking is rolled back")
+    }
+
     func testTwoRequestersWithACrashBetweenAcksWithdrawOnlyAfterBoth() async throws {
         let rig = rig("ack-two-requesters")
         let (entry, audio) = try queuedEntry(rig, "episode-two-acks")

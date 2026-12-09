@@ -169,6 +169,23 @@ final class WiltedMacShowStartOffsetTests: XCTestCase {
         XCTAssertEqual(matching.owner, live)
     }
 
+    func testSessionReadingIsSupersededWhenARestartHappensDuringTheGenerationAwait() async throws {
+        let (model, _, _) = try await makeBoardModel("restart-during-generation")
+        try startSync(model, device: "first")
+        let before = await model.showSettingSession(owner: "local-library")
+        XCTAssertFalse(before.isSuperseded)
+
+        let during = await model.showSettingSession(owner: "local-library", generation: { controller in
+            let generation = await controller.publisher.currentOperationGeneration()
+            try? self.startSync(model, device: "second")  // the session is replaced mid-read
+            return generation
+        })
+
+        XCTAssertTrue(during.isSuperseded, "a reading taken across a restart must not look current")
+        let after = await model.showSettingSession(owner: "local-library")
+        XCTAssertFalse(after.isSuperseded)
+    }
+
     private func startSync(_ model: WiltedMacModel, device: String) throws {
         let transport = InMemoryLibraryTransport(deviceID: device, server: InMemoryLibraryServer(writerDeviceID: device))
         XCTAssertTrue(model.startLibrarySyncIfEnabled(
