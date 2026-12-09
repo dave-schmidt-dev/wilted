@@ -150,6 +150,41 @@ final class LANTLSProfileTests: XCTestCase {
         XCTAssertTrue(outcome == .waiting || outcome == .failed, "got \(outcome)")
     }
 
+    /// A pairing identity is 16 hash bytes, so about one phone in 16 has a zero byte in it. The TLS stack
+    /// cut such an identity short at the zero, the listener found no such identity, and the phone fell
+    /// back to iCloud every time.
+    func testAnIdentityHoldingZeroBytesCompletesAHandshake() async throws {
+        let psk = Data(repeating: 7, count: 32)
+        let cases: [(String, Data)] = [
+            ("leading zero", Data([0] + Array(repeating: 0x41, count: 15))),
+            ("zero inside", Data([0x41, 0x42, 0, 0x43] + Array(repeating: 0x44, count: 12))),
+            ("trailing zero", Data(Array(repeating: 0x41, count: 15) + [0]))
+        ]
+        let expected = Outcome.ready(version: 0x0303, cipher: 0xCCAC, validated: true)
+        for (name, identity) in cases {
+            let port = try await startListener(peers: [LANTLSPeer(identity: identity, psk: psk)], recorder: Recorder())
+            let outcome = try await connect(port: port, psk: psk, identity: identity)
+            XCTAssertEqual(outcome, expected, name)
+        }
+    }
+
+    /// Two phones whose identities agree up to a zero byte are still two phones: each connects with its own
+    /// key, and one phone's key never opens the other's identity.
+    func testIdentitiesAlikeUpToAZeroByteStayDistinct() async throws {
+        let tail = Array(repeating: UInt8(0x44), count: 12)
+        let first = LANTLSPeer(identity: Data([0x41, 0x42, 0, 0x43] + tail), psk: peer(4).psk)
+        let second = LANTLSPeer(identity: Data([0x41, 0x42, 0, 0x45] + tail), psk: peer(5).psk)
+        let port = try await startListener(peers: [first, second], recorder: Recorder())
+
+        let expected = Outcome.ready(version: 0x0303, cipher: 0xCCAC, validated: true)
+        let firstOutcome = try await connect(port: port, psk: first.psk, identity: first.identity)
+        let secondOutcome = try await connect(port: port, psk: second.psk, identity: second.identity)
+        XCTAssertEqual(firstOutcome, expected, "first phone")
+        XCTAssertEqual(secondOutcome, expected, "second phone")
+        let crossed = try await connect(port: port, psk: second.psk, identity: first.identity)
+        XCTAssertTrue(crossed == .waiting || crossed == .failed, "got \(crossed)")
+    }
+
     // MARK: pure checks
 
     func testValidateRefusesAnyOtherVersionOrCipher() {

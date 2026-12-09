@@ -24,12 +24,14 @@ extension LibraryDirectMediaTests {
         let file = scratch.appendingPathComponent("ten-megabytes")
         try data.write(to: file)
         let target = try offer(state: .available, data: data)
-        let (port, served, serverPeer) = try await startLoopbackMac(serving: file, target: target)
+        // About one phone in 16 has a zero byte in its identity, and the TLS stack once cut such an identity
+        // short; always use one, so the case that broke is the case this transfer proves.
+        let key = try phoneKeyWithAZeroInItsIdentity()
+        let (port, served, serverPeer) = try await startLoopbackMac(serving: file, target: target, phoneKey: key)
         let real = DirectFakeLocator(.found([.hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!)]))
 
         try seedDirect(offers: [target])
         let model = makeModel(direct: false)
-        let key = phoneKey
         let peerProbe = LoopbackPeerProbe(expected: serverPeer)
         model.directState.environment = LibraryDirectEnvironment(
             locator: real, phoneKey: { key },
@@ -91,8 +93,9 @@ extension LibraryDirectMediaTests {
     /// A Mac-side server on loopback with the key the Mac derives on its own from the pairing facts
     /// (owner token, `LibraryPublication.writerDeviceID`, the phone's device id).
     private func startLoopbackMac(
-        serving file: URL, target: LibraryMediaOffer
+        serving file: URL, target: LibraryMediaOffer, phoneKey: LANKeyAgreementKey? = nil
     ) async throws -> (UInt16, LoopbackRequests, LANTLSPeer) {
+        let phoneKey = phoneKey ?? self.phoneKey
         let psk = try LANPairingKey.derive(
             ownKey: macKey, peerPublicKey: phoneKey.publicKey, ownerBindingTag: owner, macDeviceID: "mac",
             phoneDeviceID: "phone", macPublicKey: macKey.publicKey, phonePublicKey: phoneKey.publicKey)
@@ -106,6 +109,13 @@ extension LibraryDirectMediaTests {
         addTeardownBlock { await lan.stop() }
         let port = try await lan.start(peers: [peer])
         return (try XCTUnwrap(port), requests, peer)
+    }
+
+    /// A fresh phone key whose TLS identity has a zero byte after its first byte.
+    private func phoneKeyWithAZeroInItsIdentity() throws -> LANKeyAgreementKey {
+        let found = (0..<5_000).lazy.map { _ in LANKeyAgreementKey() }
+            .first { LANPairingKey.identity(phonePublicKey: $0.publicKey).dropFirst().contains(0) }
+        return try XCTUnwrap(found, "no phone key with a zero byte in its identity turned up")
     }
 }
 

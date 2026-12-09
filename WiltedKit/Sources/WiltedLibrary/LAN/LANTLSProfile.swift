@@ -28,6 +28,10 @@ public struct LANTLSPeer: Sendable, Equatable {
 /// A failed handshake shows on the client as `NWConnection.State.waiting`, not `.failed` (a wrong key gave
 /// `-9820 bad MAC`). Callers must treat `.waiting` before `.ready` as a failure and cancel at once; waiting
 /// for the retry would hang. Every ready connection must still pass `validate(metadata:)`.
+///
+/// The identity goes on the wire as lowercase hex (`wireIdentity(_:)`), never raw: the TLS stack treats a
+/// TLS 1.2 PSK identity as a C string, so a raw 16-byte identity with a zero byte in it (about one phone in
+/// 16) arrived cut short and the listener refused it as an unknown identity.
 public enum LANTLSProfile {
     public static let versionRaw: UInt16 = 0x0303
     /// TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256.
@@ -40,7 +44,8 @@ public enum LANTLSProfile {
         let (tls, options) = try baseOptions()
         for peer in peers {
             try check(psk: peer.psk, identity: peer.identity)
-            sec_protocol_options_add_pre_shared_key(options, dispatchData(peer.psk), dispatchData(peer.identity))
+            let wire = wireIdentity(peer.identity)
+            sec_protocol_options_add_pre_shared_key(options, dispatchData(peer.psk), dispatchData(wire))
         }
         return parameters(tls)
     }
@@ -50,8 +55,9 @@ public enum LANTLSProfile {
     public static func clientParameters(psk: Data, identity: Data) throws -> NWParameters {
         try check(psk: psk, identity: identity)
         let (tls, options) = try baseOptions()
-        sec_protocol_options_add_pre_shared_key(options, dispatchData(psk), dispatchData(identity))
-        let selected = dispatchData(identity)
+        let wire = wireIdentity(identity)
+        sec_protocol_options_add_pre_shared_key(options, dispatchData(psk), dispatchData(wire))
+        let selected = dispatchData(wire)
         sec_protocol_options_set_pre_shared_key_selection_block(
             options, { _, _, complete in complete(selected) }, DispatchQueue(label: "com.zerodelta.wilted.lan.psk-selection"))
         return parameters(tls)
@@ -70,6 +76,12 @@ public enum LANTLSProfile {
     /// The pure check behind `validate(metadata:)`.
     public static func validate(version: UInt16, cipher: UInt16) throws {
         guard version == versionRaw, cipher == cipherRaw else { throw LANTLSError.unexpectedNegotiation }
+    }
+
+    /// The identity as both sides put it on the wire: lowercase hex, so it holds no zero byte and two
+    /// different identities never read alike.
+    static func wireIdentity(_ identity: Data) -> Data {
+        Data(identity.map { String(format: "%02x", $0) }.joined().utf8)
     }
 
     // MARK: Internals
