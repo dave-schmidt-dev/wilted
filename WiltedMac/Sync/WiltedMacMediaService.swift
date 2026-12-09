@@ -71,6 +71,8 @@ actor WiltedMacMediaService {
         var transcripts: [String: String]?
         /// Entry id to the revision marked delivered. Absent in older files.
         var delivered: [String: String]?
+        /// Acknowledgments already applied, so a replayed id never completes a later upload. Absent in older files.
+        var acceptedAcks: [AcceptedAck]?
     }
 
     /// Lets the queue reach its service without keeping it alive, as the queue is built inside `init`.
@@ -89,6 +91,11 @@ actor WiltedMacMediaService {
     /// What the transport holds per entry, seeded from it on the first reconcile.
     var offered: [String: LibraryMediaOffer] = [:]
     var offersSeeded = false
+    /// True once a `reconcileAvailable()` completed this launch. `availableOffers` is empty until
+    /// then, so a withdrawal before it would answer a still-prepared entry `notReady`.
+    var reconciledThisLaunch = false
+    /// Every acknowledgment this Mac applied in the last 30 days, kept in the accounting file.
+    var acceptedAcks: [AcceptedAck] = []
     /// The `available` offer each prepared queued entry should show, from the last reconcile.
     var availableOffers: [String: LibraryMediaOffer] = [:]
     var publishedTranscripts: [String: String] = [:]
@@ -144,6 +151,7 @@ actor WiltedMacMediaService {
                 published = stored.published
                 publishedTranscripts = stored.transcripts ?? [:]
                 delivered = stored.delivered ?? [:]
+                acceptedAcks = stored.acceptedAcks ?? []
             } else {
                 // Unreadable accounting is set aside, not overwritten, and the service starts empty.
                 let aside = accountingURL.appendingPathExtension("corrupt")
@@ -165,29 +173,32 @@ actor WiltedMacMediaService {
 
     // MARK: - Entry points (serialized: one upload or withdrawal at a time)
 
-    /// Applies one media intent and waits for it; other intents are ignored.
+    /// Queues one media request and waits for it; other intents are ignored. A `mediaCached`
+    /// acknowledgment goes through `accept(_:)`, not here.
     func handle(_ intent: LibraryIntent) async {
         await enqueue(intent).value
     }
 
-    /// Queues one media intent behind the work already queued and returns at once, so a sync round
-    /// never waits on an upload and a request sent during one is still read in the next round.
+    /// Queues one media request and returns at once, so a sync round never waits on an upload and
+    /// a request sent during one is still read in the next round. Any other intent is ignored.
     @discardableResult
     func enqueue(_ intent: LibraryIntent) async -> Task<Void, Never> {
-        if case .requestMedia = intent.action {
-            do { return try await uploadQueue.admit(intent) } catch {
-                mediaLog.error("Media request was not queued and is not served: \(String(describing: error), privacy: .public)")
-                return Task {}
-            }
+        guard case .requestMedia = intent.action else { return Task {} }
+        do { return try await uploadQueue.admit(intent) } catch {
+            mediaLog.error("Media request was not queued and is not served: \(String(describing: error), privacy: .public)")
+            return Task {}
         }
-        return chained { await self.process(intent) }
     }
 
-    /// Queues a sweep unless one is already waiting, and returns at once.
-    func scheduleSweep() {
-        guard !sweepQueued else { return }
+    /// Queues a sweep unless one is already waiting and returns a task that ends when the sweep has run.
+    @discardableResult
+    func scheduleSweep() -> Task<Void, Never> {
+        guard !sweepQueued else {
+            let pending = tail
+            return Task { await pending?.value }
+        }
         sweepQueued = true
-        chained {
+        return chained {
             await self.beginSweep()
             await self.cleanup()
         }
@@ -265,15 +276,6 @@ actor WiltedMacMediaService {
 
     // MARK: - Processing
 
-    private func process(_ intent: LibraryIntent) async {
-        switch intent.action {
-        case let .mediaCached(entryID, revisionID, deviceID):
-            await acknowledge(entryID: entryID, revisionID: revisionID, deviceID: deviceID)
-        default:
-            return
-        }
-    }
-
     /// One attempt to serve a request the durable queue holds, run in turn with the other work on
     /// this service. Throws what went wrong, for the queue to retry or fail; reports nothing itself
     /// beyond the stages of a working attempt.
@@ -337,35 +339,29 @@ actor WiltedMacMediaService {
     private func publishNotReady(_ entryID: ItemID, why: String) async throws {
         mediaLog.notice("Publishing notReady for \(entryID.rawValue, privacy: .public): \(why, privacy: .public)")
         try await transport.publishMedia(offer: .notReady(entryID: entryID), fileURL: URL(fileURLWithPath: "/dev/null"))
+        await withdrawTranscript(for: entryID.rawValue)
         offered[entryID.rawValue] = .notReady(entryID: entryID)
         dropBooks(for: entryID.rawValue)
-        await withdrawTranscript(for: entryID.rawValue)
         try persist()
     }
 
     /// Forgets the asset accounting for an entry whose audio is no longer on the transport.
-    func dropBooks(for entry: String) {
+    /// True when there was anything to forget, so the caller saves only a changed accounting.
+    @discardableResult
+    func dropBooks(for entry: String) -> Bool {
+        let hadBooks = published[entry] != nil || records.keys.contains { $0.entryID == entry }
         published[entry] = nil
         records = records.filter { $0.key.entryID != entry }
+        return hadBooks
     }
 
-    private func acknowledge(entryID: ItemID, revisionID: RevisionID, deviceID: String) async {
-        delivered[entryID.rawValue] = revisionID.rawValue
-        let key = AssetKey(entryID: entryID.rawValue, revisionID: revisionID.rawValue)
-        guard var record = records[key] else {
-            do { try persist() } catch { mediaLog.error("Could not save media accounting: \(String(describing: error), privacy: .public)") }
-            mediaLog.notice("Ack from \(deviceID, privacy: .public) for \(entryID.rawValue, privacy: .public) matches no held asset")
-            return
-        }
-        record.acked.insert(deviceID)
-        records[key] = record
-        do { try persist() } catch { mediaLog.error("Could not save media accounting: \(String(describing: error), privacy: .public)") }
-        await cleanup()
-    }
-
-    /// Removes every record that is complete or expired. A withdrawal that fails keeps its
-    /// record so the next sweep retries it.
+    /// Removes every record that is complete or expired, once a reconcile has completed this launch
+    /// (before that, `availableOffers` is empty and a withdrawal would answer a prepared entry
+    /// `notReady`). A withdrawal that fails keeps its record so the next sweep retries it. The
+    /// transport publish comes first; the books change and are saved with no await between, so a
+    /// crash after a publish repeats that one publish and an interleaved accept is never lost.
     private func cleanup() async {
+        guard reconciledThisLaunch else { return }
         let cutoff = now().addingTimeInterval(-Self.timeToLive)
         for record in records.values.sorted(by: { $0.touchedAt < $1.touchedAt }) {
             let isExpired = record.touchedAt <= cutoff
@@ -378,6 +374,7 @@ actor WiltedMacMediaService {
             }
             let key = record.key
             if published[key.entryID] == key.revisionID {
+                let withdrawn: LibraryMediaOffer
                 do {
                     let entryID = try ItemID(rawValue: key.entryID)
                     mediaLog.notice("Withdrawing audio for \(key.entryID, privacy: .public): \(record.isComplete ? "all requesters cached it" : "seven days elapsed", privacy: .public)")
@@ -386,22 +383,28 @@ actor WiltedMacMediaService {
                         // the transcript with it, so a phone that cached the audio before transcripts
                         // existed (or lost its copy) can still fetch it.
                         try await transport.publishMedia(offer: available, fileURL: URL(fileURLWithPath: "/dev/null"))
-                        offered[key.entryID] = available
+                        withdrawn = available
                     } else {
                         // Transcript first: if it fails the audio stays held, so the next sweep retries both.
                         try await removeTranscriptIfHeld(for: key.entryID)
                         try await transport.publishMedia(offer: .notReady(entryID: entryID), fileURL: URL(fileURLWithPath: "/dev/null"))
-                        offered[key.entryID] = .notReady(entryID: entryID)
+                        withdrawn = .notReady(entryID: entryID)
                     }
                 } catch {
                     lastFailure = String(describing: error)
                     mediaLog.error("Could not withdraw audio for \(key.entryID, privacy: .public): \(String(describing: error), privacy: .public)")
                     continue
                 }
+                offered[key.entryID] = withdrawn
                 published[key.entryID] = nil
             }
             records[key] = nil
+            persistLogged()
         }
+    }
+
+    /// Saves the accounting and logs a failure, for the paths that cannot undo what already happened.
+    func persistLogged() {
         do { try persist() } catch { mediaLog.error("Could not save media accounting: \(String(describing: error), privacy: .public)") }
     }
 
@@ -415,7 +418,8 @@ actor WiltedMacMediaService {
             records: records.values.sorted { ($0.key.entryID, $0.key.revisionID) < ($1.key.entryID, $1.key.revisionID) },
             published: published,
             transcripts: publishedTranscripts,
-            delivered: delivered.isEmpty ? nil : delivered
+            delivered: delivered.isEmpty ? nil : delivered,
+            acceptedAcks: acceptedAcks.isEmpty ? nil : acceptedAcks
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]

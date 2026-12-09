@@ -132,6 +132,26 @@ final class WiltedMacShowPlaybackSpeedIntentHandlerTests: XCTestCase {
         XCTAssertEqual(stored[feedID.rawValue]?.revision, 1)
     }
 
+    func testSyncRestartDuringFeedValidationLeavesNoWriteAndNoPublish() async throws {
+        let bytes = WiltedMacShowSettingBytes()
+        let mac = InMemoryLibraryTransport(
+            deviceID: "mac", server: InMemoryLibraryServer(writerDeviceID: "mac"), verifiedOwnerToken: "owner")
+        let session = WiltedMacRestartableShowSettingSession(owner: "owner")
+        let handler = WiltedMacShowPlaybackSpeedIntentHandler(
+            store: Self.store(bytes), transport: mac, ownerProvider: { "owner" },
+            feedValidator: { _ in session.restart(); return true }, sessionSource: session.source)
+        let intent = try LibraryIntent.setShowPlaybackSpeed(
+            feedID: ItemID(rawValue: "speed-restart"), speed: 1.5, basedOnRevision: 0,
+            deviceID: "phone", id: "speed-restart-id")
+
+        await assertSuperseded { _ = try await handler.applyIfShowPlaybackSpeed(intent) }
+
+        let writes = await bytes.writes
+        let outcomes = try await mac.intentOutcomes()
+        XCTAssertEqual(writes, 0, "the old session must not write after a restart")
+        XCTAssertTrue(outcomes.isEmpty, "the old session must not publish after a restart")
+    }
+
     private static func store(_ bytes: WiltedMacShowSettingBytes) -> WiltedMacShowPlaybackSpeedStore {
         WiltedMacShowPlaybackSpeedStore(
             loadBytes: { await bytes.value(for: $0) }, saveBytes: { await bytes.set($1, for: $0) })

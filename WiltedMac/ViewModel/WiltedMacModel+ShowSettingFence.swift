@@ -16,7 +16,9 @@ extension WiltedMacModel {
         return fence
     }
 
-    private func showSettingSession(owner: String) async -> WiltedMacShowSettingCommandFence.Session {
+    /// The owner, generation and sync session running now. With no sync running the owner is the
+    /// one given and the identity is nil, so a command that began under a session no longer matches.
+    func showSettingSession(owner: String?) async -> WiltedMacShowSettingCommandFence.Session {
         guard let controller = librarySyncController else {
             return .init(owner: owner, generation: 0, identity: nil)
         }

@@ -527,6 +527,7 @@ final class WiltedMacMediaServiceTests: XCTestCase {
         let entry = try id("episode-shared")
         rig.source.set(entry, try makeAudio(rig.directory, revision: "rev-1"))
         let runtime = runtime(rig)
+        _ = await runtime.service.reconcileAvailable()  // withdrawal waits for a completed reconcile
         await runtime.consume(try request(rig, entry, from: phoneID, intentID: "a-1"))
         await runtime.consume(try request(rig, entry, from: tabletID, intentID: "a-2"))
         XCTAssertEqual(rig.source.lookupCount, 2)
@@ -548,6 +549,7 @@ final class WiltedMacMediaServiceTests: XCTestCase {
         let entry = try id("episode-updated")
         rig.source.set(entry, try makeAudio(rig.directory, revision: "rev-1"))
         let runtime = runtime(rig)
+        _ = await runtime.service.reconcileAvailable()  // withdrawal waits for a completed reconcile
         await runtime.consume(try request(rig, entry, from: phoneID, intentID: "v-1"))
 
         rig.source.set(entry, try makeAudio(rig.directory, revision: "rev-2"))
@@ -586,6 +588,7 @@ final class WiltedMacMediaServiceTests: XCTestCase {
         let entry = try id("episode-ttl")
         rig.source.set(entry, try makeAudio(rig.directory, revision: "rev-1"))
         let runtime = runtime(rig)
+        _ = await runtime.service.reconcileAvailable()  // withdrawal waits for a completed reconcile
         await runtime.consume(try request(rig, entry, from: phoneID, intentID: "t-1"))
 
         rig.clock.advance(WiltedMacMediaService.timeToLive - 60)
@@ -604,14 +607,15 @@ final class WiltedMacMediaServiceTests: XCTestCase {
         let rig = rig("media-accounting-restart")
         let entry = try id("episode-durable")
         rig.source.set(entry, try makeAudio(rig.directory, revision: "rev-1"))
+        rig.source.setQueued(entry, true)  // still prepared, so the reconcile keeps its offer
         await runtime(rig).consume(try request(rig, entry, from: phoneID, intentID: "d-1"))
 
         let restarted = runtime(rig)
+        _ = await restarted.service.reconcileAvailable()
         await restarted.consume(try cached(rig, entry, "rev-1", from: phoneID, intentID: "d-2"))
 
         let offers = try await rig.phone.mediaOffers()
-        XCTAssertEqual(offers.first?.state, .notReady)
-        XCTAssertFalse(offers.contains { $0.isPrepared })
+        XCTAssertEqual(offers.first?.state, .available, "the acked asset is withdrawn and the entry stays on offer")
     }
 
     // MARK: Poller

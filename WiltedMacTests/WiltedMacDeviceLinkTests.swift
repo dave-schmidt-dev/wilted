@@ -100,7 +100,7 @@ final class HandshakeTransport: LibraryTransport, @unchecked Sendable {
 /// Hands each intent to the runtime the way the Mac's sink does: media requests are queued, not awaited.
 private struct AdmittingSink: LibraryIntentSink {
     let runtime: WiltedMacInboundRuntime
-    func receive(_ intent: LibraryIntent) async throws { await runtime.admit(intent) }
+    func receive(_ intent: LibraryIntent) async throws { _ = try await runtime.admit(intent) }
 }
 
 private final class StageLog: @unchecked Sendable {

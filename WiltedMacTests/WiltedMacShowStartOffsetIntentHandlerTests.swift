@@ -158,6 +158,26 @@ final class WiltedMacShowStartOffsetIntentHandlerTests: XCTestCase {
         XCTAssertEqual(stored[feedID.rawValue]?.revision, 1)
     }
 
+    func testSyncRestartDuringFeedValidationLeavesNoWriteAndNoPublish() async throws {
+        let bytes = WiltedMacShowSettingBytes()
+        let mac = InMemoryLibraryTransport(
+            deviceID: "mac", server: InMemoryLibraryServer(writerDeviceID: "mac"), verifiedOwnerToken: "owner")
+        let session = WiltedMacRestartableShowSettingSession(owner: "owner")
+        let handler = WiltedMacShowStartOffsetIntentHandler(
+            store: Self.store(bytes), transport: mac, ownerProvider: { "owner" },
+            feedValidator: { _ in session.restart(); return true }, sessionSource: session.source)
+        let intent = try LibraryIntent.setShowStartOffset(
+            feedID: ItemID(rawValue: "offset-restart"), seconds: 30, basedOnRevision: 0,
+            deviceID: "phone", id: "offset-restart-id")
+
+        await assertSuperseded { _ = try await handler.applyIfOffset(intent) }
+
+        let writes = await bytes.writes
+        let outcomes = try await mac.intentOutcomes()
+        XCTAssertEqual(writes, 0, "the old session must not write after a restart")
+        XCTAssertTrue(outcomes.isEmpty, "the old session must not publish after a restart")
+    }
+
     private static func store(_ bytes: WiltedMacShowSettingBytes) -> WiltedMacShowStartOffsetStore {
         WiltedMacShowStartOffsetStore(
             loadBytes: { await bytes.value(for: $0) }, saveBytes: { await bytes.set($1, for: $0) })

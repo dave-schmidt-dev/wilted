@@ -151,6 +151,8 @@ final class WiltedMacTranscriptPublishTests: XCTestCase {
     func testARequestPublishesTheTranscriptAndTheWithdrawalRemovesItWithTheAudio() async throws {
         let rig = rig("transcript-publish")
         let entry = try id("episode-a")
+        // A reconcile over an empty Larder first: withdrawal waits for one, and this entry is not on offer.
+        _ = await rig.runtime.service.reconcileAvailable()
         let expected = try transcript(entry, revision: "rev-1")
         rig.source.set(entry, audio: try audio(rig, revision: "rev-1"), transcript: expected)
 
@@ -173,6 +175,8 @@ final class WiltedMacTranscriptPublishTests: XCTestCase {
     func testTheTranscriptStaysUntilEveryRequesterHasCachedTheAudio() async throws {
         let rig = rig("transcript-two-requesters")
         let entry = try id("episode-b")
+        // A reconcile over an empty Larder first: withdrawal waits for one, and this entry is not on offer.
+        _ = await rig.runtime.service.reconcileAvailable()
         rig.source.set(entry, audio: try audio(rig, revision: "rev-1"), transcript: try transcript(entry, revision: "rev-1"))
         await rig.runtime.consume(try request(rig, entry, from: phoneID, "b-1"))
         await rig.runtime.consume(try request(rig, entry, from: tabletID, "b-2"))
@@ -225,6 +229,8 @@ final class WiltedMacTranscriptPublishTests: XCTestCase {
     func testNotReadyAndSevenDayExpiryAlsoWithdrawTheTranscript() async throws {
         let rig = rig("transcript-expiry")
         let entry = try id("episode-e")
+        // A reconcile over an empty Larder first: withdrawal waits for one, and this entry is not on offer.
+        _ = await rig.runtime.service.reconcileAvailable()
         rig.source.set(entry, audio: try audio(rig, revision: "rev-1"), transcript: try transcript(entry, revision: "rev-1"))
         await rig.runtime.consume(try request(rig, entry, from: phoneID, "e-1"))
         rig.clock.advance(WiltedMacMediaService.timeToLive + 60)

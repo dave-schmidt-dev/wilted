@@ -109,7 +109,7 @@ final class WiltedMacMediaPreuploadPumpTests: XCTestCase {
         XCTAssertEqual(count1, 10)
 
         let ack = try cached(rig, entryIDs[0], "rev-1", intentID: "ack-1")
-        await service.handle(ack)
+        try await service.deliver(ack)
 
         let reconciledAfterAck = await service.reconcileAvailable()
         XCTAssertTrue(reconciledAfterAck)

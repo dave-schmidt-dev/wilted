@@ -275,6 +275,11 @@ extension WiltedMacModel {
             if publisherHasManagedAccount { return await account?.approvedPublicationOwner }
             return "local-library"
         }
+        // Phone setting commands are fenced to the sync session running at every check, not to the
+        // transport they were handed, so a restart during feed validation supersedes them.
+        let liveShowSettingSession: WiltedMacShowSettingCommandFence.Source = { [weak self] in
+            await self?.showSettingSession(owner: await offsetOwnerProvider()) ?? .init(owner: nil, generation: 0, identity: nil)
+        }
         let offsetIntentHandler = WiltedMacShowStartOffsetIntentHandler(
             store: WiltedMacShowStartOffsetStore(store: store), transport: resolvedTransport,
             ownerProvider: offsetOwnerProvider,
@@ -285,7 +290,8 @@ extension WiltedMacModel {
             },
             onApplied: { [weak self] in
                 await MainActor.run { self?.librarySyncController?.requestPublish() }
-            })
+            },
+            sessionSource: liveShowSettingSession)
         let playbackSpeedIntentHandler = WiltedMacShowPlaybackSpeedIntentHandler(
             store: WiltedMacShowPlaybackSpeedStore(store: store), transport: resolvedTransport,
             ownerProvider: offsetOwnerProvider,
@@ -295,7 +301,8 @@ extension WiltedMacModel {
                 let feed = try await store.podcastFeed(for: feedID)
                 return subscription != nil && feed != nil
             },
-            onApplied: { [weak self] in await MainActor.run { self?.librarySyncController?.requestPublish() } })
+            onApplied: { [weak self] in await MainActor.run { self?.librarySyncController?.requestPublish() } },
+            sessionSource: liveShowSettingSession)
         let sink = WiltedMacLibraryIntentSink(consumer: { intent in
             if try await offsetIntentHandler.applyIfOffset(intent) { return }
             if try await playbackSpeedIntentHandler.applyIfShowPlaybackSpeed(intent) { return }
@@ -305,7 +312,8 @@ extension WiltedMacModel {
                 try await applier.apply(intent)
             } else {
                 // A media request is queued, not awaited, so its upload never holds up the round.
-                await inbound.admit(intent)
+                // A failed ack write throws, so `record` releases `seen` and the next round retries it.
+                _ = try await inbound.admit(intent)
             }
         })
         let publisher = WiltedMacLibraryPublisher(

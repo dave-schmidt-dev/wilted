@@ -197,7 +197,7 @@ final class WiltedMacMediaActivityTests: XCTestCase {
         let intent = try LibraryIntent.requestMedia(
             entryID: entryID, deviceID: phoneID, createdAt: Date(), id: "req-intent-1"
         )
-        let admitted = await runtime.admit(intent)
+        let admitted = try await runtime.admit(intent)
         let serving = try XCTUnwrap(admitted)
         await uploading.wait()
 
