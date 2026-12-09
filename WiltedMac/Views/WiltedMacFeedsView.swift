@@ -15,6 +15,7 @@ enum WiltedMacFeedHistoryAccessibilityID {
 struct WiltedMacFeedsView: View {
     @Bindable private var model: WiltedMacModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.wiltedTextScale) private var textScale
     @AppStorage("wilted.mac.episode-list.feeds.sort")
     private var inboxSortRawValue: String = WiltedMacLarderSort.age.rawValue
     @AppStorage("wilted.mac.episode-list.feeds.direction")
@@ -79,17 +80,23 @@ struct WiltedMacFeedsView: View {
     }
 
     var body: some View {
-        WiltedMacDestination(
+        let candidates = model.feedsEpisodeCandidates
+        return WiltedMacDestination(
             title: WiltedScreenCopy.feeds, identifier: "wilted-mac-feeds-detail",
             scrollAnchor: model.scrollAnchor(for: .feeds)
         ) {
-            VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
-                refreshHeader
-                // The one place an operation's message and its Undo appear.
-                WiltedMacPodcastOperationMessage(model: model)
+            // Reserve the same header while there is another decision under the pointer.
+            if candidates.isEmpty {
+                feedHeader.id("feeds-refresh")
+            } else {
+                ViewThatFits(in: .vertical) {
+                    feedHeader.fixedSize(horizontal: false, vertical: true)
+                    ScrollView(.vertical) { feedHeader }
+                }
+                .frame(height: WiltedTheme.scaled(72, scale: textScale), alignment: .top)
+                .id("feeds-refresh")
             }
-            .id("feeds-refresh")
-            inbox.id("feeds-inbox")
+            inbox(candidates).id("feeds-inbox")
             feedManagement.id("feeds-subscriptions")
             WiltedMacLinkedEpisodesSection(model: model).id("feeds-linked-episodes")
             restorableEpisodes.id("feeds-off-list")
@@ -145,9 +152,9 @@ struct WiltedMacFeedsView: View {
     /// Feeds asks one question, so a row carries one answer each -- Keep or
     /// Skip -- and nothing else. The download, the preparation and the play
     /// all belong to the Larder, where the episode waits once kept.
-    @ViewBuilder private var inbox: some View {
+    @ViewBuilder private func inbox(_ candidates: [WiltedMacEpisode]) -> some View {
         let visible = WiltedMacEpisodeListOrder.ordered(
-            model.feedsEpisodeCandidates,
+            candidates,
             key: { WiltedMacEpisodeListOrder.key(for: $0) },
             sort: inboxSort.wrappedValue,
             direction: inboxDirection.wrappedValue
@@ -186,14 +193,6 @@ struct WiltedMacFeedsView: View {
                     .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
             }
             if !visible.isEmpty {
-                if !waitingIDs.isEmpty {
-                    // Said once for the whole list; each waiting row carries its own tag.
-                    Text("Wilted never removes an existing, playing or part-heard episode to make room.")
-                        .wiltedFont(.utility)
-                        .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("wilted-feeds-waiting-note")
-                }
                 HStack(spacing: WiltedTheme.Spacing.small) {
                     WiltedMacFeedsSelectionControl(
                         state: selected.isEmpty ? .off : (selected.count == visible.count ? .on : .mixed),
@@ -236,6 +235,14 @@ struct WiltedMacFeedsView: View {
                 // into it -- the per-row `wilted-feeds-row-` identifiers then
                 // never reach the tree. Dropping `.contain` alone was not
                 // enough; the identifier creates the container on its own.
+                if !waitingIDs.isEmpty {
+                    // Said once for the whole list; each waiting row carries its own tag.
+                    Text("Wilted never removes an existing, playing or part-heard episode to make room.")
+                        .wiltedFont(.utility)
+                        .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("wilted-feeds-waiting-note")
+                }
             }
             // Posts of followed article feeds that no rule or policy decided: the same Keep and Skip.
             if !articles.isEmpty {
@@ -250,6 +257,13 @@ struct WiltedMacFeedsView: View {
         }
         .onChange(of: visibleIDs) { _, currentVisibleIDs in
             selectedFeedEpisodeIDs.formIntersection(currentVisibleIDs)
+        }
+    }
+
+    private var feedHeader: some View {
+        VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
+            refreshHeader
+            WiltedMacPodcastOperationMessage(model: model)
         }
     }
 

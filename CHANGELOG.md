@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Mac Feeds keeps the next episode’s Keep and Skip buttons under the pointer when titles wrap or the refresh status changes.
+
 ## [0.11.1] - 2026-12-09
 
 ### Fixed

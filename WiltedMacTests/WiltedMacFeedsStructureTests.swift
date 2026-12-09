@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import Vision
 import XCTest
 import WiltedDomain
 import WiltedProducer
@@ -27,10 +28,58 @@ final class WiltedMacFeedsStructureTests: XCTestCase {
 
     private func inboxSource() throws -> String {
         let source = try WiltedMacHeadless.viewSource("WiltedMacFeedsView.swift")
-        let start = try XCTUnwrap(source.range(of: "@ViewBuilder private var inbox: some View"))
+        let start = try XCTUnwrap(source.range(of: "@ViewBuilder private func inbox("))
         let end = try XCTUnwrap(source.range(of: "private var refreshHeader: some View",
                                              range: start.upperBound..<source.endIndex))
         return String(source[start.lowerBound..<end.lowerBound])
+    }
+
+    func testNextEpisodeKeepsBothDecisionButtonsUnderThePointer() async throws {
+        let model = await WiltedMacHeadless.model(self, arguments)
+        let size = CGSize(width: 660, height: 900)
+        let short = try XCTUnwrap(model.feedsEpisodeCandidates.first)
+        let long = WiltedMacEpisode(
+            id: "long-title-fixture", title: "Bonus episode about an unusually complicated question that takes several lines to explain",
+            feedTitle: short.feedTitle, summary: "", artworkURL: nil, releasedAt: .distantPast,
+            publishedAt: .distantPast, sourceDurationSeconds: 600, durationSeconds: 600,
+            playbackSeconds: 0, downloadState: .notDownloaded)
+        model.preferences.set(WiltedMacLarderSort.custom.rawValue, forKey: "wilted.mac.episode-list.feeds.sort")
+        model.episodes = [short, long]
+        model.podcastOperationMessage = nil
+        let host = WiltedMacHeadless.hosted(WiltedMacFeedsView(model: model), size: size)
+        defer { withExtendedLifetime(host.window) {} }
+        let before = try WiltedMacHeadless.snapshot(of: host.view)
+        let beforeImage = try XCTUnwrap(before.cgImage)
+        let request = VNRecognizeTextRequest()
+        request.minimumTextHeight = 0.004
+        try VNImageRequestHandler(cgImage: beforeImage).perform([request])
+        // Locate the two labels in the first row, excluding the bulk-action buttons.
+        let regions = try ["Keep", "Skip"].map { label in
+            let first = try XCTUnwrap(request.results?.filter {
+                $0.topCandidates(1).first?.string == label
+            }.max { $0.boundingBox.midY < $1.boundingBox.midY }, label)
+            let box = first.boundingBox
+            return CGRect(x: box.minX, y: 1 - box.maxY, width: box.width, height: box.height)
+                .applying(.init(scaleX: CGFloat(beforeImage.width), y: CGFloat(beforeImage.height)))
+                .integral
+        }
+        model.skipFeedEpisode(short)
+        await WiltedMacHeadless.drainDecisions(model)
+        XCTAssertEqual(model.feedsEpisodeCandidates.map(\.id), [long.id])
+        model.podcastOperationMessage = String(repeating: "A long operation status. ", count: 16)
+        model.isRefreshingPodcasts = true
+        await Task.yield()
+        let after = try WiltedMacHeadless.snapshot(of: host.view)
+        let updated = try WiltedMacHeadless.recognizedLines(in: after)
+        XCTAssertFalse(updated.contains { $0.text.contains(short.title) }, "\(updated)")
+        XCTAssertTrue(updated.contains { $0.text.contains("complicated") }, "\(updated)")
+        let afterImage = try XCTUnwrap(after.cgImage)
+        for region in regions {
+            let expected = try XCTUnwrap(beforeImage.cropping(to: region))
+            let actual = try XCTUnwrap(afterImage.cropping(to: region))
+            XCTAssertEqual(NSBitmapImageRep(cgImage: actual).representation(using: .png, properties: [:]),
+                           NSBitmapImageRep(cgImage: expected).representation(using: .png, properties: [:]))
+        }
     }
 
     func testRefreshUsesApprovedNativeTemplateBesideOneVisibleTitle() async throws {

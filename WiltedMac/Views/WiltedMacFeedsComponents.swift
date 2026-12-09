@@ -43,7 +43,7 @@ struct WiltedMacFeedsEpisodeRow: View {
     @State private var isShowingNotes = false
 
     var body: some View {
-        HStack(spacing: WiltedTheme.Spacing.medium) {
+        HStack(alignment: .top, spacing: WiltedTheme.Spacing.medium) {
             if let position {
                 Text(String(format: "%02d", position))
                     .wiltedFont(.utility)
