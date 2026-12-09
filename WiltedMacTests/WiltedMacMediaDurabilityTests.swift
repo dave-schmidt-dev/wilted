@@ -244,7 +244,8 @@ final class WiltedMacMediaDurabilityTests: XCTestCase {
         let firstFailure = await first.lastFailure
         XCTAssertNil(firstFailure)
 
-        let restarted = makeService(rig, transport: transport, writer: writer)
+        // An ack accept needs a confirmed-durable save, so the restarted service writes cleanly.
+        let restarted = makeService(rig, transport: transport, writer: ScriptedAccountingWriter())
         let accounted = await restarted.accountedAssetCount
         XCTAssertEqual(accounted, 1, "the accounting with both requesters survives the restart")
         _ = await restarted.reconcileAvailable()

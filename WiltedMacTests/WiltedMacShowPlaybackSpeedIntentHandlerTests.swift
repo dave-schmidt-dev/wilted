@@ -152,6 +152,26 @@ final class WiltedMacShowPlaybackSpeedIntentHandlerTests: XCTestCase {
         XCTAssertTrue(outcomes.isEmpty, "the old session must not publish after a restart")
     }
 
+    func testHandlerFromBeforeARestartIsSupersededWhenItStartsAfterTheRestart() async throws {
+        let bytes = WiltedMacShowSettingBytes()
+        let mac = InMemoryLibraryTransport(
+            deviceID: "mac", server: InMemoryLibraryServer(writerDeviceID: "mac"), verifiedOwnerToken: "owner")
+        let session = WiltedMacRestartableShowSettingSession(owner: "owner")
+        let handler = WiltedMacShowPlaybackSpeedIntentHandler(
+            store: Self.store(bytes), transport: mac, ownerProvider: { "owner" }, sessionSource: session.boundSource())
+        session.restart()  // the old session's handler has not started executing yet
+        let intent = try LibraryIntent.setShowPlaybackSpeed(
+            feedID: ItemID(rawValue: "speed-late"), speed: 1.5, basedOnRevision: 0,
+            deviceID: "phone", id: "speed-late-id")
+
+        await assertSuperseded { _ = try await handler.applyIfShowPlaybackSpeed(intent) }
+
+        let writes = await bytes.writes
+        let outcomes = try await mac.intentOutcomes()
+        XCTAssertEqual(writes, 0)
+        XCTAssertTrue(outcomes.isEmpty, "a handler of the old session must not publish through its old transport")
+    }
+
     private static func store(_ bytes: WiltedMacShowSettingBytes) -> WiltedMacShowPlaybackSpeedStore {
         WiltedMacShowPlaybackSpeedStore(
             loadBytes: { await bytes.value(for: $0) }, saveBytes: { await bytes.set($1, for: $0) })

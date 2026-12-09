@@ -212,8 +212,12 @@ extension WiltedMacMediaService {
                 existing.requesters.insert(requester)
                 existing.acked.remove(requester)
                 existing.touchedAt = now()
+                let priorRecord = records[key]
                 records[key] = existing
-                try persist()
+                do { try persist() } catch {
+                    records[key] = priorRecord
+                    throw error
+                }
                 await publishTranscript(for: entryID, revisionID: ready.revisionID)
                 preuploadLog.notice("Audio for \(entryID.rawValue, privacy: .public) is already offered; added a requester")
             }
@@ -240,10 +244,17 @@ extension WiltedMacMediaService {
         }
         record.touchedAt = now()
         applyAcceptedAcks(to: &record, uploadStartedAt: uploadStartedAt)
+        // A failed save must not leave unsaved books that a queued sweep could act on.
+        let prior = (record: records[key], published: published[entryID.rawValue], offered: offered[entryID.rawValue])
         records[key] = record
         published[entryID.rawValue] = key.revisionID
         offered[entryID.rawValue] = offer
-        try persist()
+        do { try persist() } catch {
+            records[key] = prior.record
+            published[entryID.rawValue] = prior.published
+            offered[entryID.rawValue] = prior.offered
+            throw error
+        }
         await publishTranscript(for: entryID, revisionID: ready.revisionID)
         lastFailure = nil
         return true

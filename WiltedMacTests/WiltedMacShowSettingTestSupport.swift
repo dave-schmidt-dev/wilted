@@ -76,6 +76,13 @@ final class WiltedMacRestartableShowSettingSession: @unchecked Sendable {
 
     func restart() { lock.withLock { token = Token() } }
 
+    /// A source bound to the session running now, as a handler created by that session gets in production.
+    func boundSource() -> WiltedMacShowSettingCommandFence.Source {
+        let binding = WiltedMacShowSettingCommandFence.SessionBinding()
+        binding.bind(lock.withLock { token })
+        return WiltedMacShowSettingCommandFence.bound(source, to: binding)
+    }
+
     var source: WiltedMacShowSettingCommandFence.Source {
         { [self] in .init(owner: owner, generation: 1, identity: lock.withLock { ObjectIdentifier(token) }) }
     }

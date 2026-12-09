@@ -277,9 +277,12 @@ extension WiltedMacModel {
         }
         // Phone setting commands are fenced to the sync session running at every check, not to the
         // transport they were handed, so a restart during feed validation supersedes them.
-        let liveShowSettingSession: WiltedMacShowSettingCommandFence.Source = { [weak self] in
+        // Each handler is bound to the controller built below, so one that starts running after a
+        // restart reads the new session as superseded instead of adopting it.
+        let showSettingBinding = WiltedMacShowSettingCommandFence.SessionBinding()
+        let liveShowSettingSession = WiltedMacShowSettingCommandFence.bound({ [weak self] in
             await self?.showSettingSession(owner: await offsetOwnerProvider()) ?? .init(owner: nil, generation: 0, identity: nil)
-        }
+        }, to: showSettingBinding)
         let offsetIntentHandler = WiltedMacShowStartOffsetIntentHandler(
             store: WiltedMacShowStartOffsetStore(store: store), transport: resolvedTransport,
             ownerProvider: offsetOwnerProvider,
@@ -347,6 +350,7 @@ extension WiltedMacModel {
         let controller = WiltedMacLibrarySyncController(
             model: self, publisher: publisher, sink: sink, debounce: debounce, minimumInterval: minimumInterval
         )
+        showSettingBinding.bind(controller)
         controller.inbound = inbound
         // The Mac's one 30 s sync round: reads, then its own writes (state, statistics, checkpoint).
         let startPolling = { [weak controller] in

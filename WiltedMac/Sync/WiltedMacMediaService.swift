@@ -374,6 +374,13 @@ actor WiltedMacMediaService {
             }
             let key = record.key
             if published[key.entryID] == key.revisionID {
+                // A save that was only lenient (or loaded before this launch confirmed it) must not
+                // drive a publish that a crash could then contradict: confirm it, or wait for the next sweep.
+                do { try confirmAccountingDurable() } catch {
+                    lastFailure = String(describing: error)
+                    mediaLog.error("Withdrawal held back, accounting not confirmed durable: \(String(describing: error), privacy: .public)")
+                    return
+                }
                 let withdrawn: LibraryMediaOffer
                 do {
                     let entryID = try ItemID(rawValue: key.entryID)
@@ -412,7 +419,24 @@ actor WiltedMacMediaService {
 
     private var lastDurableData: Data?
 
-    func persist() throws {
+    /// Throws unless the accounting on disk is confirmed durable in this process. Loaded state and
+    /// any state whose last save was lenient and uncertain are unconfirmed (`lastDurableData` is
+    /// nil), so this rewrites them with `requireDurable`. Callers act on accounting that a restart
+    /// may have loaded or a lenient save may have left unconfirmed (an accept replay, a withdrawal).
+    func confirmAccountingDurable() throws {
+        guard accountingURL != nil, lastDurableData == nil else { return }
+        try persist(requireDurable: true)
+    }
+
+    /// Thrown by `persist(requireDurable: true)` when the file landed but its folder sync is unconfirmed.
+    struct DurabilityUncertain: Error, CustomStringConvertible {
+        let underlying: String
+        var description: String { "media accounting landed but its folder sync is uncertain: \(underlying)" }
+    }
+
+    /// Saves the accounting. With `requireDurable`, a replacement whose folder sync is uncertain
+    /// throws (the bytes may not survive a crash), for callers that must not act on a maybe-lost write.
+    func persist(requireDurable: Bool = false) throws {
         guard let accountingURL else { return }
         let stored = Stored(
             records: records.values.sorted { ($0.key.entryID, $0.key.revisionID) < ($1.key.entryID, $1.key.revisionID) },
@@ -439,6 +463,7 @@ actor WiltedMacMediaService {
         case .replacedDirectorySyncUncertain(let failure):
             lastDurableData = nil
             mediaLog.warning("Media accounting landed but its folder sync is uncertain: \(failure.description, privacy: .public)")
+            if requireDurable { throw DurabilityUncertain(underlying: failure.description) }
         }
     }
 

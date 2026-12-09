@@ -18,14 +18,21 @@ extension WiltedMacModel {
 
     /// The owner, generation and sync session running now. With no sync running the owner is the
     /// one given and the identity is nil, so a command that began under a session no longer matches.
-    func showSettingSession(owner: String?) async -> WiltedMacShowSettingCommandFence.Session {
+    /// The generation read suspends; if the session or its owner changed meanwhile, the reading is
+    /// marked superseded rather than returned as current.
+    /// - Parameter generation: reads the controller's operation generation (a seam for tests).
+    func showSettingSession(
+        owner: String?,
+        generation: ((WiltedMacLibrarySyncController) async -> UInt64)? = nil
+    ) async -> WiltedMacShowSettingCommandFence.Session {
         guard let controller = librarySyncController else {
             return .init(owner: owner, generation: 0, identity: nil)
         }
         let liveOwner = controller.account == nil ? owner : controller.account?.approvedPublicationOwner
-        return .init(
-            owner: liveOwner, generation: await controller.publisher.currentOperationGeneration(),
-            identity: ObjectIdentifier(controller))
+        let read = if let generation { await generation(controller) } else { await controller.publisher.currentOperationGeneration() }
+        let unchanged = librarySyncController === controller
+            && (controller.account == nil ? owner : controller.account?.approvedPublicationOwner) == liveOwner
+        return .init(owner: liveOwner, generation: read, identity: ObjectIdentifier(controller), isSuperseded: !unchanged)
     }
 }
 #endif

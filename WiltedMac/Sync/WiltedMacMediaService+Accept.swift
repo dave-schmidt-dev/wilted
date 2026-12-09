@@ -38,7 +38,12 @@ extension WiltedMacMediaService {
             acceptLog.notice("Ignored ack \(intent.id, privacy: .public): older than the intent age limit")
             return
         }
-        guard !acceptedAcks.contains(where: { $0.intentID == intent.id }) else { return }
+        guard !acceptedAcks.contains(where: { $0.intentID == intent.id }) else {
+            // A replay: the entry may have landed in a file whose folder sync was never confirmed
+            // (an uncertain accept, then a restart). The caller records the ledger on success, so confirm first.
+            try confirmAccountingDurable()
+            return
+        }
         let key = AssetKey(entryID: entryID.rawValue, revisionID: revisionID.rawValue)
         let saved = (records: records, delivered: delivered, acceptedAcks: acceptedAcks)
         delivered[entryID.rawValue] = revisionID.rawValue
@@ -51,7 +56,7 @@ extension WiltedMacMediaService {
         let retained = current.addingTimeInterval(-Self.acceptedAckRetention)
         acceptedAcks.removeAll { $0.acceptedAt < retained }
         acceptedAcks.append(AcceptedAck(intentID: intent.id, key: key, deviceID: deviceID, acceptedAt: current))
-        do { try persist() } catch {
+        do { try persist(requireDurable: true) } catch {
             (records, delivered, acceptedAcks) = saved
             acceptLog.error("Ack \(intent.id, privacy: .public) was not saved and is not accepted: \(String(describing: error), privacy: .public)")
             throw error
