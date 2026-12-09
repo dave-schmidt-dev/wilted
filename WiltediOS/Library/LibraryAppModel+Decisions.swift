@@ -13,6 +13,7 @@ extension LibraryAppModel {
     /// What to show under the row: the state of its decision or why one was rolled back.
     func decisionStatus(for entryID: ItemID) -> LibraryDecisionStatus? {
         if let pending = pendingDecision(for: entryID) {
+            if pending.saveFailed { return .failed(Self.decisionNotSavedText) }
             switch pending.phase {
             case .awaiting: return .waiting
             case .pendingOnMac: return .pendingOnMac
@@ -38,7 +39,7 @@ extension LibraryAppModel {
     /// offer, or a second one for an entry that already has one, is ignored.
     func decide(_ action: LibraryDecisionAction, entryID: ItemID, requiresOffer: Bool = true, silent: Bool = false) async {
         guard let decision = begin(action, entryID: entryID, requiresOffer: requiresOffer, silent: silent) else { return }
-        await send(decision)
+        await deliver([decision.id])
     }
 
     /// Drops local tracking of a decision and reverts its display. The intent is already with the
@@ -77,7 +78,7 @@ extension LibraryAppModel {
             clearUnavailableCompletionRestore()
             return
         }
-        for decision in decisions where !decision.isSent { await send(decision) }
+        await deliverUnsentDecisions()
         let mine = read.filter { $0.deviceID == deviceID }
         let outcomes = Dictionary(mine.map { ($0.intentID, $0) }, uniquingKeysWith: { first, _ in first })
         let current = now()
@@ -219,6 +220,8 @@ extension LibraryAppModel {
             intent: intent, baseline: baseline, entryTitle: decisionContent.entries[entryID]?.title)
         decision.isSilent = silent
         decision.retiresEpisode = decisionContent.entries[entryID]?.kind == .podcastEpisode
+        // In flight before the first await, so a sync round that starts meanwhile leaves it to this send.
+        decision.isSending = true
         if !silent, decision.retiresEpisode, action == .removeFromLarder || action == .markDone { undoableCompletion = entryID }
         if action == .restore { undoableCompletion = nil }
         if !silent { decisionNotices[entryID] = nil }
@@ -252,30 +255,79 @@ extension LibraryAppModel {
         }
     }
 
-    /// Sends the intent; a failure leaves it unsent and it is retried on the next settle pass.
-    private func send(_ decision: PendingDecision) async {
-        if case .decideNewEpisode = decision.intent.action {
-            if macAddActions?.contains(Self.decideNewEpisodeAction) != true || macAddCheckFailed {
-                await loadAddCapability()
-            }
-            guard !accountQuarantined,
-                  macAddActions?.contains(Self.decideNewEpisodeAction) == true,
-                  !macAddCheckFailed,
-                  decisions.contains(where: { $0.id == decision.id && !$0.isSent }) else { return }
-        }
-        do {
-            try await transport.send(intent: decision.intent)
-            if let index = decisions.firstIndex(where: { $0.id == decision.id && !$0.isSent }) {
-                var accepted = decisions[index]
-                accepted.sentAt = now()
-                accepted.isSent = true
-                decisions[index] = accepted
-            }
-            journal?.note("decision-sent \(decision.journalFields)")
-        } catch {
-            journal?.note("decision-send-failed \(decision.journalFields)")
-        }
+    /// The round's share: every unsent decision no other writer holds, claimed at once (before any await)
+    /// and sent as one batch.
+    private func deliverUnsentDecisions() async {
+        let ids = decisions.filter { !$0.isSent && !$0.isSending }.map(\.id)
+        guard !ids.isEmpty else { return }
+        var claimed = decisions
+        for index in claimed.indices where ids.contains(claimed[index].id) { claimed[index].isSending = true }
+        decisions = claimed
+        await deliver(ids)
     }
+
+    /// Sends decisions this caller has claimed (`isSending`) through one `send(intents:)`. Each passes the
+    /// same gates (quarantine, the Mac's `decideNewEpisode` capability) and is saved to the outbox first;
+    /// one whose save failed stays pending with the save-error copy. A decision is marked sent from its own
+    /// per-record result; one that failed stays unsent and is retried on the next round. The claim is
+    /// released for every id, whatever happens.
+    private func deliver(_ ids: [String]) async {
+        defer { release(ids) }
+        if ids.contains(where: { id in decisions.first { $0.id == id }.map(Self.isNewEpisodeDecision) == true }),
+           macAddActions?.contains(Self.decideNewEpisodeAction) != true || macAddCheckFailed {
+            await loadAddCapability()
+        }
+        let newEpisodesSupported = macAddActions?.contains(Self.decideNewEpisodeAction) == true && !macAddCheckFailed
+        let sendable = ids.compactMap { id in
+            decisions.first { $0.id == id && !$0.isSent }
+        }.filter { !accountQuarantined && (!Self.isNewEpisodeDecision($0) || newEpisodesSupported) }
+        guard !sendable.isEmpty else { return }
+        guard persistOutbox() else {
+            markSaveFailed(true, for: sendable.map(\.id))
+            journal?.note("decision-save-failed count=\(sendable.count)")
+            return
+        }
+        markSaveFailed(false, for: sendable.map(\.id))
+        let results: [String: Result<Void, Error>]
+        do {
+            results = try await transport.send(intents: sendable.map(\.intent))
+        } catch {
+            for decision in sendable { journal?.note("decision-send-failed \(decision.journalFields)") }
+            return
+        }
+        var next = decisions
+        for decision in sendable {
+            guard case .success? = results[decision.id] else {
+                journal?.note("decision-send-failed \(decision.journalFields)")
+                continue
+            }
+            guard let index = next.firstIndex(where: { $0.id == decision.id && !$0.isSent }) else { continue }
+            next[index].sentAt = now()
+            next[index].isSent = true
+            journal?.note("decision-sent \(decision.journalFields)")
+        }
+        decisions = next
+    }
+
+    private func release(_ ids: [String]) {
+        guard decisions.contains(where: { ids.contains($0.id) && $0.isSending }) else { return }
+        var next = decisions
+        for index in next.indices where ids.contains(next[index].id) { next[index].isSending = false }
+        decisions = next
+    }
+
+    private func markSaveFailed(_ failed: Bool, for ids: [String]) {
+        guard decisions.contains(where: { ids.contains($0.id) && $0.saveFailed != failed }) else { return }
+        var next = decisions
+        for index in next.indices where ids.contains(next[index].id) { next[index].saveFailed = failed }
+        decisions = next
+    }
+
+    private static func isNewEpisodeDecision(_ decision: PendingDecision) -> Bool {
+        if case .decideNewEpisode = decision.intent.action { true } else { false }
+    }
+
+    static let decisionNotSavedText = "This action could not be saved on this phone."
 
     static func rejectionText(_ reason: String?) -> String {
         switch reason {

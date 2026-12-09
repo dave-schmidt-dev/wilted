@@ -13,6 +13,8 @@ final class FakeDecisionHost: WiltedMacDecisionHost {
     /// What the model reports for the add-flow intents; `.added` also records the URL as held.
     var addResult: WiltedMacAddResult = .added
     private(set) var calls: [String] = []
+    /// The durable receipt ledger a restarted host shares; nil leaves the applier's in-memory one.
+    var decisionReceipts: (any DecisionIntentReceipting)?
 
     func decisionState(of entryID: ItemID) -> WiltedMacDecisionEntryState { states[entryID] ?? .unknown }
     func keepEntry(_ entryID: ItemID) async -> Bool { record("keep", entryID) }
@@ -143,6 +145,18 @@ final class WiltedMacIntentApplierTests: XCTestCase {
         try LibraryIntent(id: id, deviceID: phone, createdAt: clock.addingTimeInterval(-age), action: action)
     }
 
+    /// Applies `intent` the way the sink's polls do: an effect that did not take throws and is run
+    /// again on the next poll. Returns how many applications it took, at most `limit`.
+    @discardableResult
+    func applyUntilAnswered(_ rig: Rig, _ intent: LibraryIntent, limit: Int = 5) async throws -> Int {
+        for attempt in 1...limit {
+            do { try await rig.applier.apply(intent); return attempt }
+            catch is WiltedMacIntentApplier.EffectPending { continue }
+        }
+        XCTFail("the intent was still pending after \(limit) applications")
+        return limit
+    }
+
     // MARK: Each intent
 
     func testKeepOfANewOrAnAlreadyQueuedEntryStillGoesThroughTheModelAndPublishesApplied() async throws {
@@ -266,8 +280,10 @@ final class WiltedMacIntentApplierTests: XCTestCase {
         XCTAssertEqual(r.host.calls.last, "reorder item-a after -",
                        "an unchanged placement is still applied, and the host records the Keep")
 
-        r.host.succeeds = false
+        // An anchor that is not queued is rejected at preflight, before any begun write or move.
+        r.host.states[ids[2]] = .live(queued: false, started: false)
         try await r.applier.apply(intent(.reorder(entryID: ids[0], afterEntryID: ids[2]), id: "o-3"))
+        XCTAssertEqual(r.host.calls.last, "reorder item-a after -", "the rejected reorder asked the host for nothing")
         let published = Dictionary(uniqueKeysWithValues: try await outcomes(r).map { ($0.intentID, $0) })
         XCTAssertEqual(published["o-1"]?.disposition, .applied)
         XCTAssertEqual(published["o-2"]?.disposition, .applied)
@@ -280,17 +296,20 @@ final class WiltedMacIntentApplierTests: XCTestCase {
         ids.forEach { r.host.states[$0] = .live(queued: true, started: false) }
 
         r.host.reorderFails = true
-        try await r.applier.apply(intent(.reorder(entryID: ids[3], afterEntryID: ids[0]), id: "f-1"))
+        let attempts = try await applyUntilAnswered(r, intent(.reorder(entryID: ids[3], afterEntryID: ids[0]), id: "f-1"))
+        XCTAssertEqual(attempts, 3, "a storage failure is retried on later polls before it is final")
         r.host.reorderFails = false
+        // A move refused after the begun write is overtaken: the effect is a no-op and the stored
+        // first answer (applied) completes. Rejections are decided only at preflight.
         r.host.reorderResult = .notApplicable(.stale)
         try await r.applier.apply(intent(.reorder(entryID: ids[2], afterEntryID: nil), id: "f-2"))
-        r.host.reorderResult = .notApplicable(.notQueued)
+        r.host.states[ids[1]] = .live(queued: false, started: false)
         try await r.applier.apply(intent(.reorder(entryID: ids[1], afterEntryID: nil), id: "f-3"))
 
         let published = Dictionary(uniqueKeysWithValues: try await outcomes(r).map { ($0.intentID, $0) })
         XCTAssertEqual(published["f-1"]?.reason, IntentOutcome.reasonFailed, "a storage failure is not final")
-        XCTAssertEqual(published["f-2"]?.reason, IntentOutcome.reasonNotApplicable)
-        XCTAssertEqual(published["f-3"]?.reason, IntentOutcome.reasonNotApplicable)
+        XCTAssertEqual(published["f-2"]?.disposition, .applied, "overtaken after begun: the stored outcome stands")
+        XCTAssertEqual(published["f-3"]?.reason, IntentOutcome.reasonNotApplicable, "an unqueued entry is a preflight rejection")
     }
 
     // MARK: Add flow
@@ -410,7 +429,14 @@ final class WiltedMacIntentApplierTests: XCTestCase {
         let r = rig()
         r.host.succeeds = false
         r.host.states[ids[0]] = .live(queued: false, started: false)
-        try await r.applier.apply(intent(.keep(entryID: ids[0])))
+        let keep = try intent(.keep(entryID: ids[0]))
+        for _ in 0..<2 {
+            do { try await r.applier.apply(keep); XCTFail("the first two failures are retried") } catch {}
+            let early = try await outcomes(r)
+            XCTAssertTrue(early.isEmpty, "nothing is published before the third failure")
+        }
+        try await r.applier.apply(keep)
+        XCTAssertEqual(r.host.calls, Array(repeating: "keep item-a", count: 3))
         let published = try await outcomes(r)
         XCTAssertEqual(published.first?.reason, IntentOutcome.reasonFailed)
         XCTAssertEqual(r.appliedCount.value, 0)

@@ -10,8 +10,21 @@ import WiltedProducer
 extension WiltedMacModel: WiltedMacDecisionHost {
     private static let subscribeSlotWaitLimit = 40
 
+    /// The producer store's durable receipt ledger for phone decisions.
+    var decisionReceipts: (any DecisionIntentReceipting)? { store }
+
+    func preflightOwnerIntent(_ intent: LibraryIntent) async -> WiltedMacDatedDecisionResult? {
+        await datedOwnerIntent(intent, dryRun: true)
+    }
+
     /// Carry the phone's original owner-choice time through the store's atomic guards.
     func applyOwnerIntent(_ intent: LibraryIntent) async -> WiltedMacDatedDecisionResult? {
+        await datedOwnerIntent(intent, dryRun: false)
+    }
+
+    /// Every check of the dated path, then its effect. A dry run stops at the first change it would
+    /// make and answers `.applied`, so the applier can write the decided outcome before any effect.
+    private func datedOwnerIntent(_ intent: LibraryIntent, dryRun: Bool) async -> WiltedMacDatedDecisionResult? {
         let id = intent.action.entryID
         let choice: EpisodeDecision
         switch intent.action {
@@ -24,8 +37,12 @@ extension WiltedMacModel: WiltedMacDecisionHost {
             let value = EpisodeDecisionRecord(episodeID: id, decision: choice, source: .manual,
                                              decidedAt: Timestamp(intent.createdAt))
             guard try await store.episodeDecisionWouldApply(value) else { return .superseded }
+            if case .removeFromLarder = intent.action, episodes.first(where: { $0.id == id.rawValue })?.isAudiobook == true {
+                return await removeAudiobookFromLarder(id, value: value, store: store, dryRun: dryRun)
+            }
             if case .removeFromLarder = intent.action,
                let removal = try await store.removalKind(for: id), removal == .retired || removal == .dismissed {
+                if dryRun { return .applied }
                 let acknowledged = await recordTerminalRemove(id, at: value.decidedAt)
                 return acknowledged ? .applied : .failed
             }
@@ -37,8 +54,10 @@ extension WiltedMacModel: WiltedMacDecisionHost {
             case .keep:
                 guard case .live = state, let display = episodes.first(where: { $0.id == id.rawValue }),
                       let row = backingEpisode(for: display) else { return .notApplicable }
+                if dryRun { return .applied }
                 await awaitingDecisionWriters { decideFeedEpisodes(.keep, episodes: [row], at: value.decidedAt) }
             case .restore:
+                if dryRun { return .applied }
                 _ = try await store.restoreEpisode(id, at: intent.createdAt, recordLiveOwnerChoice: true)
                 hiddenEpisodeIDs.subtract(logicalMemberIDs(id.rawValue))
                 await refreshPodcastQueueState()
@@ -46,10 +65,12 @@ extension WiltedMacModel: WiltedMacDecisionHost {
             case .skip, .markDone, .removeFromLarder:
                 if case .dismissed = state { return .notApplicable }
                 if case .retired = state {
+                    if dryRun { return .applied }
                     let result = try await store.save(episodeDecision: value)
                     return result == .superseded ? .superseded : .applied
                 }
                 guard let row = episodes.first(where: { $0.id == id.rawValue }) else { return .failed }
+                if dryRun { return .applied }
                 if case .skip = intent.action, case .live(queued: false, _) = state {
                     await awaitingDecisionWriters { decideFeedEpisodes(.skip, episodes: [row], at: value.decidedAt) }
                 } else {
@@ -60,6 +81,43 @@ extension WiltedMacModel: WiltedMacDecisionHost {
             if !(try await store.episodeDecisionWouldApply(value)) { return .superseded }
             let saved = try await store.podcastEpisodeLogicalState(for: id)
             guard saved?.manualDecidedAt == value.decidedAt, saved?.manualDecision == choice else { return .failed }
+            return .applied
+        } catch { return .failed }
+    }
+
+    /// Test seam for the audiobook removal chain: runs a closure between its checks and the guarded
+    /// queue removal, and stops the chain with `.failed` right after a save, as a crash would.
+    struct AudiobookRemovalProbe {
+        var beforeQueueRemoval: (@MainActor () async -> Void)?
+        var stopAfterQueueRemoval = false
+        var stopAfterSkipSave = false
+    }
+
+    /// A stored audiobook leaves the Larder in two saves: the guarded queue removal, then the owner's
+    /// dated Skip. The removal is atomic with the dated-choice check, so a newer owner choice that
+    /// lands first keeps the book queued and answers `.superseded`. Each step checks the durable state
+    /// first, so a run resumed after a crash at either save boundary finishes the chain and never
+    /// repeats a step that already landed. A podcast row takes the completion path instead, which
+    /// excludes audiobooks.
+    func removeAudiobookFromLarder(
+        _ id: ItemID, value: EpisodeDecisionRecord, store: LocalLibraryStore, dryRun: Bool,
+        probe: AudiobookRemovalProbe? = nil
+    ) async -> WiltedMacDatedDecisionResult {
+        if dryRun { return .applied }
+        do {
+            // Queue writers already in flight finish first, as the Larder's own Remove does.
+            for writer in Array(subscriptionWriteTasks.values) { await writer.value }
+            await probe?.beforeQueueRemoval?()
+            let removal = try await store.removeQueuedAudiobook(id, unlessSupersededBy: value)
+            if removal == .superseded { return .superseded }
+            if removal == .removed {
+                await refreshPodcastQueueState()
+                if probe?.stopAfterQueueRemoval == true { return .failed }
+            }
+            guard try await store.save(episodeDecision: value) == .applied else { return .superseded }
+            if probe?.stopAfterSkipSave == true { return .failed }
+            let recorded = try await store.episodeDecision(for: id)
+            guard recorded?.decision == .skip, recorded?.source == .manual, recorded?.ruleID == nil else { return .failed }
             return .applied
         } catch { return .failed }
     }
@@ -175,18 +233,48 @@ extension WiltedMacModel: WiltedMacDecisionHost {
     /// records the moved entry's manual Keep; a store or Keep failure answers `.failed`, and only a
     /// queue precondition that no longer holds answers `.result(.notApplicable)`.
     func reorderQueueEntry(_ entryID: ItemID, after anchor: ItemID?) async -> WiltedMacQueueMoveOutcome {
-        let outcome = await reorderLarderOutcome(moving: entryID.rawValue, after: anchor?.rawValue)
+        await reorderQueueEntry(entryID, after: anchor, receipt: nil)
+    }
+
+    /// With a receipt, the store marks the reorder's begun receipt in the move's own save; a resumed
+    /// reorder whose move already landed skips the move. The owner Keep is dated at the intent's
+    /// original choice time and a newer owner choice stands, so a replay never overwrites it.
+    func reorderQueueEntry(
+        _ entryID: ItemID, after anchor: ItemID?, receipt: WiltedMacReorderReceipt?
+    ) async -> WiltedMacQueueMoveOutcome {
+        let outcome: LarderReorderOutcome
+        if receipt?.moveCompleted == true {
+            outcome = .result(.unchanged)
+        } else {
+            outcome = await reorderLarderOutcome(
+                moving: entryID.rawValue, after: anchor?.rawValue, receiptMarker: receipt?.marker)
+        }
         switch outcome {
         case .failed:
             return .failed
         case .result(.moved), .result(.unchanged):
-            guard let store, await recordOwnerDecision(.keep, for: entryID.rawValue, store: store) else {
-                return .failed
+            guard let store else { return .failed }
+            let kept: Bool
+            if let receipt {
+                kept = await recordDatedOwnerKeep(entryID, at: Timestamp(receipt.intent.createdAt), store: store)
+            } else {
+                kept = await recordOwnerDecision(.keep, for: entryID.rawValue, store: store)
             }
-            return outcome.moveOutcome
+            return kept ? outcome.moveOutcome : .failed
         case .result(.notApplicable):
             return outcome.moveOutcome
         }
+    }
+
+    /// The moved entry's manual Keep at the intent's own time. A newer owner choice supersedes it,
+    /// which is the right end state, so that counts as done; the same Keep again changes nothing.
+    private func recordDatedOwnerKeep(_ id: ItemID, at: Timestamp, store: LocalLibraryStore) async -> Bool {
+        do {
+            let value = EpisodeDecisionRecord(episodeID: id, decision: .keep, source: .manual, decidedAt: at)
+            if try await store.save(episodeDecision: value) == .superseded { return true }
+            let recorded = try await store.episodeDecision(for: id)
+            return recorded?.decision == .keep && recorded?.source == .manual && recorded?.ruleID == nil
+        } catch { return false }
     }
 
     func subscribeFeed(_ url: URL) async -> WiltedMacAddResult {

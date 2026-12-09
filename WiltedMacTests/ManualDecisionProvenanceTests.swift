@@ -199,7 +199,14 @@ final class ManualDecisionProvenanceTests: XCTestCase {
         let before = try await completionState(rig)
         rig.model.subscriptionWriteHookForTesting = { throw UICompletionFailure() }
         let intent = try LibraryIntent.markDone(entryID: rig.itemID, deviceID: Self.phone)
-        try await rig.phone(intent)
+        // An effect that did not take is retried on later polls; the third failure is the final answer.
+        for attempt in 1...3 {
+            do { try await rig.phone(intent) } catch is WiltedMacIntentApplier.EffectPending {
+                XCTAssertLessThan(attempt, 3, "the third failure completes the receipt")
+                let early = await rig.book.entry(for: intent.id)
+                XCTAssertNil(early, "nothing is answered before the final failure")
+            }
+        }
         let outcome = await rig.book.entry(for: intent.id)?.outcome
         XCTAssertEqual(outcome?.isApplied, false)
         XCTAssertEqual(outcome?.reason, IntentOutcome.reasonFailed)

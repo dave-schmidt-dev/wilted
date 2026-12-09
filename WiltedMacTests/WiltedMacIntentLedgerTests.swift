@@ -77,7 +77,9 @@ final class WiltedMacIntentLedgerTests: XCTestCase {
         let directory = wiltedTemporaryDirectory("intent-ledger-folder-sync")
         let server = InMemoryLibraryServer(writerDeviceID: mac)
         let entry = try ItemID(rawValue: "item-a")
-        let keep = try LibraryIntent(id: "k-sync", deviceID: phone, createdAt: clock, action: .keep(entryID: entry))
+        // An add flow: the generic decisions run under write-ahead receipts, and this ledger guards the rest.
+        let feed = try XCTUnwrap(URL(string: "https://feeds.example.test/ledger.xml"))
+        let keep = try LibraryIntent(id: "k-sync", deviceID: phone, createdAt: clock, action: .subscribe(feedURL: feed))
         // Every folder sync fails in the first process, including the primitive's single retry.
         let flaky = FlakyLedgerWriter(failing: .max)
         let first = process(directory, server: server, entry: entry, write: flaky.write)
@@ -90,7 +92,7 @@ final class WiltedMacIntentLedgerTests: XCTestCase {
         // The phone's intent is read again in a later round; it must not be applied twice.
         try await first.applier.apply(keep)
 
-        XCTAssertEqual(first.host.calls, ["keep item-a"], "the saved id is applied, once")
+        XCTAssertEqual(first.host.calls, ["subscribe https://feeds.example.test/ledger.xml"], "the saved id is applied, once")
         XCTAssertEqual(flaky.calls, 1, "the replacement primitive retries the folder sync without rewriting the ledger")
         let answered = try await outcomes(server)
         XCTAssertEqual(answered.map(\.intentID), ["k-sync"])
