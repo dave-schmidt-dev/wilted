@@ -233,6 +233,7 @@ final class WiltedMacMediaDurabilityTests: XCTestCase {
         let entry = try id("episode-two-requesters")
         let audio = try makeAudio(rig.directory, revision: "rev-1")
         rig.source.set(entry, audio)
+        rig.source.setQueued(entry, true)  // still prepared, so the reconcile keeps its offer
         let transport = CountingMediaTransport(rig.mac)
         let writer = ScriptedAccountingWriter(uncertainSaves: Set(1...8))
         let first = makeService(rig, transport: transport, writer: writer)
@@ -246,13 +247,14 @@ final class WiltedMacMediaDurabilityTests: XCTestCase {
         let restarted = makeService(rig, transport: transport, writer: writer)
         let accounted = await restarted.accountedAssetCount
         XCTAssertEqual(accounted, 1, "the accounting with both requesters survives the restart")
+        _ = await restarted.reconcileAvailable()
 
-        await restarted.handle(try cached(rig, entry, "rev-1", from: phoneID, intentID: "two-ack-a"))
+        try await restarted.deliver(try cached(rig, entry, "rev-1", from: phoneID, intentID: "two-ack-a"))
         let holdingAfterOne = await restarted.isHolding(entryID: entry, revisionID: audio.revisionID)
         XCTAssertTrue(holdingAfterOne, "one acknowledgment is not enough")
         XCTAssertEqual(transport.readyUploads, 1)
 
-        await restarted.handle(try cached(rig, entry, "rev-1", from: tabletID, intentID: "two-ack-b"))
+        try await restarted.deliver(try cached(rig, entry, "rev-1", from: tabletID, intentID: "two-ack-b"))
         let holdingAfterBoth = await restarted.isHolding(entryID: entry, revisionID: audio.revisionID)
         XCTAssertFalse(holdingAfterBoth)
         let remaining = await restarted.accountedAssetCount
@@ -380,7 +382,7 @@ final class WiltedMacMediaDurabilityTests: XCTestCase {
             try await Task.sleep(for: .seconds(3600))
         })
         let mediaRequest = try request(rig, entry, from: phoneID, intentID: "quit-1")
-        _ = await first.admit(mediaRequest)
+        _ = try await first.admit(mediaRequest)
         try await eventually("throttle wait active") { waits.values.count == 1 }
 
         let started = Date()
@@ -401,7 +403,7 @@ final class WiltedMacMediaDurabilityTests: XCTestCase {
         XCTAssertTrue(holding)
         let offers = try await rig.phone.mediaOffers()
         XCTAssertEqual(offers.first?.state, .ready)
-        let redelivered = await relaunched.admit(mediaRequest)
+        let redelivered = try await relaunched.admit(mediaRequest)
         XCTAssertNil(redelivered, "a served request is not served again when it is handed over again")
         XCTAssertEqual(transport.readyUploads, 1)
         let queued = await relaunched.service.uploadQueue.queuedCount
@@ -444,7 +446,7 @@ final class WiltedMacMediaDurabilityTests: XCTestCase {
         XCTAssertEqual(transport.readyUploads, 1, "\(label): served exactly once from the replayed queue")
         let ledgerHasIt = await runtime.ledger.contains(intentID)
         XCTAssertTrue(ledgerHasIt, "\(label): the replay records what the crash left out of the ledger")
-        let redelivered = await runtime.admit(mediaRequest)
+        let redelivered = try await runtime.admit(mediaRequest)
         XCTAssertNil(redelivered, "\(label): handed over again, it is not served again")
         XCTAssertEqual(transport.readyUploads, 1, "\(label): handed over again, it is not served again")
         let offers = try await rig.phone.mediaOffers()

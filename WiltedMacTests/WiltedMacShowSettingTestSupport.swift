@@ -63,3 +63,20 @@ actor WiltedMacShowSettingBytes {
         await afterSave?()
     }
 }
+
+/// A stand-in for the model's live sync session: `restart()` keeps the owner and generation and
+/// names a new session, the way a sync restart does while an old command is still running.
+final class WiltedMacRestartableShowSettingSession: @unchecked Sendable {
+    private final class Token {}
+    private let lock = NSLock()
+    private var token = Token()
+    private let owner: String
+
+    init(owner: String) { self.owner = owner }
+
+    func restart() { lock.withLock { token = Token() } }
+
+    var source: WiltedMacShowSettingCommandFence.Source {
+        { [self] in .init(owner: owner, generation: 1, identity: lock.withLock { ObjectIdentifier(token) }) }
+    }
+}

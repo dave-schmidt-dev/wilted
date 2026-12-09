@@ -275,17 +275,31 @@ final class WiltedMacInboundRuntime {
         ) }
     }
 
-    /// Records the intent id durably, then applies it and waits for it; an id already recorded is skipped.
+    /// Applies the intent and waits for what it queued; an id already recorded is skipped. A
+    /// failure is logged: `admit` throws it for the intent sink, which retries next round.
     nonisolated func consume(_ intent: LibraryIntent) async {
-        await admit(intent)?.value
+        do { try await admit(intent)?.value } catch {
+            pollerLog.error("Intent \(intent.id, privacy: .public) was not applied: \(String(describing: error), privacy: .public)")
+        }
     }
 
-    /// Records the intent id durably and queues it on the media service without waiting for its
-    /// upload, so the round goes on reading. Nil when the id was already recorded or could not be.
+    /// Applies the intent without waiting for an upload, so the round goes on reading. Nil when the
+    /// id was already recorded.
+    ///
+    /// A `mediaCached` ack is accepted durably first, then its id is recorded, then a sweep is
+    /// queued and returned: a crash between the two writes replays the ack, which is skipped as
+    /// already accepted. Throws when the ack or the ledger write failed, so the sink releases the
+    /// intent and the next round retries it.
     @discardableResult
-    nonisolated func admit(_ intent: LibraryIntent) async -> Task<Void, Never>? {
+    nonisolated func admit(_ intent: LibraryIntent) async throws -> Task<Void, Never>? {
         if case .requestMedia = intent.action {
             return await admitQueued(intent, to: service.uploadQueue)
+        }
+        if case .mediaCached = intent.action {
+            if await ledger.contains(intent.id) { return nil }
+            try await service.accept(intent)
+            guard try await ledger.recordIfNew(intent.id) else { return nil }
+            return await service.scheduleSweep()
         }
         do {
             guard try await ledger.recordIfNew(intent.id) else { return nil }

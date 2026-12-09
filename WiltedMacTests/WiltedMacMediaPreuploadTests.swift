@@ -110,7 +110,7 @@ final class WiltedMacMediaPreuploadTests: XCTestCase {
 
         let service = makeService(rig, preuploadLimit: 10)
         // The phone acknowledges item-03 at rev-1, which marks it delivered at that revision.
-        await service.handle(try cached(rig, entryIDs[2], "rev-1", intentID: "ack-item-03"))
+        try await service.deliver(try cached(rig, entryIDs[2], "rev-1", intentID: "ack-item-03"))
         let deliveredBefore = await service.delivered
         XCTAssertEqual(deliveredBefore[entryIDs[2].rawValue], "rev-1")
 
@@ -154,7 +154,7 @@ final class WiltedMacMediaPreuploadTests: XCTestCase {
         let intent = try LibraryIntent.mediaCached(
             entryID: entryID, revisionID: revisionID, deviceID: "iphone-ack", createdAt: rig.clock.now, id: "ack-1"
         )
-        await service.handle(intent)
+        try await service.deliver(intent)
 
         let delivered = await service.delivered
         XCTAssertEqual(delivered[entryID.rawValue], revisionID.rawValue)
@@ -226,7 +226,7 @@ final class WiltedMacMediaPreuploadTests: XCTestCase {
         let ack = try LibraryIntent.mediaCached(
             entryID: entryID, revisionID: audio.revisionID, deviceID: "phone-ack", createdAt: rig.clock.now, id: "ack-reqless"
         )
-        await service.handle(ack)
+        try await service.deliver(ack)
 
         let recordAfter = await service.records[key]
         let publishedAfter = await service.published[entryID.rawValue]
@@ -359,8 +359,8 @@ final class WiltedMacMediaPreuploadTests: XCTestCase {
 
         let service = makeService(rig, preuploadLimit: 10)
         // Real acknowledgements mark both delivered; one entry has since left the Larder.
-        await service.handle(try cached(rig, inLarder, "rev-1", intentID: "ack-in-larder"))
-        await service.handle(try cached(rig, leftLarder, "rev-old", intentID: "ack-left-larder"))
+        try await service.deliver(try cached(rig, inLarder, "rev-1", intentID: "ack-in-larder"))
+        try await service.deliver(try cached(rig, leftLarder, "rev-old", intentID: "ack-left-larder"))
         let deliveredBefore = await service.delivered
         XCTAssertEqual(deliveredBefore[inLarder.rawValue], "rev-1")
         XCTAssertEqual(deliveredBefore[leftLarder.rawValue], "rev-old", "both entries must be delivered before the reconcile")
@@ -380,7 +380,7 @@ final class WiltedMacMediaPreuploadTests: XCTestCase {
         rig.source.set(entryID, audio)
         rig.source.setQueueOrder([entryID])
         let service = makeService(rig, preuploadLimit: 10)
-        await service.handle(try cached(rig, entryID, "rev-1", intentID: "ack-kept"))
+        try await service.deliver(try cached(rig, entryID, "rev-1", intentID: "ack-kept"))
 
         // The prepared audio goes missing for a round; the entry is still on the Larder.
         rig.source.set(entryID, nil)

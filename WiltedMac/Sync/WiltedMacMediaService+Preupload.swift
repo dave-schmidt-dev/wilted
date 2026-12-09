@@ -226,6 +226,7 @@ extension WiltedMacMediaService {
             preuploadLog.notice("Uploading \(ready.byteCount, privacy: .public) bytes of audio for \(entryID.rawValue, privacy: .public)")
         }
         let started = Date()
+        let uploadStartedAt = now()
         try await transport.publishMedia(offer: offer, fileURL: ready.fileURL)
         if requester == nil {
             preuploadLog.notice("Pre-uploaded audio for \(entryID.rawValue, privacy: .public)")
@@ -238,6 +239,7 @@ extension WiltedMacMediaService {
             record.acked.remove(requester)
         }
         record.touchedAt = now()
+        applyAcceptedAcks(to: &record, uploadStartedAt: uploadStartedAt)
         records[key] = record
         published[entryID.rawValue] = key.revisionID
         offered[entryID.rawValue] = offer

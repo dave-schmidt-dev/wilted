@@ -13,15 +13,21 @@ actor WiltedMacShowStartOffsetIntentHandler {
     private let feedValidator: @Sendable (ItemID) async throws -> Bool
     private let now: @Sendable () -> Date
     private let onApplied: @Sendable () async -> Void
+    private let liveSession: WiltedMacShowSettingCommandFence.Source?
 
+    /// - Parameter sessionSource: reads the owner, generation and sync-session identity running now.
+    ///   Production passes the model's live session so a sync restart supersedes a command that
+    ///   began under the old one; without it the fence follows `transport` (tests, fixtures).
     init(
         store: WiltedMacShowStartOffsetStore,
         transport: any LibraryTransport,
         ownerProvider: @escaping @Sendable () async -> String?,
         feedValidator: @escaping @Sendable (ItemID) async throws -> Bool = { _ in true },
         now: @escaping @Sendable () -> Date = { Date() },
-        onApplied: @escaping @Sendable () async -> Void = {}
+        onApplied: @escaping @Sendable () async -> Void = {},
+        sessionSource: WiltedMacShowSettingCommandFence.Source? = nil
     ) {
+        self.liveSession = sessionSource
         self.store = store
         self.transport = transport
         self.ownerProvider = ownerProvider
@@ -64,6 +70,7 @@ actor WiltedMacShowStartOffsetIntentHandler {
     }
 
     private var sessionSource: WiltedMacShowSettingCommandFence.Source {
+        if let liveSession { return liveSession }
         let transport = transport
         let ownerProvider = ownerProvider
         return { .init(owner: await ownerProvider(), generation: await transport.operationGeneration(), identity: nil) }

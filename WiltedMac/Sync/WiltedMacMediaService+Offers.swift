@@ -92,8 +92,9 @@ extension WiltedMacMediaService {
             do {
                 await withdrawTranscript(for: raw)
                 try await transport.publishMedia(offer: .notReady(entryID: offer.entryID), fileURL: URL(fileURLWithPath: "/dev/null"))
-                dropBooks(for: raw)
+                let changed = dropBooks(for: raw)
                 offered[raw] = .notReady(entryID: offer.entryID)
+                if changed { persistLogged() }
                 offersLog.notice("Withdrew the offer for \(raw, privacy: .public): it left the Larder or is no longer prepared")
             } catch {
                 succeeded = false
@@ -111,8 +112,9 @@ extension WiltedMacMediaService {
                 try await transport.publishMedia(offer: want, fileURL: URL(fileURLWithPath: "/dev/null"))
                 // A transcript belongs to its revision; a republish of the same revision keeps it.
                 if publishedTranscripts[raw] != want.revisionID?.rawValue { await withdrawTranscript(for: raw) }
-                dropBooks(for: raw)
+                let changed = dropBooks(for: raw)
                 offered[raw] = want
+                if changed { persistLogged() }
             } catch {
                 succeeded = false
                 offersLog.error("Could not publish the available offer for \(raw, privacy: .public): \(String(describing: error), privacy: .public)")
@@ -128,7 +130,13 @@ extension WiltedMacMediaService {
                 offersLog.error("Could not update pre-upload targets: \(String(describing: error), privacy: .public)")
             }
         }
-        do { try persist() } catch { offersLog.error("Could not save media accounting: \(String(describing: error), privacy: .public)") }
+        persistLogged()
+        // Reconcile has now filled `availableOffers`: withdrawals may run, and a sweep catches
+        // the entries they skipped until now.
+        if !reconciledThisLaunch {
+            reconciledThisLaunch = true
+            scheduleSweep()
+        }
         if succeeded {
             lastFailure = nil
             kickPreuploadPump()
