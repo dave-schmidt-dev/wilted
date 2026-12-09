@@ -106,6 +106,20 @@ public final class CloudKitDriverCallLog: @unchecked Sendable {
 
     public var snapshot: CloudKitDriverCounts { lock.withLock { counts } }
     public func reset() { lock.withLock { counts = CloudKitDriverCounts() } }
+
+    /// Waits until `method` has been called at least `count` times, polling the tally. Returns false
+    /// when `timeoutNanoseconds` passes first. A fixture uses this to let startup work that runs in its
+    /// own task (the transport's event subscription) land before it starts counting a round.
+    public func waitForCalls(
+        _ method: CloudKitDriverMethod, atLeast count: Int = 1, timeoutNanoseconds: UInt64 = 5_000_000_000
+    ) async -> Bool {
+        let deadline = DispatchTime.now().uptimeNanoseconds + timeoutNanoseconds
+        while snapshot[method] < count {
+            if DispatchTime.now().uptimeNanoseconds >= deadline { return false }
+            try? await Task.sleep(nanoseconds: 1_000_000)
+        }
+        return true
+    }
     func note(_ method: CloudKitDriverMethod, records: Int = 0) { lock.withLock { counts.note(method, records: records) } }
     func addRecords(_ method: CloudKitDriverMethod, _ count: Int) { lock.withLock { counts.addRecords(method, count) } }
 
@@ -251,4 +265,11 @@ public final class CountingCloudKitDriver: CloudKitEngineDriver, @unchecked Send
         lock.withLock { pendingCount += changes.count }
         await inner.addPendingRecordZoneChanges(changes)
     }
+}
+
+/// A fixture's startup call never reached the driver in time, so a round counted after it would
+/// include startup work.
+public struct CloudKitDriverStartupTimeout: Error, Equatable {
+    public let method: CloudKitDriverMethod
+    public init(method: CloudKitDriverMethod) { self.method = method }
 }

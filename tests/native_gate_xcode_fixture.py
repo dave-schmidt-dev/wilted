@@ -17,6 +17,38 @@ UDID = '11111111-1111-1111-1111-111111111111'
 # Backstop for event-driven waits: far above the whole file's runtime under load, below the 1800 s phase0 leg budget.
 SAFETY_SECONDS = 900
 
+
+def shell_function(source, name):
+    """Returns the exact bytes of top-level Bash function `name` in `source`, or None.
+
+    The body ends at the first line that is only `}` outside a heredoc, so a heredoc line that starts
+    with `}` (such as the closing brace of an embedded Python dict) never ends the function early.
+    """
+    lines = source.splitlines(keepends=True)
+    start = next((i for i, line in enumerate(lines) if line == name + '() {\n'), None)
+    if start is None:
+        return None
+    terminator = None
+    for end in range(start + 1, len(lines)):
+        line = lines[end]
+        if terminator is not None:
+            if line.rstrip('\n') == terminator:
+                terminator = None
+            continue
+        if line.rstrip('\n') == '}':
+            return ''.join(lines[start:end + 1]).rstrip('\n')
+        heredoc = re.search(r"<<-?\s*(['\"]?)(\w+)\1", line)
+        if heredoc:
+            terminator = heredoc.group(2)
+    return None
+
+def real_audio_passing_log():
+    """An XCTest log in which every real-audio EOF case the Producer leg requires passed."""
+    names = re.findall(r'^    "(test\w+)",$', (Path(__file__).resolve().parents[1] / 'scripts/test-gate.sh').read_text(), re.MULTILINE)
+    return ''.join(f"Test Case '-[WiltedProducerTests.PlaybackControllerRealAudioEOFTests {name}]' passed (0.100 seconds).\n"
+                   for name in names)
+
+
 def project_metadata(project_yml):
     """Read the XcodeGen project name from the real spec."""
     source = project_yml.read_text()
@@ -135,6 +167,38 @@ raise SystemExit(int(os.environ.get('FAKE_TEST_STATUS','0')) if phase=='test' el
 ''')
         for p in self.bin.iterdir(): p.chmod(0o755)
         self.wedged_report = (self.repository_root / 'tests/fixtures/testmanagerd-wedged-sample.txt').read_text()
+    def package_leg_harness(self):
+        # Execute canonical function bytes under the same conditional-call Bash semantics as run_leg.
+        source = (self.repository_root / 'scripts/test-gate.sh').read_text()
+        functions = []
+        for name in ['leg_wiltedkit_tests', 'leg_wiltedproducer_tests']:
+            function = shell_function(source, name)
+            self.assertIsNotNone(function, name); functions.append(function)
+        for manifest in self.repository_root.glob('*/Package.swift'):
+            (self.root / manifest.parent.name / 'Tests').mkdir(parents=True, exist_ok=True)
+        authority = self.repository_root / 'contracts/fixtures'
+        manifest, = self.repository_root.glob('*/Tests/*/Fixtures/FixtureManifest.json')
+        for directory in [authority, manifest.parent]:
+            shutil.copytree(directory, self.root / directory.relative_to(self.repository_root), dirs_exist_ok=True)
+        (self.root / 'real-audio-pass.log').write_text(real_audio_passing_log())
+        harness = self.root / 'package-leg.sh'
+        harness.write_text("""#!/bin/bash
+set -Eeuo pipefail
+repo_root="$FAKE_REPO"; tmp_root="$FAKE_REPO"
+fail() { echo "$1" >&2; exit 91; }
+GATE_HARNESS_CACHE_PATH="$FAKE_REPO/cache"
+GATE_HARNESS_BUILD_EVENTS_FILE="$FAKE_EVENTS"
+GATE_HARNESS_BUILD_STATUS="$FAKE_BUILD_STATUS"
+source "$repo_root/tests/lib/gate-harness-stubs.sh"
+run_package_xctest_bundles() {
+ echo cached >>"$FAKE_EVENTS"
+ printf '%s\\n' 'testFixtureManifestPinsAllAuthoritativeCopies' 'testPublishDecodeFixture' >"$3"
+ cat "${FAKE_XCTEST_LOG:-$FAKE_REPO/real-audio-pass.log}" >>"$3"
+ return "$FAKE_XCTEST_STATUS"
+}
+""" + '\n'.join(functions) + '\nresult=0; if "$1"; then result=0; else result=$?; fi; exit "$result"\n')
+        return harness
+
     def tearDown(self): self.temp.cleanup()
     def wait_for(self, predicate, what, deadline):
         """Poll until an observed event holds; fail at the safety deadline instead of falling through."""

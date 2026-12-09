@@ -56,7 +56,12 @@ struct CountedDevice {
     }
 
     /// The launch check the app makes before any write: it learns the signed-in owner. Not part of a round.
-    func start() async throws { try await counted.verifyOwner() }
+    /// It also waits for the transport's event subscription, which starts in its own task, so that call
+    /// lands before a round is counted rather than inside it.
+    func start() async throws {
+        try await counted.verifyOwner()
+        guard await driverLog.waitForCalls(.events) else { throw CloudKitDriverStartupTimeout(method: .events) }
+    }
 
     var observation: DeviceObservation { DeviceObservation(driver: driverLog.snapshot, app: counted.snapshot) }
 }

@@ -43,36 +43,6 @@ class XcodeLifecycleTests(fixture.XcodeFixture, unittest.TestCase):
         return self.invoke('bash','-c','source "$1/scripts/lib/mac-test-parent.sh"; wilted_mac_test_cleanup_roots "$2"',
                            '_',str(self.root),str(root.parent))
 
-    def package_leg_harness(self):
-        # Execute canonical function bytes under the same conditional-call Bash semantics as run_leg.
-        source = (ROOT / 'scripts/test-gate.sh').read_text()
-        functions = []
-        for name in ['leg_wiltedkit_tests', 'leg_wiltedproducer_tests']:
-            match = re.search(r'^' + name + r'\(\) \{\n.*?^\}', source, re.MULTILINE | re.DOTALL)
-            self.assertIsNotNone(match); functions.append(match.group())
-        for manifest in ROOT.glob('*/Package.swift'):
-            (self.root / manifest.parent.name / 'Tests').mkdir(parents=True, exist_ok=True)
-        authority = ROOT / 'contracts/fixtures'
-        manifest, = ROOT.glob('*/Tests/*/Fixtures/FixtureManifest.json')
-        for directory in [authority, manifest.parent]:
-            shutil.copytree(directory, self.root / directory.relative_to(ROOT), dirs_exist_ok=True)
-        harness = self.root / 'package-leg.sh'
-        harness.write_text("""#!/bin/bash
-set -Eeuo pipefail
-repo_root="$FAKE_REPO"; tmp_root="$FAKE_REPO"
-fail() { echo "$1" >&2; exit 91; }
-GATE_HARNESS_CACHE_PATH="$FAKE_REPO/cache"
-GATE_HARNESS_BUILD_EVENTS_FILE="$FAKE_EVENTS"
-GATE_HARNESS_BUILD_STATUS="$FAKE_BUILD_STATUS"
-source "$repo_root/tests/lib/gate-harness-stubs.sh"
-run_package_xctest_bundles() {
- echo cached >>"$FAKE_EVENTS"
- printf '%s\\n' 'testFixtureManifestPinsAllAuthoritativeCopies' 'testPublishDecodeFixture' >"$3"
- return "$FAKE_XCTEST_STATUS"
-}
-""" + '\n'.join(functions) + '\nresult=0; if "$1"; then result=0; else result=$?; fi; exit "$result"\n')
-        return harness
-
     def ios_admission_leg(self, label, require_products=False, require_sdk_products=False):
         project = self.root / 'generated' / (self.project_name + '.xcodeproj')
         schemes = project / 'xcshareddata/xcschemes'; schemes.mkdir(parents=True, exist_ok=True)
@@ -219,6 +189,8 @@ xcode_test_leg "$2" "$repo_root" WiltediOS "platform=iOS Simulator,id=11111111-1
                     result = self.invoke('bash', str(harness), name, env=dict(self.env, FAKE_REPO=str(self.root), FAKE_BUILD_STATUS='0', FAKE_XCTEST_STATUS=str(test_status)))
                     self.assertEqual(result.returncode, test_status, result.stderr)
                     self.assertEqual(self.events.read_text().splitlines(), ['build', 'cached'])
+        missing = self.invoke('bash', str(harness), 'leg_wiltedproducer_tests', env=dict(self.env, FAKE_REPO=str(self.root), FAKE_BUILD_STATUS='0', FAKE_XCTEST_STATUS='0', FAKE_XCTEST_LOG='/dev/null'))
+        self.assertEqual((missing.returncode, 'missing real-audio EOF cases' in missing.stderr), (1, True), missing.stderr)
 
     def test_cleanup_selftest_preserves_a_live_checkout_shaped_host(self):
         protected=self.root / '.build/xcode/native-macos-unit-tests/Wilted.app/Contents/MacOS/Wilted'
