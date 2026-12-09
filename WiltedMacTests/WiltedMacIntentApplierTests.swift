@@ -9,22 +9,25 @@ import XCTest
 @MainActor
 final class FakeDecisionHost: WiltedMacDecisionHost {
     var states: [ItemID: WiltedMacDecisionEntryState] = [:]
-    var queue: [ItemID] = []
     var succeeds = true
     /// What the model reports for the add-flow intents; `.added` also records the URL as held.
     var addResult: WiltedMacAddResult = .added
     private(set) var calls: [String] = []
 
     func decisionState(of entryID: ItemID) -> WiltedMacDecisionEntryState { states[entryID] ?? .unknown }
-    var decisionQueue: [ItemID] { queue }
     func keepEntry(_ entryID: ItemID) async -> Bool { record("keep", entryID) }
     func skipEntry(_ entryID: ItemID) async -> Bool { record("skip", entryID) }
     func markEntryDone(_ entryID: ItemID) async -> Bool { record("markDone", entryID) }
     func removeEntryFromLarder(_ entryID: ItemID) async -> Bool { record("removeFromLarder", entryID) }
     func restoreEntry(_ entryID: ItemID) async -> Bool { record("restore", entryID) }
-    func moveQueueEntry(from source: Int, to destination: Int, resulting: [ItemID]) async -> Bool {
-        calls.append("move \(source)->\(destination) \(resulting.map(\.rawValue).joined(separator: ","))")
-        return succeeds
+    /// What `reorderQueueEntry` answers while `succeeds` is true; a failure answers `.notApplicable`.
+    var reorderResult: PodcastQueueMoveResult = .moved([])
+    /// A storage or Keep failure rather than a refused precondition.
+    var reorderFails = false
+    func reorderQueueEntry(_ entryID: ItemID, after anchor: ItemID?) async -> WiltedMacQueueMoveOutcome {
+        calls.append("reorder \(entryID.rawValue) after \(anchor?.rawValue ?? "-")")
+        if reorderFails { return .failed }
+        return .result(succeeds ? reorderResult : .notApplicable(.stale))
     }
 
     func subscribeFeed(_ url: URL) async -> WiltedMacAddResult {
@@ -59,7 +62,7 @@ final class FakeDecisionHost: WiltedMacDecisionHost {
 
 /// Writes the outcome book through the central replacement primitive, failing the folder sync of
 /// chosen saves or throwing before the rename, as the old byte read-back could not distinguish.
-private final class ScriptedOutcomeWriter: @unchecked Sendable {
+final class ScriptedOutcomeWriter: @unchecked Sendable {
     private let lock = NSLock()
     private var saves = 0
     private let uncertainSaves: Set<Int>
@@ -89,16 +92,16 @@ private final class ScriptedOutcomeWriter: @unchecked Sendable {
 
 @MainActor
 final class WiltedMacIntentApplierTests: XCTestCase {
-    private let phone = "iphone"
-    private let mac = "mac-test"
-    private let clock = Date(timeIntervalSince1970: 1_800_000_000)
-    private var ids: [ItemID] = []
+    let phone = "iphone"
+    let mac = "mac-test"
+    let clock = Date(timeIntervalSince1970: 1_800_000_000)
+    var ids: [ItemID] = []
 
     override func setUpWithError() throws {
         ids = try ["a", "b", "c", "d"].map { try ItemID(rawValue: "item-\($0)") }
     }
 
-    private struct Rig {
+    struct Rig {
         var host: FakeDecisionHost
         var server: InMemoryLibraryServer
         var applier: WiltedMacIntentApplier
@@ -108,7 +111,7 @@ final class WiltedMacIntentApplierTests: XCTestCase {
 
     @MainActor final class Counter { var value = 0 }
 
-    private func rig(
+    func rig(
         host: FakeDecisionHost = FakeDecisionHost(), directory: URL? = nil, server: InMemoryLibraryServer? = nil,
         writer: String? = nil, bookWrite: WiltedMacIntentOutcomeBook.Writer? = nil
     ) -> Rig {
@@ -132,11 +135,11 @@ final class WiltedMacIntentApplierTests: XCTestCase {
         return Rig(host: host, server: server, applier: applier, book: book, appliedCount: counter)
     }
 
-    private func outcomes(_ rig: Rig) async throws -> [IntentOutcome] {
+    func outcomes(_ rig: Rig) async throws -> [IntentOutcome] {
         try await InMemoryLibraryTransport(deviceID: phone, server: rig.server).intentOutcomes()
     }
 
-    private func intent(_ action: LibraryIntent.Action, id: String = UUID().uuidString, age: TimeInterval = 0) throws -> LibraryIntent {
+    func intent(_ action: LibraryIntent.Action, id: String = UUID().uuidString, age: TimeInterval = 0) throws -> LibraryIntent {
         try LibraryIntent(id: id, deviceID: phone, createdAt: clock.addingTimeInterval(-age), action: action)
     }
 
@@ -251,30 +254,49 @@ final class WiltedMacIntentApplierTests: XCTestCase {
         XCTAssertEqual(published.count, 3)
     }
 
-    func testReorderConvertsTheEntryRelativeRequestToTheIndexMove() async throws {
+    func testReorderSendsTheEntryRelativeRequestToTheHostAndAnswersFromItsResult() async throws {
         let r = rig()
-        r.host.queue = ids
         ids.forEach { r.host.states[$0] = .live(queued: true, started: false) }
 
         try await r.applier.apply(intent(.reorder(entryID: ids[3], afterEntryID: ids[0]), id: "o-1"))
-        XCTAssertEqual(r.host.calls, ["move 3->1 item-a,item-d,item-b,item-c"])
+        XCTAssertEqual(r.host.calls, ["reorder item-d after item-a"])
 
+        r.host.reorderResult = .unchanged
         try await r.applier.apply(intent(.reorder(entryID: ids[0], afterEntryID: nil), id: "o-2"))
-        XCTAssertEqual(r.host.calls.last, "move 0->0 item-a,item-b,item-c,item-d",
-                       "already at the front: preserve the order and record the moved entry's Keep")
+        XCTAssertEqual(r.host.calls.last, "reorder item-a after -",
+                       "an unchanged placement is still applied, and the host records the Keep")
 
+        r.host.succeeds = false
         try await r.applier.apply(intent(.reorder(entryID: ids[0], afterEntryID: ids[2]), id: "o-3"))
-        XCTAssertEqual(r.host.calls.last, "move 0->2 item-b,item-c,item-a,item-d")
+        let published = Dictionary(uniqueKeysWithValues: try await outcomes(r).map { ($0.intentID, $0) })
+        XCTAssertEqual(published["o-1"]?.disposition, .applied)
+        XCTAssertEqual(published["o-2"]?.disposition, .applied)
+        XCTAssertEqual(published["o-3"]?.disposition, .rejected)
+        XCTAssertEqual(published["o-3"]?.reason, IntentOutcome.reasonNotApplicable)
+    }
 
-        let published = try await outcomes(r)
-        XCTAssertEqual(published.count, 3)
-        XCTAssertTrue(published.allSatisfy(\.isApplied))
+    func testAReorderStorageFailureIsFailedWhileAStaleQueueIsNotApplicable() async throws {
+        let r = rig()
+        ids.forEach { r.host.states[$0] = .live(queued: true, started: false) }
+
+        r.host.reorderFails = true
+        try await r.applier.apply(intent(.reorder(entryID: ids[3], afterEntryID: ids[0]), id: "f-1"))
+        r.host.reorderFails = false
+        r.host.reorderResult = .notApplicable(.stale)
+        try await r.applier.apply(intent(.reorder(entryID: ids[2], afterEntryID: nil), id: "f-2"))
+        r.host.reorderResult = .notApplicable(.notQueued)
+        try await r.applier.apply(intent(.reorder(entryID: ids[1], afterEntryID: nil), id: "f-3"))
+
+        let published = Dictionary(uniqueKeysWithValues: try await outcomes(r).map { ($0.intentID, $0) })
+        XCTAssertEqual(published["f-1"]?.reason, IntentOutcome.reasonFailed, "a storage failure is not final")
+        XCTAssertEqual(published["f-2"]?.reason, IntentOutcome.reasonNotApplicable)
+        XCTAssertEqual(published["f-3"]?.reason, IntentOutcome.reasonNotApplicable)
     }
 
     // MARK: Add flow
 
-    private let feedURL = URL(string: "https://feeds.example.test/show.xml")!
-    private let articleURL = URL(string: "https://example.test/post")!
+    let feedURL = URL(string: "https://feeds.example.test/show.xml")!
+    let articleURL = URL(string: "https://example.test/post")!
 
     func testSubscribeAddsOneSubscriptionAndARepeatedIntentIdAddsNone() async throws {
         let r = rig()
@@ -363,22 +385,8 @@ final class WiltedMacIntentApplierTests: XCTestCase {
         XCTAssertEqual(published["k-after"]?.disposition, .applied)
     }
 
-    func testQueueMoveMath() throws {
-        let queue = ids
-        XCTAssertEqual(WiltedMacIntentApplier.queueMove(of: ids[1], after: nil, in: queue)?.change,
-                       .init(from: 1, to: 0, resulting: [ids[1], ids[0], ids[2], ids[3]]))
-        XCTAssertEqual(WiltedMacIntentApplier.queueMove(of: ids[0], after: ids[3], in: queue)?.change,
-                       .init(from: 0, to: 3, resulting: [ids[1], ids[2], ids[3], ids[0]]))
-        XCTAssertNil(WiltedMacIntentApplier.queueMove(of: ids[1], after: ids[0], in: queue)?.change,
-                     "b already follows a")
-        XCTAssertNotNil(WiltedMacIntentApplier.queueMove(of: ids[1], after: ids[0], in: queue))
-        XCTAssertNil(WiltedMacIntentApplier.queueMove(of: ids[1], after: try ItemID(rawValue: "gone"), in: queue))
-        XCTAssertNil(WiltedMacIntentApplier.queueMove(of: try ItemID(rawValue: "gone"), after: nil, in: queue))
-    }
-
     func testReorderOfAnEntryOutsideTheQueueIsNotApplicable() async throws {
         let r = rig()
-        r.host.queue = [ids[0], ids[1]]
         r.host.states[ids[2]] = .live(queued: false, started: false)
         try await r.applier.apply(intent(.reorder(entryID: ids[2], afterEntryID: ids[0])))
         XCTAssertEqual(r.host.calls, [])
@@ -431,138 +439,5 @@ final class WiltedMacIntentApplierTests: XCTestCase {
         try await r.applier.apply(intent(.requestMedia(entryID: ids[0])))
         let published = try await outcomes(r)
         XCTAssertTrue(published.isEmpty)
-    }
-
-    // MARK: At most once, replay, restart
-
-    func testRepeatedIntentIdIsNotReappliedAfterARestart() async throws {
-        let cases: [(label: String, directory: String, action: LibraryIntent.Action, intentID: String, seedsEntry: Bool)] = [
-            ("keep", "intent-applier-restart", .keep(entryID: ids[0]), "k-3", true),
-            ("subscribe", "applier-add-restart", .subscribe(feedURL: feedURL), "sub-restart", false),
-        ]
-        for testCase in cases {
-            let directory = wiltedTemporaryDirectory(testCase.directory)
-            let server = InMemoryLibraryServer(writerDeviceID: mac)
-            let first = rig(directory: directory, server: server)
-            if testCase.seedsEntry { first.host.states[ids[0]] = .live(queued: false, started: false) }
-            let repeated = try intent(testCase.action, id: testCase.intentID)
-            try await first.applier.apply(repeated)
-
-            // A fresh process: new host, applier, ledger and book over the same files and server.
-            let second = rig(directory: directory, server: server)
-            if testCase.seedsEntry { second.host.states[ids[0]] = .live(queued: false, started: false) }
-            try await second.applier.apply(repeated)
-
-            XCTAssertEqual(second.host.calls, [], "\(testCase.label): the ledger keeps a restarted Mac from applying twice")
-            XCTAssertEqual(second.appliedCount.value, 0, testCase.label)
-            let published = try await outcomes(first)
-            XCTAssertEqual(published.map(\.intentID), [testCase.intentID], "\(testCase.label): one outcome, the first")
-            XCTAssertEqual(published.first?.disposition, .applied, testCase.label)
-        }
-    }
-
-    func testAFailedPublishIsRetriedFromTheSavedOutcomeWithoutApplyingAgain() async throws {
-        let cases: [(label: String, directory: String, uncertainSave: Bool, intentID: String)] = [
-            ("certain save", "intent-applier-publish", false, "k-4"),
-            ("uncertain first save", "intent-applier-uncertain-offline", true, "k-uncertain-offline"),
-        ]
-        for testCase in cases {
-            let directory = wiltedTemporaryDirectory(testCase.directory)
-            let server = InMemoryLibraryServer(writerDeviceID: mac)
-            let writer = ScriptedOutcomeWriter(uncertainSaves: testCase.uncertainSave ? [1] : [])
-            // A transport that is not the writer cannot publish outcomes, standing in for an outage.
-            let offline = rig(
-                directory: directory, server: server, writer: "not-the-writer", bookWrite: writer.write)
-            offline.host.states[ids[0]] = .live(queued: false, started: false)
-            let keep = try intent(.keep(entryID: ids[0]), id: testCase.intentID)
-            do {
-                try await offline.applier.apply(keep)
-                XCTFail("\(testCase.label): a failed publish must surface so the sink retries")
-            } catch {}
-            XCTAssertEqual(offline.host.calls, ["keep item-a"], testCase.label)
-            if testCase.uncertainSave {
-                XCTAssertEqual(writer.calls, 1, "the landed outcome is saved unpublished; the publish failed")
-            }
-            let before = try await outcomes(offline)
-            XCTAssertTrue(before.isEmpty, testCase.label)
-
-            let online = rig(directory: directory, server: server)
-            try await online.applier.apply(keep)
-
-            XCTAssertEqual(online.host.calls, [],
-                           "\(testCase.label): the retry republishes the saved outcome; it does not apply again")
-            let published = try await outcomes(online)
-            XCTAssertEqual(published.map(\.intentID), [testCase.intentID], testCase.label)
-            XCTAssertEqual(published.first?.disposition, .applied, testCase.label)
-        }
-    }
-
-    func testAnUncertainOutcomeSaveKeepsAppliedAcrossRetryAndRestartAndRunsTheHostOnce() async throws {
-        let directory = wiltedTemporaryDirectory("intent-applier-uncertain-save")
-        let server = InMemoryLibraryServer(writerDeviceID: mac)
-        let writer = ScriptedOutcomeWriter(uncertainSaves: [1, 2])
-        let first = rig(directory: directory, server: server, bookWrite: writer.write)
-        first.host.states[ids[0]] = .live(queued: false, started: false)
-        let keep = try intent(.keep(entryID: ids[0]), id: "k-uncertain")
-
-        try await first.applier.apply(keep)
-
-        XCTAssertEqual(first.host.calls, ["keep item-a"])
-        XCTAssertEqual(first.appliedCount.value, 1)
-        XCTAssertEqual(writer.calls, 2, "the applied save and its published mark both landed with an uncertain folder sync")
-        let savedEntry = await first.book.entry(for: "k-uncertain")
-        XCTAssertEqual(savedEntry?.outcome.disposition, .applied)
-        XCTAssertEqual(savedEntry?.published, true)
-        let published = try await outcomes(first)
-        XCTAssertEqual(published.map(\.intentID), ["k-uncertain"])
-        XCTAssertEqual(published.first?.disposition, .applied)
-
-        try await first.applier.apply(keep)
-        XCTAssertEqual(first.host.calls, ["keep item-a"], "the saved outcome is not applied again")
-        XCTAssertEqual(writer.calls, 2, "a published outcome needs no further save")
-
-        let restarted = rig(directory: directory, server: server)
-        restarted.host.states[ids[0]] = .live(queued: false, started: false)
-        let restartedEntry = await restarted.book.entry(for: "k-uncertain")
-        XCTAssertEqual(restartedEntry?.published, true, "the landed published mark survives a restart")
-        try await restarted.applier.apply(keep)
-
-        XCTAssertEqual(restarted.host.calls, [], "a restarted book holds the applied outcome")
-        XCTAssertEqual(restarted.appliedCount.value, 0)
-        let restartedOutcomes = try await outcomes(restarted)
-        XCTAssertEqual(restartedOutcomes.count, 1)
-    }
-
-    func testAnOutcomeSaveThatFailsBeforeTheRenameStillPropagates() async throws {
-        let directory = wiltedTemporaryDirectory("intent-applier-before-rename")
-        let writer = ScriptedOutcomeWriter(failingBeforeRename: 1)
-        let r = rig(directory: directory, bookWrite: writer.write)
-        r.host.states[ids[0]] = .live(queued: false, started: false)
-        let keep = try intent(.keep(entryID: ids[0]), id: "k-before-rename")
-
-        do {
-            try await r.applier.apply(keep)
-            XCTFail("a save that never reached the file must throw")
-        } catch {}
-
-        XCTAssertEqual(r.host.calls, ["keep item-a"])
-        XCTAssertEqual(r.appliedCount.value, 0, "the republish trigger waits for a landed outcome")
-        let saved = await r.book.entry(for: "k-before-rename")
-        XCTAssertNil(saved)
-    }
-
-    func testAnIntentBegunButNeverAnsweredIsRejectedNotReapplied() async throws {
-        let directory = wiltedTemporaryDirectory("intent-applier-crash")
-        let at = clock
-        let ledger = WiltedMacIntentLedger(fileURL: directory.appendingPathComponent("ledger.json"), now: { at })
-        _ = try await ledger.recordIfNew("k-5")
-        let r = rig(directory: directory)
-        r.host.states[ids[0]] = .live(queued: false, started: false)
-
-        try await r.applier.apply(intent(.keep(entryID: ids[0]), id: "k-5"))
-
-        XCTAssertEqual(r.host.calls, [])
-        let published = try await outcomes(r)
-        XCTAssertEqual(published.first?.reason, IntentOutcome.reasonFailed)
     }
 }

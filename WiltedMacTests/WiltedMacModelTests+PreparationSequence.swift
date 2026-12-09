@@ -255,8 +255,9 @@ extension WiltedMacModelTests {
             attempts += 1
         }
         let interruptedTicket = try XCTUnwrap(ticket, "request creation must be durable before any relaunch")
-        XCTAssertEqual(interruptedTicket.state, .running,
-                       "admission was taken; the run itself never started because the gate is held")
+        XCTAssertEqual(interruptedTicket.state, .pending,
+                       "the request is accepted and queued; no attempt is spent because the gate is held")
+        XCTAssertEqual(interruptedTicket.attemptCount, 0)
         gate.release()
 
         // The process ends here, with the ticket stuck at `.running` --

@@ -595,33 +595,17 @@ extension WiltedMacModel {
         return preparationRequestSequence
     }
 
-    /// Takes this episode's request sequence for the run that is starting.
+    /// Takes this subject's request sequence for the run that is starting.
     /// Falls back to a fresh number when the request did not come through a
     /// download (a manual Prepare on an already-downloaded episode).
+    ///
+    /// Writes nothing. The run records `.pending` itself, awaits admission, and
+    /// only then records `.running` (see `reservePreparationAdmission`), so a
+    /// run that only queued is never charged an attempt.
     @discardableResult
-    func consumePreparationRequest(
-        for episodeID: String,
-        kind: WorkTicketKind = .podcastPreparation,
-        policySnapshot: Data? = nil,
-        processingPolicy: Data? = nil
-    ) -> Int {
-        let sequence: Int
-        if let existing = preparationRequestSequences.removeValue(forKey: episodeID) {
-            sequence = existing
-        } else {
-            sequence = nextPreparationRequestSequence()
-        }
-        // One write for this transition, carrying whatever policy is already
-        // known at admission time in the same call: two separate fire-and-
-        // forget writes here (one for the state, one for the policy) would
-        // race each other's read-modify-write against the same ticket row.
-        Task { [weak self] in
-            await self?.recordWorkTicketTransition(
-                kind: kind, subjectID: episodeID, requestSequence: sequence, state: .running,
-                policySnapshot: policySnapshot, processingPolicy: processingPolicy, admitting: true
-            )
-        }
-        return sequence
+    func consumePreparationRequest(for episodeID: String) -> Int {
+        if let existing = preparationRequestSequences.removeValue(forKey: episodeID) { return existing }
+        return nextPreparationRequestSequence()
     }
 
     /// Gives up a request's place, for a row that can no longer run: a retired,

@@ -32,7 +32,7 @@ extension WiltedMacModel {
     /// The work-ticket durability log. A rejected or failed transition write
     /// is not silent: it lands here at `.warning`, retrievable with
     /// `log show --predicate 'subsystem BEGINSWITH "com.zerodelta.wilted" AND processImagePath BEGINSWITH "/Applications/"'`.
-    private static let workTicketLog = Logger(subsystem: "com.zerodelta.wilted.mac", category: "WorkTicket")
+    static let workTicketLog = Logger(subsystem: "com.zerodelta.wilted.mac", category: "WorkTicket")
     static let playbackLog = Logger(subsystem: "com.zerodelta.wilted.mac", category: "Playback")
 
     /// Records one state transition for a work ticket, find-or-inserting it
@@ -243,9 +243,12 @@ extension WiltedMacModel {
         // start, even if `automationSettings` changes while the run sits
         // queued behind another one on the gate.
         let admittedPolicyData = try? JSONEncoder().encode(policySnapshot)
-        let requestSequence = consumePreparationRequest(
-            for: episode.id, policySnapshot: admittedPolicyData
-        )
+        // The place at the gate is taken in the same synchronous step as the
+        // sequence, so two requests made together keep their click order. The
+        // run records `.pending` (sequence and frozen policy), waits for the
+        // slot, and only then records `.running`.
+        let admission = reservePreparationAdmission(for: episode.id)
+        let requestSequence = admission.sequence
         podcastPreparationTasks[episode.id] = Task { [weak self] in
             defer {
                 self?.podcastPreparationTasks[episode.id] = nil
@@ -256,8 +259,22 @@ extension WiltedMacModel {
                 self?.finishPrepareAgainRow(episode.id)
             }
             guard let gate = self?.preparationGate else { return }
+            guard await self?.recordQueuedPreparation(
+                kind: .podcastPreparation, subjectID: episode.id, sequence: requestSequence,
+                policySnapshot: admittedPolicyData
+            ) == true else {
+                // Not durably queued: give the place in line back and do not run.
+                gate.discard(admission.reservation)
+                // No durable ticket exists to terminalize, so this only marks the
+                // request for reconciliation, as the running-acknowledgement
+                // failure below does.
+                await self?.recordWorkTicketTransition(kind: .podcastPreparation, subjectID: episode.id,
+                    requestSequence: requestSequence, state: .failed, requiresAttempt: true)
+                self?.markPreparationNotStarted(episode, again: again != nil)
+                return
+            }
             do {
-                try await gate.admit(sequence: requestSequence)
+                try await gate.admit(admission.reservation)
             } catch {
                 self?.markPreparationCancelled(episode.id, again: again != nil)
                 await self?.recordWorkTicketTransition(
@@ -274,12 +291,9 @@ extension WiltedMacModel {
                     episode, again: again != nil, restoringFullEpisode: restoringFullEpisode
                 )
             }
-            // Admission is also dispatched when the request is consumed, but
-            // that task can race this run after an immediately available gate.
-            // Await the same idempotent write before reading its policy.
-            let runningTicket = await self?.recordWorkTicketTransition(
-                kind: .podcastPreparation, subjectID: episode.id,
-                requestSequence: requestSequence, state: .running,
+            // The one write that spends an attempt: this run owns the slot now.
+            let runningTicket = await self?.recordRunningPreparation(
+                kind: .podcastPreparation, subjectID: episode.id, sequence: requestSequence,
                 policySnapshot: admittedPolicyData, admitting: true
             )
             // Capture only the actual returned persisted running generation;
@@ -295,8 +309,18 @@ extension WiltedMacModel {
                 // acknowledgement. Preserve the ticket for reconciliation and
                 // leave a truthful local retry state instead of completing work
                 // behind an unacknowledged durable running claim.
-                await self?.recordWorkTicketTransition(kind: .podcastPreparation, subjectID: episode.id,
-                    requestSequence: requestSequence, state: .failed, requiresAttempt: true)
+                //
+                // The ticket was saved `.pending` and the running write was not
+                // acknowledged, so it is closed here by its own sequence as a
+                // retryable failure. Left pending, startup recovery would start
+                // work for a request this run reported as failed. A newer
+                // sequence on the row makes this write a no-op.
+                await self?.recordWorkTicketTransition(
+                    kind: .podcastPreparation, subjectID: episode.id,
+                    requestSequence: requestSequence, state: .failed,
+                    failureKind: PodcastDownloadFailureKind.retryable.rawValue,
+                    lastFailureMessage: Self.articlePreparationNotSavedDetail
+                )
                 self?.markPreparationNotStarted(episode, again: again != nil)
                 return
             }
@@ -308,36 +332,11 @@ extension WiltedMacModel {
                 let summary = try await self.runPreparation(
                     pipeline: pipeline, itemID: itemID, episode: episode,
                     policy: runPolicySnapshot, attempt: attempt, again: again)
-                self.podcastOperationMessage = "\(episode.title): \(summary)"
-                await self.recordWorkTicketTransition(
-                    kind: .podcastPreparation, subjectID: episode.id,
-                    requestSequence: requestSequence, state: .succeeded, expectedAttempt: attempt, requiresAttempt: true
-                )
-                if let store = self.store {
-                    let values = try await self.loadLibrary(from: store)
-                    self.articles = values.articles
-                    if self.applyEpisodes(values.episodes) {
-                        self.providerEpisodeReplies = values.episodes.latestProviderReplies
-                    }
-                    self.subscriptions = values.subscriptions
-                    // The reload derives preparation state from the durable
-                    // outcome row this run just wrote, with this run's own
-                    // journalled detail (already carrying the ad count) as the
-                    // label. But `applyEpisodes` carries this episode's *prior*
-                    // in-memory `.preparing` back onto the reloaded row, because
-                    // this task is still tracked as running until the outer
-                    // `defer` clears it once this closure returns -- so the
-                    // freshly derived state has to be re-applied for this one
-                    // episode now, rather than left for `applyingRunningPreparations`
-                    // to overwrite.
-                    if let derived = values.episodes.first(where: { $0.id == episode.id })?.preparationState {
-                        self.updateEpisode(episode.id) { $0.preparationState = derived }
-                    }
-                }
-                await self.reloadPreparedPlayback(episode.id, itemID: itemID)
-                await self.refreshLifetimeStatistics()
+                await self.finishSuccessfulPreparation(
+                    episode: episode, itemID: itemID, summary: summary,
+                    requestSequence: requestSequence, attempt: attempt)
             } catch is CancellationError {
-                self?.markPreparationCancelled(episode.id, again: again != nil)
+                self?.finishCancelledPreparationAttempt(episode.id, attempt: attempt, again: again != nil)
                 await self?.recordWorkTicketTransition(
                     kind: .podcastPreparation, subjectID: episode.id,
                     requestSequence: requestSequence, state: .cancelled, expectedAttempt: attempt, requiresAttempt: true
@@ -345,23 +344,11 @@ extension WiltedMacModel {
             } catch let waiting as PodcastPreparationError where waiting.isLabellerWaiting {
                 // The store already holds the deferred ticket; writing a transition here
                 // would end the wait. The ticket-drain tick parks and resumes it.
-                // Republish so the iPhone replaces any lingering queued/active status for
-                // this acknowledged generation (same attempt ID; LibraryStateDiffer still
-                // emits an entry change because state/detail moved).
-                let stage: String
-                if let store = self?.store,
-                   let ticket = try? await store.workTicket(kind: .podcastPreparation, subjectID: episode.id),
-                   let wait = LabellingWait(ticket) {
-                    stage = WiltedMacLabellerWait.rowLabel(wait)
-                } else {
-                    stage = Self.preparationQueuedStage
-                }
-                self?.updateEpisode(episode.id) { $0.preparationState = .preparing(stage: stage) }
-                self?.librarySyncController?.requestPublish()
+                await self?.showLabellerWaitingAttempt(episode.id, attempt: attempt)
             } catch {
                 // The row shows a short cause beside Retry; the log that led
                 // to it stays with the run.
-                self?.markPreparationFailed(episode, error: error, again: again != nil)
+                self?.finishFailedPreparationAttempt(episode, attempt: attempt, error: error, again: again != nil)
                 // `PreparationCoordinator` classifies every terminal failure
                 // into a `ProducerError` with its own `retryable` flag before
                 // it ever reaches here; anything else reaching this catch

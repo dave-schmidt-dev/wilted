@@ -78,90 +78,215 @@ extension WiltedMacModel {
 
     /// The one drop entry point for the Larder: a row passes its own ID, the
     /// strip after the last row passes nil. A drop is accepted only when every
-    /// payload is a queued episode and they name one episode (the row's drag
-    /// vends exactly one); arbitrary text, unknown IDs and mixed payloads are
-    /// refused with the order untouched.
+    /// payload is a queued episode (or a group with a queued member) and they
+    /// name one episode (the row's drag vends exactly one); arbitrary text,
+    /// unknown IDs and mixed payloads are refused with the order untouched.
     @discardableResult
     func dropLarderEpisodes(_ payload: [String], before destinationID: String?) -> Bool {
         let dragged = Set(payload)
         guard dragged.count == 1, let draggedID = dragged.first,
-              podcastQueueIDs.contains(draggedID) else { return false }
+              !logicalMemberIDs(draggedID).isDisjoint(with: podcastQueueIDs) else { return false }
         guard let destinationID else { return moveLarderEpisodeToEnd(draggedID) }
         return moveLarderEpisode(draggedID, before: destinationID)
     }
 
-    /// Moves a durable entry before another. Returns false for a payload
-    /// that is not one of the Larder's episodes or a no-op destination, so the
-    /// drop handler can refuse it rather than claiming a move that never
-    /// happened.
+    /// Requests a move of a durable entry (every queued member of its group) before another.
+    /// Returns false for a payload that is not one of the Larder's episodes or a destination
+    /// that is the entry itself, so the drop handler can refuse it rather than claiming a move
+    /// that was never requested. True means the move was started: the order and `.custom` show
+    /// at once and the durable move is awaited in `reorderLarder`'s steps.
     @discardableResult
     func moveLarderEpisode(_ episodeID: String, before destinationID: String) -> Bool {
-        guard episodeID != destinationID,
-              let source = podcastQueueIDs.firstIndex(of: episodeID),
-              let destination = podcastQueueIDs.firstIndex(of: destinationID) else { return false }
-        // A drag is an explicit custom order. Leaving a calculated sort
-        // selected would immediately redraw the listener's manual move away.
-        larderSort = .custom
-        moveEpisodeInUpNext(
-            from: source,
-            to: Self.larderInsertionIndex(source: source, destination: destination)
-        )
-        return true
+        let members = logicalMemberIDs(episodeID)
+        let destinations = logicalMemberIDs(destinationID)
+        guard members.isDisjoint(with: destinations),
+              !members.isDisjoint(with: podcastQueueIDs),
+              !destinations.isDisjoint(with: podcastQueueIDs) else { return false }
+        // Land after whatever precedes the destination once the movers leave their places.
+        let rest = podcastQueueIDs.filter { !members.contains($0) }
+        guard let first = rest.firstIndex(where: destinations.contains) else { return false }
+        return startLarderReorder(moving: episodeID, after: first > 0 ? rest[first - 1] : nil)
     }
 
-    /// Moves a durable entry to the end. The tail strip below the last row
-    /// passes the queue's count, which `larderInsertionIndex` reads as "after
-    /// the last row".
+    /// Requests a move of a durable entry to the end: the tail strip below the last row.
     @discardableResult
     func moveLarderEpisodeToEnd(_ episodeID: String) -> Bool {
-        guard let source = podcastQueueIDs.firstIndex(of: episodeID) else { return false }
-        larderSort = .custom
-        moveEpisodeInUpNext(
-            from: source,
-            to: Self.larderInsertionIndex(source: source, destination: podcastQueueIDs.count)
-        )
-        return true
+        let members = logicalMemberIDs(episodeID)
+        guard !members.isDisjoint(with: podcastQueueIDs),
+              let last = podcastQueueIDs.last(where: { !members.contains($0) }) else { return false }
+        return startLarderReorder(moving: episodeID, after: last)
     }
 
-    /// The insertion index a drop is asking for. `destination` is the index
-    /// of the row the dragged episode lands before, or the queue's count for
-    /// the tail strip. The answer is in post-removal terms, which is what
-    /// `moveEpisodeInUpNext` and the store expect: a tail drop answers with
-    /// the position after the remaining rows, which is that queue's count.
+    /// Moves a row one or more visible rows earlier (negative) or later. The anchor is the
+    /// visible neighbour row, so hidden entries and the playing episode are skipped and never
+    /// become the destination.
+    func moveLarderEpisode(_ episodeID: String, by offset: Int) {
+        let rows = larderUpcomingEpisodeIDs
+        guard offset != 0,
+              let source = rows.firstIndex(of: episodeID) ?? rows.firstIndex(of: logicalRepresentativeID(episodeID))
+        else { return }
+        let target = source + offset
+        guard rows.indices.contains(target) else { return }
+        let anchor: String? = offset < 0 ? (target > 0 ? rows[target - 1] : nil) : rows[target]
+        startLarderReorder(moving: episodeID, after: anchor)
+    }
+
+    /// The insertion index a drop is asking for in post-removal terms: `destination` is the index
+    /// of the row the dragged episode lands before, or the queue's count for the tail strip.
     static func larderInsertionIndex(source: Int, destination: Int) -> Int {
         source < destination ? destination - 1 : destination
     }
 
-    func moveLarderEpisode(_ episodeID: String, by offset: Int) {
-        guard let source = podcastQueueIDs.firstIndex(of: episodeID) else { return }
-        let destination = source + offset
-        guard podcastQueueIDs.indices.contains(destination),
-              podcastQueueIDs[destination] != currentPodcastEpisodeID else { return }
+    /// Shows the reorder now and starts its awaited durable move. Always true: the caller has
+    /// already validated the payload.
+    @discardableResult
+    private func startLarderReorder(moving: String, after anchor: String?) -> Bool {
+#if canImport(WiltedProducer)
+        let ticket = beginLarderReorder(moving: moving, after: anchor)
+        Task { [weak self] in _ = await self?.finishLarderReorder(ticket) }
+#else
         larderSort = .custom
-        moveEpisodeInUpNext(from: source, to: destination)
+#endif
+        return true
     }
 
-    func moveEpisodeInUpNext(from source: Int, to destination: Int) {
 #if canImport(WiltedProducer)
-        guard let playback else {
-            playbackOperationStatus = "The Larder order could not be saved."
-            return
-        }
-        playbackOperationStatus = "Reordering Larder…"
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await self.larderSortWriteHookForTesting?()
-                try await playback.movePodcastQueueEpisode(from: source, to: destination)
-                await self.refreshPodcastQueueState()
-                self.playbackOperationStatus = nil
-            } catch {
-                await self.refreshPodcastQueueState()
-                self.playbackOperationStatus = "The Larder order could not be saved."
+    /// One accepted Larder reorder: what to ask the store.
+    struct LarderReorderTicket {
+        let moving: [ItemID]
+        let anchors: [ItemID]?
+    }
+
+    /// What a reorder came to: the store's answer, or a failure to reach or save to the store.
+    /// A failure is not a queue precondition failing, so callers can tell them apart.
+    enum LarderReorderOutcome: Equatable {
+        case result(PodcastQueueMoveResult)
+        case failed
+
+        /// The same answer in the phone-intent host's vocabulary.
+        var moveOutcome: WiltedMacQueueMoveOutcome {
+            switch self {
+            case .result(let result): .result(result)
+            case .failed: .failed
             }
         }
-#endif
     }
+
+    /// The awaited Larder reorder for callers that only need the store's answer: a failure
+    /// answers `.notApplicable(.stale)`. The phone path uses `reorderLarderOutcome`.
+    func reorderLarder(moving: String, after: String?) async -> PodcastQueueMoveResult {
+        switch await reorderLarderOutcome(moving: moving, after: after) {
+        case .result(let result): result
+        case .failed: .notApplicable(.stale)
+        }
+    }
+
+    /// The one awaited Larder reorder: moves every queued member of `moving`'s group after the
+    /// last queued member of `after`'s group (the head when `after` is nil) in one durable save.
+    /// The `.custom` sort and the optimistic order show at once (W-INV-040); the call awaits the
+    /// store, adopts the order it returns, and restores the sort and order from before the run of
+    /// overlapping reorders when every one of them was refused.
+    func reorderLarderOutcome(moving: String, after: String?) async -> LarderReorderOutcome {
+        await finishLarderReorder(beginLarderReorder(moving: moving, after: after))
+    }
+
+    /// The synchronous half of `reorderLarder`: sets `.custom` and the optimistic order, fences
+    /// older queue refreshes, and marks the reorder in flight until `finishLarderReorder`.
+    func beginLarderReorder(moving: String, after: String?) -> LarderReorderTicket {
+        let movers = logicalMemberIDs(moving)
+        let anchors = after.map(logicalMemberIDs)
+        let ticket = LarderReorderTicket(moving: Self.itemIDs(movers), anchors: anchors.map(Self.itemIDs))
+        if larderReorderInFlight == 0 {
+            larderReorderBaseline = (larderSort, podcastQueueIDs)
+            larderReorderRunLanded = false
+        }
+        // A reorder is an explicit custom order. Leaving a calculated sort selected would
+        // immediately redraw the listener's manual move away.
+        larderSort = .custom
+        if let order = Self.larderOrder(
+            podcastQueueIDs, moving: movers, after: anchors, current: currentPodcastEpisodeID) {
+            podcastQueueIDs = order
+        }
+        podcastQueueRefreshGeneration &+= 1
+        larderReorderInFlight += 1
+        playbackOperationStatus = "Reordering Larder…"
+        return ticket
+    }
+
+    /// The awaited half of `reorderLarder`.
+    func finishLarderReorder(_ ticket: LarderReorderTicket) async -> LarderReorderOutcome {
+        var outcome: LarderReorderOutcome = .result(.notApplicable(.notQueued))
+        if !ticket.moving.isEmpty {
+            do {
+                try await larderSortWriteHookForTesting?()
+                guard let playback else { throw PodcastQueueMoveUnavailable() }
+                outcome = .result(try await playback.movePodcastQueueEntries(ticket.moving, afterAny: ticket.anchors))
+            } catch {
+                outcome = .failed
+            }
+        }
+        larderReorderInFlight -= 1
+        // Refreshes that read before this move landed must not publish after it.
+        podcastQueueRefreshGeneration &+= 1
+        let settled = larderReorderInFlight == 0
+        let refused: Bool
+        switch outcome {
+        case .result(.moved(let order)):
+            larderReorderRunLanded = true
+            refused = false
+            if settled { podcastQueueIDs = order.map(\.rawValue) }
+        case .result(.unchanged):
+            larderReorderRunLanded = true
+            refused = false
+        case .result(.notApplicable), .failed:
+            refused = true
+        }
+        // Restore only when every overlapping move failed; otherwise the durable order stands.
+        // A sort the listener chose while the moves were in flight supersedes the baseline.
+        if settled, refused, !larderReorderRunLanded, larderSort == .custom,
+           let baseline = larderReorderBaseline {
+            podcastQueueIDs = baseline.order
+            larderSort = baseline.sort
+        }
+        if settled { larderReorderBaseline = nil }
+        if settled { await refreshPodcastQueueState() }
+        if refused {
+            playbackOperationStatus = outcome == .failed
+                ? "The Larder order could not be saved."
+                : "The Larder changed; nothing was moved."
+        } else if settled {
+            playbackOperationStatus = nil
+        }
+        return outcome
+    }
+
+    private struct PodcastQueueMoveUnavailable: Error {}
+
+    private nonisolated static func itemIDs(_ raw: Set<String>) -> [ItemID] {
+        raw.sorted().compactMap { try? ItemID(rawValue: $0) }
+    }
+
+    /// The order the list shows while the durable move runs, or nil when the move cannot be
+    /// previewed from this snapshot (the store then decides alone).
+    nonisolated static func larderOrder(
+        _ queue: [String], moving: Set<String>, after anchors: Set<String>?, current: String?
+    ) -> [String]? {
+        let movers = queue.filter { moving.contains($0) }
+        guard !movers.isEmpty else { return nil }
+        if let current, moving.contains(current) { return nil }
+        var rest = queue.filter { !moving.contains($0) }
+        let insertion: Int
+        if let anchors {
+            guard anchors.isDisjoint(with: moving),
+                  let last = rest.lastIndex(where: { anchors.contains($0) }) else { return nil }
+            insertion = last + 1
+        } else {
+            insertion = 0
+        }
+        rest.insert(contentsOf: movers, at: insertion)
+        return rest
+    }
+#endif
 
     // MARK: - Articles and books in the Larder list
 
@@ -471,4 +596,33 @@ extension WiltedMacModel {
         )
     }
 
+}
+
+/// The state of a run of overlapping Larder reorders, held in one stored model property.
+struct WiltedMacLarderReorderRun {
+    /// Reorders whose optimistic order is shown but whose durable move has not returned. A
+    /// queue refresh publishes nothing while this is above zero, so an older read cannot redraw
+    /// the listener's order away (W-INV-040).
+    var inFlight = 0
+    /// The sort and order captured when the first overlapping reorder began, kept until the
+    /// last one settles. A refused run restores from it, so a second failure cannot restore the
+    /// `.custom` sort the first move already set.
+    var baseline: (sort: WiltedMacLarderSort, order: [String])?
+    /// Whether any reorder in the current run landed (or already matched) durably.
+    var landed = false
+}
+
+extension WiltedMacModel {
+    var larderReorderInFlight: Int {
+        get { larderReorderRun.inFlight }
+        set { larderReorderRun.inFlight = newValue }
+    }
+    var larderReorderBaseline: (sort: WiltedMacLarderSort, order: [String])? {
+        get { larderReorderRun.baseline }
+        set { larderReorderRun.baseline = newValue }
+    }
+    var larderReorderRunLanded: Bool {
+        get { larderReorderRun.landed }
+        set { larderReorderRun.landed = newValue }
+    }
 }

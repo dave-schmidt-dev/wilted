@@ -509,6 +509,7 @@ final class WiltedMacModel {
     /// store read per turn. The flag makes the refresh that a sort caused
     /// decline to start another one.
     var isApplyingLarderSort = false
+    @ObservationIgnored var larderReorderRun = WiltedMacLarderReorderRun() // see its type
     /// Durable Larder admissions whose write raised. Kept in memory for the
     /// process's lifetime so the next reload can retry them; a relaunch
     /// re-derives arrivals from the store, and the failure was about this

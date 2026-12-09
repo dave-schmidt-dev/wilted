@@ -102,6 +102,13 @@ public struct WorkTicket: Codable, Equatable, Sendable {
     }
 }
 
+extension WorkTicket {
+    /// How many worker attempts an interrupted preparation may spend before
+    /// reconciliation fails it. Deferral resumes do not count; see
+    /// `LocalLibraryStore.reconcileWorkTickets`.
+    public static let maximumPreparationWorkerAttempts = 3
+}
+
 /// Named reasons `reconcileWorkTickets` can fail a ticket outright, distinct
 /// from `PodcastDownloadFailureKind`: that vocabulary classifies why a
 /// download's bytes stopped; this one names why reconciliation itself gave

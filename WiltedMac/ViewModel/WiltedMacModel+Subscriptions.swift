@@ -452,9 +452,30 @@ extension WiltedMacModel {
     func prepareFeedArticle(_ url: URL) async throws -> ItemID {
         guard let coordinator else { throw ArticlePreparationError.failed("The local larder is unavailable.") }
         let subject = try ItemID.derive(from: url).rawValue
-        let sequence = consumePreparationRequest(for: subject, kind: .articlePreparation)
-        try await preparationGate.admit(sequence: sequence)
+        let admission = reservePreparationAdmission(for: subject)
+        let sequence = admission.sequence
+        guard await recordQueuedPreparation(kind: .articlePreparation, subjectID: subject, sequence: sequence) else {
+            preparationGate.discard(admission.reservation)
+            throw ArticlePreparationError.failed(Self.articlePreparationNotSavedDetail)
+        }
+        do {
+            try await preparationGate.admit(admission.reservation)
+        } catch {
+            // Cancelled while queued: no attempt was spent, and the ticket says so.
+            await recordWorkTicketTransition(
+                kind: .articlePreparation, subjectID: subject, requestSequence: sequence, state: .cancelled
+            )
+            throw error
+        }
         defer { preparationGate.release() }
+        guard await recordRunningPreparation(kind: .articlePreparation, subjectID: subject, sequence: sequence) != nil else {
+            await recordWorkTicketTransition(
+                kind: .articlePreparation, subjectID: subject, requestSequence: sequence,
+                state: .failed, failureKind: PodcastDownloadFailureKind.retryable.rawValue,
+                lastFailureMessage: Self.articlePreparationNotSavedDetail
+            )
+            throw ArticlePreparationError.failed(Self.articlePreparationNotSavedDetail)
+        }
         do {
             let id = try await coordinator.prepareArticle(url: url) { [weak self] detail in
                 Task { @MainActor in self?.podcastOperationMessage = "Preparing article: \(detail)" }
