@@ -117,6 +117,11 @@ struct PendingDecision: Identifiable, Equatable, Sendable {
     var isSent = false
     /// When the transport accepted this decision during the current launch.
     var sentAt: Date?
+    /// True from the moment a send is claimed until it is accepted or fails, so only one writer sends
+    /// this decision at a time. Never saved: a relaunch starts with nothing in flight.
+    var isSending = false
+    /// True while the last attempt to save this decision to the outbox failed; it is not sent until saved.
+    var saveFailed = false
     var confirmationStart: Date { sentAt ?? intent.createdAt }
     /// A decision the listener did not make (an episode that played to its end): sent and tracked like
     /// any other, but it changes nothing on screen and says nothing on the row; the row follows the Mac.

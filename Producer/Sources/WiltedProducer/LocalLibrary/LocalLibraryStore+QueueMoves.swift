@@ -34,11 +34,16 @@ extension LocalLibraryStore {
     ///
     /// Movers keep their existing durable relative order, every non-moving entry keeps its
     /// durable relative position, and `currentEpisodeID` is never changed.
+    ///
+    /// With `receiptMarker`, a `.moved` or `.unchanged` answer also marks the phone reorder's begun
+    /// receipt as moved in the same save, so a replayed reorder never moves again. A refusal marks
+    /// nothing.
     public func movePodcastQueueEntries(
         _ moving: [ItemID],
-        afterAny anchors: [ItemID]?
+        afterAny anchors: [ItemID]?,
+        receiptMarker: DecisionReorderMarker? = nil
     ) throws -> PodcastQueueMoveResult {
-        try stagePodcastQueueEntriesMove(moving, afterAny: anchors)
+        try stagePodcastQueueEntriesMove(moving, afterAny: anchors, receiptMarker: receiptMarker)
     }
 
     /// Replaces the durable queue order in one save when the durable queue still matches
@@ -54,6 +59,7 @@ extension LocalLibraryStore {
     func stagePodcastQueueEntriesMove(
         _ moving: [ItemID],
         afterAny anchors: [ItemID]?,
+        receiptMarker: DecisionReorderMarker? = nil,
         contextFactory: (@Sendable () throws -> ModelContext)? = nil
     ) throws -> PodcastQueueMoveResult {
         let context = try contextFactory?() ?? ModelContext(container)
@@ -87,6 +93,11 @@ extension LocalLibraryStore {
 
         reordered.insert(contentsOf: queuedMovers, at: insertionIndex)
         guard reordered != snapshot.order else {
+            // The placement already holds; the step is still done, so the replay must not move again.
+            if let receiptMarker {
+                try Self.stageDecisionReorderMarker(receiptMarker, in: context)
+                if context.hasChanges { try context.save() }
+            }
             return .unchanged
         }
 
@@ -95,6 +106,9 @@ extension LocalLibraryStore {
             recordsByID: snapshot.recordsByID,
             currentEpisodeID: snapshot.currentEpisodeID
         )
+        if let receiptMarker {
+            try Self.stageDecisionReorderMarker(receiptMarker, in: context)
+        }
         try context.save()
         return .moved(reordered)
     }

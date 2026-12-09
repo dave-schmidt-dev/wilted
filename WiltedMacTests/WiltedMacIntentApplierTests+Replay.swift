@@ -125,18 +125,21 @@ extension WiltedMacIntentApplierTests {
         XCTAssertNil(saved)
     }
 
-    func testAnIntentBegunButNeverAnsweredIsRejectedNotReapplied() async throws {
-        let directory = wiltedTemporaryDirectory("intent-applier-crash")
-        let at = clock
-        let ledger = WiltedMacIntentLedger(fileURL: directory.appendingPathComponent("ledger.json"), now: { at })
-        _ = try await ledger.recordIfNew("k-5")
-        let r = rig(directory: directory)
-        r.host.states[ids[0]] = .live(queued: false, started: false)
+    func testAnIntentBegunButNeverAnsweredResumesItsEffectAndPublishesTheStoredOutcome() async throws {
+        let receipts = InMemoryDecisionIntentReceipts()
+        let host = FakeDecisionHost()
+        host.decisionReceipts = receipts
+        host.states[ids[0]] = .live(queued: false, started: false)
+        let keep = try intent(.keep(entryID: ids[0]), id: "k-5")
+        // An earlier run wrote the begun receipt, then died before any answer was saved.
+        _ = try await receipts.beginDecisionIntentReceipt(
+            keep, outcome: .applied(for: keep, at: clock), completed: false, now: clock)
+        let r = rig(host: host)
 
-        try await r.applier.apply(intent(.keep(entryID: ids[0]), id: "k-5"))
+        try await r.applier.apply(keep)
 
-        XCTAssertEqual(r.host.calls, [])
+        XCTAssertEqual(host.calls, ["keep item-a"], "the owed effect runs once on the replay")
         let published = try await outcomes(r)
-        XCTAssertEqual(published.first?.reason, IntentOutcome.reasonFailed)
+        XCTAssertEqual(published.first?.disposition, .applied, "the stored outcome is the one published")
     }
 }

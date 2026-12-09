@@ -155,6 +155,8 @@ extension WiltedMacModel {
     struct LarderReorderTicket {
         let moving: [ItemID]
         let anchors: [ItemID]?
+        /// The phone reorder's begun receipt, which the store marks in the move's own save.
+        var receiptMarker: DecisionReorderMarker?
     }
 
     /// What a reorder came to: the store's answer, or a failure to reach or save to the store.
@@ -186,16 +188,19 @@ extension WiltedMacModel {
     /// The `.custom` sort and the optimistic order show at once (W-INV-040); the call awaits the
     /// store, adopts the order it returns, and restores the sort and order from before the run of
     /// overlapping reorders when every one of them was refused.
-    func reorderLarderOutcome(moving: String, after: String?) async -> LarderReorderOutcome {
-        await finishLarderReorder(beginLarderReorder(moving: moving, after: after))
+    func reorderLarderOutcome(
+        moving: String, after: String?, receiptMarker: DecisionReorderMarker? = nil
+    ) async -> LarderReorderOutcome {
+        await finishLarderReorder(beginLarderReorder(moving: moving, after: after, receiptMarker: receiptMarker))
     }
 
     /// The synchronous half of `reorderLarder`: sets `.custom` and the optimistic order, fences
     /// older queue refreshes, and marks the reorder in flight until `finishLarderReorder`.
-    func beginLarderReorder(moving: String, after: String?) -> LarderReorderTicket {
+    func beginLarderReorder(moving: String, after: String?, receiptMarker: DecisionReorderMarker? = nil) -> LarderReorderTicket {
         let movers = logicalMemberIDs(moving)
         let anchors = after.map(logicalMemberIDs)
-        let ticket = LarderReorderTicket(moving: Self.itemIDs(movers), anchors: anchors.map(Self.itemIDs))
+        let ticket = LarderReorderTicket(
+            moving: Self.itemIDs(movers), anchors: anchors.map(Self.itemIDs), receiptMarker: receiptMarker)
         if larderReorderInFlight == 0 {
             larderReorderBaseline = (larderSort, podcastQueueIDs)
             larderReorderRunLanded = false
@@ -220,7 +225,8 @@ extension WiltedMacModel {
             do {
                 try await larderSortWriteHookForTesting?()
                 guard let playback else { throw PodcastQueueMoveUnavailable() }
-                outcome = .result(try await playback.movePodcastQueueEntries(ticket.moving, afterAny: ticket.anchors))
+                outcome = .result(try await playback.movePodcastQueueEntries(
+                    ticket.moving, afterAny: ticket.anchors, receiptMarker: ticket.receiptMarker))
             } catch {
                 outcome = .failed
             }

@@ -32,6 +32,11 @@ enum WiltedMacQueueMoveOutcome: Equatable {
 /// requested state. Nothing here writes producer state directly (W-INV-005).
 @MainActor
 protocol WiltedMacDecisionHost: AnyObject {
+    /// The durable write-ahead receipt ledger for generic decisions; nil keeps them in memory only.
+    var decisionReceipts: (any DecisionIntentReceipting)? { get }
+    /// What `applyOwnerIntent` would answer, decided without changing anything; nil when the host
+    /// has no dated path for the intent. `.applied` means the effect would go ahead.
+    func preflightOwnerIntent(_ intent: LibraryIntent) async -> WiltedMacDatedDecisionResult?
     func applyOwnerIntent(_ intent: LibraryIntent) async -> WiltedMacDatedDecisionResult?
     func decisionState(of entryID: ItemID) -> WiltedMacDecisionEntryState
     func keepEntry(_ entryID: ItemID) async -> Bool
@@ -44,6 +49,12 @@ protocol WiltedMacDecisionHost: AnyObject {
     /// when nil, in one awaited durable save. `.moved` and `.unchanged` have recorded the entry's
     /// owner Keep; `.notApplicable` changed nothing; `.failed` is a store or Keep failure.
     func reorderQueueEntry(_ entryID: ItemID, after anchor: ItemID?) async -> WiltedMacQueueMoveOutcome
+    /// The same move for a receipted phone reorder: the store marks the reorder's begun receipt in the
+    /// move's own save, and a resumed reorder (`moveCompleted`) skips the move and only records the
+    /// owner Keep, dated at the intent's original choice time.
+    func reorderQueueEntry(
+        _ entryID: ItemID, after anchor: ItemID?, receipt: WiltedMacReorderReceipt?
+    ) async -> WiltedMacQueueMoveOutcome
     /// Classifies `url` and, when it is a podcast feed with audio, subscribes through the model's
     /// subscription intake; answers what became of it. Persists nothing unless it answers `.added`.
     func subscribeFeed(_ url: URL) async -> WiltedMacAddResult
@@ -58,7 +69,23 @@ protocol WiltedMacDecisionHost: AnyObject {
     func commitNewEpisodeIntent(_ intent: LibraryIntent, decidedAt: Date) async -> IntentOutcome?
 }
 
+/// The receipt facts a reorder needs: the intent (its id names the begun receipt the move's save
+/// marks; its time dates the owner Keep) and whether the receipt already shows the move landed.
+struct WiltedMacReorderReceipt: Equatable, Sendable {
+    let intent: LibraryIntent
+    let moveCompleted: Bool
+
+    var marker: DecisionReorderMarker { DecisionReorderMarker(intentID: intent.id) }
+}
+
 extension WiltedMacDecisionHost {
+    var decisionReceipts: (any DecisionIntentReceipting)? { nil }
+    func preflightOwnerIntent(_ intent: LibraryIntent) async -> WiltedMacDatedDecisionResult? { nil }
+    func reorderQueueEntry(
+        _ entryID: ItemID, after anchor: ItemID?, receipt: WiltedMacReorderReceipt?
+    ) async -> WiltedMacQueueMoveOutcome {
+        await reorderQueueEntry(entryID, after: anchor)
+    }
     func applyOwnerIntent(_ intent: LibraryIntent) async -> WiltedMacDatedDecisionResult? { nil }
     func recordAdFeedback(_ intent: LibraryIntent) async -> Bool { false }
     func commitNewEpisodeIntent(_ intent: LibraryIntent, decidedAt: Date) async -> IntentOutcome? { nil }
@@ -98,7 +125,7 @@ actor WiltedMacIntentOutcomeBook {
     typealias Writer = @Sendable (Data, URL) throws -> DurableFile.ReplacementResult
 
     private let fileURL: URL?
-    private let now: @Sendable () -> Date
+    let now: @Sendable () -> Date
     private let writeBytes: Writer
     private var entries: [String: Entry] = [:]
 
@@ -160,12 +187,15 @@ actor WiltedMacIntentOutcomeBook {
 /// Applies the phone's decision intents (`keep`, `skip`, `markDone`, `removeFromLarder`, `restore`, `reorder`,
 /// `subscribe`, `addArticle`, `addLink`) on the Mac and answers each with an `IntentOutcome`.
 ///
-/// An intent id goes into the ledger before anything is applied, so it is applied at most once
-/// even across a restart. An intent older than `IntentRetention.maximumAge` is answered `expired`
-/// and not applied; an entry the Mac does not know is answered `unknownEntry`; a state the
-/// decision cannot apply to is `notApplicable`; a model call that did not take is `failed`. The
-/// outcome is saved, then published; when publishing fails `apply` throws so the sink retries,
-/// and the retry republishes the saved outcome without applying again.
+/// A phone decision on an entry (`keep`, `skip`, `markDone`, `removeFromLarder`, `restore`,
+/// `reorder`) is receipted write-ahead in the producer store; see `WiltedMacIntentApplier+Receipts`.
+/// The add flows keep the older ledger: an id goes into it before anything is applied, so it is
+/// applied at most once even across a restart.
+///
+/// An intent older than `IntentRetention.maximumAge` is answered `expired` and not applied; an
+/// entry the Mac does not know is answered `unknownEntry`; a state the decision cannot apply to is
+/// `notApplicable`. The outcome is saved, then published; when publishing fails `apply` throws so
+/// the sink retries, and the retry republishes the saved outcome without applying again.
 ///
 /// The poller hands over intents one at a time, in order, so reorders see earlier keeps.
 @MainActor
@@ -177,13 +207,15 @@ final class WiltedMacIntentApplier {
     static let reasonIsAFeed = "isAFeed"
     static let reasonNoAudio = "noAudio"
 
-    private weak var host: (any WiltedMacDecisionHost)?
-    private let ledger: WiltedMacIntentLedger
-    private let book: WiltedMacIntentOutcomeBook
-    private let transport: any LibraryTransport
+    weak var host: (any WiltedMacDecisionHost)?
+    let ledger: WiltedMacIntentLedger
+    let book: WiltedMacIntentOutcomeBook
+    let transport: any LibraryTransport
+    /// Used when the host has no durable receipt ledger (tests, fixtures).
+    let fallbackReceipts = InMemoryDecisionIntentReceipts()
     private let headlineCatalog: WiltedMacHeadlineCatalogStore?
-    private let now: @Sendable () -> Date
-    private let onApplied: (@MainActor () -> Void)?
+    let now: @Sendable () -> Date
+    let onApplied: (@MainActor () -> Void)?
     private let onHeadlineCommandApplied: (@MainActor () -> Void)?
     private let listenNextHandler: (@MainActor (LibraryIntent) async throws -> IntentOutcome)?
     private let notebookEntryHandler: (@MainActor (LibraryNotebookEntry, WiltedMacNotebookWriteAuthority) async throws -> Bool)?
@@ -236,6 +268,10 @@ final class WiltedMacIntentApplier {
         }
         if case .setNotebookEntry = intent.action {
             try await applyNotebookEntry(intent)
+            return
+        }
+        if Self.isReceiptedDecision(intent.action) {
+            try await applyReceiptedDecision(intent)
             return
         }
         if let saved = await book.entry(for: intent.id) {
@@ -377,8 +413,14 @@ final class WiltedMacIntentApplier {
         try await publish(outcome)
     }
 
-    private func publish(_ outcome: IntentOutcome) async throws {
-        try await transport.publishIntentOutcome(outcome)
+    /// Publishes through the batched call, so the caller sees this outcome's own failure. A failed
+    /// publish throws: the sink forgets the intent and the next poll republishes the saved outcome.
+    func publish(_ outcome: IntentOutcome) async throws {
+        switch try await transport.publishIntentOutcomes([outcome])[outcome.intentID] {
+        case .success?: break
+        case let .failure(error)?: throw error
+        case nil: throw LibraryTransportError.transport("the outcome was not acknowledged")
+        }
         try await book.markPublished(outcome.intentID)
     }
 
@@ -428,73 +470,8 @@ final class WiltedMacIntentApplier {
             // Feedback belongs to an episode that may have left the Larder already.
             return try result(await host.recordAdFeedback(intent))
         default:
-            break
-        }
-        let entryID = intent.action.entryID
-        if let dated = await host.applyOwnerIntent(intent) {
-            switch dated {
-            case .applied: return try applied()
-            case .superseded: return try rejected("superseded")
-            case .failed: return try rejected(IntentOutcome.reasonFailed)
-            case .notApplicable: return try rejected(IntentOutcome.reasonNotApplicable)
-            }
-        }
-        let state = host.decisionState(of: entryID)
-        if state == .unknown {
-            // Only Remove can be satisfied by a terminal durable row that
-            // has already left the live projection. Other unknown actions fail.
-            if case .removeFromLarder = intent.action, await host.removeEntryFromLarder(entryID) {
-                return try applied()
-            }
-            return try rejected(IntentOutcome.reasonUnknownEntry)
-        }
-        let notApplicable = IntentOutcome.reasonNotApplicable
-
-        switch intent.action {
-        case .keep:
-            switch state {
-            // A queued entry is still sent through the model: the phone's Keep is the
-            // owner's own decision, and it turns a policy-kept entry into a manual one.
-            case .live: return try result(await host.keepEntry(entryID))
-            default: return try rejected(notApplicable)
-            }
-        case .skip:
-            switch state {
-            case .retired: return try result(await host.skipEntry(entryID))
-            // A queued entry is one the Mac kept; Skip belongs to New only.
-            case .live(queued: false, _): return try result(await host.skipEntry(entryID))
-            default: return try rejected(notApplicable)
-            }
-        case .markDone:
-            switch state {
-            case .retired: return try result(await host.markEntryDone(entryID))
-            // The listening may have happened on the phone, which the Mac's own saved position
-            // cannot show, so any live entry the phone marks done is completed here.
-            case .live: return try result(await host.markEntryDone(entryID))
-            default: return try rejected(notApplicable)
-            }
-        case .removeFromLarder:
-            switch state {
-            case .live(queued: true, _): return try result(await host.removeEntryFromLarder(entryID))
-            // Already off the Larder, retired or not: the phone's aim is met.
-            case .live(queued: false, _), .retired, .dismissed: return try result(await host.removeEntryFromLarder(entryID))
-            default: return try rejected(notApplicable)
-            }
-        case .restore:
-            return try result(await host.restoreEntry(entryID))
-        case let .reorder(_, afterEntryID):
-            guard case .live(queued: true, _) = state else { return try rejected(notApplicable) }
-            switch await host.reorderQueueEntry(entryID, after: afterEntryID) {
-            case .result(.moved), .result(.unchanged): return try applied()
-            case .result(.notApplicable): return try rejected(notApplicable)
-            case .failed: return try rejected(IntentOutcome.reasonFailed)
-            }
-        case .unsupported:
-            return try rejected(IntentOutcome.reasonUnsupportedAction)
-        case .requestMedia, .mediaCached, .subscribe, .addArticle, .addLink, .adFeedback,
-             .decideNewEpisode, .listenNext, .requestBulletinAudio, .cancelListenNext,
-             .setHeadlineSaved, .setHeadlinePublisherMuted, .setNotebookEntry, .setShowStartOffset, .setShowPlaybackSpeed:
-            return try rejected(notApplicable)
+            // The receipted decisions never reach here; any other action has nothing to apply.
+            return try rejected(IntentOutcome.reasonNotApplicable)
         }
     }
 
