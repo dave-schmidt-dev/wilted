@@ -51,7 +51,7 @@ extension PlaybackController {
         guard let revision = currentRevision, let itemID, let revisionID, let sessionID else {
             throw PlaybackControllerError.noLoadedRevision
         }
-        let livePosition = clamp(backend.currentTime)
+        let livePosition = retainedTransportPosition.map(clamp) ?? clamp(backend.currentTime)
         if let requestID = listenNextRequestID {
             positionSeconds = livePosition
             isPlaying = backend.isPlaying || speechHeld
@@ -81,7 +81,7 @@ extension PlaybackController {
             deviceID: deviceID,
             updatedAt: Timestamp(stamp)
         )
-        await checkpointWriteGateForTesting?()
+        try await checkpointWriteGateForTesting?()
         try await store.save(playback: state)
         lastWritten = (state.sessionID, state.positionSeconds, state.completed, state.intent, stamp)
         stageSpeedInterval(endingAt: positionSeconds)

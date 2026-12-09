@@ -6,13 +6,15 @@ import XCTest
 @testable import WiltediOS
 
 /// Records every call so a test can assert what the player asked of the engine.
-private final class PlayerFakeEngine: ListenerAudioEngine, LibraryRateAdjustable, LibraryCompletingAudioEngine, @unchecked Sendable {
+final class PlayerFakeEngine: ListenerAudioEngine, LibraryRateAdjustable, LibraryRunAwareCompletingAudioEngine, @unchecked Sendable {
     private let lock = NSLock()
     private var _currentTime = 0.0
     private var _isPlaying = false
     private var handler: (@Sendable (UInt64, Bool) -> Void)?
+    private var runHandler: (@Sendable (UInt64, UInt64?, Bool) -> Void)?
     private var legacyHandler: (@Sendable (UInt64) -> Void)?
     private var generation: UInt64 = 0
+    private var playbackRunID: UInt64?
     var duration = 600.0
     var rate: Float = 1
     var refusePlay = false
@@ -44,14 +46,40 @@ private final class PlayerFakeEngine: ListenerAudioEngine, LibraryRateAdjustable
     func pause() { pauseCount += 1; isPlaying = false }
     func installCompletionHandler(_ handler: @escaping @Sendable (UInt64, Bool) -> Void) { self.handler = handler }
     func installCompletionHandler(_ handler: @escaping @Sendable (UInt64) -> Void) { self.legacyHandler = handler }
+    func installCompletionHandler(_ handler: @escaping @Sendable (UInt64, UInt64?, Bool) -> Void) { runHandler = handler }
+    func setPlaybackRunID(_ runID: UInt64?) -> Bool { playbackRunID = runID; return true }
+    func consumeSuccessfulCompletion(for runID: UInt64) -> Bool { false }
+    var activeRunID: UInt64? { playbackRunID }
 
     /// The file played out: the engine stops and reports the load it finished.
-    func finishNaturally(reporting reported: UInt64? = nil, successfully: Bool = true) {
+    func finishNaturally(reporting reported: UInt64? = nil, reportingRun run: UInt64? = nil, successfully: Bool = true) {
         isPlaying = false
         currentTime = duration
         let gen = reported ?? generation
+        let runID: UInt64?
+        if let run { runID = run } else { runID = playbackRunID }
+        runHandler?(gen, runID, successfully)
         handler?(gen, successfully)
         if successfully { legacyHandler?(gen) }
+    }
+
+    func queuedFinish(successfully: Bool = true) -> () -> Void {
+        isPlaying = false
+        currentTime = duration
+        let gen = generation
+        let runID = playbackRunID
+        let runCallback = runHandler
+        let callback = handler
+        let legacy = legacyHandler
+        return {
+            runCallback?(gen, runID, successfully)
+            callback?(gen, successfully)
+            if successfully { legacy?(gen) }
+        }
+    }
+
+    func reportCompletion(forRun runID: UInt64, successfully: Bool) {
+        runHandler?(generation, runID, successfully)
     }
 }
 
@@ -65,7 +93,7 @@ private final class FixedSpeedEngine: ListenerAudioEngine, @unchecked Sendable {
     func pause() { isPlaying = false }
 }
 
-private final class PlayerFakeSession: ListenerAudioSession, @unchecked Sendable {
+final class PlayerFakeSession: ListenerAudioSession, @unchecked Sendable {
     private(set) var activations = 0
     private(set) var deactivations = 0
     var failActivation = false
@@ -76,7 +104,7 @@ private final class PlayerFakeSession: ListenerAudioSession, @unchecked Sendable
     func deactivate() { deactivations += 1 }
 }
 
-private final class PlayerFakeNowPlaying: ListenerNowPlaying, @unchecked Sendable {
+final class PlayerFakeNowPlaying: ListenerNowPlaying, @unchecked Sendable {
     struct Update: Equatable { let title: String; let duration: Double; let position: Double; let rate: Double }
     private(set) var updates: [Update] = []
     private(set) var clears = 0
@@ -86,7 +114,7 @@ private final class PlayerFakeNowPlaying: ListenerNowPlaying, @unchecked Sendabl
     func clear() { clears += 1 }
 }
 
-@MainActor private final class PlayerFakeRemote: LibraryRemoteCommands {
+@MainActor final class PlayerFakeRemote: LibraryRemoteCommands {
     private(set) var handler: (@MainActor (LibraryRemoteCommand) -> Bool)?
     private(set) var installs = 0
     func install(handler: @escaping @MainActor (LibraryRemoteCommand) -> Bool) { installs += 1; self.handler = handler }
@@ -94,7 +122,7 @@ private final class PlayerFakeNowPlaying: ListenerNowPlaying, @unchecked Sendabl
     func setSkipIntervals(back: TimeInterval, forward: TimeInterval) { skipIntervals = (back, forward) }
 }
 
-@MainActor private final class PlayerFakeEvents: LibrarySessionEvents {
+@MainActor final class PlayerFakeEvents: LibrarySessionEvents {
     private var handler: (@MainActor (LibrarySessionEvent) -> Void)?
     func observe(_ handler: @escaping @MainActor (LibrarySessionEvent) -> Void) { self.handler = handler }
     func send(_ event: LibrarySessionEvent) { handler?(event) }
@@ -102,11 +130,11 @@ private final class PlayerFakeNowPlaying: ListenerNowPlaying, @unchecked Sendabl
 
 @MainActor
 final class LibraryPlayerTests: XCTestCase {
-    private let item = LibraryPlayer.Item(
+    let item = LibraryPlayer.Item(
         entryID: try! ItemID(rawValue: "entry-1"), title: "Episode One", showTitle: "Show",
         fileURL: URL(fileURLWithPath: "/nonexistent/wilted-player-test.mp3"))
 
-    private struct Rig {
+    struct Rig {
         let player: LibraryPlayer
         let engine: PlayerFakeEngine
         let session: PlayerFakeSession
@@ -115,7 +143,7 @@ final class LibraryPlayerTests: XCTestCase {
         let events: PlayerFakeEvents
     }
 
-    private func makeRig(
+    func makeRig(
         engine: PlayerFakeEngine = PlayerFakeEngine(), tick: Duration = .seconds(3600),
         engineStopGrace: Duration = LibraryPlayer.defaultEngineStopGrace
     ) -> Rig {
@@ -145,7 +173,7 @@ final class LibraryPlayerTests: XCTestCase {
         XCTAssertFalse(journal.contains(item.entryID.rawValue), "the journal hashes the item identifier")
     }
 
-    private func waitUntil(_ condition: @escaping @MainActor () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
+    func waitUntil(_ condition: @escaping @MainActor () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
         for _ in 0..<200 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(condition(), file: file, line: line)
     }
@@ -153,7 +181,7 @@ final class LibraryPlayerTests: XCTestCase {
     /// Runs every main-actor job queued so far. The fake engine's completion handler hops onto the main
     /// actor with a `Task`; a job queued after it runs after it, so once this returns that hop has been
     /// handled. For checks that a completion changed nothing, where there is no condition to wait for.
-    private func drainMainActor() async { await Task { @MainActor in }.value }
+    func drainMainActor() async { await Task { @MainActor in }.value }
 
     func testNaturalCompletionInvalidationClearsResumeAccessButPreservesCapturedOwnership() async throws {
         let rig = makeRig()
@@ -551,56 +579,9 @@ final class LibraryPlayerTests: XCTestCase {
         rig.player.start(item)
         rig.events.send(.interruptionBegan)
         rig.player.pause()
+        rig.events.send(.interruptionBegan)
         rig.events.send(.interruptionEnded(shouldResume: true))
         XCTAssertEqual(rig.player.status, .paused)
-    }
-
-    func testRouteLossPausesAndNeverResumesByItself() {
-        let rig = makeRig()
-        rig.player.start(item)
-        rig.events.send(.routeLost)
-        XCTAssertEqual(rig.player.status, .paused)
-        XCTAssertEqual(rig.nowPlaying.updates.last?.rate, 0)
-        rig.events.send(.interruptionEnded(shouldResume: true))
-        XCTAssertEqual(rig.player.status, .paused)
-    }
-
-    // MARK: Remote commands, completion, stop
-
-    func testRemoteCommandsDriveTheTransport() throws {
-        let rig = makeRig()
-        rig.player.start(item, at: 100)
-        let handler = try XCTUnwrap(rig.remote.handler)
-        XCTAssertTrue(handler(.pause))
-        XCTAssertEqual(rig.player.status, .paused)
-        XCTAssertTrue(handler(.play))
-        XCTAssertEqual(rig.player.status, .playing)
-        XCTAssertTrue(handler(.togglePlayPause))
-        XCTAssertEqual(rig.player.status, .paused)
-        XCTAssertTrue(handler(.skipForward(30)))
-        XCTAssertEqual(rig.engine.currentTime, 130)
-        XCTAssertTrue(handler(.skipBackward(15)))
-        XCTAssertEqual(rig.engine.currentTime, 115)
-        XCTAssertTrue(handler(.seek(to: 500)))
-        XCTAssertEqual(rig.engine.currentTime, 500)
-    }
-
-    func testRemoteCommandsDoNothingWithoutAnItem() {
-        let rig = makeRig()
-        XCTAssertFalse(rig.player.handle(.play))
-        XCTAssertEqual(rig.player.status, .idle)
-    }
-
-    func testNaturalCompletionEndsAndPlayAgainStartsOver() async {
-        let rig = makeRig()
-        rig.player.start(item, at: 590)
-        rig.engine.finishNaturally()
-        await waitUntil { rig.player.status == .ended }
-        XCTAssertEqual(rig.player.position, 600)
-        XCTAssertEqual(rig.nowPlaying.updates.last?.rate, 0)
-        rig.player.play()
-        XCTAssertEqual(rig.engine.currentTime, 0)
-        XCTAssertEqual(rig.player.status, .playing)
     }
 
     func testCompletionFromAnEarlierLoadIsIgnored() async {

@@ -220,6 +220,17 @@ extension PlaybackController {
     public func disableInterruptions(resuming: Bool = true) {
         guard let engine = interruptions else { return }
         engine.cancelTasks()
+        if !resuming {
+            holdListenNextQueue()
+            if completionHandledGeneration != loadedBackendGeneration {
+                invalidateBackendRun()
+            }
+            if var deferred = deferredBackendCompletion,
+               deferred.holdAtEnd == explicitHoldSerial {
+                deferred.holdAtEnd = explicitHoldSerial &+ 1
+                deferredBackendCompletion = deferred
+            }
+        }
         if case .speaking = engine.reducer.state, let snapshot = interruptionSnapshot() {
             process(resuming ? .skip(snapshot) : .routeLost(snapshot))
         }
@@ -284,7 +295,21 @@ extension PlaybackController {
         process(.itemChanged)
     }
 
+    func cancelSpeechAfterFailedCompletion() {
+        guard let engine = interruptions, speechHeld else { return }
+        engine.speechToken &+= 1
+        engine.watchdog?.cancel()
+        engine.speaker.stop()
+        if case .speaking = engine.reducer.state, let snapshot = interruptionSnapshot() {
+            process(.userPaused(snapshot))
+        } else {
+            releaseHold()
+        }
+    }
+
     func beginSeek() -> SeekOwnership {
+        invalidateBackendRun()
+        deferredBackendCompletion = nil
         let pending = interruptions?.seekIntent
         let inherits = pending.map {
             $0.generation == commandGeneration && $0.holdSerial == explicitHoldSerial
@@ -306,6 +331,23 @@ extension PlaybackController {
             if let snapshot = interruptionSnapshot() { process(.seekStarted(snapshot)) }
         }
         return owner
+    }
+
+    /// Retires a speech hold before a transport command takes ownership.
+    /// The speech token is invalidated before `stop()`, which may synchronously
+    /// invoke the old completion.
+    func stopSpeechForTransport() {
+        guard let engine = interruptions else { return }
+        commandGeneration &+= 1
+        engine.speechToken &+= 1
+        engine.watchdog?.cancel()
+        engine.watchdog = nil
+        if case .speaking = engine.reducer.state, let snapshot = interruptionSnapshot() {
+            process(.playbackStopped(snapshot))
+        } else {
+            engine.speaker.stop()
+            releaseHold()
+        }
     }
 
     // MARK: Events and effects
@@ -333,13 +375,18 @@ extension PlaybackController {
 
     private func process(_ event: InterruptionEvent) {
         guard let engine = interruptions else { return }
-        var speechFailedToStart = false
         let effectGeneration = commandGeneration
-        for effect in engine.reducer.handle(event) {
+        var effects = engine.reducer.handle(event)
+        var index = 0
+        while index < effects.count {
             guard interruptions === engine, commandGeneration == effectGeneration else { return }
+            let effect = effects[index]
             switch effect {
             case let .speak(bulletin, checkpoint):
-                if !hold(for: bulletin, at: checkpoint, engine: engine) { speechFailedToStart = true }
+                if !hold(for: bulletin, at: checkpoint, engine: engine),
+                   let snapshot = interruptionSnapshot() {
+                    effects.insert(contentsOf: engine.reducer.handle(.speechStartFailed(snapshot)), at: index + 1)
+                }
             case .stopSpeech:
                 engine.speechToken &+= 1
                 engine.watchdog?.cancel()
@@ -352,25 +399,36 @@ extension PlaybackController {
                     return
                 }
                 speechHeld = false
+                invalidateSeamContinuity()
+                if case .some = deferredBackendCompletion {
+                    finishDeferredBackendCompletion()
                 // AVAudioPlayer can restart an MP3 when asked to play its last partial frame.
                 // Treat the final tenth of a second as finished after the bulletin batch.
-                if loadedIsPodcastEpisode, durationSeconds > 0,
-                   let checkpoint = engine.heldCheckpoint,
-                   durationSeconds - checkpoint.positionSeconds <= 0.1 {
-                    backend.completionHandler?(backend.loadedGeneration, true)
-                } else if !backend.play() {
-                    isPlaying = false
+                } else if loadedIsPodcastEpisode, durationSeconds > 0,
+                          let checkpoint = engine.heldCheckpoint,
+                          durationSeconds - checkpoint.positionSeconds <= 0.1 {
+                    receiveBackendCompletion(
+                        generation: backend.loadedGeneration,
+                        runID: naturalCompletionRunToken, successfully: true)
+                } else {
+                    beginBackendRun()
+                    if !backend.play() {
+                        isPlaying = false
+                        invalidateBackendRun()
+                        retainedTransportPosition = livePositionSeconds
+                        retainedTransportResumeIntent = true
+                        if let itemID { transportFailureHandler?(.backendRefused(itemID)) }
+                    } else {
+                        retainedTransportPosition = nil
+                        retainedTransportResumeIntent = false
+                    }
                 }
                 meterListening()
             }
+            index += 1
         }
         guard interruptions === engine, commandGeneration == effectGeneration else { return }
         if case .speaking = engine.reducer.state {} else { releaseHold() }
-        if speechFailedToStart {
-            // Keep an unspoken bulletin eligible for the next ad-break batch.
-            guard let snapshot = interruptionSnapshot() else { return }
-            process(.speechStartFailed(snapshot))
-        }
     }
 
     /// Stops program audio and starts the speaker. False when speech cannot start.
@@ -385,6 +443,7 @@ extension PlaybackController {
         }
         meterListening()
         speechHeld = true
+        invalidateSeamContinuity()
         backend.pause()
         // Route and eligibility checks run while audio is still advancing. Keep the
         // seam checkpoint for restore, but detect seeks from the actual paused cursor.
@@ -436,9 +495,11 @@ extension PlaybackController {
         interruptions?.heldCheckpoint = nil
         guard speechHeld || speakingBulletin != nil else { return }
         speechHeld = false
+        invalidateSeamContinuity()
         speakingBulletin = nil
         interruptions?.holdPosition = nil
         if !backend.isPlaying, isPlaying { isPlaying = false }
+        finishDeferredBackendCompletion()
     }
 
     private func routeIsSafe(_ engine: PlaybackInterruptions) -> Bool {
@@ -462,12 +523,23 @@ extension PlaybackController {
 
     /// Also covers a failed read after restore, when the reducer has already become idle.
     func cancelForRouteLoss(_ engine: PlaybackInterruptions) {
+        holdListenNextQueue()
         let checkpoint = engine.heldCheckpoint
         let generation = commandGeneration
+        if var deferred = deferredBackendCompletion,
+           deferred.holdAtEnd == explicitHoldSerial {
+            deferred.holdAtEnd = explicitHoldSerial &+ 1
+            deferredBackendCompletion = deferred
+        }
         let outputLossPause = outputLossPrepareHoldRouteLoss(engine)
         engine.speechToken &+= 1
         engine.watchdog?.cancel()
         isPlaying = false
+        if completionHandledGeneration != loadedBackendGeneration {
+            invalidateBackendRun()
+        } else {
+            (backend as? any PlaybackRunAwareBackend)?.setPlaybackRunID(nil)
+        }
         backend.pause()
         guard interruptions === engine, commandGeneration == generation else { return }
         if case .speaking = engine.reducer.state, let snapshot = interruptionSnapshot() {

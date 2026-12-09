@@ -307,6 +307,7 @@ extension WiltedMacModel {
         guard let store, let old = playback else { return }
         let controller = PlaybackController(store: store, backend: backend, deviceID: old.deviceID)
         controller.podcastStateHandler = old.podcastStateHandler
+        controller.transportFailureHandler = old.transportFailureHandler
         controller.playbackDidFinishHandler = old.playbackDidFinishHandler
         controller.podcastCompletionHandler = old.podcastCompletionHandler
         controller.podcastNaturalCompletionHandlerFactory = old.podcastNaturalCompletionHandlerFactory
@@ -327,6 +328,7 @@ extension WiltedMacModel {
         // The replaced controller must not call back into the model again.
         old.backend.stop()
         old.podcastStateHandler = nil
+        old.transportFailureHandler = nil
         old.playbackDidFinishHandler = nil
         old.podcastCompletionHandler = nil
         old.podcastNaturalCompletionHandlerFactory = nil

@@ -23,6 +23,7 @@ def shell_function(source, name):
 
     The body ends at the first line that is only `}` outside a heredoc, so a heredoc line that starts
     with `}` (such as the closing brace of an embedded Python dict) never ends the function early.
+    Here-strings (`<<<`) are not heredoc starts.
     """
     lines = source.splitlines(keepends=True)
     start = next((i for i, line in enumerate(lines) if line == name + '() {\n'), None)
@@ -37,14 +38,41 @@ def shell_function(source, name):
             continue
         if line.rstrip('\n') == '}':
             return ''.join(lines[start:end + 1]).rstrip('\n')
-        heredoc = re.search(r"<<-?\s*(['\"]?)(\w+)\1", line)
+        heredoc = re.search(r"(?<!<)<<-?\s*(['\"]?)(\w+)\1", line)
         if heredoc:
             terminator = heredoc.group(2)
     return None
 
+
+def real_audio_eof_case_names(test_gate_source):
+    """Extract the Producer leg's authoritative real-audio EOF expected set."""
+    producer_leg = shell_function(test_gate_source, 'leg_wiltedproducer_tests')
+    if producer_leg is None:
+        raise ValueError('scripts/test-gate.sh must define leg_wiltedproducer_tests')
+    validation = re.search(
+        r"<<(['\"]?)PYREALAUDIO\1[^\n]*\n(?P<script>.*?)^PYREALAUDIO$",
+        producer_leg,
+        re.MULTILINE | re.DOTALL,
+    )
+    if validation is None:
+        raise ValueError('Producer leg must contain the PYREALAUDIO validation script')
+    expected = re.search(
+        r"^expected\s*=\s*\{\s*\n(?P<entries>.*?)^[ \t]*\}",
+        validation.group('script'),
+        re.MULTILINE | re.DOTALL,
+    )
+    if expected is None:
+        raise ValueError('PYREALAUDIO validation must define its expected case set')
+    names = re.findall(r'^[ \t]*"(test\w+)"\s*,?[ \t]*$', expected.group('entries'), re.MULTILINE)
+    if not names:
+        raise ValueError('PYREALAUDIO expected case set must not be empty')
+    return names
+
+
 def real_audio_passing_log():
     """An XCTest log in which every real-audio EOF case the Producer leg requires passed."""
-    names = re.findall(r'^    "(test\w+)",$', (Path(__file__).resolve().parents[1] / 'scripts/test-gate.sh').read_text(), re.MULTILINE)
+    source = (Path(__file__).resolve().parents[1] / 'scripts/test-gate.sh').read_text()
+    names = real_audio_eof_case_names(source)
     return ''.join(f"Test Case '-[WiltedProducerTests.PlaybackControllerRealAudioEOFTests {name}]' passed (0.100 seconds).\n"
                    for name in names)
 

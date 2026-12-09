@@ -639,9 +639,7 @@ extension WiltedMacModel {
             }
             return speed.speed
         }
-        playback?.podcastStateHandler = { [weak self] itemID, fault in
-            self?.applyPodcastPlaybackObservation(itemID: itemID, fault: fault)
-        }
+        configurePlaybackStateHandlers()
         // Retire every durable podcast completion, once. A natural end's
         // retirement waits behind the successor's start (`libraryFollowUps`);
         // this handler does not mutate queue membership while the controller

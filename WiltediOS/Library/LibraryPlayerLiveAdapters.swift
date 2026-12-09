@@ -1,22 +1,46 @@
 import AVFoundation
 import Foundation
 import MediaPlayer
+import ObjectiveC
 import WiltedLibrary
 import WiltedPlayback
 
 // MARK: - Production adapters
 
-/// `AVAudioPlayer` with speed control and a completion callback per loaded file.
+private final class LibraryAudioPlaybackToken: NSObject {
+    let generation: UInt64
+    let runID: UInt64?
+
+    init(generation: UInt64, runID: UInt64?) {
+        self.generation = generation
+        self.runID = runID
+    }
+}
+
+nonisolated(unsafe) private var libraryAudioPlaybackTokenKey: UInt8 = 0
+
+/// `AVAudioPlayer` with speed control and completion identity per playback run.
 ///
 /// A separate class from `AVFoundationAudioEngine` because speed needs `enableRate` set before
 /// the player prepares, and that engine's player is private to its package.
-nonisolated final class LibraryAudioEngine: NSObject, ListenerAudioEngine, LibraryRateAdjustable, LibraryAudioUnloading, LibraryCompletingAudioEngine, AVAudioPlayerDelegate, @unchecked Sendable {
+nonisolated final class LibraryAudioEngine: NSObject, ListenerAudioEngine, LibraryRateAdjustable, LibraryAudioUnloading, LibraryRunAwareCompletingAudioEngine, AVAudioPlayerDelegate, @unchecked Sendable {
     private let lock = NSLock()
+    private let decoderFactory: (URL) throws -> AVAudioPlayer
     private var player: AVAudioPlayer?
     private var generation: UInt64 = 0
+    private var sourceURL: URL?
+    private var currentDecoderNeedsReplacement = false
+    private var activePlaybackRunID: UInt64?
+    private var successfulCompletions: Set<UInt64> = []
     private var completion: (@Sendable (UInt64, Bool) -> Void)?
+    private var runCompletion: (@Sendable (UInt64, UInt64?, Bool) -> Void)?
     private var legacyCompletion: (@Sendable (UInt64) -> Void)?
     private var desiredRate: Float = 1
+
+    init(decoderFactory: @escaping (URL) throws -> AVAudioPlayer = { try AVAudioPlayer(contentsOf: $0) }) {
+        self.decoderFactory = decoderFactory
+        super.init()
+    }
 
     var duration: Double { lock.withLock { player?.duration ?? 0 } }
     var isPlaying: Bool { lock.withLock { player?.isPlaying ?? false } }
@@ -32,21 +56,42 @@ nonisolated final class LibraryAudioEngine: NSObject, ListenerAudioEngine, Libra
     func load(url: URL) throws { try load(url: url, completionGeneration: 0) }
 
     func load(url: URL, completionGeneration: UInt64) throws {
-        let loaded = try AVAudioPlayer(contentsOf: url)
-        loaded.delegate = self
-        loaded.enableRate = true
+        let loaded = try decoderFactory(url)
+        configure(loaded, generation: completionGeneration, runID: nil)
         loaded.prepareToPlay()
         lock.withLock {
             player?.stop()
             loaded.rate = desiredRate
             player = loaded
+            sourceURL = url
             generation = completionGeneration
+            currentDecoderNeedsReplacement = false
+            activePlaybackRunID = nil
+            successfulCompletions.removeAll()
         }
     }
 
-    func play() -> Bool { lock.withLock { player?.play() ?? false } }
+    func play() -> Bool {
+        lock.withLock {
+            guard player?.play() == true else { return false }
+            // An untagged legacy play can still deliver a late delegate callback.
+            currentDecoderNeedsReplacement = true
+            return true
+        }
+    }
     func pause() { lock.withLock { player?.pause() } }
-    func clearAudio() { lock.withLock { player?.stop(); player?.delegate = nil; player = nil; generation &+= 1 } }
+    func clearAudio() {
+        lock.withLock {
+            player?.stop()
+            player?.delegate = nil
+            player = nil
+            sourceURL = nil
+            generation &+= 1
+            currentDecoderNeedsReplacement = false
+            activePlaybackRunID = nil
+            successfulCompletions.removeAll()
+        }
+    }
 
     func installCompletionHandler(_ handler: @escaping @Sendable (UInt64) -> Void) {
         lock.withLock { legacyCompletion = handler }
@@ -56,19 +101,82 @@ nonisolated final class LibraryAudioEngine: NSObject, ListenerAudioEngine, Libra
         lock.withLock { completion = handler }
     }
 
-    func audioPlayerDidFinishPlaying(_ finished: AVAudioPlayer, successfully flag: Bool) {
-        let report: (UInt64, Bool, (@Sendable (UInt64, Bool) -> Void)?, (@Sendable (UInt64) -> Void)?)? = lock.withLock {
-            guard player === finished else { return nil }
-            return (generation, flag, completion, legacyCompletion)
+    @discardableResult
+    func setPlaybackRunID(_ runID: UInt64?) -> Bool {
+        guard let runID else {
+            lock.withLock {
+                activePlaybackRunID = nil
+                successfulCompletions.removeAll()
+            }
+            return true
         }
-        if let (generation, flag, handler, legacy) = report {
-            if let handler {
-                handler(generation, flag)
-            } else if flag {
-                legacy?(generation)
+        return lock.withLock {
+            guard let oldPlayer = player, let sourceURL else { return false }
+            successfulCompletions.removeAll()
+            if !currentDecoderNeedsReplacement {
+                attachToken(oldPlayer, generation: generation, runID: runID)
+                activePlaybackRunID = runID
+                currentDecoderNeedsReplacement = true
+                return true
+            }
+            let resume = oldPlayer.isPlaying
+            let position = oldPlayer.currentTime
+            oldPlayer.pause()
+            activePlaybackRunID = nil
+            do {
+                // A finished callback only identifies its AVAudioPlayer, so each run needs a new decoder.
+                let nextPlayer = try decoderFactory(sourceURL)
+                configure(nextPlayer, generation: generation, runID: runID)
+                nextPlayer.currentTime = position
+                nextPlayer.rate = desiredRate
+                guard nextPlayer.prepareToPlay() else { return false }
+                player = nextPlayer
+                if resume, !nextPlayer.play() { return false }
+                activePlaybackRunID = runID
+                return true
+            } catch {
+                return false
             }
         }
     }
+
+    func consumeSuccessfulCompletion(for runID: UInt64) -> Bool {
+        lock.withLock { successfulCompletions.remove(runID) != nil }
+    }
+
+    func installCompletionHandler(_ handler: @escaping @Sendable (UInt64, UInt64?, Bool) -> Void) {
+        lock.withLock { runCompletion = handler }
+    }
+
+    func audioPlayerDidFinishPlaying(_ finished: AVAudioPlayer, successfully flag: Bool) {
+        guard let token = objc_getAssociatedObject(finished, &libraryAudioPlaybackTokenKey) as? LibraryAudioPlaybackToken else { return }
+        let (runHandler, handler, legacy) = lock.withLock {
+            if flag, token.runID == activePlaybackRunID, let runID = token.runID {
+                successfulCompletions.insert(runID)
+            }
+            return (runCompletion, completion, legacyCompletion)
+        }
+        if let runHandler {
+            runHandler(token.generation, token.runID, flag)
+        } else if let handler {
+            handler(token.generation, flag)
+        } else if flag {
+            legacy?(token.generation)
+        }
+    }
+
+    private func configure(_ player: AVAudioPlayer, generation: UInt64, runID: UInt64?) {
+        player.delegate = self
+        player.enableRate = true
+        attachToken(player, generation: generation, runID: runID)
+    }
+
+    private func attachToken(_ player: AVAudioPlayer, generation: UInt64, runID: UInt64?) {
+        objc_setAssociatedObject(player, &libraryAudioPlaybackTokenKey,
+                                 LibraryAudioPlaybackToken(generation: generation, runID: runID), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    }
+
+    var decoderForTesting: AVAudioPlayer? { lock.withLock { player } }
 }
 
 /// Lock-screen, headset and Control Center transport controls.

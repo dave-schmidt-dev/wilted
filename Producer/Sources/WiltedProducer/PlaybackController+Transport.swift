@@ -13,9 +13,11 @@ public enum PlaybackTransportError: Error, Equatable, Sendable {
     /// explicit retry may succeed and no route recovery is warranted.
     case backendRefused(ItemID)
     /// The backend could not be rebuilt for the loaded revision: its output
-    /// route or decoder is unavailable. This is the only start failure that
-    /// warrants an automatic route recovery.
+    /// route is unavailable. This is the only start failure that warrants an
+    /// automatic route recovery.
     case routeUnavailable(ItemID)
+    /// The loaded media could not be decoded when rebuilding the backend.
+    case decodeFailed(ItemID)
 }
 
 /// What an explicit start actually did. Playing is reported only from the
@@ -23,6 +25,8 @@ public enum PlaybackTransportError: Error, Equatable, Sendable {
 public enum PlaybackStartOutcome: Equatable, Sendable {
     case started
     case alreadyPlaying
+    /// A genuine EOF is already scheduled for completion on the main actor.
+    case completionPending
 }
 
 /// Transport, start and route-recovery operations: loading a revision or a
@@ -33,6 +37,13 @@ public enum PlaybackStartOutcome: Equatable, Sendable {
 /// and speed accounting stay in `PlaybackController.swift`.
 @MainActor
 extension PlaybackController {
+    /// Whether Pause or Stop arrived after the active decoder run began.
+    /// Mac uses this when the backend's real EOF callback reaches the model
+    /// after that transport command.
+    public var hasExplicitHoldSinceCurrentRun: Bool {
+        backendRunHoldSerial != explicitHoldSerial
+    }
+
     /// A seek owns its deferred resume independently of the speech checkpoint it cancels.
     struct SeekOwnership {
         let generation: UInt64
@@ -57,20 +68,33 @@ extension PlaybackController {
         engine.seekIntent = nil
     }
 
-    func resumeSeek(_ owner: SeekOwnership, generation: UInt64) {
-        guard owner.wasPlaying, ownsSeek(owner, generation: generation) else { return }
+    @discardableResult
+    func resumeSeek(_ owner: SeekOwnership, generation: UInt64) -> Bool {
+        guard owner.wasPlaying, ownsSeek(owner, generation: generation) else { return true }
         if let engine = owner.engine {
-            guard interruptions === engine, engine.seekOwner == owner.generation, engine.seekRouteInvalidations == owner.routeInvalidations else { return }
+            guard interruptions === engine, engine.seekOwner == owner.generation,
+                  engine.seekRouteInvalidations == owner.routeInvalidations else { return true }
             if let source = engine.routeSource {
                 guard let route = owner.route, route.isAvailable,
-                      source.monitoringAvailable, source.currentRoute() == route else { return }
+                      source.monitoringAvailable, source.currentRoute() == route else { return true }
             }
             // A route read can invoke a newer command synchronously.
             guard ownsSeek(owner, generation: generation), interruptions === engine,
-                  engine.seekRouteInvalidations == owner.routeInvalidations else { return }
+                  engine.seekRouteInvalidations == owner.routeInvalidations else { return true }
         }
-        if !backend.isPlaying { isPlaying = backend.play() }
+        var started = true
+        if !backend.isPlaying {
+            beginBackendRun()
+            started = backend.play()
+            isPlaying = started
+            if !started {
+                invalidateBackendRun()
+                retainedTransportPosition = livePositionSeconds
+                retainedTransportResumeIntent = true
+            }
+        }
         meterListening()
+        return started
     }
 
     func updateSeekIntent(_ owner: SeekOwnership, generation: UInt64) {
@@ -159,7 +183,12 @@ extension PlaybackController {
         // Queue operations keep their silent autoplay: the queue move must
         // complete whether or not the backend agreed to start. A caller that
         // needs a typed answer follows the operation with `start()`.
-        if playAfterLoad, shouldStart() { isPlaying = backend.play(); meterListening() }
+        if playAfterLoad, shouldStart() {
+            beginBackendRun()
+            isPlaying = backend.play()
+            if !isPlaying { invalidateBackendRun() }
+            meterListening()
+        }
         return loadedGeneration
     }
 
@@ -169,6 +198,27 @@ extension PlaybackController {
     public func play() throws {
         guard currentRevision != nil, let loadedItemID = itemID else {
             throw PlaybackControllerError.noLoadedRevision
+        }
+        // Once deferred EOF is scheduled, it owns completion. A same-stack
+        // Play must not replace its decoder before the handoff can run.
+        if deferredBackendCompletion?.isScheduled == true { return }
+        if case .some = deferredBackendCompletion {
+            guard let mediaURL else { throw PlaybackControllerError.noLoadedRevision }
+            let heldPosition = interruptions?.heldCheckpoint?.positionSeconds
+                ?? interruptions?.holdPosition
+            let position = clamp(speechHeld ? heldPosition ?? positionSeconds : positionSeconds)
+            let speechCommandGeneration = speechHeld ? commandGeneration : nil
+            backend.stop()
+            try reloadBackend(from: mediaURL, itemID: loadedItemID)
+            if let speechCommandGeneration {
+                // Reloading swaps the decoder under the active held speech command.
+                // Keep its reducer checkpoint valid until the speech callback settles.
+                commandGeneration = speechCommandGeneration
+            }
+            completionHandledGeneration = nil
+            backend.currentTime = position
+            positionSeconds = position
+            if speechHeld { return }
         }
         if recoverableFault == .playbackFailed(loadedItemID) {
             // A finished AVAudioPlayer no longer has a registered completion
@@ -180,9 +230,17 @@ extension PlaybackController {
             backend.currentTime = position
             positionSeconds = position
         }
+        beginBackendRun()
         isPlaying = backend.play()
         meterListening()
-        guard isPlaying else { throw PlaybackTransportError.backendRefused(loadedItemID) }
+        guard isPlaying else {
+            invalidateBackendRun()
+            retainedTransportPosition = clamp(backend.currentTime)
+            retainedTransportResumeIntent = true
+            throw PlaybackTransportError.backendRefused(loadedItemID)
+        }
+        retainedTransportPosition = nil
+        retainedTransportResumeIntent = false
         recoverableFault = nil
     }
 
@@ -196,6 +254,7 @@ extension PlaybackController {
             meterListening()
             return .alreadyPlaying
         }
+        if deferredBackendCompletion?.isScheduled == true { return .completionPending }
         rearmListenNextQueueForExplicitStart()
         try play()
         return .started
@@ -212,7 +271,11 @@ extension PlaybackController {
         // Recorded before anything can fail: a Pause pressed in the gap after
         // an episode ends still means "do not start the next one".
         explicitHoldSerial &+= 1
+        invalidateSeamContinuity()
         guard currentRevision != nil else { throw PlaybackControllerError.noLoadedRevision }
+        // Keep the run identity alive until its delegate callback is admitted.
+        // A Pause after genuine EOF still records completion; the run-start
+        // hold serial prevents that callback from starting the next episode.
         backend.pause()
         isPlaying = false
         meterListening()
@@ -242,22 +305,34 @@ extension PlaybackController {
     public func seek(to value: TimeInterval, checkpointing: Bool = true) async throws {
         guard currentRevision != nil else { throw PlaybackControllerError.noLoadedRevision }
         guard value.isFinite else { throw PlaybackControllerError.invalidSeek(value) }
+        invalidateSeamContinuity()
         let current = livePositionSeconds
         let target = clamp(value)
+        let cancelledDeferredEOF: Bool
+        if case .some = deferredBackendCompletion {
+            cancelledDeferredEOF = true
+        } else {
+            cancelledDeferredEOF = loadedBackendGeneration.map {
+                completionHandledGeneration == $0
+            } ?? false
+        }
         let owner = beginSeek()
         var generation = owner.generation
         var targetApplied = false
+        var shouldResumeOnExit = owner.engine != nil
         defer {
             // A failed save must still preserve transport intent at the applied target.
-            if targetApplied, owner.engine != nil { resumeSeek(owner, generation: generation) }
+            if targetApplied, shouldResumeOnExit { _ = resumeSeek(owner, generation: generation) }
             endSeek(owner)
         }
         guard ownsSeek(owner, generation: generation) else { return }
         stageSpeedInterval(endingAt: current)
         do {
-            if target < current {
+            if target < current || cancelledDeferredEOF {
                 generation = try await beginNewSession(
-                    intent: .rewind, position: target, reloadBackend: true, seekOwner: owner)
+                    intent: target < current ? .rewind : .progress,
+                    position: target, reloadBackend: true,
+                    seekOwner: owner, checkpointing: checkpointing)
             } else {
                 backend.currentTime = target
                 guard ownsSeek(owner, generation: generation) else { return }
@@ -272,6 +347,13 @@ extension PlaybackController {
             targetApplied = true
             updateSeekIntent(owner, generation: generation)
             if checkpointing { try await checkpoint() }
+            if owner.engine != nil, owner.wasPlaying {
+                shouldResumeOnExit = false
+                guard resumeSeek(owner, generation: generation) else {
+                    if let itemID { throw PlaybackTransportError.backendRefused(itemID) }
+                    return
+                }
+            }
         } catch is CancellationError where !ownsSeek(owner, generation: generation) {
             // A newer transport command supersedes forward and backward seeks alike.
             return
@@ -286,13 +368,35 @@ extension PlaybackController {
     /// session even when the playhead is already at zero.
     public func restart() async throws {
         guard currentRevision != nil else { throw PlaybackControllerError.noLoadedRevision }
-        _ = try await beginNewSession(intent: .restart, position: 0, reloadBackend: true)
+        try await restart(resuming: takeRestartAudioOwnership())
+    }
+
+    /// Takes restart ownership at command admission, before a queued Mac
+    /// command can wait behind other work.
+    @discardableResult
+    public func takeRestartAudioOwnership() -> Bool {
+        let wasPlaying = backend.isPlaying || isPlaying || speechHeld
+        completionHandledGeneration = loadedBackendGeneration
+        deferredBackendCompletion = nil
+        invalidateBackendRun()
+        let generation = commandGeneration
+        stopSpeechForTransport()
+        if commandGeneration == generation { commandGeneration &+= 1 }
+        return wasPlaying
+    }
+
+    public func restart(resuming wasPlaying: Bool) async throws {
+        guard currentRevision != nil else { throw PlaybackControllerError.noLoadedRevision }
+        _ = try await beginNewSession(
+            intent: .restart, position: 0, reloadBackend: true, wasPlaying: wasPlaying)
     }
 
     public func manualCheckpoint() async throws { try await checkpoint() }
     public func pauseAndCheckpoint() async throws { try await pause() }
     public func handlePauseOrQuit() async throws {
         explicitHoldSerial &+= 1
+        // A callback already produced by this run remains valid after Pause;
+        // the run-start hold serial keeps its completion from auto-advancing.
         backend.pause()
         isPlaying = false
         meterListening()
@@ -304,15 +408,32 @@ extension PlaybackController {
     public func recoverFromRouteChange() async throws {
         guard let mediaURL, let loadedItemID = itemID else { throw PlaybackControllerError.noLoadedRevision }
         endOutputLossWatch()
-        let wasPlaying = backend.isPlaying || isPlaying
+        let wasPlaying = backend.isPlaying || isPlaying || retainedTransportResumeIntent
         let position = livePositionSeconds
+        retainedTransportPosition = position
+        retainedTransportResumeIntent = wasPlaying
+        completionHandledGeneration = loadedBackendGeneration
         backend.stop()
+        isPlaying = false
         try reloadBackend(from: mediaURL, itemID: loadedItemID)
         completionHandledGeneration = nil
         recoverableFault = nil
         backend.currentTime = position
         positionSeconds = position
-        isPlaying = wasPlaying && backend.play()
+        if wasPlaying {
+            beginBackendRun()
+            isPlaying = backend.play()
+            guard isPlaying else {
+                invalidateBackendRun()
+                retainedTransportPosition = position
+                retainedTransportResumeIntent = true
+                throw PlaybackTransportError.backendRefused(loadedItemID)
+            }
+        } else {
+            isPlaying = false
+        }
+        retainedTransportPosition = nil
+        retainedTransportResumeIntent = false
         meterListening()
     }
 
@@ -320,21 +441,43 @@ extension PlaybackController {
         intent: PlaybackIntent,
         position: TimeInterval,
         reloadBackend: Bool = false,
-        seekOwner: SeekOwnership? = nil
+        seekOwner: SeekOwnership? = nil,
+        wasPlaying restartWasPlaying: Bool? = nil,
+        checkpointing: Bool = true
     ) async throws -> UInt64 {
         guard currentRevision != nil else { throw PlaybackControllerError.noLoadedRevision }
         endOutputLossWatch()
         stageSpeedInterval(endingAt: livePositionSeconds)
-        let wasPlaying = backend.isPlaying || isPlaying
+        let wasPlaying = restartWasPlaying ?? (backend.isPlaying || isPlaying)
+        let target = clamp(position)
+        sessionID = Self.newSessionID()
+        sequence = 0
+        self.intent = intent
+        completed = false
+        recoverableFault = nil
+        positionSeconds = target
+        speedSavingsBaselineSeconds = target
+        retainedTransportPosition = target
+        retainedTransportResumeIntent = wasPlaying
         if reloadBackend {
             guard let mediaURL, let loadedItemID = itemID else { throw PlaybackControllerError.noLoadedRevision }
             let generation = commandGeneration
+            completionHandledGeneration = loadedBackendGeneration
             backend.stop()
+            isPlaying = false
             if let seekOwner, !ownsSeek(seekOwner, generation: generation) { throw CancellationError() }
             do {
                 try self.reloadBackend(from: mediaURL, itemID: loadedItemID)
+            } catch is CancellationError {
+                meterListening()
+                throw CancellationError()
             } catch {
-                isPlaying = backend.isPlaying
+                if seekOwner == nil || checkpointing { try? await checkpoint() }
+                if let seekOwner {
+                    guard ownsSeek(seekOwner, generation: generation) else { throw CancellationError() }
+                } else {
+                    guard commandGeneration == generation else { throw CancellationError() }
+                }
                 meterListening()
                 throw error
             }
@@ -342,34 +485,74 @@ extension PlaybackController {
             if let seekOwner, !ownsSeek(seekOwner, generation: generation &+ 1) { throw CancellationError() }
             completionHandledGeneration = nil
         }
-        sessionID = Self.newSessionID()
-        sequence = 0
-        self.intent = intent
-        completed = false
-        recoverableFault = nil
-        let target = clamp(position)
         let generation = commandGeneration
+        // The loaded backend is usable again. Clear the retained stop target
+        // before its clock setter can invoke a newer reentrant command.
+        retainedTransportPosition = nil
         backend.currentTime = target
         if let seekOwner, !ownsSeek(seekOwner, generation: generation) { throw CancellationError() }
-        positionSeconds = target
-        speedSavingsBaselineSeconds = target
-        isPlaying = seekOwner?.engine == nil && wasPlaying && backend.play()
+        var startFailure: PlaybackTransportError?
+        if seekOwner?.engine == nil, wasPlaying {
+            beginBackendRun()
+            isPlaying = backend.play()
+            if !isPlaying, let loadedItemID = itemID {
+                invalidateBackendRun()
+                retainedTransportPosition = target
+                retainedTransportResumeIntent = true
+                startFailure = .backendRefused(loadedItemID)
+            }
+        } else {
+            isPlaying = false
+        }
+        if isPlaying {
+            retainedTransportPosition = nil
+            retainedTransportResumeIntent = false
+        } else if !wasPlaying {
+            retainedTransportResumeIntent = false
+        }
+        if seekOwner == nil || (startFailure != nil && checkpointing) {
+            do {
+                try await checkpoint()
+            } catch {
+                if let startFailure { throw startFailure }
+                throw error
+            }
+        }
+        if let seekOwner {
+            guard ownsSeek(seekOwner, generation: generation) else { throw CancellationError() }
+        } else {
+            guard commandGeneration == generation else { throw CancellationError() }
+        }
+        if let startFailure { throw startFailure }
         meterListening()
-        if seekOwner == nil { try await checkpoint() }
         return generation
     }
 
-    /// Rebuilds the backend for the loaded media. Any failure here is the
-    /// output route or decoder, not the file's presence (which was checked
-    /// when it loaded), so it is reported as a typed route fault.
+    /// Rebuilds the backend for loaded media and distinguishes a live route
+    /// loss from media that the AV decoder can no longer open.
     private func reloadBackend(from mediaURL: URL, itemID loadedItemID: ItemID) throws {
         do {
             try backend.load(url: mediaURL)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            throw PlaybackTransportError.routeUnavailable(loadedItemID)
+            if outputRouteIsUnsafe() {
+                throw PlaybackTransportError.routeUnavailable(loadedItemID)
+            }
+            throw PlaybackTransportError.decodeFailed(loadedItemID)
         }
         loadedBackendGeneration = backend.loadedGeneration
+    }
+
+    private func outputRouteIsUnsafe() -> Bool {
+        if let source = outputLossSource {
+            guard source.monitoringAvailable,
+                  let route = source.currentRoute(), route.isAvailable else { return true }
+        }
+        if let source = interruptions?.routeSource {
+            guard source.monitoringAvailable,
+                  let route = source.currentRoute(), route.isAvailable else { return true }
+        }
+        return false
     }
 }

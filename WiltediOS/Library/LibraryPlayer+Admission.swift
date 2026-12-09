@@ -33,6 +33,7 @@ extension LibraryPlayer {
         default: break
         }
         guard needsAdmission, let authorizePlayback else { return performAdmitted(command) }
+        invalidatePlaybackRun()
         let epoch = admissionEpoch
         var resumes = false
         switch command {

@@ -289,7 +289,7 @@ final class WiltedMacModel {
     @ObservationIgnored lazy var adFeedback = WiltedMacAdFeedbackController(inbox: .init(libraryURL: libraryURL), allowsExternalActions: !fixtureMode && !Self.hostsTests)
     /// One Settings inventory instance; download state survives section navigation.
     @ObservationIgnored lazy var managedAssets = WiltedManagedAssets()
-    var seamMarkerTask: Task<Void, Never>?
+    @ObservationIgnored var seamMarkerClock = WiltedMacSeamMarkerClock()
     var lastMarkedSeam: (episodeID: String, seconds: TimeInterval)?
     var adBreakTracker = WiltedMacAdBreakTracker()
     /// The output is injectable for tests. A prior test-host gate played a

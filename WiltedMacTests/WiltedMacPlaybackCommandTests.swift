@@ -298,10 +298,12 @@ final class WiltedMacPlaybackCommandTests: XCTestCase {
     // the one automatic recovery rebuilds and then starts.
     func testRouteFaultOnStartRecoversOnceAndStarts() async throws {
         let (model, backend, episode) = makePlaybackCommandModel()
+        let route = installPlaybackCommandRoute(on: model)
         await loadPausedThroughOwner(model, episode)
         try await failEngine(model, backend)
         let loadsBefore = backend.loadCount
         backend.failNextLoads = 1
+        route.unavailableReads = 1
 
         model.startPlayback()
         await model.waitForPlaybackOperationForTesting()
@@ -316,9 +318,11 @@ final class WiltedMacPlaybackCommandTests: XCTestCase {
     // PLAY-RETRY-FAIL: when the one recovery fails too, manual retry shows.
     func testRouteRecoveryFailureExposesManualRetryWithoutPlaying() async throws {
         let (model, backend, episode) = makePlaybackCommandModel()
+        let route = installPlaybackCommandRoute(on: model)
         await loadPausedThroughOwner(model, episode)
         try await failEngine(model, backend)
         backend.failNextLoads = 2
+        route.unavailableReads = 2
 
         model.startPlayback()
         await model.waitForPlaybackOperationForTesting()
@@ -338,6 +342,7 @@ final class WiltedMacPlaybackCommandTests: XCTestCase {
     // PLAY-MISSING; Done-when 5.
     func testMissingMediaAndIdleStartDoNotSpendRecoveryAndNewSessionResetsBudget() async throws {
         let (model, backend, episode) = makePlaybackCommandModel()
+        let route = installPlaybackCommandRoute(on: model)
         model.startPlayback()
         await model.waitForPlaybackOperationForTesting()
         XCTAssertEqual(model.playbackCommands.failure?.kind, .unavailable, "nothing is loaded on the idle player")
@@ -366,25 +371,33 @@ final class WiltedMacPlaybackCommandTests: XCTestCase {
 
         let loadsBefore = backend.loadCount
         backend.failNextLoads = 1
+        route.unavailableReads = 1
         model.restartPlayback()
         await model.waitForPlaybackOperationForTesting()
         XCTAssertFalse(model.audioRouteFault, "the later route fault still had its automatic recovery")
         XCTAssertEqual(backend.loadCount, loadsBefore + 1)
 
+        try await failEngine(model, backend)
         backend.failNextLoads = 1
-        model.restartPlayback()
+        route.unavailableReads = 1
+        let loadsBeforeRetry = backend.loadCount
+        model.startPlayback()
         await model.waitForPlaybackOperationForTesting()
         XCTAssertTrue(model.audioRouteFault, "the same session does not get a second automatic recovery")
         XCTAssertEqual(model.playbackError, "Audio route recovery failed.")
+        XCTAssertTrue(model.audioRouteRecoveryAttempted)
+        XCTAssertEqual(backend.loadCount, loadsBeforeRetry, "the spent budget prevents a second automatic rebuild")
 
         model.recoverAudioRoute()
         await model.waitForPlaybackOperationForTesting()
+        XCTAssertFalse(model.audioRouteFault)
         let session = model.playback?.sessionID
         model.restartPlayback()
         await model.waitForPlaybackOperationForTesting()
         XCTAssertNotEqual(model.playback?.sessionID, session, "restart began a new session")
 
         backend.failNextLoads = 1
+        route.unavailableReads = 1
         model.restartPlayback()
         await model.waitForPlaybackOperationForTesting()
         XCTAssertFalse(model.audioRouteFault, "a new session resets the automatic recovery")

@@ -149,10 +149,55 @@ final class InterruptionReducerTests: XCTestCase {
         XCTAssertEqual(reducer.handle(.adBreakReached(try snap(2))), [.speak(current, checkpoint)])
 
         XCTAssertEqual(reducer.handle(.speechStartFailed(try snap(2))),
+                       [.stopSpeech, .speak(queued, checkpoint)])
+        XCTAssertEqual(reducer.state, .speaking(queued, checkpoint))
+        XCTAssertEqual(reducer.pending.map(\.id), ["current"])
+        XCTAssertEqual(reducer.handle(.speechFinished(try snap(3))), [.restore(checkpoint), .resume])
+        XCTAssertEqual(reducer.handle(.adBreakReached(try snap(4))), [.speak(current, try snap(4).checkpoint)])
+    }
+
+    func testFailedCandidatesDrainOnlyTheCapturedBatchAndRetryNextBreak() throws {
+        var reducer = InterruptionReducer()
+        let captured = try (1...3).map {
+            try bulletin("candidate-\($0)", .alert, severity: .severe, issued: TimeInterval($0))
+        }
+        for item in captured { _ = reducer.handle(.bulletinArrived(item, try snap())) }
+        let checkpoint = try snap(2).checkpoint
+        XCTAssertEqual(reducer.handle(.adBreakReached(try snap(2))), [.speak(captured[0], checkpoint)])
+
+        let arrival = try bulletin("during-speech", .alert, severity: .severe, issued: 4)
+        _ = reducer.handle(.bulletinArrived(arrival, try snap(3)))
+        for item in captured.dropFirst() {
+            XCTAssertEqual(reducer.handle(.speechStartFailed(try snap(3))),
+                           [.stopSpeech, .speak(item, checkpoint)])
+        }
+        XCTAssertEqual(reducer.handle(.speechStartFailed(try snap(3))),
                        [.stopSpeech, .restore(checkpoint), .resume])
-        XCTAssertEqual(reducer.state, .idle)
-        XCTAssertEqual(reducer.pending.map(\.id), ["current", "queued"])
-        XCTAssertEqual(reducer.handle(.adBreakReached(try snap(3))), [.speak(current, try snap(3).checkpoint)])
+        XCTAssertEqual(reducer.pending.map(\.id), captured.map(\.id) + [arrival.id])
+
+        let nextCheckpoint = try snap(10).checkpoint
+        XCTAssertEqual(reducer.handle(.adBreakReached(try snap(10))), [.speak(captured[0], nextCheckpoint)])
+        XCTAssertEqual(reducer.handle(.speechFinished(try snap(11))), [.speak(captured[1], nextCheckpoint)])
+        XCTAssertEqual(reducer.handle(.speechFinished(try snap(12))), [.speak(captured[2], nextCheckpoint)])
+        XCTAssertEqual(reducer.handle(.speechFinished(try snap(13))), [.speak(arrival, nextCheckpoint)])
+        XCTAssertEqual(reducer.handle(.speechFinished(try snap(14))), [.restore(nextCheckpoint), .resume])
+        XCTAssertTrue(reducer.pending.isEmpty)
+    }
+
+    func testFailedCandidateSupersededDuringSpeechIsNotRequeued() throws {
+        var reducer = InterruptionReducer()
+        let original = try bulletin("original")
+        let replacement = try bulletin("replacement", severity: .minor, issued: 1, supersedes: original.id)
+        _ = reducer.handle(.bulletinArrived(original, try snap()))
+        let checkpoint = try snap(2).checkpoint
+        XCTAssertEqual(reducer.handle(.adBreakReached(try snap(2))), [.speak(original, checkpoint)])
+        _ = reducer.handle(.bulletinArrived(replacement, try snap(3)))
+
+        XCTAssertEqual(reducer.handle(.speechStartFailed(try snap(3))),
+                       [.stopSpeech, .restore(checkpoint), .resume])
+        XCTAssertEqual(reducer.pending, [replacement])
+        XCTAssertEqual(reducer.handle(.adBreakReached(try snap(4))),
+                       [.speak(replacement, try snap(4).checkpoint)])
     }
 
     func testChannelRefreshDoesNotDiscardAccumulatedValidHeadlines() throws {

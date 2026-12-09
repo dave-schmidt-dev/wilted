@@ -8,6 +8,10 @@ import WiltedLibrary
 @MainActor
 final class StubSpeaker: BulletinSpeaking {
     var canStart = true
+    var onAttempt: (@MainActor () -> Void)?
+    var declinedText: String?
+    var declinedTexts: Set<String> = []
+    var onDecline: (@MainActor (String) -> Void)?
     var reentrantStop = false
     var onStop: (@MainActor () -> Void)?
     var completions: [@MainActor () -> Void] = []
@@ -17,7 +21,12 @@ final class StubSpeaker: BulletinSpeaking {
     private var finished: (@MainActor () -> Void)?
 
     func speak(_ text: String, playbackVolume: Float, finished: @escaping @MainActor () -> Void) -> Bool {
+        onAttempt?()
         guard canStart else { return false }
+        guard text != declinedText, !declinedTexts.contains(text) else {
+            onDecline?(text)
+            return false
+        }
         spoken.append(text)
         playbackVolumes.append(playbackVolume)
         self.finished = finished
@@ -70,6 +79,7 @@ final class InterruptionBackend: PlaybackBackend {
     var currentTime: TimeInterval = 0 { didSet { afterRestore?() } }
     var afterRestore: (@MainActor () -> Void)?
     var isPlaying = false
+    var acceptsPlay = true
     var rate: Float = 1
     var volume: Float = 1
     var resetsPositionWhenPaused = false
@@ -77,7 +87,7 @@ final class InterruptionBackend: PlaybackBackend {
     var completionHandler: (@MainActor @Sendable (UInt64, Bool) -> Void)?
     var playCount = 0
     func load(url: URL) throws { loadedGeneration += 1; currentTime = 0; isPlaying = false }
-    func play() -> Bool { playCount += 1; isPlaying = true; return true }
+    func play() -> Bool { playCount += 1; isPlaying = acceptsPlay; return isPlaying }
     func pause() {
         isPlaying = false
         if resetsPositionWhenPaused { currentTime = 0 }
@@ -198,6 +208,51 @@ extension PlaybackControllerTests {
         XCTAssertTrue(controller.isPlaying)
     }
 
+    func testRestartStopsSpeechBeforeProgramAndInvalidatesReentrantCompletion() async throws {
+        let rig = try await interruptionRig()
+        defer { try? FileManager.default.removeItem(at: rig.root) }
+        try rig.controller.play()
+        rig.backend.currentTime = 15
+        rig.controller.deliverBulletin(try bulletin("story", at: rig.wall.now))
+        XCTAssertTrue(rig.controller.adBreakReached())
+        let oldCompletion = try XCTUnwrap(rig.speaker.completions.first)
+        let stopsBeforeRestart = rig.speaker.stopCount
+        rig.speaker.reentrantStop = true
+
+        try await rig.controller.restart()
+        oldCompletion()
+
+        XCTAssertTrue(rig.backend.isPlaying)
+        XCTAssertEqual(rig.backend.currentTime, 0)
+        XCTAssertNil(rig.controller.speakingBulletin)
+        XCTAssertGreaterThan(rig.speaker.stopCount, stopsBeforeRestart)
+        XCTAssertTrue(rig.controller.isPlaying, "the old completion must not undo the restart")
+    }
+
+    func testBulletinResumeRefusalIsReportedAndKeepsHeldPositionForRetry() async throws {
+        let rig = try await interruptionRig()
+        defer { try? FileManager.default.removeItem(at: rig.root) }
+        var reported: PlaybackTransportError?
+        rig.controller.transportFailureHandler = { reported = $0 }
+        try rig.controller.play()
+        rig.backend.currentTime = 15
+        rig.controller.deliverBulletin(try bulletin("story", at: rig.wall.now))
+        XCTAssertTrue(rig.controller.adBreakReached())
+        rig.backend.acceptsPlay = false
+
+        rig.speaker.finishSpeaking()
+
+        let itemID = try XCTUnwrap(rig.controller.itemID)
+        XCTAssertEqual(reported, .backendRefused(itemID))
+        XCTAssertFalse(rig.backend.isPlaying)
+        XCTAssertEqual(rig.controller.livePositionSeconds, 15)
+        XCTAssertNil(rig.controller.speakingBulletin)
+        rig.backend.acceptsPlay = true
+        try rig.controller.play()
+        XCTAssertTrue(rig.backend.isPlaying)
+        XCTAssertEqual(rig.backend.currentTime, 15)
+    }
+
     func testMidEpisodeHeadlinesResumeWhenAudioAdvancesBeforePause() async throws {
         let rig = try await interruptionRig()
         defer { try? FileManager.default.removeItem(at: rig.root) }
@@ -256,6 +311,144 @@ extension PlaybackControllerTests {
         await waitUntil { rig.controller.itemID == successorID }
         XCTAssertEqual(rig.controller.itemID, successorID, "natural completion loads the queued successor")
         XCTAssertTrue(rig.backend.isPlaying, "the successor starts automatically")
+    }
+
+    func testNaturalEOFWaitsForFinalHeadlineBeforeAdvancingQueue() async throws {
+        let (rig, successorID) = try await podcastInterruptionRig()
+        defer { try? FileManager.default.removeItem(at: rig.root) }
+        try rig.controller.play()
+        rig.backend.currentTime = rig.backend.duration - 0.05
+        let completedID = try XCTUnwrap(rig.controller.itemID)
+        rig.controller.deliverBulletin(try bulletin("last-headline", .headline, .unknown, at: rig.wall.now))
+        XCTAssertTrue(rig.controller.adBreakReached())
+
+        var completions = 0
+        rig.controller.podcastCompletionHandler = { _ in completions += 1 }
+        rig.backend.completionHandler?(rig.backend.loadedGeneration, true)
+        XCTAssertEqual(completions, 0, "the accepted EOF waits until the spoken batch completes")
+        XCTAssertEqual(rig.controller.itemID, completedID)
+        XCTAssertNotNil(rig.controller.speakingBulletin)
+
+        rig.speaker.finishSpeaking()
+        await waitUntil { rig.controller.itemID == successorID }
+        XCTAssertEqual(rig.controller.itemID, successorID)
+        XCTAssertEqual(completions, 1, "the finished episode is completed exactly once")
+    }
+
+    func testPauseAfterAcceptedHeadlineEOFKeepsCompletionButDoesNotAdvance() async throws {
+        let (rig, _) = try await podcastInterruptionRig()
+        defer { try? FileManager.default.removeItem(at: rig.root) }
+        try rig.controller.play()
+        rig.backend.currentTime = rig.backend.duration - 0.05
+        let completedID = try XCTUnwrap(rig.controller.itemID)
+        rig.controller.deliverBulletin(try bulletin("last-headline", .headline, .unknown, at: rig.wall.now))
+        XCTAssertTrue(rig.controller.adBreakReached())
+
+        var completions = 0
+        rig.controller.podcastCompletionHandler = { _ in completions += 1 }
+        rig.backend.completionHandler?(rig.backend.loadedGeneration, true)
+        XCTAssertNotNil(rig.controller.speakingBulletin)
+        try rig.controller.pauseAudio()
+        await waitUntil { rig.controller.completionHandlersInFlightForTesting == 0 }
+
+        XCTAssertEqual(completions, 1, "Pause after accepted EOF does not discard natural completion")
+        XCTAssertEqual(rig.controller.itemID, completedID, "an explicit pause prevents queue advance")
+        XCTAssertFalse(rig.backend.isPlaying)
+    }
+
+    func testRouteLossAfterAcceptedHeadlineEOFCompletesWithoutAdvancingOrPlaying() async throws {
+        let (rig, _) = try await podcastInterruptionRig()
+        defer { try? FileManager.default.removeItem(at: rig.root) }
+        try rig.controller.play()
+        rig.backend.currentTime = rig.backend.duration - 0.05
+        let completedID = try XCTUnwrap(rig.controller.itemID)
+        rig.controller.deliverBulletin(try bulletin("last-headline", .headline, .unknown, at: rig.wall.now))
+        XCTAssertTrue(rig.controller.adBreakReached())
+
+        var completions = 0
+        rig.controller.podcastCompletionHandler = { _ in completions += 1 }
+        rig.backend.completionHandler?(rig.backend.loadedGeneration, true)
+        XCTAssertNotNil(rig.controller.speakingBulletin)
+
+        rig.route.route = nil
+        rig.route.changed?()
+        await waitUntil { rig.controller.completionHandlersInFlightForTesting == 0 }
+
+        XCTAssertEqual(completions, 1, "route loss preserves the accepted natural completion")
+        XCTAssertEqual(rig.controller.itemID, completedID, "route loss prevents queue advancement")
+        XCTAssertFalse(rig.backend.isPlaying, "route loss prevents audible resume")
+    }
+
+    func testSyntheticFinalFrameAndLaterDecoderEOFCompleteOnlyOnce() async throws {
+        let (rig, successorID) = try await podcastInterruptionRig()
+        defer { try? FileManager.default.removeItem(at: rig.root) }
+        try rig.controller.play()
+        rig.backend.currentTime = rig.backend.duration - 0.05
+        rig.controller.deliverBulletin(try bulletin("last-headline", .headline, .unknown, at: rig.wall.now))
+        XCTAssertTrue(rig.controller.adBreakReached())
+
+        var completions = 0
+        rig.controller.podcastCompletionHandler = { _ in completions += 1 }
+        rig.speaker.finishSpeaking()
+        rig.backend.completionHandler?(rig.backend.loadedGeneration, true)
+        await waitUntil { rig.controller.itemID == successorID }
+
+        XCTAssertEqual(completions, 1, "the synthetic final-frame finish owns the later decoder callback")
+    }
+
+    func testSeekCancelsDeferredEOFAndRearmsTheBackend() async throws {
+        let (rig, successorID) = try await podcastInterruptionRig()
+        defer { try? FileManager.default.removeItem(at: rig.root) }
+        try rig.controller.play()
+        rig.backend.currentTime = rig.backend.duration - 0.05
+        let completedID = try XCTUnwrap(rig.controller.itemID)
+        rig.controller.deliverBulletin(try bulletin("last-headline", .headline, .unknown, at: rig.wall.now))
+        XCTAssertTrue(rig.controller.adBreakReached())
+
+        var completions = 0
+        rig.controller.podcastCompletionHandler = { _ in completions += 1 }
+        let oldGeneration = rig.backend.loadedGeneration
+        rig.backend.completionHandler?(oldGeneration, true)
+        XCTAssertEqual(completions, 0)
+
+        try await rig.controller.seek(to: 10)
+        XCTAssertGreaterThan(rig.backend.loadedGeneration, oldGeneration)
+        XCTAssertEqual(rig.controller.itemID, completedID)
+        XCTAssertEqual(completions, 0, "the seek invalidates the old run's accepted EOF")
+
+        rig.backend.completionHandler?(rig.backend.loadedGeneration, true)
+        await waitUntil { rig.controller.itemID == successorID }
+        XCTAssertEqual(completions, 1, "the reloaded run's real end remains armed")
+    }
+
+    func testPlayCancelsDeferredEOFAndRearmsTheBackend() async throws {
+        let (rig, successorID) = try await podcastInterruptionRig()
+        defer { try? FileManager.default.removeItem(at: rig.root) }
+        try rig.controller.play()
+        rig.backend.currentTime = rig.backend.duration - 1
+        rig.controller.deliverBulletin(try bulletin("headline", .headline, .unknown, at: rig.wall.now))
+        XCTAssertTrue(rig.controller.adBreakReached())
+
+        var completions = 0
+        rig.controller.podcastCompletionHandler = { _ in completions += 1 }
+        let oldGeneration = rig.backend.loadedGeneration
+        let heldPosition = try XCTUnwrap(rig.controller.interruptions?.heldCheckpoint?.positionSeconds)
+        let speechCommandGeneration = rig.controller.commandGeneration
+        rig.backend.completionHandler?(oldGeneration, true)
+        try rig.controller.play()
+        XCTAssertGreaterThan(rig.backend.loadedGeneration, oldGeneration)
+        XCTAssertEqual(rig.controller.commandGeneration, speechCommandGeneration,
+                       "reloading the decoder keeps the active speech callback current")
+        XCTAssertEqual(rig.backend.currentTime, heldPosition, accuracy: 0.0001,
+                       "explicit Play preserves the held cursor")
+        XCTAssertEqual(completions, 0)
+
+        rig.speaker.finishSpeaking()
+        XCTAssertTrue(rig.backend.isPlaying)
+        XCTAssertEqual(rig.backend.currentTime, heldPosition, accuracy: 0.0001)
+        rig.backend.completionHandler?(rig.backend.loadedGeneration, true)
+        await waitUntil { rig.controller.itemID == successorID }
+        XCTAssertEqual(completions, 1, "Play arms a new run without completing the superseded EOF")
     }
 
     func testHeadlineAtEpisodeEndRestoresAfterTheBackendWrapsToZeroDuringSpeech() async throws {
@@ -441,45 +634,6 @@ extension PlaybackControllerTests {
         XCTAssertEqual(rig.speaker.stopCount, 1)
         XCTAssertTrue(rig.backend.isPlaying)
         XCTAssertEqual(rig.backend.currentTime, 7, accuracy: 0.0001)
-        XCTAssertNil(rig.controller.speakingBulletin)
-    }
-
-    func testSpeechThatCannotStartRequeuesTheWholeBatchForTheNextBreak() async throws {
-        let rig = try await interruptionRig()
-        defer { try? FileManager.default.removeItem(at: rig.root) }
-        rig.speaker.canStart = false
-        try rig.controller.play()
-        rig.backend.currentTime = 4
-
-        rig.controller.deliverBulletin(try bulletin("one", at: rig.wall.now))
-        rig.controller.deliverBulletin(try bulletin("two", at: rig.wall.now.addingTimeInterval(1)))
-        rig.controller.adBreakReached()
-        XCTAssertTrue(rig.backend.isPlaying, "playback carries on")
-        XCTAssertEqual(rig.backend.currentTime, 4, accuracy: 0.0001)
-        XCTAssertNil(rig.controller.speakingBulletin)
-        XCTAssertTrue(rig.controller.isPlaying)
-        XCTAssertEqual(rig.controller.interruptions?.reducer.pending.map(\.id), ["one", "two"])
-
-        rig.speaker.canStart = true
-        rig.controller.adBreakReached()
-        XCTAssertEqual(rig.speaker.spoken, ["Bulletin one."])
-        rig.speaker.finishSpeaking()
-        XCTAssertEqual(rig.speaker.spoken, ["Bulletin one.", "Bulletin two."])
-        rig.speaker.finishSpeaking()
-        XCTAssertTrue(rig.backend.isPlaying)
-    }
-
-    func testSpeechThatNeverEndsIsTimedOutAndPlaybackResumes() async throws {
-        let rig = try await interruptionRig(firesWatchdog: true)
-        defer { try? FileManager.default.removeItem(at: rig.root) }
-        try rig.controller.play()
-        rig.backend.currentTime = 9
-        rig.controller.deliverBulletin(try bulletin("tornado", at: rig.wall.now))
-        rig.controller.adBreakReached()
-
-        await waitUntil { rig.backend.isPlaying }
-        XCTAssertTrue(rig.backend.isPlaying)
-        XCTAssertEqual(rig.speaker.stopCount, 1, "the stuck speaker is stopped")
         XCTAssertNil(rig.controller.speakingBulletin)
     }
 

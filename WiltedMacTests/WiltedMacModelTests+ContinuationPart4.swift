@@ -222,6 +222,10 @@ extension WiltedMacModelTests {
         )
         model.startStoreBootstrap()
         await model.waitForStoreBootstrap()
+        let backend = WiltedFixturePlaybackBackend()
+        model.installPlaybackBackendForTesting(backend)
+        XCTAssertTrue(model.playback?.backend === backend,
+                      "queue advancement uses a controllable backend, not a live audio clock")
         try await settle(model)
 
         // Feeds sorting differs from the Larder display order; advance follows Ready.
@@ -250,23 +254,22 @@ extension WiltedMacModelTests {
         let ep18Rev = try XCTUnwrap(readyRevision)
         let ep18Playback = try await storedStore.playbackState(for: ids[1], revisionID: ep18Rev.revision.revisionID)
         let storedPlayback = try XCTUnwrap(ep18Playback)
-        // The muted real player clock can advance slightly before handoff.
-        XCTAssertEqual(storedPlayback.positionSeconds, 4, accuracy: 0.5,
-                       "outgoing loaded current position was checkpointed")
+        XCTAssertEqual(storedPlayback.positionSeconds, 4, accuracy: 0.001,
+                       "outgoing loaded current position was checkpointed exactly")
         XCTAssertFalse(storedPlayback.completed, "18 was not completed")
 
-        try finishLoadedPodcastSuccessfully(model)
-        try await settle(model)
+        try await finishLoadedPodcastSuccessfully(
+            model, store: storedStore, finishedID: ids[2], expectedNextID: ids[1])
         XCTAssertEqual(model.currentPodcastEpisodeID, ids[1].rawValue, "19 chooses the earlier top Ready row 18")
         XCTAssertTrue(model.isPlaying, "the chosen earlier row starts playing")
-        try finishLoadedPodcastSuccessfully(model)
-        try await settle(model)
+        try await finishLoadedPodcastSuccessfully(
+            model, store: storedStore, finishedID: ids[1], expectedNextID: ids[3])
         XCTAssertEqual(model.currentPodcastEpisodeID, ids[3].rawValue, "18 chooses the next top Ready row 20")
-        try finishLoadedPodcastSuccessfully(model)
-        try await settle(model)
+        try await finishLoadedPodcastSuccessfully(
+            model, store: storedStore, finishedID: ids[3], expectedNextID: ids[4])
         XCTAssertEqual(model.currentPodcastEpisodeID, ids[4].rawValue, "natural completion of 20 advances forward to 21")
-        try finishLoadedPodcastSuccessfully(model)
-        try await settle(model)
+        try await finishLoadedPodcastSuccessfully(
+            model, store: storedStore, finishedID: ids[4], expectedNextID: nil)
 
         XCTAssertFalse(model.isPlaying, "a queue-origin session stops at the queue's end")
         XCTAssertNil(model.currentPodcastEpisodeID,
@@ -285,8 +288,8 @@ extension WiltedMacModelTests {
         model.playEpisode(offQueue17)
         await model.waitForPlaybackOperationForTesting()
         try await settle(model)
-        try finishLoadedPodcastSuccessfully(model)
-        try await settle(model)
+        try await finishLoadedPodcastSuccessfully(
+            model, store: storedStore, finishedID: ids[0], expectedNextID: nil)
         XCTAssertNil(model.currentEpisode, "generic playback also stops when Ready has no eligible row")
         XCTAssertFalse(model.isPlaying)
     }
@@ -346,13 +349,45 @@ extension WiltedMacModelTests {
     }
 
     /// Emulates successful EOF through the loaded backend's controller callback.
-    private func finishLoadedPodcastSuccessfully(_ model: WiltedMacModel) throws {
-        let backend = try XCTUnwrap(model.playback).backend
+    private func finishLoadedPodcastSuccessfully(
+        _ model: WiltedMacModel, store: LocalLibraryStore, finishedID: ItemID, expectedNextID: ItemID?
+    ) async throws {
+        let playback = try XCTUnwrap(model.playback)
+        XCTAssertEqual(playback.itemID, finishedID, "the synthetic EOF belongs to the currently loaded episode")
+        let revisionID = try XCTUnwrap(playback.revisionID)
+        let backend = try XCTUnwrap(playback.backend as? WiltedFixturePlaybackBackend)
         let completion = try XCTUnwrap(backend.completionHandler)
         let generation = backend.loadedGeneration
         XCTAssertGreaterThan(generation, 0, "a media generation must be loaded before EOF")
         backend.pause()
         completion(generation, true)
+
+        let expectedNextRawID = expectedNextID?.rawValue
+        let deadline = ContinuousClock.now + .seconds(10)
+        while ContinuousClock.now < deadline {
+            await model.waitForPlaybackOperationForTesting()
+            await model.libraryFollowUps.drain()
+            try await settle(model)
+
+            let completedState = try await store.playbackState(for: finishedID, revisionID: revisionID)
+            let queueState = try await store.podcastQueueState()
+            let finishedRow = model.episodes.first { $0.id == finishedID.rawValue }
+            let completionIsDurable = completedState?.completed == true
+            let finishIsVisible = finishedRow?.isPlayed == true && finishedRow?.retiredAt != nil
+            let queueAdvanced: Bool
+            if let expectedNextID {
+                queueAdvanced = queueState.currentEpisodeID == expectedNextID
+                    && model.currentPodcastEpisodeID == expectedNextRawID
+                    && model.playback?.itemID == expectedNextID
+                    && model.isPlaying && model.playback?.isPlaying == true
+            } else {
+                queueAdvanced = queueState.currentEpisodeID == nil
+                    && model.currentPodcastEpisodeID == nil && !model.isPlaying
+            }
+            if completionIsDurable && finishIsVisible && queueAdvanced { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("Timed out waiting for durable completion and the expected Larder advance")
     }
 
     func testLegacyGenericQueueRestoreKeepsTheLarderWideFallback() async throws {

@@ -29,6 +29,12 @@ extension WiltedMacModel {
             listenNextHoldEpochAtEnd: playback?.listenNextHoldEpoch ?? 0, model: self)
         libraryFollowUps.pendingNaturalEnd = end
         let advance = beginAutomaticAdvance()
+        if playback?.hasExplicitHoldSinceCurrentRun == true {
+            // Pause can land after the decoder emitted EOF but before its
+            // callback reaches this factory. Keep completion and retirement,
+            // while treating that EOF as already paused for queue selection.
+            playbackCommands.pausedAdvance = advance.serial
+        }
         let keepsFinishedOnPause = isLarderQueuePlayback
         return { [weak self] in
             end.handedOff = true

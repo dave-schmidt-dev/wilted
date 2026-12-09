@@ -492,6 +492,8 @@ expected = {
     "testMidEpisodeHeadlineGivesNoCompletionBeforeEOF",
     "testPauseBetweenEOFAndCompletionTaskRecordsCompletionAndHoldsAdvance",
     "testNewerPlayCommandGivesNoStaleAdvance",
+    "testInquiryRealRestartStopsSpeechAndCompletesRestartedRun",
+    "testRealEOFWhileHeadlineSpeaksCompletesAfterTheBatch",
 }
 reasons = dict(re.findall(r"-\[\S+\.PlaybackControllerRealAudioEOFTests (\w+)\] : Test skipped - (.*)", log))
 outcomes = re.findall(r"Test Case '-\[\S+\.PlaybackControllerRealAudioEOFTests (\w+)\]' (passed|skipped|failed) \(([0-9.]+) seconds\)\.", log)

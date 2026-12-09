@@ -46,6 +46,8 @@ extension LibraryPlayer {
         do { try session.activate() } catch { return false }
         accrueListening()
         engineStoppedAt = nil
+        speechHeldRunID = playbackRunID
+        speechHeldRunTransportCount = transportCount
         engine.pause()
         lastAccrual = nil
         position = min(max(0, engine.currentTime), duration)
@@ -67,8 +69,16 @@ extension LibraryPlayer {
     /// session refuses, the player reports the failure rather than showing a silent "playing".
     func releaseSpeechHold(resume: Bool) {
         guard speechHold != nil else { return }
+        captureDeferredSpeechEOFIfReported()
         speechHold = nil
+        if deferredSpeechEOF != nil {
+            finishDeferredSpeechEOFIfReady()
+            onSpeechHoldEnded?()
+            return
+        }
         guard resume, status == .playing, item != nil else {
+            speechHeldRunID = nil
+            speechHeldRunTransportCount = nil
             journal?.note(PlaybackJournalRecord(
                 source: .phone, event: .bulletinResume, itemID: item?.entryID,
                 positionSeconds: position, result: .skipped, isPlaying: isPlaying))
@@ -83,7 +93,16 @@ extension LibraryPlayer {
             return
         }
         engineStoppedAt = nil
+        guard beginPlaybackRun() else {
+            speechHeldRunID = nil
+            speechHeldRunTransportCount = nil
+            _ = fail(.engineRefused)
+            return
+        }
         guard engine.play() else {
+            invalidatePlaybackRun()
+            speechHeldRunID = nil
+            speechHeldRunTransportCount = nil
             journal?.note(PlaybackJournalRecord(
                 source: .phone, event: .bulletinResume, itemID: item?.entryID,
                 positionSeconds: position, cause: .engineRefused, result: .failed))
@@ -93,6 +112,7 @@ extension LibraryPlayer {
         journal?.note(PlaybackJournalRecord(
             source: .phone, event: .bulletinResume, itemID: item?.entryID,
             positionSeconds: position, result: .started, isPlaying: true))
+        // Keep the held run eligible for a completion callback already queued by its decoder.
         lastAccrual = .now
         publishNowPlaying()
     }
@@ -103,6 +123,7 @@ extension LibraryPlayer {
     /// A command that replaces the speech (a seek, a play) first ends it, so nothing is left held.
     func skipSpeechForCommand() {
         guard speechHold != nil else { return }
+        deferredSpeechEOF = nil
         onSpeechSkip?()
         if speechHold != nil { releaseSpeechHold(resume: true) }
     }
@@ -232,6 +253,8 @@ final class LibraryInterruptionController: ObservableObject {
         let revision: RevisionID
         let position: Double
         let commandGeneration: UInt64
+        let rate: Double
+        let observedAt: Date
     }
     private var lastPositionSample: PositionSample?
     private var deliveredAdBreaks: Set<String> = []
@@ -475,7 +498,7 @@ final class LibraryInterruptionController: ObservableObject {
 
         let sample = PositionSample(
             entry: item.entryID, revision: revision.id, position: position,
-            commandGeneration: player.commandGeneration)
+            commandGeneration: player.commandGeneration, rate: player.rate, observedAt: deps.now())
         defer { lastPositionSample = sample }
         if zeroSeamCommandGeneration != nil, zeroSeamCommandGeneration != sample.commandGeneration {
             zeroSeamCommandGeneration = nil
@@ -488,24 +511,40 @@ final class LibraryInterruptionController: ObservableObject {
         guard let previous = lastPositionSample,
               previous.entry == sample.entry, previous.revision == sample.revision,
               previous.commandGeneration == sample.commandGeneration,
-              position >= previous.position, position - previous.position <= 3 else {
+              previous.rate == sample.rate,
+              Self.isPlausibleContinuousPlayback(
+                from: previous.position, to: position,
+                elapsed: sample.observedAt.timeIntervalSince(previous.observedAt), rate: sample.rate
+              ) else {
             return
         }
 
         let crossedInitialZero = previous.position == 0 && position > 0
             && zeroSeamCommandGeneration == sample.commandGeneration
         let availableSeams = deps.adBreakSeams(item.entryID, revision.id)
-        let crossedSeam = availableSeams
+        let crossedSeams = availableSeams
             .filter {
                 $0.isFinite && (($0 > previous.position && $0 <= position)
                     || ($0 == 0 && crossedInitialZero))
             }
             .sorted()
-            .first { deliveredAdBreaks.insert(Self.adBreakIdentity(item.entryID, revision.id, $0)).inserted }
+            .filter {
+                deliveredAdBreaks.insert(Self.adBreakIdentity(item.entryID, revision.id, $0)).inserted
+            }
         if crossedInitialZero { zeroSeamCommandGeneration = nil }
-        if crossedSeam != nil {
+        if !crossedSeams.isEmpty {
             perform(reducer.handle(.adBreakReached(snapshot)))
         }
+    }
+
+    private static func isPlausibleContinuousPlayback(
+        from previousPosition: Double, to position: Double, elapsed: TimeInterval, rate: Double
+    ) -> Bool {
+        guard previousPosition.isFinite, position.isFinite, elapsed.isFinite, rate.isFinite,
+              previousPosition >= 0, position >= previousPosition,
+              elapsed >= 0, elapsed <= 10, rate > 0 else { return false }
+        let expectedDistance = elapsed * rate
+        return abs((position - previousPosition) - expectedDistance) <= max(0.75, expectedDistance * 0.1)
     }
 
     private func itemChanged(to item: LibraryPlayer.Item?, mayReadZeroSeam: Bool) {
@@ -535,6 +574,7 @@ final class LibraryInterruptionController: ObservableObject {
     private func holdEndedByPlayer() {
         if player.item == nil { perform(reducer.handle(.itemChanged)); return }
         send { .userPaused($0) }
+        player.finishDeferredSpeechEOFIfReady()
     }
 
     // MARK: Reducer plumbing
@@ -552,10 +592,16 @@ final class LibraryInterruptionController: ObservableObject {
         perform(reducer.handle(event(snapshot)))
     }
 
-    private func perform(_ effects: [InterruptionEffect]) {
-        for effect in effects {
+    private func perform(_ initialEffects: [InterruptionEffect]) {
+        var effects = initialEffects
+        var index = 0
+        while index < effects.count {
+            let effect = effects[index]
             switch effect {
-            case let .speak(bulletin, _): speak(bulletin)
+            case let .speak(bulletin, _):
+                if !speak(bulletin), let snapshot = snapshot() {
+                    effects.insert(contentsOf: reducer.handle(.speechStartFailed(snapshot)), at: index + 1)
+                }
             case .stopSpeech: stopSpeaker()
             case let .restore(checkpoint):
                 // A speaker may be unavailable before the hold starts. In that case the engine
@@ -565,6 +611,7 @@ final class LibraryInterruptionController: ObservableObject {
                 }
             case .resume: player.releaseSpeechHold(resume: true)
             }
+            index += 1
         }
         // Whatever the reducer decided, a hold with nothing left to speak must not outlive it.
         if player.isHoldingForSpeech, case .speaking = reducer.state {} else if player.isHoldingForSpeech {
@@ -600,25 +647,22 @@ final class LibraryInterruptionController: ObservableObject {
 
     // MARK: Speaking
 
-    private func speak(_ bulletin: Bulletin) {
+    private func speak(_ bulletin: Bulletin) -> Bool {
         stopSpeaker()
         let token = speechToken
         let title = bulletin.kind == .alert ? "Weather alert" : "News headline"
-        guard deps.speaker.canSpeak(bulletin) else {
-            interruptionLog.info("Prepared bulletin audio is unavailable; leaving it queued")
-            send { .speechStartFailed($0) }
-            return
-        }
         guard player.holdForSpeech(title: title) else {
             interruptionLog.error("Could not hold playback for a bulletin; keeping it queued")
-            send { .speechStartFailed($0) }
-            return
+            return false
+        }
+        guard deps.speaker.canSpeak(bulletin) else {
+            interruptionLog.info("Prepared bulletin audio is unavailable; leaving it queued")
+            return false
         }
         let started = deps.speaker.speak(bulletin) { [weak self] in self?.speechEnded(token) }
         guard started else {
             interruptionLog.error("Speech could not start; keeping it queued")
-            send { .speechStartFailed($0) }
-            return
+            return false
         }
         if bulletin.kind == .headline { lastSpokenHeadline = bulletin }
         if bulletin.kind == .alert { lastSpokenWeatherAlert = bulletin }
@@ -630,6 +674,7 @@ final class LibraryInterruptionController: ObservableObject {
             guard !Task.isCancelled else { return }
             self?.speechEnded(token)
         }
+        return true
     }
 
     private func speechWatchdogLimit(for bulletin: Bulletin) -> Duration {

@@ -362,10 +362,12 @@ extension WiltedMacModel {
     /// Starts a new playback session and publishes its durable checkpoint.
     func restartPlayback() {
         guard let playback else { return }
+        guard !isClosingTemporaryState else { return }
+        let resumeAfterRestart = playback.takeRestartAudioOwnership()
         issuePlaybackCommand(.restart, pending: nil,
                              failureMessage: "Playback restart is unavailable.") { [weak self] _ in
             guard let self else { return }
-            try await playback.restart()
+            try await playback.restart(resuming: resumeAfterRestart)
             self.isPlaying = playback.isPlaying
             self.refreshPlaybackReadout()
             self.refreshLifetimeStatisticsAfterPlayback()
@@ -380,10 +382,19 @@ extension WiltedMacModel {
         audioRouteFault = false
         issuePlaybackCommand(.recover, pending: WiltedMacPlaybackCopy.routeRecovering) { [weak self] command in
             guard let self else { return }
+            defer { self.enqueuePlaybackCheckpoint() }
             do {
                 try await playback.recoverFromRouteChange()
             } catch {
                 guard self.playbackCommands.generation == command.token else { return }
+                if case PlaybackTransportError.backendRefused = error {
+                    self.recordPlaybackRefusal(itemID: command.itemID)
+                    return
+                }
+                if case PlaybackTransportError.decodeFailed(let id) = error {
+                    self.recordPlaybackDecodeFailure(itemID: id.rawValue)
+                    return
+                }
                 self.markAudioRouteRecoveryFailed(itemID: command.itemID)
                 return
             }
@@ -395,85 +406,6 @@ extension WiltedMacModel {
         }
     }
 
-    private func markAudioRouteRecoveryFailed(itemID: String?) {
-        self.audioRouteFault = true
-        playbackError = WiltedMacPlaybackCopy.routeFailed
-        playbackCommands.failure = WiltedMacPlaybackFailure(
-            kind: .routeFault, itemID: itemID, message: WiltedMacPlaybackCopy.routeFailed
-        )
-    }
 
-    /// A new item, revision or session earns a fresh automatic recovery.
-    func refreshAudioRouteRecoveryBudget() {
-        guard let playback, let itemID = playback.itemID, let revisionID = playback.revisionID else { return }
-        let scope = WiltedMacPlaybackRecoveryScope(
-            itemID: itemID.rawValue, revisionID: revisionID.rawValue, sessionID: playback.sessionID ?? ""
-        )
-        guard playbackCommands.recoveryScope != scope else { return }
-        playbackCommands.recoveryScope = scope
-        audioRouteRecoveryAttempted = false
-    }
-
-    // MARK: Failures
-
-    /// Classifies a failure for the newest command only. Missing or unready
-    /// media never touches the route budget; only a typed route fault does.
-    private func recordPlaybackCommandFailure(
-        _ error: Error, for command: WiltedMacPlaybackCommand, fallback: String
-    ) async {
-        guard playbackCommands.generation == command.token else { return }
-        if let playback { isPlaying = playback.liveIsPlaying }
-        // A rule is holding this file while it decides whether to remove it.
-        // The listener can retry after that short operation settles. Do not
-        // turn the temporary refusal into a missing-audio command failure.
-        if case PlaybackControllerError.mediaDeletionInProgress = error { return }
-        let failure: WiltedMacPlaybackFailure
-        switch error {
-        case PlaybackTransportError.backendRefused(let id):
-            failure = .init(kind: .refused, itemID: id.rawValue, message: WiltedMacPlaybackCopy.refused)
-        case PlaybackTransportError.routeUnavailable:
-            await recoverRouteForCommand(command)
-            return
-        case PlaybackControllerError.podcastMediaUnavailable(let id):
-            let episodeIndex = episodes.firstIndex { $0.id == id.rawValue }
-            let notReady = episodeIndex.map {
-                episodes[$0].downloadState != .completed || !episodes[$0].preparationState.isPrepared
-            } ?? false
-            if let episodeIndex { episodes[episodeIndex].isReadyMediaAvailable = false }
-            failure = .init(kind: notReady ? .notReady : .missingMedia, itemID: id.rawValue,
-                            message: notReady ? WiltedMacPlaybackCopy.notReady : WiltedMacPlaybackCopy.missing)
-        case PlaybackControllerError.podcastMediaUnreadable(let id):
-            failure = .init(kind: .unreadable, itemID: id.rawValue, message: WiltedMacPlaybackCopy.unreadable)
-        default:
-            failure = .init(kind: .unavailable, itemID: command.itemID, message: fallback)
-        }
-        playbackCommands.failure = failure
-        playbackError = failure.message
-    }
-
-    /// A typed route fault inside a command spends the scope's one automatic
-    /// recovery, then resumes the command's start if it had one.
-    private func recoverRouteForCommand(_ command: WiltedMacPlaybackCommand) async {
-        refreshAudioRouteRecoveryBudget()
-        guard let playback, !audioRouteRecoveryAttempted else {
-            markAudioRouteRecoveryFailed(itemID: command.itemID)
-            return
-        }
-        audioRouteRecoveryAttempted = true
-        playbackCommands.pending = WiltedMacPlaybackPending(command: command, message: WiltedMacPlaybackCopy.routeRetrying)
-        do {
-            try await playback.recoverFromRouteChange()
-            guard isCurrentPlaybackCommand(command) else { return }
-            if command.kind.startsAudio { _ = try playback.start() }
-            audioRouteFault = false
-            playbackError = nil
-            isPlaying = playback.isPlaying
-            refreshPlaybackReadout()
-        } catch {
-            guard playbackCommands.generation == command.token else { return }
-            isPlaying = playback.liveIsPlaying
-            markAudioRouteRecoveryFailed(itemID: command.itemID)
-        }
-    }
 }
 #endif

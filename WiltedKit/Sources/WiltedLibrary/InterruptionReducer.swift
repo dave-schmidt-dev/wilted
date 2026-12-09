@@ -189,9 +189,16 @@ public struct InterruptionReducer: Sendable {
         state = .idle
         spoken.removeValue(forKey: bulletin.id)
         prune(snapshot.now)
-        if !bulletin.isExpired(at: snapshot.now) { enqueue(bulletin) }
-        returnBatchToPending()
-        guard snapshot.current(for: checkpoint) else { return [.stopSpeech] }
+        let superseded = knownBulletins.contains { $0.supersedes == bulletin.id }
+        if !bulletin.isExpired(at: snapshot.now), !superseded { enqueue(bulletin) }
+        guard snapshot.current(for: checkpoint) else {
+            returnBatchToPending()
+            return [.stopSpeech]
+        }
+        if !batch.isEmpty {
+            let next = batch.removeFirst()
+            return [.stopSpeech] + speak(next, checkpoint: checkpoint, now: snapshot.now)
+        }
         return [.stopSpeech, .restore(checkpoint), .resume]
     }
 

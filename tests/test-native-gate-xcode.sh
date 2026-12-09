@@ -192,6 +192,34 @@ xcode_test_leg "$2" "$repo_root" WiltediOS "platform=iOS Simulator,id=11111111-1
         missing = self.invoke('bash', str(harness), 'leg_wiltedproducer_tests', env=dict(self.env, FAKE_REPO=str(self.root), FAKE_BUILD_STATUS='0', FAKE_XCTEST_STATUS='0', FAKE_XCTEST_LOG='/dev/null'))
         self.assertEqual((missing.returncode, 'missing real-audio EOF cases' in missing.stderr), (1, True), missing.stderr)
 
+    def test_shell_function_ignores_here_strings_and_preserves_heredoc_bodies(self):
+        samples = [
+            "example() {\n  cat <<<EOF\n}\n",
+            "example() {\n  cat <<<payload <<'BODY'\n}\nBODY\n}\n",
+            "example() {\n  cat <<'BODY'\n}\nBODY\n}\n",
+        ]
+        for source in samples:
+            with self.subTest(source=source):
+                expected = source.rstrip('\n')
+                self.assertEqual(fixture.shell_function(source, 'example'), expected)
+
+    def test_fake_real_audio_log_uses_only_gate_expected_eof_cases(self):
+        expected = [
+            'testNaturalEOFCompletesOnceAdvancesAndStopsAtQueueEnd',
+            'testHeadlineAtEndCompletesOnceWithoutReplaying',
+            'testMidEpisodeHeadlineGivesNoCompletionBeforeEOF',
+            'testPauseBetweenEOFAndCompletionTaskRecordsCompletionAndHoldsAdvance',
+            'testNewerPlayCommandGivesNoStaleAdvance',
+            'testInquiryRealRestartStopsSpeechAndCompletesRestartedRun',
+            'testRealEOFWhileHeadlineSpeaksCompletesAfterTheBatch',
+        ]
+        source = (ROOT / 'scripts/test-gate.sh').read_text()
+        source += '\nother_leg() {\n    "testUnrelatedIndentedTestName",\n}\n'
+        self.assertEqual(fixture.real_audio_eof_case_names(source), expected)
+        log = fixture.real_audio_passing_log()
+        logged = re.findall(r"PlaybackControllerRealAudioEOFTests (test\w+)\]' passed", log)
+        self.assertEqual(logged, expected)
+
     def test_cleanup_selftest_preserves_a_live_checkout_shaped_host(self):
         protected=self.root / '.build/xcode/native-macos-unit-tests/Wilted.app/Contents/MacOS/Wilted'
         host=subprocess.Popen(['/bin/bash','-c','exec -a "$1" /bin/sleep 30','_',str(protected)])

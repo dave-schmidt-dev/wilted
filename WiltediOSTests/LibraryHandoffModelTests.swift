@@ -39,10 +39,13 @@ private actor TickSleeper {
     }
 }
 
-final class HandoffFakeEngine: ListenerAudioEngine, LibraryRateAdjustable, @unchecked Sendable {
+final class HandoffFakeEngine: ListenerAudioEngine, LibraryRateAdjustable, LibraryRunAwareCompletingAudioEngine, @unchecked Sendable {
     private let lock = NSLock()
     private var _currentTime = 0.0
     private var _isPlaying = false
+    private var completion: (@Sendable (UInt64, UInt64?, Bool) -> Void)?
+    private var generation: UInt64 = 0
+    private var playbackRunID: UInt64?
     var duration = 3_600.0
     var rate: Float = 1
     private(set) var pauseCount = 0
@@ -56,10 +59,23 @@ final class HandoffFakeEngine: ListenerAudioEngine, LibraryRateAdjustable, @unch
         set { lock.withLock { _isPlaying = newValue } }
     }
     func load(url: URL) throws {}
-    func load(url: URL, completionGeneration: UInt64) throws { currentTime = 0 }
+    func load(url: URL, completionGeneration: UInt64) throws {
+        generation = completionGeneration
+        playbackRunID = nil
+        currentTime = 0
+    }
     func play() -> Bool { isPlaying = true; return true }
     func pause() { pauseCount += 1; isPlaying = false }
     func installCompletionHandler(_ handler: @escaping @Sendable (UInt64) -> Void) {}
+    func installCompletionHandler(_ handler: @escaping @Sendable (UInt64, Bool) -> Void) {}
+    func installCompletionHandler(_ handler: @escaping @Sendable (UInt64, UInt64?, Bool) -> Void) { completion = handler }
+    func setPlaybackRunID(_ runID: UInt64?) -> Bool { playbackRunID = runID; return true }
+    func consumeSuccessfulCompletion(for runID: UInt64) -> Bool { false }
+    var activeRunID: UInt64? { playbackRunID }
+    var activeGeneration: UInt64 { generation }
+    func reportCompletion(forRun runID: UInt64, generation reportedGeneration: UInt64? = nil, successfully: Bool = true) {
+        completion?(reportedGeneration ?? generation, runID, successfully)
+    }
 }
 
 private final class HandoffFakeSession: ListenerAudioSession, @unchecked Sendable {
@@ -292,6 +308,51 @@ final class LibraryHandoffModelTests: XCTestCase {
         let resumed = try await phoneRecord()
         XCTAssertTrue(resumed.isPlaying)
         XCTAssertEqual(resumed.epoch, 2)
+    }
+
+    func testGraceAndSpeechHeldReplacementPersistAndRestoreOutgoingPosition() async throws {
+        for holdForSpeech in [false, true] {
+            let storeURL = scratch.appendingPathComponent("own-positions-\(holdForSpeech).json")
+            let rig = try await makeRig(cached: rev1, ownPositionsURL: storeURL, seedLibrary: !holdForSpeech)
+            let outgoing = try await item(rig)
+            let expectedPosition: TimeInterval = holdForSpeech ? 320 : 300
+            XCTAssertTrue(rig.player.start(outgoing, at: 300))
+            let outgoingRun = try XCTUnwrap(rig.engine.activeRunID)
+            let outgoingGeneration = rig.engine.activeGeneration
+            if holdForSpeech {
+                rig.engine.currentTime = expectedPosition
+                XCTAssertTrue(rig.player.holdForSpeech(title: "Bulletin"))
+            } else {
+                rig.engine.isPlaying = false
+                rig.engine.currentTime = 0
+                rig.player.refreshPosition()
+                XCTAssertEqual(rig.player.position, expectedPosition)
+            }
+
+            let replacement = LibraryPlayer.Item(
+                entryID: try ItemID(rawValue: "replacement-\(holdForSpeech)"), title: "Replacement",
+                showTitle: "Show", fileURL: outgoing.fileURL)
+            XCTAssertTrue(rig.player.start(replacement, at: 10))
+            rig.engine.reportCompletion(forRun: outgoingRun, generation: outgoingGeneration)
+            await Task { @MainActor in }.value
+            await Task { @MainActor in }.value
+            await rig.model.waitForHandoff()
+
+            let disk = LibraryOwnPositionStore(url: storeURL).load()
+            XCTAssertEqual(disk.positions[entryID]?.record.positionSeconds, expectedPosition,
+                           "the outgoing playhead is checkpointed on disk")
+            XCTAssertEqual(disk.unpublished[entryID]?.position, expectedPosition)
+            XCTAssertEqual(rig.player.status, .playing, "the old decoder cannot complete the replacement")
+            XCTAssertNil(rig.model.finished[entryID], "switching items is not natural completion")
+
+            let restored = try await makeRig(cached: rev1, ownPositionsURL: storeURL, seedLibrary: false)
+            let resumeAt = restored.model.resumeStart(for: entryID, cachedRevision: rev1)
+            XCTAssertEqual(resumeAt, expectedPosition)
+            let restoredItem = try await item(restored)
+            XCTAssertTrue(restored.player.start(restoredItem, at: resumeAt))
+            XCTAssertEqual(restored.player.position, expectedPosition)
+            XCTAssertNil(restored.model.finished[entryID])
+        }
     }
 
     func testProgressPublishesOnTheSyncRoundAndOnPauseAndSeek() async throws {

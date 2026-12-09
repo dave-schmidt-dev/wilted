@@ -37,9 +37,125 @@ final class PlaybackControllerRealAudioEOFTests: XCTestCase {
         }
     }
 
+    @MainActor
+    private final class RealClipBulletinSpeaker: BulletinSpeaking {
+        let clip: AVAudioPlayer
+        private(set) var stopCount = 0
+        private var finished: (@MainActor () -> Void)?
+
+        init(url: URL) throws {
+            clip = try AVAudioPlayer(contentsOf: url)
+            clip.volume = 0
+        }
+
+        func speak(_ text: String, playbackVolume: Float, finished: @escaping @MainActor () -> Void) -> Bool {
+            self.finished = finished
+            return clip.play()
+        }
+
+        func stop() {
+            stopCount += 1
+            finished = nil
+            clip.stop()
+        }
+    }
+
+    private final class DeferredBulletinSpeaker: BulletinSpeaking {
+        private(set) var spoken: [String] = []
+        private var pending: (@MainActor () -> Void)?
+        var isSpeaking: Bool { pending != nil }
+
+        func speak(_ text: String, playbackVolume: Float, finished: @escaping @MainActor () -> Void) -> Bool {
+            spoken.append(text)
+            pending = finished
+            return true
+        }
+
+        func stop() { pending = nil }
+
+        func finishSpeaking() {
+            let finished = pending
+            pending = nil
+            finished?()
+        }
+    }
+
+    @MainActor
+    private final class DelayedRealEOFBackend: PlaybackRunAwareBackend {
+        struct EOF: Sendable {
+            let generation: UInt64
+            let runID: UInt64?
+            let successfully: Bool
+        }
+
+        let decoder: AVAudioPlayerBackend
+        var completionHandler: (@MainActor @Sendable (UInt64, Bool) -> Void)?
+        var runCompletionHandler: (@MainActor @Sendable (UInt64, UInt64?, Bool) -> Void)?
+        var onCapturedEOF: (@MainActor () -> Void)?
+        private(set) var capturedEOF: EOF?
+        private var reportsPlaying = false
+
+        var duration: TimeInterval { decoder.duration }
+        var currentTime: TimeInterval {
+            get { decoder.currentTime }
+            set { decoder.currentTime = newValue }
+        }
+        var isPlaying: Bool { reportsPlaying }
+        var rate: Float {
+            get { decoder.rate }
+            set { decoder.rate = newValue }
+        }
+        var volume: Float {
+            get { decoder.volume }
+            set { decoder.volume = newValue }
+        }
+        var loadedGeneration: UInt64 { decoder.loadedGeneration }
+
+        init(decoder: AVAudioPlayerBackend) {
+            self.decoder = decoder
+            decoder.runCompletionHandler = { [weak self] generation, runID, successfully in
+                guard let self else { return }
+                self.capturedEOF = EOF(generation: generation, runID: runID, successfully: successfully)
+                self.onCapturedEOF?()
+            }
+        }
+
+        func load(url: URL) throws {
+            try decoder.load(url: url)
+            reportsPlaying = false
+        }
+
+        @discardableResult func play() -> Bool {
+            reportsPlaying = decoder.play()
+            return reportsPlaying
+        }
+
+        func pause() {
+            reportsPlaying = false
+            decoder.pause()
+        }
+
+        func stop() {
+            reportsPlaying = false
+            decoder.stop()
+        }
+
+        func setPlaybackRunID(_ runID: UInt64?) { decoder.setPlaybackRunID(runID) }
+
+        func deliverCapturedEOF() {
+            guard let event = capturedEOF else { return }
+            if let runCompletionHandler {
+                runCompletionHandler(event.generation, event.runID, event.successfully)
+            } else {
+                completionHandler?(event.generation, event.successfully)
+            }
+        }
+    }
+
     private struct Rig {
         let store: LocalLibraryStore
         let backend: AVAudioPlayerBackend
+        let delayedEOFBackend: DelayedRealEOFBackend?
         let controller: PlaybackController
         let episodeIDs: [ItemID]
         let revisions: [StoredAudioRevision]
@@ -104,6 +220,7 @@ final class PlaybackControllerRealAudioEOFTests: XCTestCase {
     private func makeRig(
         episodeDurations: [Double],
         seedBase: Int = 1,
+        delayRealEOFDelivery: Bool = false,
         name: String = #function
     ) async throws -> Rig {
         let directory = OwnedTestTemp.root
@@ -152,7 +269,14 @@ final class PlaybackControllerRealAudioEOFTests: XCTestCase {
 
         let backend = AVAudioPlayerBackend()
         backend.volume = 0
-        let controller = PlaybackController(store: store, backend: backend)
+        let delayedEOFBackend = delayRealEOFDelivery ? DelayedRealEOFBackend(decoder: backend) : nil
+        let controllerBackend: any PlaybackBackend
+        if let delayedEOFBackend {
+            controllerBackend = delayedEOFBackend
+        } else {
+            controllerBackend = backend
+        }
+        let controller = PlaybackController(store: store, backend: controllerBackend)
         controller.setVolume(0)
         activeRigs.append((controller, backend))
         await controller.restorePodcastQueue()
@@ -160,6 +284,7 @@ final class PlaybackControllerRealAudioEOFTests: XCTestCase {
         return Rig(
             store: store,
             backend: backend,
+            delayedEOFBackend: delayedEOFBackend,
             controller: controller,
             episodeIDs: ids,
             revisions: revisions,
@@ -195,15 +320,15 @@ final class PlaybackControllerRealAudioEOFTests: XCTestCase {
         )
     }
 
-    private func drainCompletionHandlers(_ controller: PlaybackController) async {
+    private func drainCompletionHandlers(_ controller: PlaybackController, timeoutSeconds: Int = 10) async {
         let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(10))
+        let deadline = clock.now.advanced(by: .seconds(timeoutSeconds))
         while controller.completionHandlersInFlightForTesting > 0, clock.now < deadline {
             try? await Task.sleep(for: .milliseconds(5))
         }
         XCTAssertEqual(
             controller.completionHandlersInFlightForTesting, 0,
-            "completion handler remained in flight after 10 seconds"
+            "completion handler remained in flight after \(timeoutSeconds) seconds"
         )
     }
 
@@ -406,6 +531,106 @@ final class PlaybackControllerRealAudioEOFTests: XCTestCase {
         XCTAssertEqual(completions, [episodeID], "natural EOF after headline must complete once")
         XCTAssertEqual(finishes, 1)
         XCTAssertTrue(rig.controller.completed)
+    }
+
+    func testInquiryRealRestartStopsSpeechAndCompletesRestartedRun() async throws {
+        try requireRealAudioOutputRoute()
+        let rig = try await makeRig(episodeDurations: [1.0], seedBase: 62)
+        let speaker = try RealClipBulletinSpeaker(url: rig.revisions[0].mediaURL)
+        defer { speaker.stop() }
+        XCTAssertTrue(rig.controller.enableInterruptions(
+            speaker: speaker,
+            clock: PlaybackInterruptionClock(),
+            routeSource: InterruptionRoute()
+        ))
+
+        try await seekWhilePausedAndResume(rig.controller, backend: rig.backend, to: 0.15)
+        rig.controller.deliverBulletin(try makeHeadline("restart"))
+        XCTAssertTrue(rig.controller.adBreakReached())
+        XCTAssertTrue(speaker.clip.isPlaying)
+        XCTAssertFalse(rig.backend.isPlaying)
+
+        let restartedRun = expectation(description: "the restarted run reaches its real EOF")
+        var completionGeneration: UInt64?
+        rig.controller.podcastCompletionHandler = { itemID in
+            XCTAssertEqual(itemID, rig.episodeIDs[0])
+            completionGeneration = rig.backend.loadedGeneration
+            restartedRun.fulfill()
+        }
+        try await rig.controller.restart()
+        let restartGeneration = rig.backend.loadedGeneration
+        XCTAssertTrue(rig.backend.isPlaying)
+        XCTAssertFalse(speaker.clip.isPlaying, "narration must stop before restarted program audio")
+        XCTAssertGreaterThan(speaker.stopCount, 0)
+
+        await fulfillment(of: [restartedRun], timeout: 10)
+        await drainCompletionHandlers(rig.controller)
+        XCTAssertEqual(completionGeneration, restartGeneration,
+                       "the new real run remains armed after Restart")
+    }
+
+    func testRealEOFWhileHeadlineSpeaksCompletesAfterTheBatch() async throws {
+        try requireRealAudioOutputRoute()
+        let rig = try await makeRig(
+            episodeDurations: [2.0, 4.0], seedBase: 35, delayRealEOFDelivery: true)
+        let ids = rig.episodeIDs
+        let speaker = DeferredBulletinSpeaker()
+        let route = InterruptionRoute()
+        let delayedEOFBackend = try XCTUnwrap(rig.delayedEOFBackend)
+        XCTAssertTrue(rig.controller.enableInterruptions(
+            speaker: speaker, clock: PlaybackInterruptionClock(), routeSource: route))
+
+        let realEOFDelivered = expectation(description: "the actual AVAudioPlayer delegate reached the adapter")
+        delayedEOFBackend.onCapturedEOF = { realEOFDelivered.fulfill() }
+        var completions: [ItemID] = []
+        var trackedAtEOF: Int?
+        var heldAtEOF = false
+        var speakerOwnedAtEOF = false
+        rig.controller.podcastNaturalCompletionHandlerFactory = { [weak controller = rig.controller, weak backend = rig.backend] _ in
+            trackedAtEOF = backend?.trackedGenerationCount
+            heldAtEOF = controller?.speechHeld == true
+            speakerOwnedAtEOF = speaker.isSpeaking
+            return nil
+        }
+        rig.controller.podcastCompletionHandler = { completions.append($0) }
+        var advanced: XCTestExpectation?
+        rig.controller.podcastStateHandler = { itemID, fault in
+            XCTAssertNil(fault)
+            if itemID == ids[1] { advanced?.fulfill() }
+        }
+
+        try await seekWhilePausedAndResume(rig.controller, backend: rig.backend, to: 0.10)
+        rig.controller.deliverBulletin(try makeHeadline("real-eof-held"))
+        await fulfillment(of: [realEOFDelivered], timeout: 4)
+        let bufferedEOF = try XCTUnwrap(delayedEOFBackend.capturedEOF)
+        XCTAssertTrue(bufferedEOF.successfully)
+        XCTAssertNotNil(bufferedEOF.runID, "the real delegate preserves its decoder run identity")
+        XCTAssertEqual(rig.backend.trackedGenerationCount, 0,
+                       "the actual AVAudioPlayer delegate pruned its live generation")
+        XCTAssertTrue(rig.controller.isPlaying,
+                      "the adapter holds logical playback until the captured delegate event is admitted")
+        XCTAssertFalse(rig.backend.isPlaying, "the real decoder reached EOF before speech admission")
+
+        XCTAssertTrue(rig.controller.adBreakReached())
+        XCTAssertEqual(speaker.spoken.count, 1)
+        XCTAssertTrue(speaker.isSpeaking, "the deferred speaker owns the hold until the test releases it")
+        XCTAssertTrue(rig.controller.speechHeld)
+
+        delayedEOFBackend.deliverCapturedEOF()
+        XCTAssertEqual(trackedAtEOF, 0,
+                       "the real decoder generation was pruned before controller admission")
+        XCTAssertTrue(heldAtEOF, "controller admission happened only after speech claimed the hold")
+        XCTAssertTrue(speakerOwnedAtEOF, "the headline was still owned at controller admission")
+        XCTAssertEqual(rig.controller.itemID, ids[0])
+        XCTAssertTrue(completions.isEmpty, "durable completion waits for the batch")
+        XCTAssertEqual(rig.controller.deferredBackendCompletion?.isScheduled, false)
+
+        advanced = expectation(description: "queue advances after speech finishes")
+        speaker.finishSpeaking()
+        await fulfillment(of: [try XCTUnwrap(advanced)], timeout: 2)
+        await drainCompletionHandlers(rig.controller, timeoutSeconds: 1)
+        XCTAssertEqual(completions, [ids[0]], "the queued successor starts after exactly one completion")
+        XCTAssertEqual(rig.controller.itemID, ids[1])
     }
 
     func testPauseBetweenEOFAndCompletionTaskRecordsCompletionAndHoldsAdvance() async throws {

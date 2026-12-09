@@ -26,19 +26,60 @@ public protocol PlaybackBackend: AnyObject {
     func stop()
 }
 
+@MainActor
+public protocol PlaybackRunAwareBackend: PlaybackBackend {
+    var runCompletionHandler: (@MainActor @Sendable (UInt64, UInt64?, Bool) -> Void)? { get set }
+    func setPlaybackRunID(_ runID: UInt64?)
+}
+
 #if DEBUG
 extension PlaybackBackend {
     public var beforeMediaOpenForTesting: (@MainActor () async -> Void)? { nil }
 }
 #endif
 
+private final class PlaybackBackendRunIdentity: @unchecked Sendable {
+    private let lock = NSLock()
+    private var playerID: ObjectIdentifier?
+    private var generation: UInt64 = 0
+    private var runID: UInt64?
+
+    func install(player: AVAudioPlayer, generation: UInt64) {
+        lock.withLock {
+            playerID = ObjectIdentifier(player)
+            self.generation = generation
+            runID = nil
+        }
+    }
+
+    func setRunID(_ runID: UInt64?) { lock.withLock { self.runID = runID } }
+
+    /// Captures the run before the delegate callback is queued onto the main actor.
+    func snapshot(for playerID: ObjectIdentifier) -> (generation: UInt64, runID: UInt64?)? {
+        lock.withLock {
+            guard self.playerID == playerID else { return nil }
+            return (generation, runID)
+        }
+    }
+
+    func clear(playerID: ObjectIdentifier) {
+        lock.withLock {
+            guard self.playerID == playerID else { return }
+            self.playerID = nil
+            runID = nil
+        }
+    }
+}
+
 /// AVFoundation implementation used by the Mac producer at runtime.
 @MainActor
-public final class AVAudioPlayerBackend: NSObject, PlaybackBackend, AVAudioPlayerDelegate {
+public final class AVAudioPlayerBackend: NSObject, PlaybackRunAwareBackend, AVAudioPlayerDelegate {
     private var player: AVAudioPlayer?
     private var playerGenerations: [ObjectIdentifier: UInt64] = [:]
+    nonisolated private let runIdentity = PlaybackBackendRunIdentity()
     public private(set) var loadedGeneration: UInt64 = 0
     public var completionHandler: (@MainActor @Sendable (UInt64, Bool) -> Void)?
+    public var runCompletionHandler: (@MainActor @Sendable (UInt64, UInt64?, Bool) -> Void)?
     public var rate: Float = 1 {
         didSet { player?.rate = rate }
     }
@@ -70,6 +111,7 @@ public final class AVAudioPlayerBackend: NSObject, PlaybackBackend, AVAudioPlaye
         forgetCurrentPlayer()
         loadedGeneration &+= 1
         playerGenerations[ObjectIdentifier(next)] = loadedGeneration
+        runIdentity.install(player: next, generation: loadedGeneration)
         player = next
     }
 
@@ -91,6 +133,14 @@ public final class AVAudioPlayerBackend: NSObject, PlaybackBackend, AVAudioPlaye
     private func forgetCurrentPlayer() {
         guard let player else { return }
         playerGenerations.removeValue(forKey: ObjectIdentifier(player))
+        runIdentity.clear(playerID: ObjectIdentifier(player))
+    }
+
+    public func setPlaybackRunID(_ runID: UInt64?) {
+        if runID != nil, let player {
+            playerGenerations[ObjectIdentifier(player)] = loadedGeneration
+        }
+        runIdentity.setRunID(runID)
     }
 
     /// Test seam for the pruning above; the map itself stays private.
@@ -98,11 +148,22 @@ public final class AVAudioPlayerBackend: NSObject, PlaybackBackend, AVAudioPlaye
 
     nonisolated public func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         let playerID = ObjectIdentifier(player)
+        let runSnapshot = runIdentity.snapshot(for: playerID)
         Task { @MainActor [weak self] in
-            guard let self, let generation = self.playerGenerations.removeValue(forKey: playerID) else {
+            guard let self, let generation = self.playerGenerations[playerID],
+                  let runSnapshot, runSnapshot.generation == generation,
+                  let currentRun = self.runIdentity.snapshot(for: playerID),
+                  currentRun.generation == generation else { return }
+            guard runSnapshot.runID == currentRun.runID else {
+                // This was an old run's delayed callback; keep the new run's EOF armed.
                 return
             }
-            self.completionHandler?(generation, flag)
+            self.playerGenerations.removeValue(forKey: playerID)
+            if let runCompletionHandler = self.runCompletionHandler {
+                runCompletionHandler(generation, runSnapshot.runID, flag)
+            } else {
+                self.completionHandler?(generation, flag)
+            }
         }
     }
 }
@@ -155,6 +216,7 @@ public final class PlaybackController {
     /// the retained stop checkpoint. These display reads write nothing.
     public var livePositionSeconds: TimeInterval {
         if let itemID, recoverableFault == .playbackFailed(itemID) { return positionSeconds }
+        if let retainedTransportPosition { return retainedTransportPosition }
         return clamp(backend.currentTime)
     }
     /// True while a spoken bulletin holds program audio: the hold is not a pause.
@@ -174,6 +236,9 @@ public final class PlaybackController {
     /// returning false lets a surface choose its successor through the stop callback.
     @ObservationIgnored public var automaticPodcastQueueAdvancePredicate: (@MainActor @Sendable (ItemID) -> Bool)?
     @ObservationIgnored public var podcastStateHandler: (@MainActor @Sendable (ItemID?, PlaybackControllerError?) -> Void)?
+    /// Reports an automatic resume refusal to a surface that owns retry presentation.
+    @ObservationIgnored public var transportFailureHandler:
+        (@MainActor @Sendable (PlaybackTransportError) -> Void)?
     /// Fired when the backend stops unsuccessfully, or finishes an item with
     /// nothing advancing behind it: an article, or the last queued episode.
     /// `podcastStateHandler` carries queue advances and podcast faults; this
@@ -214,6 +279,16 @@ public final class PlaybackController {
 
     var currentRevision: AudioRevision?
     var completionHandledGeneration: UInt64?
+    var deferredBackendCompletion: (
+        generation: UInt64, successfully: Bool, holdAtEnd: UInt64, storyHoldAtEnd: UInt64,
+        boundarySerial: UInt64, naturalCompletion: (@MainActor @Sendable () -> Void)?,
+        runToken: UInt64, isScheduled: Bool
+    )?
+    var naturalCompletionRunToken: UInt64 = 0
+    /// The explicit-pause epoch when the currently armed decoder run began.
+    /// EOF callbacks can reach the main actor after Pause; the event still
+    /// belongs to this run, but its advance must observe the newer hold epoch.
+    @ObservationIgnored var backendRunHoldSerial: UInt64 = 0
     /// Bumped by every explicit pause or stop. A queue advance compares it
     /// with the value at the end of file to tell whether one was issued since.
     @ObservationIgnored var explicitHoldSerial: UInt64 = 0 {
@@ -229,13 +304,23 @@ public final class PlaybackController {
     @ObservationIgnored var outputLossBaseline: MacAudioRoute?
     @ObservationIgnored var outputLossWatching = false
     @ObservationIgnored var loadedBackendGeneration: UInt64? {
-        didSet { commandGeneration &+= 1 }
+        didSet {
+            commandGeneration &+= 1
+            invalidateSeamContinuity()
+            naturalCompletionRunToken &+= 1
+            (backend as? any PlaybackRunAwareBackend)?.setPlaybackRunID(nil)
+            deferredBackendCompletion = nil
+        }
     }
     /// Spoken-interruption state (`PlaybackController+Interruptions.swift`). A hold is not a pause:
     /// `speechHeld` keeps the published state playing and out of the listening meter.
     @ObservationIgnored var interruptions: PlaybackInterruptions?
     @ObservationIgnored var speechHeld = false
     @ObservationIgnored var commandGeneration: UInt64 = 0
+    @ObservationIgnored var retainedTransportPosition: TimeInterval?
+    @ObservationIgnored var retainedTransportResumeIntent = false
+    /// Invalidates a scheduled seam observation after an explicit transport discontinuity.
+    public private(set) var seamContinuityGeneration: UInt64 = 0
     /// The bulletin being spoken now, for the player's banner.
     public internal(set) var speakingBulletin: Bulletin?
     var loadedIsPodcastEpisode = false
@@ -250,7 +335,7 @@ public final class PlaybackController {
     /// newer than a position another device saved in the meantime.
     var lastWritten: (sessionID: String, position: TimeInterval, completed: Bool, intent: PlaybackIntent, at: Date)?
     /// Test seam: runs inside `checkpoint()` after its state is taken and before the store write.
-    @ObservationIgnored public var checkpointWriteGateForTesting: (@MainActor () async -> Void)?
+    @ObservationIgnored public var checkpointWriteGateForTesting: (@MainActor () async throws -> Void)?
     /// Measured lifetime totals (played and manually skipped time) for the
     /// loaded attempt, plus amounts still waiting to be admitted to the store.
     @ObservationIgnored var lifetimeMeter = PlaybackLifetimeMeter()
@@ -275,27 +360,83 @@ public final class PlaybackController {
         self.store = store
         self.backend = backend
         self.deviceID = deviceID
-        self.backend.completionHandler = { [weak self] generation, successfully in
-            // Read at the end of file itself, so a pause issued before the
-            // task below runs still counts as issued after the end.
-            guard let self, generation == self.loadedBackendGeneration,
-                  self.completionHandledGeneration != generation, let itemID = self.itemID else { return }
-            self.completionHandledGeneration = generation
-            self.listenNextNaturalBoundarySerial &+= 1
-            let holdAtEnd = self.explicitHoldSerial
-            let storyHoldAtEnd = self.listenNextHoldEpoch
-            let boundarySerial = self.listenNextNaturalBoundarySerial
-            let completion = successfully && self.loadedIsPodcastEpisode
-                ? self.podcastNaturalCompletionHandlerFactory?(itemID) : nil
-            self.completionHandlersInFlightForTesting += 1
-            Task { @MainActor [weak self] in
-                await self?.handleBackendCompletion(
-                    generation: generation, successfully: successfully, holdAtEnd: holdAtEnd,
-                    storyHoldAtEnd: storyHoldAtEnd, boundarySerial: boundarySerial,
-                    naturalCompletion: completion)
-                self?.completionHandlersInFlightForTesting -= 1
+        if let runAware = backend as? any PlaybackRunAwareBackend {
+            runAware.runCompletionHandler = { [weak self] generation, runID, successfully in
+                self?.receiveBackendCompletion(
+                    generation: generation, runID: runID, successfully: successfully)
+            }
+        } else {
+            backend.completionHandler = { [weak self] generation, successfully in
+                self?.receiveBackendCompletion(
+                    generation: generation, runID: nil, successfully: successfully)
             }
         }
+    }
+
+    func receiveBackendCompletion(generation: UInt64, runID: UInt64?, successfully: Bool) {
+        guard generation == loadedBackendGeneration,
+              completionHandledGeneration != generation, let itemID else { return }
+        let runToken = naturalCompletionRunToken
+        if backend is any PlaybackRunAwareBackend {
+            guard let runID, runID == runToken else { return }
+        }
+        completionHandledGeneration = generation
+        (backend as? any PlaybackRunAwareBackend)?.setPlaybackRunID(nil)
+        listenNextNaturalBoundarySerial &+= 1
+        let holdAtEnd = backendRunHoldSerial
+        let storyHoldAtEnd = listenNextHoldEpoch
+        let boundarySerial = listenNextNaturalBoundarySerial
+        let completion = successfully && loadedIsPodcastEpisode
+            ? podcastNaturalCompletionHandlerFactory?(itemID) : nil
+        if successfully, speechHeld {
+            deferredBackendCompletion = (
+                generation, successfully, holdAtEnd, storyHoldAtEnd, boundarySerial,
+                completion, runToken, false)
+            return
+        }
+        if !successfully { cancelSpeechAfterFailedCompletion() }
+        completionHandlersInFlightForTesting += 1
+        scheduleBackendCompletion(
+            generation: generation, successfully: successfully, holdAtEnd: holdAtEnd,
+            storyHoldAtEnd: storyHoldAtEnd, boundarySerial: boundarySerial,
+            naturalCompletion: completion, runToken: runToken)
+    }
+
+    func scheduleBackendCompletion(
+        generation: UInt64, successfully: Bool, holdAtEnd: UInt64,
+        storyHoldAtEnd: UInt64, boundarySerial: UInt64,
+        naturalCompletion: (@MainActor @Sendable () -> Void)?, runToken: UInt64
+    ) {
+        Task { @MainActor [weak self] in
+            await self?.handleBackendCompletion(
+                generation: generation, successfully: successfully, holdAtEnd: holdAtEnd,
+                storyHoldAtEnd: storyHoldAtEnd, boundarySerial: boundarySerial,
+                naturalCompletion: naturalCompletion, runToken: runToken)
+            self?.completionHandlersInFlightForTesting -= 1
+        }
+    }
+
+    func finishDeferredBackendCompletion() {
+        guard var deferred = deferredBackendCompletion, !deferred.isScheduled, !speechHeld else { return }
+        deferred.isScheduled = true
+        deferredBackendCompletion = deferred
+        completionHandlersInFlightForTesting += 1
+        scheduleBackendCompletion(
+            generation: deferred.generation, successfully: deferred.successfully,
+            holdAtEnd: deferred.holdAtEnd, storyHoldAtEnd: deferred.storyHoldAtEnd,
+            boundarySerial: deferred.boundarySerial, naturalCompletion: deferred.naturalCompletion,
+            runToken: deferred.runToken)
+    }
+
+    func beginBackendRun() {
+        naturalCompletionRunToken &+= 1
+        backendRunHoldSerial = explicitHoldSerial
+        (backend as? any PlaybackRunAwareBackend)?.setPlaybackRunID(naturalCompletionRunToken)
+    }
+
+    func invalidateBackendRun() {
+        naturalCompletionRunToken &+= 1
+        (backend as? any PlaybackRunAwareBackend)?.setPlaybackRunID(nil)
     }
 
     @discardableResult
@@ -330,6 +471,8 @@ public final class PlaybackController {
             throw CancellationError()
         }
         try backend.load(url: mediaURL)
+        invalidateBackendRun()
+        deferredBackendCompletion = nil
         committedLoad = true
         if listenNextRequestID == nil { beginLifetimeAttempt(itemID: revision.itemID, revisionID: revision.revisionID) }
         pendingSpeedIntervals.removeAll()
@@ -365,203 +508,10 @@ public final class PlaybackController {
         speedSavingsRate = Double(backend.rate)
         isPlaying = false
         recoverableFault = nil
+        retainedTransportPosition = nil
+        retainedTransportResumeIntent = false
         completionHandledGeneration = nil
         return backend.loadedGeneration
-    }
-
-    public func replacePodcastQueue(_ state: PodcastQueueState) async throws {
-        try await store.replacePodcastQueue(state)
-    }
-
-    public func addPodcastQueueEpisode(_ episodeID: ItemID) async throws {
-        try await store.addPodcastQueueEpisode(episodeID)
-    }
-
-    public func removePodcastQueueEpisode(_ episodeID: ItemID) async throws {
-        try await store.removePodcastQueueEpisode(episodeID)
-    }
-
-    public func movePodcastQueueEpisode(from source: Int, to destination: Int) async throws {
-        try await store.movePodcastQueueEpisode(from: source, to: destination)
-    }
-
-    /// `listenerRateSince` is `listenerRateSerial` as the caller read it when
-    /// the listener asked for the episode: a speed picked after that wins
-    /// over the episode's saved speed. It defaults to the load's own start.
-    public func selectPodcastQueueEpisode(
-        _ episodeID: ItemID, autoplay: Bool = false, listenerRateSince: UInt64? = nil
-    ) async throws {
-        try await loadQueuedEpisode(episodeID, playAfterLoad: autoplay, listenerRateSince: listenerRateSince)
-        try await store.addPodcastQueueEpisode(episodeID)
-        try await store.setCurrentPodcastQueueEpisode(episodeID)
-        podcastStateHandler?(episodeID, nil)
-    }
-
-    /// Plays an episode immediately while preserving the displaced episode's
-    /// place in the listening sequence. This is the Mac "Play Now" operation;
-    /// ordinary Previous/Next selection intentionally keeps its existing
-    /// current-marker-only semantics.
-    ///
-    /// `startsIf` is asked at the moment the loaded episode would start, after
-    /// the last await, so a caller that owns start intent can decline when a
-    /// newer command (a Pause) arrived while the media loaded. Declining
-    /// still loads the episode and moves the queue. `listenerRateSince` is as
-    /// for `selectPodcastQueueEpisode`.
-    public func playPodcastQueueEpisodeNow(
-        _ episodeID: ItemID, listenerRateSince: UInt64? = nil, startsIf shouldStart: () -> Bool = { true }
-    ) async throws {
-        guard try await isEpisodeEligible(episodeID) else {
-            try checkMediaLease(episodeID)
-            recoverableFault = .podcastMediaUnavailable(episodeID)
-            throw PlaybackControllerError.podcastMediaUnavailable(episodeID)
-        }
-        let state = try await store.podcastQueueState()
-        if state.currentEpisodeID == episodeID {
-            if itemID == episodeID, loadedIsPodcastEpisode {
-                if !backend.isPlaying, shouldStart() { try play() }
-            } else {
-                try await loadQueuedEpisode(
-                    episodeID, playAfterLoad: true, listenerRateSince: listenerRateSince, startsIf: shouldStart)
-            }
-            podcastStateHandler?(episodeID, nil)
-            return
-        }
-
-        // Persist the outgoing playhead before loading another episode. The
-        // queue itself is not touched until the target media loads, so a
-        // missing or unreadable target leaves its durable order and current
-        // identity intact.
-        if itemID == state.currentEpisodeID, currentRevision != nil {
-            try await checkpoint()
-        }
-        try await loadQueuedEpisode(
-            episodeID, playAfterLoad: true, listenerRateSince: listenerRateSince, startsIf: shouldStart)
-
-        var episodeIDs = state.episodeIDs
-        episodeIDs.removeAll { $0 == episodeID }
-        if let current = state.currentEpisodeID,
-           let currentIndex = episodeIDs.firstIndex(of: current) {
-            // "Play Now" inserts at the current slot. The interrupted episode
-            // remains immediately after it, so Next resumes what was playing
-            // instead of sending it to the target's former queue position.
-            episodeIDs.insert(episodeID, at: currentIndex)
-        } else {
-            episodeIDs.insert(episodeID, at: episodeIDs.startIndex)
-        }
-        try await store.replacePodcastQueue(try PodcastQueueState(
-            episodeIDs: episodeIDs,
-            currentEpisodeID: episodeID
-        ))
-        podcastStateHandler?(episodeID, nil)
-    }
-
-    /// Resolves the first eligible episode before `anchorID` (or current episode)
-    /// by walking backward through the queued episode IDs.
-    public func previousEligibleEpisodeID(before anchorID: ItemID? = nil) async throws -> ItemID? {
-        let state = try await store.podcastQueueState()
-        let activeID = anchorID ?? state.currentEpisodeID ?? itemID
-        let endIndex: Int
-        if let activeID, let idx = state.episodeIDs.firstIndex(of: activeID) {
-            endIndex = idx
-        } else if let currentIndex = state.currentIndex {
-            endIndex = currentIndex
-        } else {
-            return nil
-        }
-        guard endIndex > state.episodeIDs.startIndex else { return nil }
-        let sameEpisode = Set(try await store.logicalEpisodeIDs(activeID.map { [$0] } ?? []))
-        for candidate in state.episodeIDs[..<endIndex].reversed() where !sameEpisode.contains(candidate) {
-            if try await isEpisodeEligible(candidate) {
-                return candidate
-            }
-        }
-        return nil
-    }
-
-    /// Selects the first eligible queue item before the current episode, if one exists.
-    @discardableResult
-    public func selectPreviousPodcastQueueEpisode(autoplay: Bool = true) async throws -> Bool {
-        guard let previous = try await previousEligibleEpisodeID() else { return false }
-        try await selectPodcastQueueEpisode(previous, autoplay: autoplay)
-        return true
-    }
-
-    /// Whether an episode satisfies playback eligibility. If the store records
-    /// a durable removal (retirement or dismissal), the episode is ineligible
-    /// until restored. Otherwise, an external predicate is consulted if
-    /// provided, or the store is checked for a ready revision and valid
-    /// preparation outcome.
-    public func isEpisodeEligible(_ episodeID: ItemID) async throws -> Bool {
-        if try await store.retiredAt(for: episodeID) != nil {
-            return false
-        }
-        if try await store.removalKind(for: episodeID) != nil {
-            return false
-        }
-        if let episodeEligibilityPredicate {
-            return await episodeEligibilityPredicate(episodeID)
-        }
-        guard let stored = try await store.readyRevision(for: episodeID) else {
-            return false
-        }
-        if let outcome = try await store.preparationOutcome(for: episodeID, revisionID: stored.revision.revisionID) {
-            return outcome.eligibility != .invalid
-        }
-        return false
-    }
-
-    /// Resolves the first eligible episode after `anchorID` (or current episode)
-    /// by walking forward through the queued episode IDs.
-    public func nextEligibleEpisodeID(after anchorID: ItemID? = nil) async throws -> ItemID? {
-        let state = try await store.podcastQueueState()
-        let activeID = anchorID ?? state.currentEpisodeID ?? itemID
-        let startIndex: Int
-        if let activeID, let idx = state.episodeIDs.firstIndex(of: activeID) {
-            startIndex = state.episodeIDs.index(after: idx)
-        } else if let currentIndex = state.currentIndex {
-            startIndex = state.episodeIDs.index(after: currentIndex)
-        } else {
-            startIndex = state.episodeIDs.startIndex
-        }
-        guard startIndex < state.episodeIDs.endIndex else { return nil }
-        let sameEpisode = Set(try await store.logicalEpisodeIDs(activeID.map { [$0] } ?? []))
-        for candidate in state.episodeIDs[startIndex...] where !sameEpisode.contains(candidate) {
-            if try await isEpisodeEligible(candidate) {
-                return candidate
-            }
-        }
-        return nil
-    }
-
-    /// Selects the first eligible queue item after the current episode, if one exists.
-    @discardableResult
-    public func selectNextPodcastQueueEpisode(autoplay: Bool = true) async throws -> Bool {
-        guard let next = try await nextEligibleEpisodeID() else { return false }
-        let state = try await store.podcastQueueState()
-
-        // Keep the outgoing checkpoint recoverable until the successor is
-        // actually open. In particular, a playhead parked at the final frame
-        // is still resumable when the successor cannot load; pressing Next is
-        // not evidence that the outgoing episode was completed.
-        if itemID == state.currentEpisodeID, currentRevision != nil {
-            try await checkpoint(markCompletedAtEnd: false)
-        }
-        let completion = manualNextCompletionCandidate(currentQueueItem: state.currentEpisodeID)
-        let skipped = manualNextSkip(currentQueueItem: state.currentEpisodeID)
-
-        // Loading precedes both the durable queue move and the completion
-        // write. A missing or corrupt successor therefore leaves the current
-        // item, its queue identity, and its resumable checkpoint intact.
-        try await loadQueuedEpisode(next, playAfterLoad: autoplay)
-        if let skipped { recordManualNextSkip(skipped) }
-        try await store.addPodcastQueueEpisode(next)
-        try await store.setCurrentPodcastQueueEpisode(next)
-        if let completion {
-            try await persistManualNextCompletion(completion)
-            podcastCompletionHandler?(completion.itemID)
-        }
-        podcastStateHandler?(next, nil)
-        return true
     }
 
     public func setRate(_ value: Float) {
@@ -569,9 +519,12 @@ public final class PlaybackController {
             stageSpeedInterval(endingAt: livePositionSeconds)
         }
         let rate = Self.clampRate(value)
+        if backend.rate != rate { invalidateSeamContinuity() }
         backend.rate = rate
         speedSavingsRate = Double(rate)
     }
+
+    func invalidateSeamContinuity() { seamContinuityGeneration &+= 1 }
 
     /// A speed the listener chose. Unlike `setRate`, it also wins over the
     /// saved speed of an episode whose load is already in flight.
@@ -652,11 +605,13 @@ public final class PlaybackController {
     private func handleBackendCompletion(
         generation: UInt64, successfully: Bool, holdAtEnd: UInt64,
         storyHoldAtEnd: UInt64, boundarySerial: UInt64,
-        naturalCompletion: (@MainActor @Sendable () -> Void)?
+        naturalCompletion: (@MainActor @Sendable () -> Void)?, runToken: UInt64
     ) async {
         guard generation == loadedBackendGeneration,
+              runToken == naturalCompletionRunToken,
               completionHandledGeneration == generation,
               let completedItemID = itemID else { return }
+        if deferredBackendCompletion?.runToken == runToken { deferredBackendCompletion = nil }
         if successfully {
             backend.pause()
             isPlaying = false
@@ -666,27 +621,32 @@ public final class PlaybackController {
                 completed = true
                 listenNextPositionHandler?(requestID, durationSeconds)
                 await listenNextCompletionHandler?(requestID)
-                guard generation == loadedBackendGeneration, itemID == completedItemID else { return }
+                guard generation == loadedBackendGeneration, runToken == naturalCompletionRunToken,
+                      itemID == completedItemID else { return }
                 playbackDidFinishHandler?()
                 return
             }
             let completedIsPodcastEpisode = loadedIsPodcastEpisode
             do { try await checkpointCompletedRevision(accountPlaybackToEnd: true) }
             catch {
-                guard generation == loadedBackendGeneration, itemID == completedItemID else { return }
+                guard generation == loadedBackendGeneration, runToken == naturalCompletionRunToken,
+                      itemID == completedItemID else { return }
                 playbackDidFinishHandler?()
                 return
             }
             if completedIsPodcastEpisode {
                 podcastCompletionHandler?(completedItemID)
             }
-            guard generation == loadedBackendGeneration, itemID == completedItemID else { return }
+            guard generation == loadedBackendGeneration, runToken == naturalCompletionRunToken,
+                  itemID == completedItemID else { return }
             let storyHandled = await listenNextNaturalBoundaryHandler?(
                 completedItemID, storyHoldAtEnd, boundarySerial) ?? false
-            guard generation == loadedBackendGeneration, itemID == completedItemID else { return }
+            guard generation == loadedBackendGeneration, runToken == naturalCompletionRunToken,
+                  itemID == completedItemID else { return }
             if storyHandled { return }
             let state = try? await store.podcastQueueState()
-            guard generation == loadedBackendGeneration, itemID == completedItemID else { return }
+            guard generation == loadedBackendGeneration, runToken == naturalCompletionRunToken,
+                  itemID == completedItemID else { return }
             guard completedIsPodcastEpisode, let state, state.currentEpisodeID == completedItemID else {
                 // An article, or an episode played outside the queue (loaded with `load`, even when
                 // it is also the queue's current item). Nothing advances, so this is the only
@@ -711,7 +671,8 @@ public final class PlaybackController {
                 if let itemID { recoverableFault = .playbackFailed(itemID) }
                 listenNextPositionHandler?(requestID, clamp(backend.currentTime))
                 await listenNextFailureHandler?(requestID)
-                guard generation == loadedBackendGeneration, itemID == completedItemID else { return }
+                guard generation == loadedBackendGeneration, runToken == naturalCompletionRunToken,
+                      itemID == completedItemID else { return }
                 playbackDidFinishHandler?()
                 return
             }
@@ -722,6 +683,7 @@ public final class PlaybackController {
             try? await checkpoint()
             let state = try? await store.podcastQueueState()
             guard generation == loadedBackendGeneration,
+                  runToken == naturalCompletionRunToken,
                   completionHandledGeneration == generation,
                   itemID == completedItemID else { return }
             if state?.currentEpisodeID == completedItemID {
@@ -734,7 +696,7 @@ public final class PlaybackController {
     /// Immutable details of an outgoing podcast eligible for manual-Next
     /// completion. The controller captures these before loading a successor,
     /// because the successor replaces the mutable current-revision fields.
-    private struct ManualNextCompletion {
+    struct ManualNextCompletion {
         let itemID: ItemID
         let revisionID: RevisionID
         let sessionID: String
@@ -746,7 +708,7 @@ public final class PlaybackController {
     /// A manual Next completes only a loaded current podcast whose *live*
     /// playhead has reached the owner-selected 95% threshold. Saved row
     /// position is intentionally not consulted here.
-    private func manualNextCompletionCandidate(currentQueueItem: ItemID?) -> ManualNextCompletion? {
+    func manualNextCompletionCandidate(currentQueueItem: ItemID?) -> ManualNextCompletion? {
         guard loadedIsPodcastEpisode, currentRevision != nil,
               let itemID, let revisionID, let sessionID,
               itemID == currentQueueItem,
@@ -760,7 +722,7 @@ public final class PlaybackController {
 
     /// Persists the terminal playback and listening records only after the
     /// successor has loaded and become the queue's durable current item.
-    private func persistManualNextCompletion(_ completion: ManualNextCompletion) async throws {
+    func persistManualNextCompletion(_ completion: ManualNextCompletion) async throws {
         let now = Timestamp(Date())
         let playbackState = try PlaybackState(
             itemID: completion.itemID, revisionID: completion.revisionID,

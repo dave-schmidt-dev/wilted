@@ -55,13 +55,13 @@ extension WiltedMacModel {
         let cancelsStart = playbackCommands.pending?.command.kind.startsAudio == true
         let command = issuePlaybackCommand(.seek, pending: nil) { [weak self] issued in
             guard let self else { return }
+            defer { self.enqueuePlaybackCheckpoint() }
             if cancelsStart, playback.liveIsPlaying { try playback.pauseAudio() }
             try await playback.seek(to: target(playback), checkpointing: false)
             if self.playbackCommands.shownSeek?.token == issued.token { self.playbackCommands.shownSeek = nil }
             self.isPlaying = playback.isPlaying
             self.refreshPlaybackReadout()
             if publishesJump { self.publishNowPlaying(force: true) }
-            self.enqueuePlaybackCheckpoint()
         }
         if let shown { playbackCommands.shownSeek = (command.token, shown) }
     }

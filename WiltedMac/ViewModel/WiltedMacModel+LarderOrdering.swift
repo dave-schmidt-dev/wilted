@@ -425,7 +425,7 @@ extension WiltedMacModel {
     /// The wake-time check below makes a seek or pause harmless even between
     /// the player view's one-second readouts.
     func rescheduleSeamMarker(preservingDeadline: Bool = false) {
-        if preservingDeadline, seamMarkerTask != nil { return }
+        if preservingDeadline, seamMarkerClock.task != nil { return }
         cancelSeamMarker()
 
         guard isPodcastPlayback, let episode = currentEpisode else { return }
@@ -444,7 +444,8 @@ extension WiltedMacModel {
         if effectiveLastMarked == nil {
             lastMarkedSeam = nil
         }
-        let revisionKey = playback?.revisionID.map { "\(episode.id)|\($0.rawValue)" } ?? episode.id
+        let revisionKey = WiltedMacSeamMarkerSchedule.revisionKey(
+            episodeID: episode.id, revisionID: playback?.revisionID?.rawValue)
         guard let marker = WiltedMacSeamMarkerSchedule.next(
             seams: currentRemovedSpans.map(\.preparedSeconds),
             position: position,
@@ -458,13 +459,23 @@ extension WiltedMacModel {
         pendingSeamMarkerForTesting = marker.seam
         seamMarkerScheduleCountForTesting += 1
         let episodeID = episode.id
-        seamMarkerTask = Task { [weak self] in
+        let seamGeneration = seamMarkerClock.generation
+        let continuityGeneration = playback?.seamContinuityGeneration
+        let clockNow = seamMarkerClock.now
+        let sleepOverride = seamMarkerClock.sleepOverride
+        let scheduledAt = clockNow()
+        seamMarkerClock.task = Task { [weak self] in
             do {
-                try await Task.sleep(for: .seconds(marker.delay))
+                if let sleepOverride {
+                    await sleepOverride(marker.delay)
+                } else {
+                    try await Task.sleep(for: .seconds(marker.delay))
+                }
             } catch {
                 return
             }
             guard !Task.isCancelled, let self else { return }
+            guard self.seamMarkerClock.generation == seamGeneration else { return }
             guard self.currentPodcastEpisodeID == episodeID else {
                 self.rescheduleSeamMarker()
                 return
@@ -473,21 +484,40 @@ extension WiltedMacModel {
             let livePosition = self.playback?.livePositionSeconds ?? self.playbackPositionSeconds
             let liveIsPlaying = self.playback?.liveIsPlaying ?? self.isPlaying
             let volume = self.playback?.backend.volume ?? Float(self.playbackVolume)
+            let liveRate = Double(self.playback?.playbackRate ?? Float(self.playbackRate))
+            let liveRevisionKey = WiltedMacSeamMarkerSchedule.revisionKey(
+                episodeID: episodeID, revisionID: self.playback?.revisionID?.rawValue)
+            let ownsContinuity = self.playback?.seamContinuityGeneration == continuityGeneration
+                && self.playback?.backend.isPlaying == true
 #else
             let livePosition = self.playbackPositionSeconds
             let liveIsPlaying = self.isPlaying
             let volume = Float(self.playbackVolume)
+            let liveRate = self.playbackRate
+            let liveRevisionKey = revisionKey
+            let ownsContinuity = true
 #endif
-            if WiltedMacSeamMarkerSchedule.shouldFire(
+            let elapsed = clockNow().timeIntervalSince(scheduledAt)
+            let validPlaybackRun = ownsContinuity && liveRevisionKey == revisionKey && liveRate == rate
+            let continuousCrossing = validPlaybackRun
+                && WiltedMacSeamMarkerSchedule.crossedDuringScheduledWake(
+                    from: position, to: livePosition, seam: marker.seam, scheduledDelay: marker.delay,
+                    elapsed: elapsed, rate: rate)
+            let firedOnTime = validPlaybackRun && WiltedMacSeamMarkerSchedule.shouldFire(
                 seam: marker.seam, livePosition: livePosition, isPlaying: liveIsPlaying
-            ) {
+            )
+            if liveIsPlaying, (firedOnTime || continuousCrossing) {
+                let crossedSeams = WiltedMacSeamMarkerSchedule.crossedSeams(
+                    currentRemovedSpans.map(\.preparedSeconds), from: position, to: livePosition)
                 self.lastMarkedSeam = (episodeID, marker.seam)
                 let startedBatch = self.playback?.interruptionsEnabled == true
                     ? self.playback?.adBreakReached() == true : false
                 if self.playback?.interruptionsEnabled == true {
-                    self.adBreakTracker.markProcessed(marker.seam, for: revisionKey)
+                    for seam in Set(crossedSeams + [marker.seam]) {
+                        self.adBreakTracker.markProcessed(seam, for: revisionKey)
+                    }
                 }
-                if self.marksRemovedAds && !startedBatch {
+                if self.marksRemovedAds && !startedBatch && firedOnTime {
                     self.seamMarkerOutput.play(volume: volume)
                 }
             }
@@ -496,8 +526,9 @@ extension WiltedMacModel {
     }
 
     func cancelSeamMarker() {
-        seamMarkerTask?.cancel()
-        seamMarkerTask = nil
+        seamMarkerClock.generation = UUID()
+        seamMarkerClock.task?.cancel()
+        seamMarkerClock.task = nil
         pendingSeamMarkerForTesting = nil
     }
 

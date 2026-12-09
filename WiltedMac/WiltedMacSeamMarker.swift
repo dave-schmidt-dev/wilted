@@ -59,6 +59,41 @@ enum WiltedMacSeamMarkerTone {
 enum WiltedMacSeamMarkerSchedule {
     static let rewindAllowance: TimeInterval = 0.5
     static let fireTolerance: TimeInterval = 0.3
+    static let maximumContinuityInterval: TimeInterval = 10
+
+    static func revisionKey(episodeID: String, revisionID: String?) -> String {
+        guard let revisionID else { return episodeID }
+        return "\(episodeID)|\(revisionID)"
+    }
+
+    static func crossedDuringScheduledWake(
+        from previousPosition: TimeInterval, to position: TimeInterval,
+        seam: TimeInterval, scheduledDelay: TimeInterval, elapsed: TimeInterval, rate: Double
+    ) -> Bool {
+        guard previousPosition.isFinite, position.isFinite, seam.isFinite, scheduledDelay.isFinite,
+              elapsed.isFinite, rate.isFinite, previousPosition >= 0,
+              seam >= 0, scheduledDelay >= 0, rate > 0, elapsed >= scheduledDelay,
+              elapsed - scheduledDelay <= maximumContinuityInterval,
+              position >= previousPosition else { return false }
+        let crossedTarget = seam == 0
+            ? previousPosition <= 0.05 && position > 0
+            : previousPosition < seam && position >= seam
+        guard crossedTarget else { return false }
+        let expectedDistance = elapsed * rate
+        let tolerance = max(0.75, expectedDistance * 0.1)
+        return abs((position - previousPosition) - expectedDistance) <= tolerance
+    }
+
+    static func crossedSeams(
+        _ seams: [TimeInterval], from previousPosition: TimeInterval, to position: TimeInterval
+    ) -> [TimeInterval] {
+        guard previousPosition.isFinite, position.isFinite, position >= previousPosition else { return [] }
+        return seams.filter {
+            $0.isFinite && $0 >= 0
+                && (($0 > previousPosition && $0 <= position)
+                    || ($0 == 0 && previousPosition <= 0.05 && position > 0))
+        }.sorted()
+    }
 
     /// The seam already marked for this episode, or nil when the mark belongs to
     /// another episode or the listener has gone back more than `rewindAllowance` before it.
@@ -87,6 +122,14 @@ enum WiltedMacSeamMarkerSchedule {
         }) else { return nil }
         return (seam, (seam - position) / rate)
     }
+}
+
+@MainActor
+final class WiltedMacSeamMarkerClock {
+    var generation = UUID()
+    var task: Task<Void, Never>?
+    var now: @MainActor () -> Date = { Date() }
+    var sleepOverride: (@MainActor (TimeInterval) async -> Void)?
 }
 
 struct WiltedMacAdBreakTracker {

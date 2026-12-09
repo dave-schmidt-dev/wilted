@@ -4,9 +4,14 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-09
+
 ### Fixed
 
 - Mac playback resumes after mid-episode headlines when the podcast advances between detecting the ad break and pausing the audio.
+- Headlines finish before a completed episode advances. An unavailable clip no longer blocks ready headlines at the same break. A delayed playback timer can still deliver a crossed ad break.
+- On Mac, restarting stops the headline first. If playback refuses to resume, the player keeps the listening position and offers a retry.
+- On iPhone, switching episodes keeps the last listening position after the audio engine stops. Seeking and pressing Play discards stale completion callbacks, and repeated system interruptions preserve the listener’s intent to resume.
 
 ## [0.11.0] - 2026-12-08
 

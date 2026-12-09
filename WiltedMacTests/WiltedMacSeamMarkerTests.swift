@@ -1,6 +1,27 @@
 import Foundation
 import XCTest
 @testable import WiltedMac
+import WiltedLibrary
+import WiltedProducer
+
+@MainActor
+private final class SeamTestSpeaker: BulletinSpeaking {
+    private(set) var startedTexts: [String] = []
+
+    func speak(_ text: String, playbackVolume: Float, finished: @escaping @MainActor () -> Void) -> Bool {
+        startedTexts.append(text)
+        return true
+    }
+
+    func stop() {}
+}
+
+@MainActor
+private final class SeamTestRoute: MacAudioRouteSource {
+    func start(changed: @escaping @MainActor () -> Void) -> Bool { true }
+    func currentRoute() -> MacAudioRoute? { MacAudioRoute(device: 1) }
+    func stop() {}
+}
 
 final class WiltedMacSeamMarkerTests: XCTestCase {
     func testTheToneIsShortQuietAndFadesAtBothEnds() {
@@ -79,6 +100,17 @@ final class WiltedMacSeamMarkerTests: XCTestCase {
         XCTAssertEqual(replay?.seam, 30)
     }
 
+    func testRevisionIdentityFallsBackToEpisodeWhenNoPlaybackRevisionExists() {
+        XCTAssertEqual(
+            WiltedMacSeamMarkerSchedule.revisionKey(episodeID: "episode-a", revisionID: nil),
+            "episode-a"
+        )
+        XCTAssertEqual(
+            WiltedMacSeamMarkerSchedule.revisionKey(episodeID: "episode-a", revisionID: "revision-b"),
+            "episode-a|revision-b"
+        )
+    }
+
     func testTheWakeCheckFiresOnlyWhilePlayingNearTheSeam() {
         let seam: TimeInterval = 30
         let tolerance = WiltedMacSeamMarkerSchedule.fireTolerance
@@ -100,6 +132,170 @@ final class WiltedMacSeamMarkerTests: XCTestCase {
                 test.expected
             )
         }
+    }
+
+    func testDelayedWakeRecognizesOnlyRatePlausibleContinuousCrossings() {
+        XCTAssertTrue(WiltedMacSeamMarkerSchedule.crossedDuringScheduledWake(
+            from: 42, to: 45.5, seam: 42.5, scheduledDelay: 0.5, elapsed: 3.5, rate: 1))
+        XCTAssertTrue(WiltedMacSeamMarkerSchedule.crossedDuringScheduledWake(
+            from: 42, to: 49, seam: 43, scheduledDelay: 0.25, elapsed: 3.5, rate: 2))
+        XCTAssertFalse(WiltedMacSeamMarkerSchedule.crossedDuringScheduledWake(
+            from: 42, to: 49, seam: 42.5, scheduledDelay: 0.5, elapsed: 3.5, rate: 1))
+        XCTAssertFalse(WiltedMacSeamMarkerSchedule.crossedDuringScheduledWake(
+            from: 42, to: 45.5, seam: 42.5, scheduledDelay: 0.5, elapsed: 12, rate: 1))
+        XCTAssertFalse(WiltedMacSeamMarkerSchedule.crossedDuringScheduledWake(
+            from: 45.5, to: 42, seam: 42.5, scheduledDelay: 0.5, elapsed: 3.5, rate: 1))
+        XCTAssertFalse(WiltedMacSeamMarkerSchedule.crossedDuringScheduledWake(
+            from: 42, to: 42.4, seam: 42.5, scheduledDelay: 0.5, elapsed: 1, rate: 1),
+                       "a plausible delayed sample must reach this scheduled seam")
+        XCTAssertTrue(WiltedMacSeamMarkerSchedule.crossedDuringScheduledWake(
+            from: 0, to: 1, seam: 0, scheduledDelay: 0, elapsed: 1, rate: 1))
+        XCTAssertFalse(WiltedMacSeamMarkerSchedule.crossedDuringScheduledWake(
+            from: 0.1, to: 1, seam: 0, scheduledDelay: 0, elapsed: 0.9, rate: 1))
+    }
+
+    func testDelayedObservationConsumesTheWholeCrossedSeamInterval() {
+        let crossed = WiltedMacSeamMarkerSchedule.crossedSeams(
+            [42.5, 43.5, 44.5, 80], from: 42, to: 45.5)
+        XCTAssertEqual(crossed, [42.5, 43.5, 44.5])
+        XCTAssertFalse(WiltedMacSeamMarkerSchedule.shouldFire(
+            seam: 42.5, livePosition: 45.5, isPlaying: true),
+                       "a delayed crossing remains silent outside the original chime window")
+    }
+
+    @MainActor
+    func testDelayedScheduledWakeStartsOneBulletinBatchAfterCrossingTheSeam() async throws {
+        let rig = try await makeSpeechRig()
+        defer {
+            rig.model.cancelSeamMarker()
+            rig.playback.disableInterruptions(resuming: false)
+        }
+
+        let seam = try XCTUnwrap(rig.model.currentRemovedSpans.map(\.preparedSeconds).filter { $0 >= 3 }.min())
+        await rig.model.seekPlaybackForTesting(to: seam - 5)
+        let startPosition = rig.playback.livePositionSeconds
+        XCTAssertEqual(rig.model.pendingSeamMarkerForTesting, seam)
+
+        var currentDate = Date()
+        var requestedDelay: TimeInterval?
+        var wake: CheckedContinuation<Void, Never>?
+        rig.model.seamMarkerClock.now = { currentDate }
+        rig.model.seamMarkerClock.sleepOverride = { delay in
+            requestedDelay = delay
+            await withCheckedContinuation { wake = $0 }
+        }
+        rig.model.rescheduleSeamMarker()
+        try await waitForSeamSleep { wake != nil }
+
+        let rate = Double(rig.playback.playbackRate)
+        let delay = try XCTUnwrap(requestedDelay)
+        let elapsed = delay + 1 / rate
+        currentDate = currentDate.addingTimeInterval(elapsed)
+        rig.playback.backend.currentTime = seam + 1
+        let scheduledWake = try XCTUnwrap(wake)
+        wake = nil
+        scheduledWake.resume()
+
+        for _ in 0..<100 {
+            if !rig.speaker.startedTexts.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(rig.speaker.startedTexts, ["A local headline"])
+        XCTAssertEqual(rig.playback.speakingBulletin?.id, "seam-headline")
+        XCTAssertEqual(rig.output.playCount, 0, "late bulletin delivery stays silent")
+        XCTAssertGreaterThan(seam + 1, startPosition)
+        let revisionKey = WiltedMacSeamMarkerSchedule.revisionKey(
+            episodeID: try XCTUnwrap(rig.model.currentPodcastEpisodeID),
+            revisionID: rig.playback.revisionID?.rawValue)
+        let crossed = WiltedMacSeamMarkerSchedule.crossedSeams(
+            rig.model.currentRemovedSpans.map(\.preparedSeconds), from: startPosition, to: seam + 1)
+        let processed = rig.model.adBreakTracker.processedSeams(for: revisionKey)
+        XCTAssertTrue(crossed.allSatisfy { processed.contains($0) })
+    }
+
+    @MainActor
+    func testDelayedWakeBeforeTheSeamDoesNotStartSpeech() async throws {
+        let rig = try await makeSpeechRig()
+        defer {
+            rig.model.cancelSeamMarker()
+            rig.playback.disableInterruptions(resuming: false)
+        }
+
+        let seam = try XCTUnwrap(rig.model.currentRemovedSpans.map(\.preparedSeconds).filter { $0 >= 3 }.min())
+        await rig.model.seekPlaybackForTesting(to: seam - 5)
+        let startPosition = rig.playback.livePositionSeconds
+
+        var currentDate = Date()
+        var sleepCount = 0
+        var requestedDelay: TimeInterval?
+        var wake: CheckedContinuation<Void, Never>?
+        rig.model.seamMarkerClock.now = { currentDate }
+        rig.model.seamMarkerClock.sleepOverride = { delay in
+            sleepCount += 1
+            requestedDelay = delay
+            await withCheckedContinuation { wake = $0 }
+        }
+        rig.model.rescheduleSeamMarker()
+        try await waitForSeamSleep { wake != nil }
+
+        let rate = Double(rig.playback.playbackRate)
+        let earlyPosition = seam - 0.4
+        let delay = try XCTUnwrap(requestedDelay)
+        let elapsed = delay + 0.2 / rate
+        currentDate = currentDate.addingTimeInterval(elapsed)
+        rig.playback.backend.currentTime = earlyPosition
+        let scheduledWake = try XCTUnwrap(wake)
+        wake = nil
+        scheduledWake.resume()
+
+        for _ in 0..<100 {
+            if sleepCount > 1 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(sleepCount, 2, "the timer should be rescheduled for the still-ahead seam")
+        XCTAssertTrue(rig.speaker.startedTexts.isEmpty)
+        XCTAssertNil(rig.playback.speakingBulletin)
+        XCTAssertEqual(rig.output.playCount, 0)
+
+        let nextWake = try XCTUnwrap(wake)
+        wake = nil
+        nextWake.resume()
+    }
+
+    @MainActor
+    func testCanceledSeamWakeCannotDeliverItsCapturedBulletinBatch() async throws {
+        let rig = try await makeSpeechRig()
+        defer {
+            rig.model.cancelSeamMarker()
+            rig.playback.disableInterruptions(resuming: false)
+        }
+
+        let seam = try XCTUnwrap(rig.model.currentRemovedSpans.map(\.preparedSeconds).filter { $0 >= 3 }.min())
+        await rig.model.seekPlaybackForTesting(to: seam - 5)
+        var currentDate = Date()
+        var requestedDelay: TimeInterval?
+        var wake: CheckedContinuation<Void, Never>?
+        rig.model.seamMarkerClock.now = { currentDate }
+        rig.model.seamMarkerClock.sleepOverride = { delay in
+            requestedDelay = delay
+            await withCheckedContinuation { wake = $0 }
+        }
+        rig.model.rescheduleSeamMarker()
+        try await waitForSeamSleep { wake != nil }
+
+        let delay = try XCTUnwrap(requestedDelay)
+        let rate = Double(rig.playback.playbackRate)
+        let scheduledWake = try XCTUnwrap(wake)
+        wake = nil
+        rig.model.cancelSeamMarker()
+        currentDate = currentDate.addingTimeInterval(delay + 1 / rate)
+        rig.playback.backend.currentTime = seam + 1
+        scheduledWake.resume()
+        try await Task.sleep(for: .milliseconds(20))
+
+        XCTAssertTrue(rig.speaker.startedTexts.isEmpty)
+        XCTAssertNil(rig.playback.speakingBulletin)
+        XCTAssertEqual(rig.output.playCount, 0)
     }
 
     func testAMarkBelongsToItsEpisodeAndARewindClearsIt() {
@@ -235,5 +431,52 @@ final class WiltedMacSeamMarkerTests: XCTestCase {
         return stride(from: 44, to: bytes.count - 1, by: 2).map { index in
             Int16(bitPattern: UInt16(bytes[index]) | UInt16(bytes[index + 1]) << 8)
         }
+    }
+
+    @MainActor
+    private func makeSpeechRig() async throws -> (
+        model: WiltedMacModel,
+        playback: PlaybackController,
+        speaker: SeamTestSpeaker,
+        output: WiltedMacSilentSeamMarkerOutput
+    ) {
+        let model = WiltedMacModel(
+            arguments: [
+                "--wilted-ui-fixture-ready", "--wilted-ui-fixture-podcasts",
+                "--wilted-ui-fixture-prepared", "--wilted-ui-fixture-long-transcript",
+            ],
+            stateDirectoryOverride: wiltedTemporaryDirectory("seam-wake"),
+            preferences: WiltedMacTestPreferences.ephemeral()
+        )
+        let episode = try XCTUnwrap(model.episodes.first)
+        model.playEpisode(episode)
+        for _ in 0..<100 {
+            if model.isPlaying, !model.currentRemovedSpans.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let playback = try XCTUnwrap(model.playback)
+        let speaker = SeamTestSpeaker()
+        XCTAssertTrue(playback.enableInterruptions(speaker: speaker, routeSource: SeamTestRoute()))
+        let now = Date()
+        playback.deliverBulletin(try Bulletin(
+            id: "seam-headline", kind: .headline, text: "A local headline",
+            issuedAt: now, expiresAt: now.addingTimeInterval(3_600)
+        ))
+        return (
+            model,
+            playback,
+            speaker,
+            try XCTUnwrap(model.seamMarkerOutput as? WiltedMacSilentSeamMarkerOutput)
+        )
+    }
+
+    @MainActor
+    private func waitForSeamSleep(isReady: @escaping @MainActor () -> Bool) async throws {
+        for _ in 0..<100 {
+            if isReady() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("scheduled seam timer did not reach its injected clock")
     }
 }

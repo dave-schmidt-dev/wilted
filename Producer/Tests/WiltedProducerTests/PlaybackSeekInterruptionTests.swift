@@ -408,8 +408,10 @@ extension PlaybackControllerTests {
                 }
                 try await rig.controller.seek(to: target)
                 staleSpeech?()
-                XCTAssertEqual(rig.backend.currentTime, movesPosition ? 25 : target)
-                XCTAssertEqual(rig.controller.livePositionSeconds, movesPosition ? 25 : target)
+                XCTAssertEqual(rig.backend.currentTime, movesPosition ? 25 : target,
+                               "backend position after target write: target=\(target), movesPosition=\(movesPosition)")
+                XCTAssertEqual(rig.controller.livePositionSeconds, movesPosition ? 25 : target,
+                               "controller position after target write: target=\(target), movesPosition=\(movesPosition)")
                 XCTAssertTrue(rig.backend.playPositions.isEmpty)
                 XCTAssertFalse(rig.backend.isPlaying)
                 XCTAssertFalse(rig.controller.isPlaying)
@@ -429,7 +431,7 @@ extension PlaybackControllerTests {
                 try await rig.controller.seek(to: 4)
                 XCTFail("failed backend load must propagate")
             } catch let error as PlaybackTransportError {
-                XCTAssertEqual(error, .routeUnavailable(rig.revision.itemID))
+                XCTAssertEqual(error, .decodeFailed(rig.revision.itemID))
             }
             XCTAssertFalse(rig.backend.trace.contains("time:4.0"), "failed reload never applies the seek target")
             XCTAssertTrue(rig.backend.playPositions.isEmpty, "no route recovery or target resume")

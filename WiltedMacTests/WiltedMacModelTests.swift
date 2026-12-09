@@ -411,9 +411,12 @@ final class WiltedMacModelTests: XCTestCase {
         let article = try XCTUnwrap(model.articles.first)
         model.openNowPlaying(for: article)
         try await settle(model)
+        let route = WiltedMacPlaybackCommandRoute()
+        try XCTUnwrap(model.playback).enableOutputLossPause(source: route)
 
         model.audioRouteFault = true
         model.failNextAudioRouteRecoveryForTesting()
+        route.unavailableReads = 1
         model.recoverAudioRoute()
         try await settle(model)
         XCTAssertTrue(model.audioRouteFault, "a failed manual recovery keeps Recover available")

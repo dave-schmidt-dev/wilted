@@ -20,6 +20,13 @@ extension XCTestCase {
         return (model, backend, model.episodes[0])
     }
 
+    @MainActor
+    func installPlaybackCommandRoute(on model: WiltedMacModel) -> WiltedMacPlaybackCommandRoute {
+        let route = WiltedMacPlaybackCommandRoute()
+        model.playback?.enableOutputLossPause(source: route)
+        return route
+    }
+
     /// Loads the fixture episode through the owner, then pauses it.
     @MainActor
     func loadPausedThroughOwner(_ model: WiltedMacModel, _ episode: WiltedMacEpisode) async {
@@ -29,6 +36,34 @@ extension XCTestCase {
         await model.waitForPlaybackOperationForTesting()
         XCTAssertFalse(model.isPlaying)
         XCTAssertEqual(model.playback?.itemID?.rawValue, episode.id)
+    }
+}
+
+/// A route fake that can report a bounded number of failed output reads.
+@MainActor
+final class WiltedMacPlaybackCommandRoute: MacAudioRouteSource {
+    var unavailableReads = 0
+    private(set) var starts = 0
+    private(set) var stops = 0
+    private(set) var reads = 0
+    private var changed: (@MainActor () -> Void)?
+
+    func start(changed: @escaping @MainActor () -> Void) -> Bool {
+        starts += 1
+        self.changed = changed
+        return true
+    }
+
+    func currentRoute() -> MacAudioRoute? {
+        reads += 1
+        guard unavailableReads > 0 else { return MacAudioRoute(device: 10) }
+        unavailableReads -= 1
+        return nil
+    }
+
+    func stop() {
+        stops += 1
+        changed = nil
     }
 }
 

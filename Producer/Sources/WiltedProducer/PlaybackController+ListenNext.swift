@@ -86,9 +86,13 @@ extension PlaybackController {
             meterListening()
             return .alreadyPlaying
         }
+        beginBackendRun()
         isPlaying = backend.play()
         meterListening()
-        guard isPlaying else { throw PlaybackTransportError.backendRefused(itemID) }
+        guard isPlaying else {
+            invalidateBackendRun()
+            throw PlaybackTransportError.backendRefused(itemID)
+        }
         recoverableFault = nil
         return .started
     }
@@ -100,9 +104,13 @@ extension PlaybackController {
             throw PlaybackControllerError.noLoadedRevision
         }
         if backend.isPlaying { return .alreadyPlaying }
+        beginBackendRun()
         isPlaying = backend.play()
         meterListening()
-        guard isPlaying else { throw PlaybackTransportError.backendRefused(itemID) }
+        guard isPlaying else {
+            invalidateBackendRun()
+            throw PlaybackTransportError.backendRefused(itemID)
+        }
         recoverableFault = nil
         return .started
     }

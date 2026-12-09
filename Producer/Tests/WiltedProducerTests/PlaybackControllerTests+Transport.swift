@@ -3,6 +3,8 @@ import XCTest
 import WiltedDomain
 @testable import WiltedProducer
 
+private struct PlaybackCheckpointGateFailure: Error {}
+
 /// Transport, start and route-recovery coverage for `PlaybackController`:
 /// resume on load, play/pause, seeking, rewind and restart sessions, retry
 /// after a backend failure, and rebuilding after an audio route change.
@@ -79,6 +81,113 @@ extension PlaybackControllerTests {
         XCTAssertNotEqual(controller.sessionID, rewindSession)
         XCTAssertEqual(controller.intent, .restart)
         XCTAssertEqual(controller.positionSeconds, 0)
+        XCTAssertFalse(backend.isPlaying, "Restart preserves the paused state")
+    }
+
+    func testRewindRefusalReportsFailureAndKeepsTargetForRetry() async throws {
+        let path = storeURL()
+        defer { try? FileManager.default.removeItem(at: path.deletingLastPathComponent()) }
+        let store = try LocalLibraryStore(url: path)
+        let (_, revision) = try await storedFixture(in: store)
+        let backend = RefusingBackend()
+        let controller = PlaybackController(store: store, backend: backend)
+        try await controller.load(revision: revision, mediaURL: URL(fileURLWithPath: "/tmp/audio.m4a"))
+        try controller.play()
+        backend.currentTime = 22
+        backend.refusesPlay = true
+
+        do {
+            try await controller.rewind(seconds: 10)
+            XCTFail("rewind reported success despite a refused restart")
+        } catch {
+            XCTAssertEqual(error as? PlaybackTransportError, .backendRefused(revision.itemID))
+        }
+        XCTAssertEqual(controller.livePositionSeconds, 12)
+        XCTAssertEqual(backend.currentTime, 12)
+        XCTAssertFalse(backend.isPlaying)
+        let saved = try await store.playbackState(for: revision.itemID, revisionID: revision.revisionID)
+        XCTAssertEqual(saved?.positionSeconds, 12, "the failed restart must not lose the rewind target")
+    }
+
+    func testTypedReloadFailureSurvivesFailedRescueCheckpoint() async throws {
+        for routeUnavailable in [false, true] {
+            let path = storeURL()
+            defer { try? FileManager.default.removeItem(at: path.deletingLastPathComponent()) }
+            let store = try LocalLibraryStore(url: path)
+            let (_, revision) = try await storedFixture(in: store)
+            let backend = RefusingBackend()
+            let controller = PlaybackController(store: store, backend: backend)
+            let route = InterruptionRoute()
+            controller.enableOutputLossPause(source: route)
+            try await controller.load(revision: revision, mediaURL: URL(fileURLWithPath: "/tmp/audio.m4a"))
+            backend.currentTime = 20
+            try controller.play()
+            try await controller.checkpoint()
+            backend.failsLoad = true
+            if routeUnavailable { route.route = nil }
+            controller.checkpointWriteGateForTesting = { throw PlaybackCheckpointGateFailure() }
+
+            do {
+                try await controller.seek(to: 5)
+                XCTFail("the backend rebuild failure must propagate")
+            } catch let error as PlaybackTransportError {
+                XCTAssertEqual(error, routeUnavailable
+                    ? .routeUnavailable(revision.itemID) : .decodeFailed(revision.itemID))
+            }
+
+            XCTAssertEqual(controller.livePositionSeconds, 5, "the retry target remains in memory")
+            let saved = try await store.playbackState(for: revision.itemID, revisionID: revision.revisionID)
+            XCTAssertEqual(saved?.positionSeconds, 20, "a failed rescue write leaves the prior durable checkpoint")
+        }
+    }
+
+    func testBackendRefusalSurvivesFailedRescueCheckpoint() async throws {
+        let path = storeURL()
+        defer { try? FileManager.default.removeItem(at: path.deletingLastPathComponent()) }
+        let store = try LocalLibraryStore(url: path)
+        let (_, revision) = try await storedFixture(in: store)
+        let backend = RefusingBackend()
+        let controller = PlaybackController(store: store, backend: backend)
+        try await controller.load(revision: revision, mediaURL: URL(fileURLWithPath: "/tmp/audio.m4a"))
+        backend.currentTime = 22
+        try controller.play()
+        try await controller.checkpoint()
+        backend.refusesPlay = true
+        controller.checkpointWriteGateForTesting = { throw PlaybackCheckpointGateFailure() }
+
+        do {
+            try await controller.restart()
+            XCTFail("the backend refusal must propagate")
+        } catch let error as PlaybackTransportError {
+            XCTAssertEqual(error, .backendRefused(revision.itemID))
+        }
+
+        XCTAssertEqual(controller.livePositionSeconds, 0, "the restart target remains in memory")
+        let saved = try await store.playbackState(for: revision.itemID, revisionID: revision.revisionID)
+        XCTAssertEqual(saved?.positionSeconds, 22, "a failed rescue write leaves the prior durable checkpoint")
+    }
+
+    func testRouteRecoveryRefusalReportsFailureAndKeepsPosition() async throws {
+        let path = storeURL()
+        defer { try? FileManager.default.removeItem(at: path.deletingLastPathComponent()) }
+        let store = try LocalLibraryStore(url: path)
+        let (_, revision) = try fixture()
+        let backend = RefusingBackend()
+        let controller = PlaybackController(store: store, backend: backend)
+        try await controller.load(revision: revision, mediaURL: URL(fileURLWithPath: "/tmp/audio.m4a"))
+        try controller.play()
+        backend.currentTime = 22
+        backend.refusesPlay = true
+
+        do {
+            try await controller.recoverFromRouteChange()
+            XCTFail("route recovery reported success despite a refused restart")
+        } catch {
+            XCTAssertEqual(error as? PlaybackTransportError, .backendRefused(revision.itemID))
+        }
+        XCTAssertEqual(controller.livePositionSeconds, 22)
+        XCTAssertEqual(backend.currentTime, 22)
+        XCTAssertFalse(controller.isPlaying)
     }
 
     func testArticleFailureAtEndStaysIncompleteAndPlayRetryRearmsCompletion() async throws {
@@ -442,9 +551,12 @@ extension PlaybackControllerTests {
         let backend = RefusingBackend()
         let controller = PlaybackController(store: store, backend: backend)
         let mediaURL = URL(fileURLWithPath: "/tmp/audio.m4a")
+        let route = InterruptionRoute()
+        controller.enableOutputLossPause(source: route)
         try await controller.load(revision: revision, mediaURL: mediaURL)
         try controller.play()
         backend.currentTime = 20
+        route.route = nil
         backend.failsLoad = true
 
         await XCTAssertThrowsErrorAsync(try await controller.recoverFromRouteChange()) { error in
@@ -454,15 +566,36 @@ extension PlaybackControllerTests {
             XCTAssertEqual(error as? PlaybackTransportError, .routeUnavailable(revision.itemID))
         }
         backend.failsLoad = false
+        route.route = MacAudioRoute(device: 10, source: 1, jackConnected: true)
         try await controller.load(revision: revision, mediaURL: mediaURL)
         try controller.play()
         backend.finish(successfully: false)
         await waitUntil { controller.recoverableFault == .playbackFailed(revision.itemID) }
         backend.failsLoad = true
         await XCTAssertThrowsErrorAsync(try controller.play()) { error in
-            XCTAssertEqual(error as? PlaybackTransportError, .routeUnavailable(revision.itemID),
-                           "a failed engine rebuild on retry is a route fault, not missing media")
+            XCTAssertEqual(error as? PlaybackTransportError, .decodeFailed(revision.itemID),
+                           "the output route is available, so a corrupt rebuild is a decode fault")
         }
+    }
+
+    func testBackendRebuildFailureWithAvailableRouteIsTypedDecodeFault() async throws {
+        let path = storeURL(); defer { try? FileManager.default.removeItem(at: path.deletingLastPathComponent()) }
+        let store = try LocalLibraryStore(url: path)
+        let (_, revision) = try fixture()
+        let backend = RefusingBackend()
+        let controller = PlaybackController(store: store, backend: backend)
+        let route = InterruptionRoute()
+        controller.enableOutputLossPause(source: route)
+        try await controller.load(revision: revision, mediaURL: URL(fileURLWithPath: "/tmp/audio.m4a"))
+        try controller.play()
+        backend.currentTime = 20
+        backend.failsLoad = true
+
+        await XCTAssertThrowsErrorAsync(try await controller.recoverFromRouteChange()) { error in
+            XCTAssertEqual(error as? PlaybackTransportError, .decodeFailed(revision.itemID))
+        }
+        XCTAssertEqual(controller.livePositionSeconds, 20)
+        XCTAssertFalse(controller.isPlaying)
     }
 
     /// A backend whose start can be refused and whose rebuild can fail, so the
