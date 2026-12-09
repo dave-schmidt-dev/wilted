@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Mac playback resumes after mid-episode headlines when the podcast advances between detecting the ad break and pausing the audio.
+
 ## [0.11.0] - 2026-12-08
 
 ### Added

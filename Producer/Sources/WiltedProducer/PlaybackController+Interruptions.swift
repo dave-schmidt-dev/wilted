@@ -130,7 +130,7 @@ final class PlaybackInterruptions {
     var seekRouteInvalidations: UInt64 = 0
     var seekIntent: (generation: UInt64, holdSerial: UInt64, wasPlaying: Bool,
                      item: ItemID?, revision: RevisionID?, routeInvalidations: UInt64)?
-    /// Where program audio stood when the hold began; a playhead that moved since was a seek.
+    /// Paused backend cursor used to detect movement during the batch.
     var holdPosition: Double?
 
     init(reducer: InterruptionReducer, speaker: any BulletinSpeaking, clock: PlaybackInterruptionClock,
@@ -385,8 +385,10 @@ extension PlaybackController {
         }
         meterListening()
         speechHeld = true
-        engine.holdPosition = checkpoint.positionSeconds
         backend.pause()
+        // Route and eligibility checks run while audio is still advancing. Keep the
+        // seam checkpoint for restore, but detect seeks from the actual paused cursor.
+        if engine.holdPosition == nil { engine.holdPosition = backend.currentTime }
         meterListening()
         speakingBulletin = bulletin
         engine.speechToken &+= 1
