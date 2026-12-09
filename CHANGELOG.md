@@ -4,8 +4,14 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- A shared in-memory CloudKit test fixture counts every driver call, so the cost of a full phone-to-Mac command round and its replay is pinned by tests. A full round now makes one owner lookup and two writes per device, against six of each before. A replay makes no CloudKit calls.
+
 ### Changed
 
+- The iPhone sends all of a round's unsent decisions in one batch, and only after they are saved in its outbox. If the save fails, the decision stays pending with the "could not be saved on this phone" status and goes out on a later round. A tap and a sync round can no longer send the same decision twice.
+- iCloud commands and replies go out in batches with one account check each. A reply already stored is never overwritten, a failed index write is repaired on the next scan, and an account change, sign-out or server reset clears the cached command state, so records from the old library are never used.
 - Narration now uses Kokoro as its only voice provider, with 13 voices you can choose separately for headlines, weather alerts, the morning report, and queued stories. Settings groups them as American and British. The cloned announcer voices are gone, and any stored clone selection resets to Heart. Update the Mac and iPhone together, because the iPhone accepts bulletin audio only in the new voices.
 - The push gate reruns only the app test groups a change can affect: a Mac-only change skips the three iPhone groups. A full run measured 31 minutes on 2026-12-01, down from 37.6.
 - Producer tests no longer wait on real retry and termination delays.
@@ -18,6 +24,9 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Reordering the Mac Larder now moves episodes by ID in one saved step. Drops, keyboard moves, VoiceOver moves and phone reorders keep episodes added at the same moment and hidden entries in place, and a group moves all its queued episodes together. Before, a slow save could report failure and still land, and a calculated sort could redraw a queue you had just moved. A refused move now restores your earlier sort and order.
+- A phone decision (Keep, Skip, Mark completed, Remove, Restore, reorder) is applied on the Mac at most once, even after a crash or restart. The Mac saves the result before it acts and replays that first result instead of answering "failed" for work that already happened. Intents an older build left unanswered are marked failed or expired and are not applied again.
+- Mac article and episode preparation counts one attempt per run that actually starts, not two. A request that only waited in line, or a run interrupted by a relaunch, no longer uses up its three attempts. A request the Mac showed as failed is no longer restarted at launch.
 - On Mac, headlines in the final tenth of a second now finish the podcast and follow the normal queue order, preventing a replay from the beginning.
 - On iPhone, a show's start time and playback speed stay at the accepted value while Mac sync catches up. If the Mac resets its saved settings, the phone can pick up the reset.
 - Changing iCloud accounts during a show settings edit stops the old account's edit. One unreadable saved setting no longer prevents other shows' settings from loading.
