@@ -16,7 +16,8 @@ final class LibraryOutboxState {
     var durableIDs: Set<String> = []
     /// The owner stamped on the next write.
     var ownerToken: String?
-    /// False after a read failure, so this run never replaces a file it could not read.
+    /// False after a read failure, so this run never replaces a file it could not read. Cleared by
+    /// `persistOutbox` once the file reads again.
     var writable = true
     /// True while several of the model's lists change together, so no half-changed set is written.
     var batching = false
@@ -108,20 +109,37 @@ extension LibraryAppModel {
     /// Writes the unsent set when it changed. Called whenever `decisions`, `adds`, `adFeedback` or
     /// `unacknowledgedMedia` change, so a new intent is on disk before its send starts and leaves the
     /// file only once the transport accepted it (or the listener cancelled it, or the account was reset).
-    func persistOutbox() {
+    /// Returns false when the write failed or is held back for a batch, so a sender can keep the intent
+    /// unsent (W-INV-039). True when the set is on disk, or when this run keeps no outbox file at all. False too while an
+    /// existing outbox file cannot be read, so nothing is sent without a durable copy.
+    @discardableResult
+    func persistOutbox() -> Bool {
         let state = outboxState
-        guard !state.batching else { return }
-        guard state.outbox.url != nil, state.writable else { state.durableIDs = []; return }
+        guard !state.batching else { return false }
+        guard state.outbox.url != nil else { state.durableIDs = []; return true }
         let next = outboxContents
-        guard next != state.written else { return }
+        if !state.writable {
+            // A file exists that this run could not read and so never replaces. Re-check it: once it is
+            // gone, or holds nothing this run lacks, writing is safe again. Until then nothing is durable.
+            switch state.outbox.load() {
+            case .empty: state.writable = true
+            case let .saved(saved) where saved.intentIDs.isSubset(of: next.intentIDs): state.writable = true
+            default:
+                outboxLog.error("The saved intents are still unreadable; \(next.intentIDs.count, privacy: .public) unsent intents are not saved.")
+                return false
+            }
+        }
+        guard next != state.written else { return true }
         do {
             try state.outbox.save(next)
             state.written = next
             state.durableIDs = next.intentIDs
+            return true
         } catch {
             // The file still holds the last good write; only intents in both are saved.
             state.durableIDs.formIntersection(next.intentIDs)
             outboxLog.error("Could not save \(next.intentIDs.count, privacy: .public) unsent intents: \(error.localizedDescription, privacy: .private)")
+            return false
         }
     }
 
