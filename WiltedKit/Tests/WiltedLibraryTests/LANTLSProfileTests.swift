@@ -14,14 +14,14 @@ final class LANTLSProfileTests: XCTestCase {
         super.tearDown()
     }
 
-    private func peer(_ seed: UInt8) -> LANTLSPeer {
+    func peer(_ seed: UInt8) -> LANTLSPeer {
         LANTLSPeer(identity: Data(repeating: seed, count: 16), psk: Data(repeating: seed &+ 100, count: 32))
     }
 
     // MARK: loopback harness
 
     /// What a connection reached, as the test sees it.
-    private enum Outcome: Equatable, Sendable {
+    enum Outcome: Equatable, Sendable {
         case pending
         /// Ready, with the negotiated version and cipher, and whether `validate(metadata:)` accepted them.
         case ready(version: UInt16, cipher: UInt16, validated: Bool)
@@ -29,7 +29,7 @@ final class LANTLSProfileTests: XCTestCase {
         case failed
     }
 
-    private final class Recorder: @unchecked Sendable {
+    final class Recorder: @unchecked Sendable {
         private let lock = NSLock()
         private var outcome = Outcome.pending
         private var serverOutcomes: [Outcome] = []
@@ -54,8 +54,12 @@ final class LANTLSProfileTests: XCTestCase {
     }
 
     /// Starts a loopback listener holding `peers`; returns its port.
-    private func startListener(peers: [LANTLSPeer], recorder: Recorder) async throws -> NWEndpoint.Port {
-        let parameters = try LANTLSProfile.serverParameters(peers: peers)
+    func startListener(peers: [LANTLSPeer], recorder: Recorder) async throws -> NWEndpoint.Port {
+        try await startListener(using: LANTLSProfile.serverParameters(peers: peers), recorder: recorder)
+    }
+
+    /// Starts a loopback listener with prebuilt `parameters` (the current profile or a legacy build); returns its port.
+    func startListener(using parameters: NWParameters, recorder: Recorder = Recorder()) async throws -> NWEndpoint.Port {
         parameters.requiredInterfaceType = .loopback
         let listener = try NWListener(using: parameters, on: .any)
         let queue = DispatchQueue(label: "lan-tls-test.server")
@@ -77,8 +81,12 @@ final class LANTLSProfileTests: XCTestCase {
     }
 
     /// Connects a client with `psk` and `identity`, waits for it to reach ready, waiting or failed, and cancels it.
-    private func connect(port: NWEndpoint.Port, psk: Data, identity: Data) async throws -> Outcome {
-        let parameters = try LANTLSProfile.clientParameters(psk: psk, identity: identity)
+    func connect(port: NWEndpoint.Port, psk: Data, identity: Data) async throws -> Outcome {
+        try await connect(port: port, using: LANTLSProfile.clientParameters(psk: psk, identity: identity))
+    }
+
+    /// Connects a client with prebuilt `parameters`, waits for it to settle, and cancels it.
+    func connect(port: NWEndpoint.Port, using parameters: NWParameters) async throws -> Outcome {
         parameters.requiredInterfaceType = .loopback
         let connection = NWConnection(host: "127.0.0.1", port: port, using: parameters)
         let recorder = Recorder()
@@ -208,6 +216,9 @@ final class LANTLSProfileTests: XCTestCase {
         XCTAssertThrowsError(try LANTLSProfile.serverParameters(peers: [LANTLSPeer(identity: Data([1]), psk: Data(count: 31))]))
         XCTAssertThrowsError(try LANTLSProfile.clientParameters(psk: Data(count: 32), identity: Data()))
         XCTAssertThrowsError(try LANTLSProfile.clientParameters(psk: Data(count: 16), identity: Data([1])))
+        XCTAssertThrowsError(try LANTLSProfile.clientParameters(psk: Data(count: 32), identity: Data(count: 15)), "short identity")
+        XCTAssertThrowsError(try LANTLSProfile.serverParameters(peers: [LANTLSPeer(identity: Data(count: 32), psk: Data(count: 32))]),
+                             "an identity the length of an encoded one")
     }
 
     func testTheParametersStayOffPeerToPeer() throws {

@@ -4,7 +4,7 @@ import Security
 
 /// Why the TLS profile was refused. Callers treat every case as "do not talk to this peer".
 public enum LANTLSError: Error, Equatable, Sendable {
-    /// A PSK that is not 32 bytes, an empty identity, no allowed phones, or a duplicate identity.
+    /// A PSK that is not 32 bytes, an identity that is not 16 bytes, no allowed phones, or a duplicate identity.
     case invalidProfile
     /// The connection negotiated something other than TLS 1.2 with the one allowed cipher suite.
     case unexpectedNegotiation
@@ -29,9 +29,17 @@ public struct LANTLSPeer: Sendable, Equatable {
 /// `-9820 bad MAC`). Callers must treat `.waiting` before `.ready` as a failure and cancel at once; waiting
 /// for the retry would hang. Every ready connection must still pass `validate(metadata:)`.
 ///
-/// The identity goes on the wire as lowercase hex (`wireIdentity(_:)`), never raw: the TLS stack treats a
-/// TLS 1.2 PSK identity as a C string, so a raw 16-byte identity with a zero byte in it (about one phone in
-/// 16) arrived cut short and the listener refused it as an unknown identity.
+/// The TLS stack treats a TLS 1.2 PSK identity as a C string: it sends the bytes before the first zero.
+/// `wireIdentity(_:)` therefore keeps the raw 16 bytes, as every earlier build sent them, unless the first
+/// byte is non-zero and a later byte is zero. That identity arrived cut short and the listener refused it
+/// (about one phone in 16), so it alone goes as 32 lowercase hex characters, a length no raw identity has.
+///
+/// Interoperability limits:
+/// - A phone with an encoded identity connects directly only when the phone and the Mac both run a build
+///   with this rule. Against an earlier build it fails the handshake, as it always did, and uses iCloud.
+/// - An identity whose first byte is zero goes on the wire empty, and the listener answers it with its
+///   first key. It connects only when that phone's key is the listener's first, which a one-phone Mac
+///   always is (about one phone in 256; unchanged here so those pairs keep working across versions).
 public enum LANTLSProfile {
     public static let versionRaw: UInt16 = 0x0303
     /// TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256.
@@ -78,10 +86,12 @@ public enum LANTLSProfile {
         guard version == versionRaw, cipher == cipherRaw else { throw LANTLSError.unexpectedNegotiation }
     }
 
-    /// The identity as both sides put it on the wire: lowercase hex, so it holds no zero byte and two
-    /// different identities never read alike.
+    /// The identity as both sides put it on the wire: the raw bytes, or 32 lowercase hex characters when a
+    /// zero byte after a non-zero first byte would cut it short. Raw identities are 16 bytes, so the two
+    /// forms never collide. The server key list, the client key list and the selection block all use it.
     static func wireIdentity(_ identity: Data) -> Data {
-        Data(identity.map { String(format: "%02x", $0) }.joined().utf8)
+        guard let first = identity.first, first != 0, identity.dropFirst().contains(0) else { return identity }
+        return Data(identity.map { String(format: "%02x", $0) }.joined().utf8)
     }
 
     // MARK: Internals
@@ -108,7 +118,9 @@ public enum LANTLSProfile {
     }
 
     private static func check(psk: Data, identity: Data) throws {
-        guard psk.count == LANPairingKey.pskByteCount, !identity.isEmpty else { throw LANTLSError.invalidProfile }
+        guard psk.count == LANPairingKey.pskByteCount, identity.count == LANPairingKey.identityByteCount else {
+            throw LANTLSError.invalidProfile
+        }
     }
 
     private static func dispatchData(_ data: Data) -> __DispatchData {

@@ -21,12 +21,24 @@ extension LibraryDirectMediaTests {
                 words[index] = state
             }
         }
-        let file = scratch.appendingPathComponent("ten-megabytes")
+        // About one phone in 16 has an identity the TLS stack once cut short (a zero byte after a non-zero
+        // first byte), which now goes on the wire encoded; always use one, so the case that broke is the case
+        // this transfer proves.
+        let key = try phoneKey(identity: { $0.first != 0 && $0.dropFirst().contains(0) })
+        try await assertRealTransfer(of: data, named: "ten-megabytes", phoneKey: key)
+    }
+
+    /// The identity most phones have (no zero byte) still goes on the wire raw and transfers for real.
+    func testARealTLSPSKLoopbackTransferWithAnIdentitySentRawAdopts() async throws {
+        let key = try phoneKey(identity: { !$0.contains(0) })
+        try await assertRealTransfer(of: payload, named: "raw-identity", phoneKey: key)
+    }
+
+    /// Serves `data` from a loopback Mac paired with `key`, requests it, and checks it arrived directly.
+    private func assertRealTransfer(of data: Data, named name: String, phoneKey key: LANKeyAgreementKey) async throws {
+        let file = scratch.appendingPathComponent(name)
         try data.write(to: file)
         let target = try offer(state: .available, data: data)
-        // About one phone in 16 has a zero byte in its identity, and the TLS stack once cut such an identity
-        // short; always use one, so the case that broke is the case this transfer proves.
-        let key = try phoneKeyWithAZeroInItsIdentity()
         let (port, served, serverPeer) = try await startLoopbackMac(serving: file, target: target, phoneKey: key)
         let real = DirectFakeLocator(.found([.hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!)]))
 
@@ -111,11 +123,11 @@ extension LibraryDirectMediaTests {
         return (try XCTUnwrap(port), requests, peer)
     }
 
-    /// A fresh phone key whose TLS identity has a zero byte after its first byte.
-    private func phoneKeyWithAZeroInItsIdentity() throws -> LANKeyAgreementKey {
+    /// A fresh phone key whose 16-byte TLS identity satisfies `shape`.
+    private func phoneKey(identity shape: (Data) -> Bool) throws -> LANKeyAgreementKey {
         let found = (0..<5_000).lazy.map { _ in LANKeyAgreementKey() }
-            .first { LANPairingKey.identity(phonePublicKey: $0.publicKey).dropFirst().contains(0) }
-        return try XCTUnwrap(found, "no phone key with a zero byte in its identity turned up")
+            .first { shape(LANPairingKey.identity(phonePublicKey: $0.publicKey)) }
+        return try XCTUnwrap(found, "no phone key with that identity shape turned up")
     }
 }
 
