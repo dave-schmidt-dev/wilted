@@ -196,6 +196,11 @@ enum WiltedAutomationProcessingPolicy: Equatable, Sendable, Codable {
         }
     }
 
+    var isOffPeak: Bool {
+        if case .offPeak = self { return true }
+        return false
+    }
+
     var settingsControlLabel: String {
         switch self {
         case .immediate: "Immediately"
@@ -406,7 +411,7 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
         self.levelVoices = levelVoices
         self.autoAddPreparedToLarder = autoAddPreparedToLarder
         self.downloadEverythingOnLarder = downloadEverythingOnLarder
-        self.prepareEverythingDownloaded = prepareEverythingDownloaded
+        self.prepareEverythingDownloaded = !processingPolicy.isOffPeak && prepareEverythingDownloaded
         self.initialEpisodeMetadataCount = Self.validInitialEpisodeMetadataCount(initialEpisodeMetadataCount) ?? 5
         self.autoKeepNewEpisodes = autoKeepNewEpisodes
         self.keptLimitPerFeed = keptLimitPerFeed.flatMap { $0 > 0 ? $0 : nil }
@@ -463,8 +468,8 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
         // missing key is not evidence the reader ever asked for either.
         downloadEverythingOnLarder =
             try container.decodeIfPresent(Bool.self, forKey: .downloadEverythingOnLarder) ?? false
-        prepareEverythingDownloaded =
-            try container.decodeIfPresent(Bool.self, forKey: .prepareEverythingDownloaded) ?? false
+        let prepareImmediately = try container.decodeIfPresent(Bool.self, forKey: .prepareEverythingDownloaded) ?? false
+        prepareEverythingDownloaded = !processingPolicy.isOffPeak && prepareImmediately
         initialEpisodeMetadataCount = Self.validInitialEpisodeMetadataCount(
             try container.decodeIfPresent(Int.self, forKey: .initialEpisodeMetadataCount) ?? 5
         ) ?? 5

@@ -111,8 +111,7 @@ extension WiltedMacSettingsView {
     }
 
     var isOffPeakProcessing: Bool {
-        if case .offPeak = model.automationSettings.processingPolicy { return true }
-        return false
+        model.automationSettings.processingPolicy.isOffPeak
     }
 
     var offPeakStartBinding: Binding<Date> {

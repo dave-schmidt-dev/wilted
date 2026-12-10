@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- In Mac Settings, Off-peak now turns off immediate Larder preparation, including for previously saved settings. The schedule shows how to enable automatic downloads.
+
 - Mac Feeds keeps the next episode’s Keep and Skip buttons under the pointer when titles wrap or the refresh status changes.
 
 ## [0.11.1] - 2026-12-09

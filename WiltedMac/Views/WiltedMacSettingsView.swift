@@ -223,7 +223,7 @@ struct WiltedMacSettingsView: View {
             "Refresh feeds: Manual waits for Refresh. On launch checks when Wilted opens; while-open schedules repeat only while it stays open. "
             + "Episodes to list when adding a feed fetches titles and notes only; audio follows your download settings. "
             + "Larder: an episode joins Larder when it finishes preparing. Episodes already played, already queued, or now playing are left alone. "
-            + "Both overrides stay on until you turn them off, and each takes the same step the matching Larder group action takes. Downloads cost disk and bandwidth; preparing spends the machine's speech and detection models. "
+            + "Choosing Off-peak turns off immediate preparation in Larder. Downloads cost disk and bandwidth; preparing spends the machine's speech and detection models. "
             + "Feed defaults: Same as default follows these values. Change a show on its Show settings page.")
     }
 
@@ -278,7 +278,12 @@ struct WiltedMacSettingsView: View {
                 Toggle("Download everything in Larder", isOn: downloadEverythingBinding)
                     .accessibilityIdentifier("wilted-automation-download-everything")
                 Toggle("Prepare everything downloaded", isOn: prepareEverythingBinding)
+                    .disabled(isOffPeakProcessing)
                     .accessibilityIdentifier("wilted-automation-prepare-everything")
+                if isOffPeakProcessing {
+                    Text("Preparation follows your Off-peak hours in Listening → Preparing.")
+                        .wiltedFont(.utility)
+                }
                 Divider()
 
                 automationSectionTitle("Feed defaults")
@@ -320,6 +325,11 @@ struct WiltedMacSettingsView: View {
                     .accessibilityIdentifier("wilted-automation-off-peak-start")
                 DatePicker("End", selection: offPeakEndBinding, displayedComponents: .hourAndMinute)
                     .accessibilityIdentifier("wilted-automation-off-peak-end")
+                Text(model.automationSettings.downloadEverythingOnLarder
+                     ? "Kept episodes download right away. Automatic preparation waits for these hours."
+                     : "Automatic preparation waits for these hours. For automatic downloads, turn on Download everything in Larder in Feeds & Reports, or enable downloads for individual shows.")
+                    .wiltedFont(.utility)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text("Uses local time. The window may continue overnight.")
                     .wiltedFont(.utility)
                     .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))

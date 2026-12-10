@@ -205,6 +205,29 @@ final class WiltedMacSettingsJourneyTests: XCTestCase {
 
     /// Was `testMenuOverridesAnOffPeakDeferralWithPrepareNow`: pressing Prepare now has to end the
     /// deferral, not just change copy.
+    func testOffPeakWinsInEitherOrderAndWhenLoadingOlderSettings() async throws {
+        let model = await WiltedMacHeadless.model(self, ["--wilted-ui-fixture-ready"])
+        let view = WiltedMacSettingsView(model: model)
+        view.prepareEverythingBinding.wrappedValue = true
+        XCTAssertTrue(model.automationSettings.prepareEverythingDownloaded)
+        view.processingPolicyBinding.wrappedValue = "Off-peak"
+        XCTAssertFalse(model.automationSettings.prepareEverythingDownloaded)
+        view.prepareEverythingBinding.wrappedValue = true
+        XCTAssertFalse(model.automationSettings.prepareEverythingDownloaded)
+        let policy = model.automationSettings.processingPolicy
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: JSONEncoder().encode(model.automationSettings)) as? [String: Any])
+        legacy["prepareEverythingDownloaded"] = true
+        model.preferences.set(try JSONSerialization.data(withJSONObject: legacy),
+                              forKey: WiltedMacModel.automationSettingsPreferenceKey)
+        let restored = WiltedMacModel.loadAutomationSettings(from: model.preferences)
+        XCTAssertEqual(restored.processingPolicy, policy)
+        XCTAssertFalse(restored.prepareEverythingDownloaded)
+        let text = try WiltedMacHeadless.recognizedText(view.automationCard, size: CGSize(width: 760, height: 900))
+            .joined(separator: " ")
+        XCTAssertTrue(text.contains("Preparation follows your Off-peak hours"), text)
+    }
+
     func testLarderOverridesAnOffPeakDeferralWithPrepareNow() async throws {
         let model = await WiltedMacHeadless.model(self, [
             "--wilted-ui-fixture-ready", "--wilted-ui-fixture-podcasts", "--wilted-ui-fixture-deferred",
