@@ -216,6 +216,26 @@ def test_synthesis_rejects_oversized_article_before_daemon_call(tmp_path: Path) 
     assert calls == 0
 
 
+def test_invalid_pcm_reaps_an_encoder_that_ignores_terminate(tmp_path, monkeypatch) -> None:
+    from unittest.mock import Mock
+
+    encoder = Mock()
+    encoder.poll.return_value = None
+    encoder.stdin.closed = False
+
+    def wait_after_kill():
+        encoder.kill.assert_called_once_with()
+        return -9
+
+    encoder.wait.side_effect = wait_after_kill
+    monkeypatch.setattr(shutil, "which", lambda _: "ffmpeg")
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: encoder)
+    with pytest.raises(ArticleVoiceError, match="invalid_audio"):
+        _write_m4a_stream(tmp_path / "invalid.m4a", [b""], lambda *_: None)
+    encoder.wait.assert_called_once_with()
+    encoder.stdin.close.assert_called_once_with()
+
+
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is required by the local article media path")
 def test_encoder_streams_pcm_blobs_to_bounded_m4a(tmp_path: Path) -> None:
     output = tmp_path / "story.m4a"

@@ -125,7 +125,9 @@ def _write_m4a_stream(
         return _SAMPLE_RATE, round(frames / _SAMPLE_RATE * 1_000)
     except BaseException:
         if process.poll() is None:
-            process.terminate()
+            # A failed encode has no output to finalize. FFmpeg can keep reading
+            # its open input after SIGTERM, leaving both processes waiting.
+            process.kill()
         process.wait()
         raise
     finally:
