@@ -183,6 +183,12 @@ final class WiltedMacActiveHeadlineCardTests: XCTestCase {
         let root = WiltedMacRootView(model: model, initialPlayerPresentation: presentation)
         let host = NSHostingView(rootView: AnyView(
             root.padding(24).frame(width: size.width, height: size.height, alignment: .topLeading)
+                // Verify the settled layout. Offscreen windows can stop mid-transition
+                // while Vision reads the previous frame on the main actor.
+                .transaction { transaction in
+                    transaction.disablesAnimations = true
+                    transaction.animation = nil
+                }
                 .background(Color.white).environment(\.colorScheme, .light)))
         host.frame = NSRect(origin: .zero, size: size)
         let window = WiltedMacHeadless.offscreenWindow(hosting: host)
