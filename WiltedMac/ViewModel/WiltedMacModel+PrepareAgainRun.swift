@@ -268,14 +268,29 @@ extension WiltedMacModel {
         episode: WiltedMacEpisode,
         policy: PodcastPreparationPolicySnapshot,
         attempt: PreparationAttemptIdentity,
-        again: PodcastPrepareAgainCandidate?
+        again: PodcastPrepareAgainCandidate?,
+        deferStartupInterruption: (@Sendable (Date) async -> Bool)? = nil
     ) async throws -> String {
         let onJournaled: @Sendable () async -> Void = { [weak self] in
             await MainActor.run { self?.librarySyncController?.requestPublish() }
         }
         guard let again else {
+            let (statuses, continuation) = AsyncStream<(PodcastPreparationProgress, Date)>.makeStream()
+            let episodeID = episode.id
+            // A single main-actor consumer keeps the worker's callback order.
+            let display = Task { @MainActor [weak self] in
+                for await (progress, emittedAt) in statuses {
+                    self?.showPreparationStatus(progress, at: emittedAt, for: episodeID, attempt: attempt)
+                }
+            }
+            defer {
+                continuation.finish()
+                display.cancel()
+            }
             return try await pipeline.prepare(
-                episodeID: itemID, policy: policy, attempt: attempt, onJournaled: onJournaled
+                episodeID: itemID, policy: policy, attempt: attempt,
+                onStatus: { continuation.yield(($0, Date())) },
+                deferStartupInterruption: deferStartupInterruption, onJournaled: onJournaled
             ).summary
         }
         let restoring = !policy.removeAds

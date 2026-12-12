@@ -18,6 +18,12 @@ private final class AdvancingTestClock: @unchecked Sendable {
     }
 }
 
+private actor JournalNotificationCounter {
+    private(set) var count = 0
+
+    func increment() { count += 1 }
+}
+
 extension PodcastPreparationPipelineTests {
     // MARK: Error descriptions carry bounded single-line detail
 
@@ -111,6 +117,91 @@ extension PodcastPreparationPipelineTests {
         let betaEntries = entries.filter { $0.status.step == "stage.distinct.beta" }
         #expect(betaEntries.count == 1)
         #expect(betaEntries.first?.status.detail == "beta detail")
+    }
+
+    @Test func loudnessBeatsKeepOneRowPerPassWithoutLosingCallbacksOrTransitions() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let requestID = PodcastPreparationPipeline.requestID(for: fixture.episodeID)
+        let ticket = try await fixture.store.readmitWorkTicket(
+            kind: .podcastPreparation, subjectID: fixture.episodeID.rawValue, requestSequence: 1,
+            to: .running, at: Timestamp(Date(timeIntervalSince1970: 1_700_000_150)))
+        let attempt = try PreparationAttemptIdentity(
+            requestSequence: ticket.requestSequence, attemptCount: ticket.attemptCount)
+        let measure = "audio.loudness.measure.progress"
+        let level = "audio.loudness.measure.level.progress"
+        let render = "audio.loudness.render.progress"
+        let verify = "audio.loudness.verify.progress"
+        let correct = "audio.loudness.correct.progress"
+        let final = "audio.loudness.verify.final.progress"
+        let stages = [measure, level, "audio.loudness.render", render, verify, correct, final, measure]
+        let expectedLastBeats = [182, 52, 0, 70, 20, 30, 40, 12]
+        let progress = zip(stages, expectedLastBeats).flatMap { stage, last in
+            if last == 0 { return [PodcastPreparationProgress(stage: stage, detail: "render started")] }
+            return [1, last - 1, last].map {
+                PodcastPreparationProgress(stage: stage, detail: "ffmpeg running for \($0)s")
+            }
+        }
+        let worker = WorkerStub(
+            response: ["ok": true, "timing": "none", "audioPath": fixture.audioURL.path, "audioChanged": false],
+            progress: progress)
+        let statusLog = StatusLog()
+        let clock = AdvancingTestClock()
+        _ = try await fixture.pipeline(worker, now: { clock.nextDate() }).prepare(
+            episodeID: fixture.episodeID, attempt: attempt,
+            onStatus: { statusLog.append($0.stage, detail: $0.detail) })
+
+        #expect(statusLog.stages.filter { $0.hasPrefix("audio.loudness.") } == progress.map(\.stage))
+        let journal = try await fixture.store.preparationJournal(for: requestID)
+        let passes = journal.filter { $0.status.step?.hasPrefix("audio.loudness.") == true }
+        #expect(passes.map { $0.status.step } == stages.map(Optional.some))
+        #expect(passes.map { $0.status.detail } ==
+                expectedLastBeats.map { $0 == 0 ? "render started" : "ffmpeg running for \($0)s" })
+        #expect(passes.allSatisfy { $0.id.hasPrefix(requestID + "|" + attempt.key + "|") })
+        #expect(journal.last?.status.terminalResult?.outcome == .succeeded)
+    }
+
+    @Test func loudnessBeatsAreCoalescedBeforeJournalPublication() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let measure = "audio.loudness.measure.progress"
+        let render = "audio.loudness.render.progress"
+        let diagnostic = PodcastPreparationProgress(stage: "log.warning.1", detail: "Worker diagnostic")
+        var progress = (1...178).map { PodcastPreparationProgress(stage: measure, detail: "Measuring \($0)s") }
+        progress.insert(diagnostic, at: 60)
+        progress += (1...4).map { PodcastPreparationProgress(stage: render, detail: "Rendering \($0)s") }
+        let worker = WorkerStub(
+            response: ["ok": false, "code": "test-failure", "message": "Render ended"],
+            progress: progress)
+        let statusLog = StatusLog()
+        let notifications = JournalNotificationCounter()
+        let clock = AdvancingTestClock()
+        let pipeline = fixture.pipeline(worker, now: { clock.nextDate() })
+        await #expect(throws: PodcastPreparationError.workerFailed(code: "test-failure", message: "Render ended")) {
+            _ = try await pipeline.prepare(
+                episodeID: fixture.episodeID,
+                policy: PodcastPreparationPolicySnapshot(transcriptPolicy: .bestAvailable, removeAds: false),
+                onStatus: { statusLog.append($0.stage, detail: $0.detail) },
+                onJournaled: { await notifications.increment() })
+        }
+
+        let statuses = statusLog.entries
+        let workerStatuses = statuses.filter { [measure, render, diagnostic.stage].contains($0.stage) }
+        #expect(workerStatuses.map(\.stage) == progress.map(\.stage))
+        #expect(workerStatuses.map(\.detail) == progress.map(\.detail))
+        let nonLoudnessCount = statuses.filter { $0.stage != measure && $0.stage != render }.count
+        // Measure writes its first beat, eleven 15-second checkpoints and a
+        // transition flush. Render writes its first beat and a drain flush.
+        let publicationCount = await notifications.count
+        #expect(publicationCount == nonLoudnessCount + 13 + 2 + 1) // Includes the terminal write.
+
+        let journal = try await fixture.store.preparationJournal(
+            for: PodcastPreparationPipeline.requestID(for: fixture.episodeID))
+        let passes = journal.filter { $0.status.step == measure || $0.status.step == render }
+        #expect(passes.map { $0.status.step } == [measure, render].map(Optional.some))
+        #expect(passes.map { $0.status.detail } == ["Measuring 178s", "Rendering 4s"])
+        #expect(journal.filter { $0.status.step == diagnostic.stage }.map { $0.status.detail } == [diagnostic.detail])
+        #expect(journal.last?.status.terminalResult?.outcome == .failed)
     }
 
     // MARK: Out-of-order / stale journal writes

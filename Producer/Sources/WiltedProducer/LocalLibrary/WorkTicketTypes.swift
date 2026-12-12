@@ -107,6 +107,27 @@ extension WorkTicket {
     /// reconciliation fails it. Deferral resumes do not count; see
     /// `LocalLibraryStore.reconcileWorkTickets`.
     public static let maximumPreparationWorkerAttempts = 3
+
+    /// The bounded backoffs, in seconds, recorded in `nextEligibleAt` after a
+    /// startup-interrupted admitted attempt: 15 minutes after the first, 60
+    /// after the second. A third startup-interrupted attempt exhausts
+    /// `maximumPreparationWorkerAttempts` and is failed instead of parked.
+    /// Provider waits subtracted from the attempt count (as reconciliation
+    /// does) shorten the climb: an attempt that already waited on the
+    /// labeller uses the earlier backoff of the remainder.
+    public static let startupInterruptionBackoffSeconds: [TimeInterval] = [15 * 60, 60 * 60]
+}
+
+/// Why a preparation ticket was parked after its worker's interpreter was
+/// interrupted at startup. Stored in the ticket's `failureKind` by
+/// `LocalLibraryStore.deferRunningWorkTicketForStartupInterruption`. Its raw
+/// value deliberately is not a `WorkTicketDeferralReason` (or any
+/// `PodcastDownloadFailureKind` or `WorkTicketFailure`): reconciliation reads
+/// those vocabularies there, and `LabellingWait` refuses anything that does
+/// not parse as a deferral reason, so a startup wait never shows a
+/// labeller-specific reason anywhere.
+public enum WorkTicketStartupInterruption: String, Codable, Equatable, Sendable {
+    case interrupted = "startup-interrupted"
 }
 
 /// Named reasons `reconcileWorkTickets` can fail a ticket outright, distinct
@@ -154,11 +175,21 @@ public struct WorkTicketImportedDeferral: Sendable {
     public let subjectID: String
     public let policySnapshot: Data?
     public let processingPolicy: Data?
+    /// The request sequence the preference deferral was paired with, when it
+    /// recorded one. Reconciliation requires it to match the durable ticket:
+    /// a legacy or mismatched preference cannot overwrite, adopt settings
+    /// from, or double-start a pending reservation a newer authority owns.
+    public let requestSequence: Int?
+    /// The earliest date this preference permits admission.
+    public let nextEligibleAt: Timestamp?
 
-    public init(subjectID: String, policySnapshot: Data? = nil, processingPolicy: Data? = nil) {
+    public init(subjectID: String, policySnapshot: Data? = nil, processingPolicy: Data? = nil,
+                requestSequence: Int? = nil, nextEligibleAt: Timestamp? = nil) {
         self.subjectID = subjectID
         self.policySnapshot = policySnapshot
         self.processingPolicy = processingPolicy
+        self.requestSequence = requestSequence
+        self.nextEligibleAt = nextEligibleAt
     }
 }
 

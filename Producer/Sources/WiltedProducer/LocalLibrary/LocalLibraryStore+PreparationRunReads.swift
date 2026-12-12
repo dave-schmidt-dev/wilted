@@ -15,15 +15,20 @@ extension LocalLibraryStore {
         let discoveredEntriesByID: [String: PreparationJournalEntry]
     }
 
+    /// Rows per native fetch batch for both queue-handoff phases. Each phase
+    /// reads one lazy `fetch(_:batchSize:)` collection and materializes it in
+    /// windows of at most this size, so no individual batch exceeds it.
+    private static let preparationRunBatchSize = 256
+
     /// Builds full details only for the newest requested run identities.
     ///
-    /// Identity discovery is newest-first and paged. Once identities are
-    /// selected, one batched request-ID query loads their event rows; bound
-    /// runs are filtered by attempt prefix before JSON decoding. The schema
-    /// has no attempt index, so this reduces materialization and decoding but
-    /// does not claim to remove SQLite scans.
+    /// Each phase uses a single lazy fetch so paging through a long history
+    /// does not repeatedly sort it. The second fetch is limited to the selected
+    /// request IDs and filters attempts before decoding their status.
+    /// Both fetches read committed rows only and require a clean context.
     func preparationRunSummaries(limit: Int, in context: ModelContext) throws -> [PreparationRunSummary] {
         guard limit > 0 else { return [] }
+        assert(!context.hasChanges, "Batched preparation history requires a clean context")
         let selection = try recentPreparationRunCandidates(limit: limit, in: context)
         let candidates = selection.candidates
         guard !candidates.isEmpty else { return [] }
@@ -50,21 +55,21 @@ extension LocalLibraryStore {
             guard selectedByKey[key] != nil else { continue }
             entriesByRun[key, default: []].append(entry)
         }
-        let pageSize = 256
-        var pageOffset = 0
-        while true {
-            var query = FetchDescriptor<LocalLibrarySchemaV3Models.PreparationRecord>(
-                predicate: #Predicate { requestIDs.contains($0.requestID) },
-                sortBy: [SortDescriptor(\.id, order: .forward)]
-            )
-            query.fetchOffset = pageOffset
-            query.fetchLimit = pageSize
-            let records = try context.fetch(query)
-            preparationRunRowsRead += records.count
-            preparationRunMaximumBatchRows = max(preparationRunMaximumBatchRows, records.count)
-            guard !records.isEmpty else { break }
-            pageOffset += records.count
-            for record in records {
+        var detailQuery = FetchDescriptor<LocalLibrarySchemaV3Models.PreparationRecord>(
+            predicate: #Predicate { requestIDs.contains($0.requestID) },
+            sortBy: [SortDescriptor(\.id, order: .forward)]
+        )
+        detailQuery.includePendingChanges = false
+        let detailRows = try context.fetch(detailQuery, batchSize: Self.preparationRunBatchSize)
+        let detailTotal = detailRows.count
+        var detailIndex = detailRows.startIndex
+        while detailIndex < detailTotal {
+            let windowEnd = min(detailIndex + Self.preparationRunBatchSize, detailTotal)
+            preparationRunRowsRead += windowEnd - detailIndex
+            preparationRunMaximumBatchRows = max(preparationRunMaximumBatchRows, windowEnd - detailIndex)
+            while detailIndex < windowEnd {
+                let record = detailRows[detailIndex]
+                detailIndex += 1
                 let recordID = record.id
                 let requestID = record.requestID
                 guard !isPreparationMarker(requestID) else { continue }
@@ -93,7 +98,6 @@ extension LocalLibraryStore {
                     id: recordID, itemID: itemID, requestID: requestID, status: status
                 ))
             }
-            if records.count < pageSize { break }
         }
 
         return candidates.compactMap { candidate in
@@ -105,14 +109,22 @@ extension LocalLibraryStore {
         }
     }
 
+    /// Selects the newest requested run identities from one lazy batched
+    /// pass over the journal, newest first.
+    ///
+    /// Rows stream through native fetch batches of
+    /// `preparationRunBatchSize`; only the decoded entries of the runs still
+    /// in contention are retained. Discovery stops once `limit` identities
+    /// have been absorbed at complete decoded timestamp groups, so a journal
+    /// much deeper than the requested page is never fully scanned. Row and
+    /// decode counters record what the batches returned and what was decoded,
+    /// never the whole unselected history.
     private func recentPreparationRunCandidates(
         limit: Int, in context: ModelContext
     ) throws -> PreparationRunReadSelection {
-        let pageSize = 256
         let decoder = JSONDecoder()
         var candidates: [String: PreparationRunReadCandidate] = [:]
         var discoveredEntriesByID: [String: PreparationJournalEntry] = [:]
-        var pageOffset = 0
         var pendingTimestamp: Timestamp?
         var pendingEntries: [PreparationJournalEntry] = []
 
@@ -126,23 +138,21 @@ extension LocalLibraryStore {
             }
         }
 
-        while candidates.count < limit {
-            var query = FetchDescriptor<LocalLibrarySchemaV3Models.PreparationRecord>(
-                sortBy: [SortDescriptor(\.emittedAt, order: .reverse), SortDescriptor(\.id, order: .forward)]
-            )
-            query.fetchOffset = pageOffset
-            query.fetchLimit = pageSize
-            let page = try context.fetch(query)
-            preparationRunRowsRead += page.count
-            preparationRunMaximumBatchRows = max(preparationRunMaximumBatchRows, page.count)
-            guard !page.isEmpty else {
-                absorb(pendingEntries)
-                break
-            }
-            pageOffset += page.count
-
-            var reachedLimitAtBoundary = false
-            for row in page {
+        var discoveryQuery = FetchDescriptor<LocalLibrarySchemaV3Models.PreparationRecord>(
+            sortBy: [SortDescriptor(\.emittedAt, order: .reverse), SortDescriptor(\.id, order: .forward)]
+        )
+        discoveryQuery.includePendingChanges = false
+        let rows = try context.fetch(discoveryQuery, batchSize: Self.preparationRunBatchSize)
+        let total = rows.count
+        var stoppedAtCompleteGroup = false
+        var index = rows.startIndex
+        while index < total {
+            let windowEnd = min(index + Self.preparationRunBatchSize, total)
+            preparationRunRowsRead += windowEnd - index
+            preparationRunMaximumBatchRows = max(preparationRunMaximumBatchRows, windowEnd - index)
+            while index < windowEnd {
+                let row = rows[index]
+                index += 1
                 guard !isPreparationMarker(row.requestID) else { continue }
                 preparationJournalDecodeAttemptCount += 1
                 guard let status = try? decoder.decode(PreparationStatus.self, from: row.statusData),
@@ -154,7 +164,7 @@ extension LocalLibraryStore {
                 if let timestamp = pendingTimestamp, timestamp != status.emittedAt {
                     absorb(pendingEntries)
                     if candidates.count >= limit {
-                        reachedLimitAtBoundary = true
+                        stoppedAtCompleteGroup = true
                         break
                     }
                     pendingEntries = [entry]
@@ -164,12 +174,9 @@ extension LocalLibraryStore {
                     pendingEntries.append(entry)
                 }
             }
-            if reachedLimitAtBoundary { break }
-            if page.count < pageSize {
-                absorb(pendingEntries)
-                break
-            }
+            if stoppedAtCompleteGroup { break }
         }
+        if !stoppedAtCompleteGroup { absorb(pendingEntries) }
 
         let selectedCandidates = Array(candidates.values.sorted(by: preparationRunCandidatePrecedes).prefix(limit))
         let selectedKeys = Set(selectedCandidates.map(\.key))

@@ -12,21 +12,6 @@ import WiltedProducer
 extension WiltedMacModel {
 #if canImport(WiltedProducer)
 #if canImport(WiltedProducer)
-    /// The journal keys each status as `requestID|stage#ordinal`, and the stage it
-    /// stores is the coarse one every pipeline shares, so the worker's own
-    /// stage name survives only in the key.
-    nonisolated static func processorEvents(for run: PreparationRunSummary) -> [WiltedMacProcessorEvent] {
-        run.entries.map { entry in
-            let prefix = run.requestID + "|"
-            let storedStage = entry.id.hasPrefix(prefix) ? String(entry.id.dropFirst(prefix.count)) : entry.status.stage.rawValue
-            let stage = storedStage.split(separator: "#").first.map(String.init) ?? storedStage
-            return WiltedMacProcessorEvent(
-                id: entry.id, at: entry.status.emittedAt.date, stage: stage,
-                detail: entry.status.detail, fraction: entry.status.fraction
-            )
-        }
-    }
-
     /// A running podcast run is narrated from its latest worker stage; a
     /// finished one, and every article run, from what the journal recorded.
     nonisolated static func processorNarrative(
@@ -90,9 +75,9 @@ extension WiltedMacModel {
                     }
                 } else {
                     // Missing or unreadable pipeline sources are not evidence of a
-                    // semantic change. Preserve every preparation until a complete
-                    // fingerprint can be resolved on a later launch.
-                    invalidation = PodcastPreparationInvalidationResult()
+                    // semantic change. Resume only recovery already recorded
+                    // by an earlier launch.
+                    invalidation = try await configuredStore.pendingPreparationRecoveryIDs()
                 }
             } else {
                 // No rule can condemn a preparation and no invalidator was
@@ -112,7 +97,11 @@ extension WiltedMacModel {
             // ticket queue agrees rather than contradicts it; before the
             // library load, so the first rows drawn are already reconciled.
             announceStartupStep(.reconcilingWork)
-            let ticketReconciliation = await reconcileWorkTickets(in: configuredStore)
+            let forcedRedownloadIDs = Set(invalidation.forcedRedownloadEpisodeIDs.map(\.rawValue))
+            let invalidatedIDs = forcedRedownloadIDs.union(invalidation.resetEpisodeIDs.map(\.rawValue))
+            let ticketReconciliation = await reconcileWorkTickets(
+                in: configuredStore, excludingLegacyPreferencesFor: invalidatedIDs
+            )
             // The launch storage sweep: exactly one directory, the downloaded
             // episode audio itself -- never `<media>` whole, the preparation
             // work directory, or the aligned-STT cache. The player has not
@@ -183,20 +172,6 @@ extension WiltedMacModel {
             }
             subscriptions = library.subscriptions
             dismissedEpisodes = try await loadDismissedEpisodes(from: configuredStore)
-            // A deferred job predating a forced redownload must never start on
-            // the stale prepared file while its replacement is being fetched.
-            for itemID in Set(invalidation.resetEpisodeIDs + invalidation.forcedRedownloadEpisodeIDs) {
-                removeDeferredAutomaticPreparation(itemID.rawValue)
-            }
-            // Pipeline invalidation is a library-wide migration, not a row-by-row
-            // recovery chore. Re-admit every intact source through the current
-            // processing policy; manual stays manual, while immediate and
-            // off-peak policies resume without the owner finding each episode.
-            restoreDeferredAutomaticPreparations()
-            for itemID in invalidation.resetEpisodeIDs {
-                guard let episode = episodes.first(where: { $0.id == itemID.rawValue }) else { continue }
-                admitAutomaticPreparation(for: episode, at: Date())
-            }
             // Bootstrap recovery is a burst of redownloads discovered at once,
             // not one the owner asked for -- admitted one at a time so a
             // library-wide pipeline migration cannot open N simultaneous
@@ -231,8 +206,10 @@ extension WiltedMacModel {
             // to be the only path through.
             announceStartupStep(.restoringPlayback)
             await restorePodcastPlayback()
-            await restorePendingPodcastPreparations(in: configuredStore,
-                excluding: Set(invalidation.forcedRedownloadEpisodeIDs.map(\.rawValue)))
+            await restorePendingPodcastPreparations(
+                in: configuredStore, excluding: forcedRedownloadIDs,
+                resetting: invalidatedIDs.subtracting(forcedRedownloadIDs)
+            )
             startupState = .ready
             // The query restored at launch could not search transcripts before the store existed.
             scheduleTranscriptSearch()
@@ -487,71 +464,6 @@ extension WiltedMacModel {
     /// means an imported deferral or an in-memory request carried over from
     /// this same launch (the store-less fallback below) is already a row by
     /// the time the projection reads it back.
-    func reconcileWorkTickets(in store: LocalLibraryStore) async -> WorkTicketReconciliation {
-        let encoder = JSONEncoder()
-        var importedDeferrals = deferredAutomaticPreparations.map { job in
-            WorkTicketImportedDeferral(
-                subjectID: job.episodeID,
-                policySnapshot: try? encoder.encode(job.policySnapshot),
-                processingPolicy: try? encoder.encode(job.processingPolicy)
-            )
-        }
-        // The store-less fallback: a preparation request issued while `store`
-        // was nil (or before this launch's bootstrap reached this point) has
-        // only ever lived in `preparationRequestSequences`, in memory. Rather
-        // than lose it outright, it is carried into the next successful
-        // reconcile as an imported deferral, same as a preferences-held
-        // off-peak job -- degrading to "picked up a beat late" instead of
-        // "silently dropped". `WorkTicketImportedDeferral` only knows one
-        // kind (`.podcastPreparation`, matching `reconcileWorkTickets`'s own
-        // step 1); an article request carried this way would be misclassified,
-        // but a store-less model never reaches `addArticle`'s admission point
-        // at all (it returns at the coordinator guard), so no article subject
-        // can appear in this dictionary in practice.
-        let alreadyImported = Set(deferredAutomaticPreparations.map(\.episodeID))
-        for subjectID in preparationRequestSequences.keys where !alreadyImported.contains(subjectID) {
-            importedDeferrals.append(WorkTicketImportedDeferral(subjectID: subjectID))
-        }
-        do {
-            let reconciliationAttempt = startupAttemptCount
-            let reconciliation = try await store.reconcileWorkTickets(
-                now: Timestamp(Date()), sequenceFloor: preparationRequestSequence,
-                importedDeferrals: importedDeferrals,
-                progress: { [weak self] update in
-                    Task { @MainActor [weak self] in
-                        guard let self,
-                              self.startupAttemptCount == reconciliationAttempt,
-                              self.startupState.loadingStep?.acceptsWorkTicketRecoveryProgress == true else { return }
-                        self.announceStartupStep(.recoveringWork(
-                            action: update.step.startupAction, done: update.done, total: update.total
-                        ))
-                    }
-                }
-            )
-            preferences.removeObject(forKey: Self.deferredAutomaticPreparationsPreferenceKey)
-            preferences.removeObject(forKey: Self.preparationRequestSequencePreferenceKey)
-
-            guard let tickets = try? await store.workTickets() else { return reconciliation }
-            preparationRequestSequence = max(preparationRequestSequence, tickets.map(\.requestSequence).max() ?? 0)
-            preparationRequestSequences = tickets
-                .filter { ($0.kind == .podcastPreparation || $0.kind == .articlePreparation)
-                    && ($0.state == .pending || $0.state == .deferred) }
-                .reduce(into: [String: Int]()) { result, ticket in result[ticket.subjectID] = ticket.requestSequence }
-            return reconciliation
-        } catch is CancellationError {
-            return WorkTicketReconciliation(
-                importedDeferralCount: 0, adoptedDownloadCount: 0, closedRunCount: 0, prunedCount: 0
-            )
-        } catch {
-            return WorkTicketReconciliation(
-                importedDeferralCount: 0, adoptedDownloadCount: 0, closedRunCount: 0, prunedCount: 0,
-                errors: [LocalLibraryStore.WorkTicketReconciliationError(
-                    step: .importingDeferrals, subjectID: "work-ticket-recovery", message: LogSafeError.describe(error)
-                )]
-            )
-        }
-    }
-
     func configureStoreDependencies(_ configuredStore: LocalLibraryStore?) {
         store = configuredStore
         coordinator = configuredStore.map {

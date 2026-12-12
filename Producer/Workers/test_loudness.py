@@ -14,6 +14,48 @@ from wilted_worker import loudness as _worker_loudness
 from worker_test_support import FakeSegment, install_fake_wilted, wp
 
 
+class LoudnessProgressTests(unittest.TestCase):
+    def test_podcast_passes_report_distinct_stages_with_and_without_correction(self):
+        for encoded_lufs, corrected in ((-16.0, False), (-18.0, True)):
+            with self.subTest(corrected=corrected), tempfile.TemporaryDirectory() as scratch:
+                root = Path(scratch)
+                source, output = root / "source.mp3", root / "prepared.mp3"
+                source.write_bytes(b"source")
+                measures = iter([-24.0, -20.0, encoded_lufs, -16.0])
+                passes = []
+
+                def ffmpeg(command, *, timeout_s, stage):
+                    passes.append((stage, command[command.index("-af") + 1]))
+                    if command[-1] == "-":
+                        return '{"input_i": %s, "input_tp": -3.0}' % next(measures)
+                    Path(command[-1]).write_bytes(b"render")
+                    return ""
+
+                with mock.patch.object(cue_timing, "_run_render_with_progress", side_effect=ffmpeg), \
+                        mock.patch.object(cue_timing, "probe_duration", return_value=15.0), \
+                        mock.patch.object(loudness.reporting, "progress") as report:
+                    metrics, skipped = loudness.normalize(source, output)
+
+                self.assertIsNone(skipped)
+                self.assertEqual(metrics["outputIntegratedLufs"], -16.0)
+                self.assertEqual(source.read_bytes(), b"source")
+                self.assertEqual(output.read_bytes(), b"render")
+                report.assert_called_once_with("audio.loudness.render", "normalizing to -16 LUFS")
+                analysis = "loudnorm=I=-16.0:TP=-1.5:LRA=11:print_format=json"
+                expected = [
+                    ("audio.loudness.measure.progress", analysis),
+                    ("audio.loudness.measure.level.progress", f"{loudness.VOICE_LEVEL_FILTER},{analysis}"),
+                    ("audio.loudness.render.progress", f"{loudness.VOICE_LEVEL_FILTER},volume=1.500000dB"),
+                    ("audio.loudness.verify.progress", analysis),
+                ]
+                if corrected:
+                    expected += [
+                        ("audio.loudness.correct.progress", "volume=1.500000dB"),
+                        ("audio.loudness.verify.final.progress", analysis),
+                    ]
+                self.assertEqual(passes, expected)
+
+
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg is not installed")
 class LoudnessTests(unittest.TestCase):
     def test_quiet_and_loud_inputs_reach_the_same_integrated_target(self):

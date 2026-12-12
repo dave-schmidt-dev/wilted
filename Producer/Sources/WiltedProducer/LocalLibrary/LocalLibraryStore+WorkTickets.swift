@@ -363,6 +363,20 @@ extension LocalLibraryStore {
             throw LocalLibraryStoreError.invalidWorkTicketTransition(from: ticket.state.rawValue, to: state.rawValue)
         }
 
+        if kind == .podcastPreparation, ticket.state == .deferred,
+           ticket.failureKind == WorkTicketStartupInterruption.interrupted.rawValue {
+            // Only the matching generation can start at or after its deadline.
+            if state == .pending || (state == .running &&
+                (requestSequence != ticket.requestSequence || ticket.nextEligibleAt.map { now < $0 } == true)) {
+                return ticket
+            }
+            if state == .running || state.isTerminal {
+                ticket.failureKind = nil
+                ticket.lastFailureMessage = nil
+                ticket.nextEligibleAt = nil
+            }
+        }
+
         if ticket.policySnapshot == nil, let policySnapshot { ticket.policySnapshot = policySnapshot }
         if ticket.processingPolicy == nil, let processingPolicy { ticket.processingPolicy = processingPolicy }
         if ticket.resolvedItemID == nil, let resolvedItemID { ticket.resolvedItemID = resolvedItemID }

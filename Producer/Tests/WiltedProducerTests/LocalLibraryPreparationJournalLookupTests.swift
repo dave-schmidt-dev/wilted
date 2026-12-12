@@ -112,6 +112,104 @@ struct LocalLibraryPreparationJournalLookupTests {
         #expect(await store.preparationRunMaximumBatchRows <= 256)
     }
 
+    /// One dense waiting-queue handoff: the newest 200 generation-qualified
+    /// runs of a deep journal, selected over many 256-row batch boundaries in
+    /// both phases, with the selection boundary's timestamp tie resolved by
+    /// the journal's deterministic same-time comparator.
+    ///
+    /// Time only `preparationRuns(limit: 200)` for comparisons between builds.
+    /// Only the results and read bounds are asserted. The default size is
+    /// 205 runs with 27 beats each. For a longer history,
+    /// the test-only `WILTED_JOURNAL_LOOKUP_SCALE=44k` option seeds 1,630
+    /// runs x 27 beats (44,010 rows) offline for the same comparison.
+    @Test func queueHandoffProjectionReadsDenseJournalsInBoundedNativeBatches() async throws {
+        let scaled = ProcessInfo.processInfo.environment["WILTED_JOURNAL_LOOKUP_SCALE"] == "44k"
+        let runCount = scaled ? 1_630 : 205
+        let beatsPerRun = 27
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+
+        let directory = OwnedTestTemp.root.appendingPathComponent("wilted-preparation-handoff-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let store = try LocalLibraryStore(url: directory.appendingPathComponent("library.sqlite"))
+        let context = ModelContext(store.container)
+
+        func beatID(_ run: Int, _ beat: Int) -> String {
+            "run-\(run)|generation-\(run + 1)-\(1 + run % 3)|beat#\(beat + 1)"
+        }
+
+        for run in 0..<runCount {
+            let attempt = try PreparationAttemptIdentity(requestSequence: run + 1, attemptCount: 1 + run % 3)
+            for beat in 0..<beatsPerRun {
+                // The first excluded run's newest beat ties the 200th-newest
+                // run's, and the tied pair straddles the 256-row batch
+                // boundary: selection there must follow the comparator, not
+                // scan order.
+                let tied = run == runCount - 201 && beat == beatsPerRun - 1
+                let at = base.addingTimeInterval(TimeInterval((tied ? runCount - 200 : run) * 60 + beat))
+                try Self.insertQualified(
+                    id: beatID(run, beat), itemID: "handoff-item-\(run)",
+                    requestID: "run-\(run)", attempt: attempt, at: at, in: context)
+            }
+        }
+        // A malformed newest row and a forced-redownload marker are skipped
+        // without disturbing the projection.
+        let newest = base.addingTimeInterval(TimeInterval(runCount * 60 + 60))
+        let malformed = try LocalLibrarySchemaV3Models.PreparationRecord(Self.entry(
+            id: "handoff-malformed-newest", itemID: "handoff-malformed-item",
+            requestID: "handoff-malformed-request", at: newest.timeIntervalSince1970
+        ))
+        malformed.statusData = Data("{".utf8)
+        context.insert(malformed)
+        let markerRequestID = LocalLibraryStore.forcedRedownloadRequestPrefix + "handoff-marker-item"
+        try Self.insertQualified(
+            id: markerRequestID + "|marker", itemID: "handoff-marker-item",
+            requestID: markerRequestID, attempt: nil, at: newest.addingTimeInterval(1), in: context)
+        try context.save()
+
+        let rowsBefore = await store.preparationRunRowsRead
+        let decodesBefore = await store.preparationJournalDecodeAttemptCount
+
+        let clock = ContinuousClock()
+        let timedStart = clock.now
+        let runs = try await store.preparationRuns(limit: 200)
+        let elapsed = clock.now - timedStart
+
+        let rowsRead = await store.preparationRunRowsRead - rowsBefore
+        let decodedStatuses = await store.preparationJournalDecodeAttemptCount - decodesBefore
+        let largestBatch = await store.preparationRunMaximumBatchRows
+
+        // The complete projection: the newest 200 runs in exact order, the
+        // boundary tie won by the newer identity, and every older run
+        // (including the tied loser) excluded.
+        #expect(runs.count == 200)
+        #expect(runs.map(\.requestID) == (0..<200).map { "run-\(runCount - 1 - $0)" })
+        #expect(runs.allSatisfy { $0.entries.count == beatsPerRun })
+        #expect(runs.allSatisfy { $0.stage == .extracting && !$0.isTerminal })
+        #expect(runs.first?.id == "run-\(runCount - 1)|generation-\(runCount)-\(1 + (runCount - 1) % 3)")
+        let byRequestID = Dictionary(uniqueKeysWithValues: runs.map { ($0.requestID, $0) })
+        #expect(byRequestID["run-\(runCount - 201)"] == nil)
+        for run in (runCount - 200)..<runCount {
+            guard let summary = byRequestID["run-\(run)"] else { continue }
+            #expect(summary.entries.map(\.id) == (0..<beatsPerRun).map { beatID(run, $0) })
+            #expect(summary.entries.allSatisfy { $0.itemID.rawValue == "handoff-item-\(run)" })
+            #expect(summary.startedAt == Timestamp(base.addingTimeInterval(TimeInterval(run * 60))))
+            #expect(summary.updatedAt == Timestamp(base.addingTimeInterval(TimeInterval(run * 60 + 26))))
+        }
+        // Bounded reads: the dense unselected history is never decoded (only
+        // the selected attempts' events plus the malformed newest row and the
+        // tied-but-excluded boundary row), and neither phase materializes a
+        // batch larger than the original 256-row page.
+        #expect(decodedStatuses == beatsPerRun * 200 + 2)
+        #expect(rowsRead <= beatsPerRun * 200 * 2 + 1_024)
+        #expect(largestBatch <= 256)
+
+        let elapsedSeconds = Double(elapsed.components.seconds)
+            + Double(elapsed.components.attoseconds) / 1_000_000_000_000_000_000
+        print("measure.preparationRunsBatched journalRows=\(runCount * beatsPerRun + 2) "
+            + "selected=\(runs.count) elapsedSeconds=\(String(format: "%.4f", elapsedSeconds))")
+    }
+
     @Test(arguments: [true, false])
     func keptCutFindsTimelineBeyond64LaterRows(sameRevision: Bool) async throws {
         try await Self.checkKeptCutLookup(sameRevision: sameRevision)
@@ -189,6 +287,18 @@ struct LocalLibraryPreparationJournalLookupTests {
             id: id, itemID: try ItemID(rawValue: itemID), requestID: requestID,
             status: try PreparationStatus(stage: .extracting, detail: id, cancellable: true,
                 emittedAt: Timestamp(date))
+        )
+        context.insert(try LocalLibrarySchemaV3Models.PreparationRecord(entry))
+    }
+
+    private static func insertQualified(
+        id: String, itemID: String, requestID: String, attempt: PreparationAttemptIdentity?,
+        at date: Date, in context: ModelContext
+    ) throws {
+        let entry = PreparationJournalEntry(
+            id: id, itemID: try ItemID(rawValue: itemID), requestID: requestID,
+            status: try PreparationStatus(stage: .extracting, detail: "handoff beat", cancellable: true,
+                emittedAt: Timestamp(date), attempt: attempt)
         )
         context.insert(try LocalLibrarySchemaV3Models.PreparationRecord(entry))
     }

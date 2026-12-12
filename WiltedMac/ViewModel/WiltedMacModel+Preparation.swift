@@ -70,9 +70,12 @@ extension WiltedMacModel {
         failureKind: String? = nil,
         lastFailureMessage: String? = nil,
         admitting: Bool = false,
+        at date: Date = Date(),
         expectedAttempt: PreparationAttemptIdentity? = nil,
         requiresAttempt: Bool = false
     ) async -> WorkTicket? {
+        if kind == .podcastPreparation, let requestSequence,
+           isWithdrawnDeferredPreparation(subjectID, sequence: requestSequence) { return nil }
         if requiresAttempt && expectedAttempt == nil {
             Self.workTicketLog.warning(
                 "terminal ticket write skipped: \(self.episodeLogContext(subjectID, requestSequence: requestSequence), privacy: .public) state=\(state.rawValue, privacy: .public) reconciliationRequired=true; no acknowledged generation"
@@ -112,7 +115,7 @@ extension WiltedMacModel {
             }
         }
         guard let store else { return nil }
-        let now = Timestamp(Date())
+        let now = Timestamp(date)
         do {
             let ticket: WorkTicket?
             if let expectedAttempt, kind == .podcastPreparation {
@@ -162,10 +165,9 @@ extension WiltedMacModel {
             abandonAutomaticPreparation(for: episode.id)
             return
         }
-        removeDeferredAutomaticPreparation(episode.id)
-        _ = prepareEpisode(
+        if prepareEpisode(
             episode, policySnapshot: preparationPolicySnapshot(for: episode), automatic: automatic
-        )
+        ) { removeDeferredAutomaticPreparation(episode.id, leaveQueue: false, preservePreference: true) }
 #endif
     }
 
@@ -174,13 +176,16 @@ extension WiltedMacModel {
         _ episode: WiltedMacEpisode,
         policySnapshot: PodcastPreparationPolicySnapshot,
         again: PodcastPrepareAgainCandidate? = nil,
-        automatic: Bool = false
+        automatic: Bool = false,
+        processingPolicy: WiltedAutomationProcessingPolicy? = nil,
+        at scheduledAt: Date? = nil
     ) -> Bool {
 #if canImport(WiltedProducer)
         guard podcastPreparationTasks[episode.id] == nil else { return false }
         // Every automatic start passes this one check; the owner's own Prepare never does.
-        if automatic, automaticWorkIsHeld(episode.id) { return false }
+        if automatic, automaticWorkIsHeld(episode.id) || episode.preparationState.isPrepared { return false }
         if fixtureMode {
+            clearPreparationPreference(for: episode.id)
             // No worker in fixture mode; the row still has to leave the state
             // it was in, so a UI test can tell a live control from a drawn one.
             startProjectedProcessorRun(for: episode)
@@ -197,6 +202,10 @@ extension WiltedMacModel {
         }
         guard let pipeline = podcastPreparationPipeline,
               let itemID = try? ItemID(rawValue: episode.id) else { return false }
+        if (!automatic || processingPolicy == nil),
+           deferredAutomaticPreparations.contains(where: { $0.episodeID == episode.id }) {
+            reservePreparationRequest(for: episode.id)
+        }
         // Whether this run waits is decided now, so the row can say so now,
         // and so the Larder can list it in the order it will run. The place in
         // line is taken here rather than where the run suspends on the gate:
@@ -243,6 +252,8 @@ extension WiltedMacModel {
         // start, even if `automationSettings` changes while the run sits
         // queued behind another one on the gate.
         let admittedPolicyData = try? JSONEncoder().encode(policySnapshot)
+        let admittedProcessingData = processingPolicy.flatMap { try? JSONEncoder().encode($0) }
+        let queuedAt = Date()
         // The place at the gate is taken in the same synchronous step as the
         // sequence, so two requests made together keep their click order. The
         // run records `.pending` (sequence and frozen policy), waits for the
@@ -254,17 +265,20 @@ extension WiltedMacModel {
                 self?.podcastPreparationTasks[episode.id] = nil
                 // Every way out of this run leaves the line, including the
                 // ones that never reached the admission below.
-                self?.preparationQueue.leave(episode.id)
+                if self?.deferredAutomaticPreparations.contains(where: { $0.episodeID == episode.id }) != true {
+                    self?.preparationQueue.leave(episode.id)
+                }
                 self?.finishProjectedProcessorRun(for: episode.id)
                 self?.finishPrepareAgainRow(episode.id)
             }
             guard let gate = self?.preparationGate else { return }
             guard await self?.recordQueuedPreparation(
                 kind: .podcastPreparation, subjectID: episode.id, sequence: requestSequence,
-                policySnapshot: admittedPolicyData
+                policySnapshot: admittedPolicyData, processingPolicy: admittedProcessingData
             ) == true else {
                 // Not durably queued: give the place in line back and do not run.
                 gate.discard(admission.reservation)
+                if self?.isWithdrawnDeferredPreparation(episode.id, sequence: requestSequence) == true { return }
                 // No durable ticket exists to terminalize, so this only marks the
                 // request for reconciliation, as the running-acknowledgement
                 // failure below does.
@@ -273,9 +287,11 @@ extension WiltedMacModel {
                 self?.markPreparationNotStarted(episode, again: again != nil)
                 return
             }
+            self?.clearPreparationPreference(for: episode.id, through: requestSequence)
             do {
                 try await gate.admit(admission.reservation)
             } catch {
+                if self?.isWithdrawnDeferredPreparation(episode.id, sequence: requestSequence) == true { return }
                 self?.markPreparationCancelled(episode.id, again: again != nil)
                 await self?.recordWorkTicketTransition(
                     kind: .podcastPreparation, subjectID: episode.id,
@@ -284,6 +300,34 @@ extension WiltedMacModel {
                 return
             }
             defer { gate.release() }
+            if self?.isWithdrawnDeferredPreparation(episode.id, sequence: requestSequence) == true { return }
+            var dispatchDate = Date()
+            if let self, let processingPolicy, processingPolicy.isOffPeak,
+               let store = self.store {
+                _ = await self.automaticWorkIsHeldFresh(episode.id)
+                let ticket = try? await store.workTicket(kind: .podcastPreparation, subjectID: episode.id)
+                guard !self.isWithdrawnDeferredPreparation(episode.id, sequence: requestSequence) else { return }
+                guard let ticket else {
+                    self.markPreparationNotStarted(episode, again: false)
+                    return
+                }
+                guard ticket.requestSequence == requestSequence,
+                      ticket.state == .pending || ticket.state == .deferred else { return }
+                let hold = self.automaticWorkGate(episode.id)
+                if Task.isCancelled || hold == .held || !self.canDispatchScheduledPreparation(episode.id) {
+                    self.markPreparationCancelled(episode.id, again: false)
+                    await self.recordWorkTicketTransition(kind: .podcastPreparation, subjectID: episode.id,
+                        requestSequence: requestSequence, state: .cancelled)
+                    return
+                }
+                dispatchDate = scheduledAt.map { $0.addingTimeInterval(Date().timeIntervalSince(queuedAt)) } ?? Date()
+                if hold == .unknown || ticket.nextEligibleAt.map({ dispatchDate < $0.date }) == true
+                    || WiltedAutomationCoordinator.preparationPlan(processingPolicy: processingPolicy, at: dispatchDate) != .prepareNow {
+                    self.parkAdmittedPreparation(episode, ticket: ticket, processing: processingPolicy,
+                                                 snapshot: policySnapshot)
+                    return
+                }
+            }
             self?.preparationQueue.leave(episode.id)
             self?.startProjectedProcessorRun(for: episode)
             if queued {
@@ -294,8 +338,9 @@ extension WiltedMacModel {
             // The one write that spends an attempt: this run owns the slot now.
             let runningTicket = await self?.recordRunningPreparation(
                 kind: .podcastPreparation, subjectID: episode.id, sequence: requestSequence,
-                policySnapshot: admittedPolicyData, admitting: true
+                policySnapshot: admittedPolicyData, admitting: true, at: dispatchDate
             )
+            if self?.isWithdrawnDeferredPreparation(episode.id, sequence: requestSequence) == true { return }
             // Capture only the actual returned persisted running generation;
             // a missing acknowledgement stops admission before pipeline work.
             let attempt: PreparationAttemptIdentity?
@@ -329,9 +374,13 @@ extension WiltedMacModel {
             } ?? policySnapshot
             do {
                 guard let self else { return }
+                try Task.checkCancellation()
                 let summary = try await self.runPreparation(
                     pipeline: pipeline, itemID: itemID, episode: episode,
-                    policy: runPolicySnapshot, attempt: attempt, again: again)
+                    policy: runPolicySnapshot, attempt: attempt, again: again,
+                    deferStartupInterruption: self.startupInterruptionDeferral(
+                        for: episode, scheduled: processingPolicy?.isOffPeak == true && automatic,
+                        attempt: attempt, ticket: runningTicket))
                 await self.finishSuccessfulPreparation(
                     episode: episode, itemID: itemID, summary: summary,
                     requestSequence: requestSequence, attempt: attempt)
@@ -345,10 +394,15 @@ extension WiltedMacModel {
                 // The store already holds the deferred ticket; writing a transition here
                 // would end the wait. The ticket-drain tick parks and resumes it.
                 await self?.showLabellerWaitingAttempt(episode.id, attempt: attempt)
+            } catch PodcastPreparationError.workerStartupWaiting {
+                // The pipeline has drained its journal and the store has parked this generation.
             } catch {
                 // The row shows a short cause beside Retry; the log that led
                 // to it stays with the run.
-                self?.finishFailedPreparationAttempt(episode, attempt: attempt, error: error, again: again != nil)
+                let startupFailure = (error as? PodcastPreparationError) == .workerStartupInterrupted
+                if !startupFailure {
+                    self?.finishFailedPreparationAttempt(episode, attempt: attempt, error: error, again: again != nil)
+                }
                 // `PreparationCoordinator` classifies every terminal failure
                 // into a `ProducerError` with its own `retryable` flag before
                 // it ever reaches here; anything else reaching this catch
@@ -356,11 +410,18 @@ extension WiltedMacModel {
                 // classification to trust and is conservatively terminal.
                 let failureKind: PodcastDownloadFailureKind =
                     (error as? ProducerError)?.retryable == true ? .retryable : .terminal
-                await self?.recordWorkTicketTransition(
+                let failed = await self?.recordWorkTicketTransition(
                     kind: .podcastPreparation, subjectID: episode.id,
                     requestSequence: requestSequence, state: .failed,
                     failureKind: failureKind.rawValue, lastFailureMessage: LogSafeError.describe(error), expectedAttempt: attempt, requiresAttempt: true
                 )
+                if startupFailure, let self {
+                    if failed == nil, let store = self.store,
+                       let current = try? await store.workTicket(kind: .podcastPreparation, subjectID: episode.id),
+                       (current.requestSequence != requestSequence || current.attemptCount != attempt.attemptCount
+                            || current.state == .cancelled || current.state == .deferred) { return }
+                    self.finishFailedPreparationAttempt(episode, attempt: attempt, error: error, again: again != nil)
+                }
             }
         }
         return true
@@ -412,6 +473,9 @@ extension WiltedMacModel {
     /// The short cause a failed row shows beside Retry, chosen from the error's
     /// typed code. The error's own message never reaches the row.
     nonisolated static func preparationFailureCause(for error: any Error) -> String {
+        if (error as? PodcastPreparationError) == .workerStartupInterrupted {
+            return "Preparation worker could not start"
+        }
         guard let code = (error as? ProducerError)?.code else { return "Preparation failed" }
         switch code {
         case .timedOut: return "Timed out"
@@ -455,13 +519,7 @@ extension WiltedMacModel {
     }
 
     func cancelEpisodePreparation(_ episode: WiltedMacEpisode) {
-        if deferredAutomaticPreparations.contains(where: { $0.episodeID == episode.id }) {
-            removeDeferredAutomaticPreparation(episode.id)
-            withdrawPreparationRequest(for: episode.id)
-            updateEpisode(episode.id) { $0.preparationState = .notPrepared }
-            podcastOperationMessage = "Preparation cancelled."
-            return
-        }
+        if cancelDeferredPreparation(episode.id) { return }
         podcastPreparationTasks[episode.id]?.cancel()
     }
 
@@ -470,14 +528,45 @@ extension WiltedMacModel {
     /// a queued caller leave at the moment it is cancelled rather than when
     /// the run ahead of it finishes, so the row clears now.
     func cancelWaitingPreparation(_ waiting: WiltedMacWaitingPreparation) {
-        if deferredAutomaticPreparations.contains(where: { $0.episodeID == waiting.id }) {
-            removeDeferredAutomaticPreparation(waiting.id)
-            withdrawPreparationRequest(for: waiting.id)
-            updateEpisode(waiting.id) { $0.preparationState = .notPrepared }
-            podcastOperationMessage = "Preparation cancelled."
-            return
-        }
+        if cancelDeferredPreparation(waiting.id) { return }
         podcastPreparationTasks[waiting.id]?.cancel()
+    }
+
+    private func cancelDeferredPreparation(_ episodeID: String) -> Bool {
+        guard let job = deferredAutomaticPreparations.first(where: { $0.episodeID == episodeID }) else { return false }
+#if canImport(WiltedProducer)
+        if let sequence = job.requestSequence {
+            // Record the withdrawal before removing its admission preference.
+            setDeferredPreparationWithdrawal(episodeID, sequence: sequence, pending: true)
+            clearWithdrawnPreparationPreference(episodeID, sequence: sequence)
+            let reservedSequence = preparationRequestSequences[episodeID]
+            let publishedSequence = preparationPublicationRequests[episodeID]?.requestSequence
+            let superseded = (reservedSequence ?? sequence) > sequence || (publishedSequence ?? sequence) > sequence
+            removeDeferredAutomaticPreparation(episodeID, leaveQueue: !superseded, preservePreference: true)
+            if !superseded {
+                podcastPreparationTasks[episodeID]?.cancel()
+                if reservedSequence == sequence { preparationRequestSequences[episodeID] = nil }
+                preparationPublicationRequests[episodeID] = .init(requestSequence: sequence, withdrawn: true)
+                librarySyncController?.requestPublish()
+                updateEpisode(episodeID) { $0.preparationState = .notPrepared }
+                podcastOperationMessage = "Preparation cancelled."
+            }
+            if let store {
+                Task { [weak self] in
+                    await self?.acknowledgeDeferredPreparationWithdrawal(episodeID, sequence: sequence, in: store)
+                }
+            }
+            return true
+        }
+#endif
+        podcastPreparationTasks[episodeID]?.cancel()
+        removeDeferredAutomaticPreparation(episodeID)
+#if canImport(WiltedProducer)
+        withdrawPreparationRequest(for: episodeID)
+#endif
+        updateEpisode(episodeID) { $0.preparationState = .notPrepared }
+        podcastOperationMessage = "Preparation cancelled."
+        return true
     }
 
 #if canImport(WiltedProducer)

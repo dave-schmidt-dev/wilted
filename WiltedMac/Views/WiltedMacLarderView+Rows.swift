@@ -83,6 +83,12 @@ extension WiltedMacLarderView {
                     if let again = model.prepareAgainRows[episode.id] {
                         prepareAgainStatus(episode, again, scheme: colorScheme)
                     }
+                    if let startupWait = model.startupRetryHelp(for: episode.id) {
+                        Text(WiltedMacModel.startupRetryStage)
+                            .wiltedFont(.utility)
+                            .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                            .help(startupWait)
+                    }
                 }
                 WiltedMacSavedTimeLine(
                     text: episode.preparationStamp?.timeSavedSummary,
@@ -289,10 +295,24 @@ extension WiltedMacLarderView {
             }
         case .downloaded:
             if model.isDeferredForOffPeak(episode.id) {
-                Button { model.prepareDeferredEpisodeNow(episode) } label: { Text("Queued") }
-                    .help("Waiting for off-peak; prepare now")
+                let startupWait = model.startupRetryHelp(for: episode.id)
+                Button { model.prepareDeferredEpisodeNow(episode) } label: {
+                    Text(startupWait == nil ? "Queued" : "Prepare now")
+                }
+                    .help(startupWait == nil ? "Waiting for off-peak; prepare now" : "Prepare now")
                     .accessibilityLabel("Prepare \(episode.title) now")
                     .accessibilityIdentifier("wilted-larder-prepare-now-\(episode.id)")
+                if let startupWait {
+                    Button { model.cancelEpisodePreparation(episode) } label: {
+                        Label("Cancel retry", systemImage: "stop.circle")
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .help("Cancel the queued retry")
+                    .accessibilityLabel("Cancel retry for \(episode.title)")
+                    .accessibilityHint(startupWait)
+                    .accessibilityIdentifier("wilted-larder-stop-\(episode.id)")
+                }
             } else if case .preparing(let stage) = episode.preparationState {
                 Button { model.cancelEpisodePreparation(episode) } label: {
                     if stage == WiltedMacModel.preparationQueuedStage { Text("Queued") }

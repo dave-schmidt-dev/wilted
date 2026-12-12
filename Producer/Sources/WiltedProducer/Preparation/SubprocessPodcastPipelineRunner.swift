@@ -128,11 +128,22 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
         onProgress: @escaping @Sendable (PodcastPreparationProgress) -> Void
     ) async throws -> Data {
         var attempt = 1
+        var everyLaunchWasInterruptedAtStartup = true
         while true {
+            guard !Task.isCancelled else { throw PodcastPreparationError.cancelled }
             do {
                 return try await runOnce(request: request, onProgress: onProgress)
             } catch let crash as StartupExit {
-                guard attempt < 3 else { throw crash.failure }
+                guard !Task.isCancelled else { throw PodcastPreparationError.cancelled }
+                everyLaunchWasInterruptedAtStartup = everyLaunchWasInterruptedAtStartup
+                    && crash.failure == .workerStartupInterrupted
+                guard attempt < 3 else {
+                    if crash.failure == .workerStartupInterrupted && !everyLaunchWasInterruptedAtStartup {
+                        throw PodcastPreparationError.workerFailed(
+                            code: "no-output", message: "the worker exited without a result during startup retries")
+                    }
+                    throw crash.failure
+                }
                 let delay = Duration.seconds(2 * attempt)
                 Self.logger.warning("Worker exited before reporting progress on attempt \(attempt); retrying")
                 do {
@@ -258,7 +269,9 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
             // No drain here: a grandchild that outlived the worker can hold
             // stderr open, and waiting for its EOF would hang the timeout.
             collector.flushProgress()
-            Self.logDiagnosticTail(collector.diagnosticTail())
+            if !Self.isInterpreterStartupInterruption(collector.diagnosticLines()) {
+                Self.logDiagnosticTail(collector.diagnosticTail())
+            }
             throw interrupted
         }
         guard let terminationStatus = exitObservation.terminationStatus else {
@@ -286,6 +299,14 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
         collector.flushProgress()
         let result = collector.result()
         guard !result.isEmpty else {
+            if Self.isInterpreterStartupInterruption(collector.diagnosticLines()) {
+                if terminationStatus != 0 && !collector.reportedProgress {
+                    Self.logger.warning("Python getpath EINTR before worker progress")
+                    throw StartupExit(failure: .workerStartupInterrupted)
+                }
+                throw PodcastPreparationError.workerFailed(
+                    code: "no-output", message: "the worker exited without a result")
+            }
             let tail = collector.diagnosticTail()
             Self.logDiagnosticTail(tail)
             let suffix = tail.isEmpty ? "" : "; stderr: \(tail)"
@@ -297,6 +318,20 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
             throw failure
         }
         return result
+    }
+
+    /// Matches the consecutive fatal CPython getpath EINTR diagnostic lines.
+    /// This assumes stderr comes from the trusted bundled interpreter.
+    static func isInterpreterStartupInterruption(_ lines: [String]) -> Bool {
+        lines.indices.dropLast(5).contains { index in
+            lines[index] == "Exception ignored error evaluating path:"
+                && lines[index + 1] == "Traceback (most recent call last):"
+                && lines[index + 2].hasPrefix("File \"<frozen getpath>\", line ")
+                && lines[index + 2].hasSuffix(", in <module>")
+                && lines[index + 3] == "InterruptedError: [Errno 4] Interrupted system call"
+                && lines[index + 4] == "Fatal Python error: error evaluating path"
+                && lines[index + 5] == "Python runtime state: core initialized"
+        }
     }
 
     /// Observe exit without `Process.waitUntilExit()`, which can wait forever
@@ -442,17 +477,19 @@ final class WorkerOutputCollector: @unchecked Sendable {
         return stdoutBuffer
     }
 
-    func diagnosticTail() -> String {
+    func diagnosticLines() -> [String] {
         lock.lock()
         let data = diagnosticBuffer
         lock.unlock()
-        guard !data.isEmpty else { return "" }
         let raw = String(decoding: data, as: UTF8.self)
-        let lines = raw
+        return raw
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
-        let collapsed = lines.joined(separator: " | ").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func diagnosticTail() -> String {
+        let collapsed = diagnosticLines().joined(separator: " | ")
         guard !collapsed.isEmpty else { return "" }
         if collapsed.count > Self.maxDiagnosticTailCharacters {
             return "…" + collapsed.suffix(Self.maxDiagnosticTailCharacters - 1)

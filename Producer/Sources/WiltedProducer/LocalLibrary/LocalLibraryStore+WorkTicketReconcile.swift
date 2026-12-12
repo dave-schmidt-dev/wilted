@@ -109,10 +109,9 @@ extension LocalLibraryStore {
     /// changes nothing further.
     ///
     /// `sequenceFloor` is the caller's own pre-V12 request-sequence counter,
-    /// read once from preferences before this call. Every ticket this pass
-    /// issues gets a `requestSequence` above both the highest existing ticket
-    /// row and this floor, so a number already handed out under the old
-    /// counter is never reissued to a new ticket.
+    /// read once from preferences before this call. New allocations go above
+    /// the highest existing sequence and this floor. Imported requests with
+    /// an assigned sequence keep their original place.
     @discardableResult
     public func reconcileWorkTickets(
         now: Timestamp,
@@ -133,11 +132,9 @@ extension LocalLibraryStore {
             ))
         }
 
-        // 1. Import deferrals. Find-or-insert, exactly like `issueWorkTicket`:
-        // an existing ticket for the subject wins unchanged, so re-running
-        // this against preferences the caller has not yet cleared (because an
-        // earlier attempt saved this step and then failed a later one) is a
-        // no-op rather than a duplicate.
+        // 1. Import deferrals. Only a matching preference can complete a
+        // bare reservation. An admitted or settled ticket already owns its
+        // settings and is kept even when the preference still exists.
         var importedCount = 0
         report(.importingDeferrals, 0, importedDeferrals.count)
         for (index, deferral) in importedDeferrals.enumerated() {
@@ -149,11 +146,26 @@ extension LocalLibraryStore {
                 #endif
                 let id = "\(WorkTicketKind.podcastPreparation.rawValue)|\(deferral.subjectID)"
                 let records = try context.fetch(FetchDescriptor<LocalLibrarySchemaV22Models.WorkTicketRecord>())
-                guard !records.contains(where: { $0.id == id }) else { continue }
-                let nextSequence = max(records.map(\.requestSequence).max() ?? 0, sequenceFloor) + 1
+                if let existing = records.first(where: { $0.id == id }) {
+                    guard existing.state == WorkTicketState.pending.rawValue, existing.attemptCount == 0,
+                          existing.requestSequence == deferral.requestSequence,
+                          existing.policySnapshot == nil, existing.processingPolicy == nil,
+                          let snapshot = deferral.policySnapshot, let processing = deferral.processingPolicy else { continue }
+                    existing.policySnapshot = snapshot
+                    existing.processingPolicy = processing
+                    if let deadline = deferral.nextEligibleAt?.date,
+                       existing.nextEligibleAt.map({ $0 < deadline }) ?? true {
+                        existing.nextEligibleAt = deadline
+                    }
+                    importedCount += 1
+                    continue
+                }
+                let nextSequence = deferral.requestSequence
+                    ?? (max(records.map(\.requestSequence).max() ?? 0, sequenceFloor) + 1)
                 let ticket = WorkTicket(
                     kind: .podcastPreparation, subjectID: deferral.subjectID,
                     requestSequence: nextSequence, state: .pending, attemptCount: 0,
+                    nextEligibleAt: deferral.nextEligibleAt,
                     policySnapshot: deferral.policySnapshot, processingPolicy: deferral.processingPolicy,
                     requestedAt: now, updatedAt: now
                 )

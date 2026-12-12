@@ -215,11 +215,14 @@ public actor PodcastPreparationPipeline {
     /// The journal key for one episode's preparation history.
     public static func requestID(for episodeID: ItemID) -> String { "podcast-prepare|" + episodeID.rawValue }
 
+    /// Prepares a downloaded episode. The optional startup deferral callback runs
+    /// after the journal drains and returns true only after parking its running generation.
     public func prepare(
         episodeID: ItemID,
         policy: PodcastPreparationPolicySnapshot? = nil,
         attempt: PreparationAttemptIdentity? = nil,
         onStatus: @escaping @Sendable (PodcastPreparationProgress) -> Void = { _ in },
+        deferStartupInterruption: (@Sendable (Date) async -> Bool)? = nil,
         onJournaled: @escaping @Sendable () async -> Void = {}
     ) async throws -> PodcastPreparationResult {
         let policy = policy ?? defaultPolicy
@@ -305,8 +308,16 @@ public actor PodcastPreparationPipeline {
             await onJournaled()
             throw waiting
         } catch {
+            let failedAt = now()
             await writes.drain()
-            await journalTerminal(episodeID: episodeID, requestID: requestID, attempt: attempt, error: error, revisionID: nil,
+            if !Task.isCancelled, attempt != nil,
+               (error as? PodcastPreparationError) == .workerStartupInterrupted,
+               let deferStartupInterruption, await deferStartupInterruption(failedAt) {
+                await onJournaled()
+                throw PodcastPreparationError.workerStartupWaiting
+            }
+            let terminalError: any Error = Task.isCancelled ? CancellationError() : error
+            await journalTerminal(episodeID: episodeID, requestID: requestID, attempt: attempt, error: terminalError, revisionID: nil,
                                   fingerprint: Self.semanticFingerprintResolution,
                                   sourceRevisionID: stored.revision.revisionID,
                                   sourceHash: stored.revision.contentHash,
@@ -315,14 +326,13 @@ public actor PodcastPreparationPipeline {
                                   policyDigest: attemptDigest,
                                   alignedTranscriptModel: policy.alignedTranscriptModel)
             await onJournaled()
-            throw error
+            throw terminalError
         }
     }
 
     // MARK: Shared run steps
 
-    /// Journals every status as well as reporting it, so a run that failed
-    /// while the window was closed still leaves evidence a reader can find.
+    /// Reports every status and journals progress for readers outside the run.
     /// Journalling must never be the thing that fails a preparation.
     func reporter(
         writes: JournalWrites, episodeID: ItemID, requestID: String, attempt: PreparationAttemptIdentity?,
@@ -338,8 +348,11 @@ public actor PodcastPreparationPipeline {
             // over, and an entry timestamped then would sort after the
             // terminal record it preceded.
             let emittedAt = Timestamp(clock())
-            let eventID = writes.eventID(for: progress.stage)
-            writes.track(Task { await self.journal(progress, eventID: eventID, at: emittedAt, for: episodeID, requestID: requestID, attempt: attempt); await onJournaled() })
+            writes.enqueue(stage: progress.stage, at: emittedAt.date) { eventID in
+                await self.journal(progress, eventID: eventID, at: emittedAt,
+                                   for: episodeID, requestID: requestID, attempt: attempt)
+                await onJournaled()
+            }
         }
     }
 

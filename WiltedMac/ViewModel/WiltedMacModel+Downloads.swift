@@ -194,6 +194,9 @@ extension WiltedMacModel {
                 // as pending. It reports what it will do straight away, so the
                 // reload below has something to preserve.
                 await self.applyArrivalPreparationVerdict(for: episode)
+                if automaticRecovery, recoveryCheckpointSaved {
+                    await self.saveRecoveryDeferral(for: episode.id)
+                }
                 // The file has landed and its preparation is under way, so a
                 // reload that fails from here leaves stale rows -- it does not
                 // mean the download failed, and the catch below would say so.
@@ -376,12 +379,49 @@ extension WiltedMacModel {
         let processingPolicy: WiltedAutomationProcessingPolicy
         let policySnapshot: PodcastPreparationPolicySnapshot
         var notBefore: Date? = nil
+        var requestSequence: Int? = nil
+        var startupRetry = false
+
+        private enum CodingKeys: String, CodingKey {
+            case episodeID, processingPolicy, policySnapshot, notBefore, requestSequence
+        }
     }
 
     private struct DeferredAutomaticPreparationEnvelope: Codable {
         static let currentVersion = 1
         let version: Int
         let jobs: [DeferredAutomaticPreparation]
+    }
+
+    private static let deferredPreparationWithdrawalsKey = "wilted.preparation.deferredWithdrawals"
+
+    static func deferredPreparationWithdrawals(from preferences: UserDefaults) -> [String: [Int]] {
+        preferences.dictionary(forKey: deferredPreparationWithdrawalsKey) as? [String: [Int]] ?? [:]
+    }
+
+    func setDeferredPreparationWithdrawal(_ episodeID: String, sequence: Int, pending: Bool) {
+        var withdrawals = Self.deferredPreparationWithdrawals(from: preferences)
+        var sequences = withdrawals[episodeID, default: []]
+        if pending {
+            guard !sequences.contains(sequence) else { return }
+            sequences.append(sequence)
+        } else {
+            guard let index = sequences.firstIndex(of: sequence) else { return }
+            sequences.remove(at: index)
+        }
+        withdrawals[episodeID] = sequences.isEmpty ? nil : sequences
+        preferences.set(withdrawals, forKey: Self.deferredPreparationWithdrawalsKey)
+    }
+
+    func hasDeferredPreparationWithdrawal(_ episodeID: String, sequence: Int?) -> Bool {
+        guard let sequence else { return false }
+        return Self.deferredPreparationWithdrawals(from: preferences)[episodeID]?.contains(sequence) == true
+    }
+
+    func clearWithdrawnPreparationPreference(_ episodeID: String, sequence: Int) {
+        let saved = Self.loadDeferredAutomaticPreparations(from: preferences)
+        let remaining = saved.filter { $0.episodeID != episodeID || $0.requestSequence != sequence }
+        if remaining != saved { Self.persistDeferredAutomaticPreparations(remaining, to: preferences) }
     }
 
     static func loadDeferredAutomaticPreparations(
@@ -414,8 +454,15 @@ extension WiltedMacModel {
         preferences.set(data, forKey: Self.deferredAutomaticPreparationsPreferenceKey)
     }
 
-    private func persistDeferredAutomaticPreparations() {
-        Self.persistDeferredAutomaticPreparations(deferredAutomaticPreparations, to: preferences)
+    /// Clears a preference only when its sequence has been saved or withdrawn.
+    func clearPreparationPreference(for episodeID: String, through sequence: Int? = nil) {
+        let jobs = Self.loadDeferredAutomaticPreparations(from: preferences)
+        let remaining = jobs.filter { job in
+            guard job.episodeID == episodeID else { return true }
+            if let sequence, let saved = job.requestSequence { return saved > sequence }
+            return false
+        }
+        if remaining != jobs { Self.persistDeferredAutomaticPreparations(remaining, to: preferences) }
     }
 
     /// Starts, defers, or skips preparation for an automatically downloaded
@@ -431,16 +478,21 @@ extension WiltedMacModel {
             processingPolicy: settings.processingPolicy, at: date
         ) {
         case .prepareNow:
-            prepareEpisode(episode, policySnapshot: snapshot, automatic: true)
+            prepareEpisode(episode, policySnapshot: snapshot, automatic: true,
+                           processingPolicy: settings.processingPolicy, at: date)
         case .skip:
             break
         case .deferUntilOffPeak:
             guard !deferredAutomaticPreparations.contains(where: { $0.episodeID == episode.id }) else { return }
-            deferredAutomaticPreparations.append(DeferredAutomaticPreparation(
+            let sequence = preparationRequestSequences[episode.id] ?? reservePreparationRequest(for: episode.id)
+            let job = DeferredAutomaticPreparation(
                 episodeID: episode.id,
-                processingPolicy: settings.processingPolicy, policySnapshot: snapshot
-            ))
-            persistDeferredAutomaticPreparations()
+                processingPolicy: settings.processingPolicy, policySnapshot: snapshot, requestSequence: sequence
+            )
+            deferredAutomaticPreparations.append(job)
+            let saved = Self.loadDeferredAutomaticPreparations(from: preferences)
+            Self.persistDeferredAutomaticPreparations(saved.filter { $0.episodeID != episode.id } + [job],
+                                                      to: preferences)
             preparationQueue.enter(WiltedMacWaitingPreparation(
                 id: episode.id, title: episode.title, source: episode.feedTitle
             ))
@@ -479,6 +531,7 @@ extension WiltedMacModel {
     func prepareDeferredEpisodeNow(_ episode: WiltedMacEpisode) -> Bool {
         guard let deferred = deferredAutomaticPreparations.first(where: { $0.episodeID == episode.id })
         else { return false }
+        guard podcastPreparationTasks[episode.id] == nil else { return false }
         preparationQueue.leave(episode.id)
         guard prepareEpisode(episode, policySnapshot: deferred.policySnapshot) else {
             preparationQueue.enter(WiltedMacWaitingPreparation(
@@ -486,24 +539,40 @@ extension WiltedMacModel {
             ))
             return false
         }
-        removeDeferredAutomaticPreparation(episode.id, leaveQueue: false)
+        removeDeferredAutomaticPreparation(episode.id, leaveQueue: false, preservePreference: true)
         return true
+    }
+
+    nonisolated static let startupRetryStage = "Couldn’t start. Will retry off-peak."
+
+    func startupRetryHelp(for episodeID: String) -> String? {
+        guard let job = deferredAutomaticPreparations.first(where: { $0.episodeID == episodeID && $0.startupRetry })
+        else { return nil }
+        guard let retryAt = job.notBefore else { return "The worker couldn’t start. Wilted will retry off-peak." }
+        let time = retryAt.formatted(date: .abbreviated, time: .shortened)
+        return "The worker couldn’t start. Wilted will retry off-peak, no earlier than \(time)."
     }
 
     /// Re-evaluates admitted jobs against their saved deadline and window.
     /// Later Settings edits do not affect the stored admission policy.
     func startEligibleAutomaticPreparations(at date: Date = Date()) {
+        guard !isClosingTemporaryState else { return }
         // An unreadable flag list leaves waiting work in place; try to read it again.
         if possibleDuplicateHeldIDs == nil, !fixtureMode, let store {
             Task { [weak self] in _ = await self?.refreshPossibleDuplicateHolds(from: store) }
         }
         let eligible = deferredAutomaticPreparations.filter { deferred in
-            (deferred.notBefore.map { date >= $0 } ?? true) && WiltedAutomationCoordinator.preparationPlan(
+            !hasDeferredPreparationWithdrawal(deferred.episodeID, sequence: deferred.requestSequence)
+            && (deferred.notBefore.map { date >= $0 } ?? true) && WiltedAutomationCoordinator.preparationPlan(
                 processingPolicy: deferred.processingPolicy, at: date
             ) == .prepareNow
-        }
+        }.sorted { ($0.requestSequence ?? Int.max) < ($1.requestSequence ?? Int.max) }
         for deferred in eligible {
-            guard let episode = episodes.first(where: { $0.id == deferred.episodeID }) else {
+            guard podcastPreparationTasks[deferred.episodeID] == nil else { continue }
+            guard deferred.requestSequence.map({ preparationRequestSequences[deferred.episodeID] == $0 }) ?? true,
+                  let episode = episodes.first(where: { $0.id == deferred.episodeID }),
+                  !hiddenEpisodeIDs.contains(episode.id), episode.removalKind == nil, episode.retiredAt == nil,
+                  episode.downloadState == .completed, !episode.preparationState.isPrepared else {
                 removeDeferredAutomaticPreparation(deferred.episodeID)
                 continue
             }
@@ -512,8 +581,9 @@ extension WiltedMacModel {
                 continue
             }
             preparationQueue.leave(deferred.episodeID)
-            if prepareEpisode(episode, policySnapshot: deferred.policySnapshot, automatic: true) {
-                removeDeferredAutomaticPreparation(deferred.episodeID, leaveQueue: false)
+            if prepareEpisode(episode, policySnapshot: deferred.policySnapshot, automatic: true,
+                              processingPolicy: deferred.processingPolicy, at: date) {
+                removeDeferredAutomaticPreparation(deferred.episodeID, leaveQueue: false, preservePreference: true)
             } else {
                 preparationQueue.enter(WiltedMacWaitingPreparation(
                     id: episode.id, title: episode.title, source: episode.feedTitle
@@ -522,24 +592,32 @@ extension WiltedMacModel {
         }
     }
 
-    func removeDeferredAutomaticPreparation(_ episodeID: String, leaveQueue: Bool = true) {
+    func removeDeferredAutomaticPreparation(
+        _ episodeID: String, leaveQueue: Bool = true, preservePreference: Bool = false
+    ) {
+        if !preservePreference { clearPreparationPreference(for: episodeID) }
         let oldCount = deferredAutomaticPreparations.count
         deferredAutomaticPreparations.removeAll { $0.episodeID == episodeID }
         guard deferredAutomaticPreparations.count != oldCount else { return }
         if leaveQueue { preparationQueue.leave(episodeID) }
-        persistDeferredAutomaticPreparations()
     }
 
     /// Rebuilds the visible queue only after the library rows exist, then
     /// starts work whose original window is already open. Missing, no-longer-
     /// downloaded, and already-prepared rows cannot be resumed and are pruned.
     func restoreDeferredAutomaticPreparations(at date: Date = Date()) {
+        // With a store, only reconciled tickets may restore saved work.
+#if canImport(WiltedProducer)
+        guard store == nil else { return }
+#endif
         let resumable = Set(episodes.compactMap { episode -> String? in
             guard episode.downloadState == .completed, !episode.preparationState.isPrepared else { return nil }
             return episode.id
         })
-        deferredAutomaticPreparations.removeAll { !resumable.contains($0.episodeID) }
-        persistDeferredAutomaticPreparations()
+        deferredAutomaticPreparations.removeAll {
+            !resumable.contains($0.episodeID) || hasDeferredPreparationWithdrawal($0.episodeID, sequence: $0.requestSequence)
+        }
+        Self.persistDeferredAutomaticPreparations(deferredAutomaticPreparations, to: preferences)
         for deferred in deferredAutomaticPreparations {
             guard let episode = episodes.first(where: { $0.id == deferred.episodeID }) else { continue }
             preparationQueue.enter(WiltedMacWaitingPreparation(

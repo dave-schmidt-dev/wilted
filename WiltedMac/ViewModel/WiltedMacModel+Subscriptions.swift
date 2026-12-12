@@ -92,6 +92,20 @@ extension WiltedMacModel {
         case "ads.cut.refused", "ads.uncertain": "Some ads may remain"
         case "ads.cut.empty": "Keeping the original audio"
         case "ads.cut.start", "ads.cut.complete": "Removing advertisements…"
+        case "audio.loudness.render":
+            "Evening out the loudness…"
+        case "audio.loudness.measure.progress":
+            Self.loudnessPassLabel("Measuring the episode's loudness", heartbeatDetail: progress.detail)
+        case "audio.loudness.measure.level.progress":
+            Self.loudnessPassLabel("Measuring voice level", heartbeatDetail: progress.detail)
+        case "audio.loudness.render.progress":
+            Self.loudnessPassLabel("Evening out the loudness", heartbeatDetail: progress.detail)
+        case "audio.loudness.verify.progress":
+            Self.loudnessPassLabel("Checking the leveled audio", heartbeatDetail: progress.detail)
+        case "audio.loudness.correct.progress":
+            Self.loudnessPassLabel("Correcting the loudness", heartbeatDetail: progress.detail)
+        case "audio.loudness.verify.final.progress":
+            Self.loudnessPassLabel("Verifying the final loudness", heartbeatDetail: progress.detail)
         case "audio.publish": "Storing the prepared audio…"
         case "pipeline.complete": "Prepared."
         default: "Preparing…"

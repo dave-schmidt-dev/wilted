@@ -41,7 +41,14 @@ extension PodcastPreparationPipeline {
         var labelledLeftIn: [LabelledLeftInBreak] = []
     }
 
-    static func decode(_ data: Data) throws -> WorkerPayload {
+    /// - Parameters:
+    ///   - data: the worker's serialized response.
+    ///   - evenOutVoiceLoudness: whether the request this answers opted into
+    ///     voice leveling. Only the labelled cut stage passes the request's own
+    ///     choice: a changed no-ads result with no trimmed pauses may be
+    ///     explained as the leveling render only there, and every caller that
+    ///     cannot check the request policy still reads it as inconsistent.
+    static func decode(_ data: Data, evenOutVoiceLoudness: Bool = false) throws -> WorkerPayload {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw PodcastPreparationError.malformedWorkerResponse("result was not a JSON object")
         }
@@ -194,8 +201,14 @@ extension PodcastPreparationPipeline {
         case "cut":
             consistent = changed && !removed.isEmpty && !kept.isEmpty
         case "noAds" where changed:
-            // Only long pauses came out: new audio, and still no advertisement.
-            consistent = removed.isEmpty && removedSeconds == 0 && !kept.isEmpty && !silenceTrims.isEmpty
+            // Long pauses came out, or nothing changed but the opt-in
+            // leveling render: new audio, and still no advertisement.
+            consistent = removed.isEmpty && removedSeconds == 0 && !kept.isEmpty
+                && (!silenceTrims.isEmpty
+                    || isMeasuredLevelledIdentity(kept: kept, duration: durationSeconds,
+                                                  loudness: audioLoudness,
+                                                  skippedReason: loudnessSkippedReason,
+                                                  evenOutVoiceLoudness: evenOutVoiceLoudness))
         case "disabled" where changed && audioLoudness != nil:
             // A no-ads/off-route run may still create bytes for the opted-in
             // loudness render; its full identity map carries playback exactly.
@@ -250,6 +263,32 @@ extension PodcastPreparationPipeline {
             audioLoudnessSkippedReason: loudnessSkippedReason,
             labelledLeftIn: labelledLeftIn
         )
+    }
+
+    /// The leveling render's own duration tolerance: it refuses a timeline
+    /// change beyond it, and the keep map's serialized end may differ from the
+    /// measured duration by that much plus one millisecond's rounding.
+    private static let levelledDurationTolerance = 0.051
+
+    /// Whether a changed no-ads result is the opt-in leveling render alone:
+    /// the whole original timeline kept as one identity interval from zero,
+    /// beside the measured metrics only that render can honestly report.
+    /// Anything less -- no measurements, a skip reason, a gap, a shift or an
+    /// early end -- is not evidence that the bytes changed for leveling, so
+    /// the result stays inconsistent.
+    private static func isMeasuredLevelledIdentity(
+        kept: [PreparationStatus.PreparationTimeline.KeptInterval],
+        duration: Double?,
+        loudness: [String: Double]?,
+        skippedReason: String?,
+        evenOutVoiceLoudness: Bool
+    ) -> Bool {
+        guard evenOutVoiceLoudness, loudness != nil, skippedReason == nil,
+              kept.count == 1, let duration, duration.isFinite, duration > 0 else { return false }
+        let whole = kept[0]
+        return whole.originalStartSeconds == 0 && whole.outputStartSeconds == 0
+            && whole.originalEndSeconds > 0
+            && abs(whole.originalEndSeconds - duration) <= levelledDurationTolerance
     }
 
     private static func decodeAudioLoudness(_ raw: Any?) throws -> [String: Double]? {

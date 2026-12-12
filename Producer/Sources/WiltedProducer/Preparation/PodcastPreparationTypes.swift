@@ -6,6 +6,15 @@ public enum PodcastPreparationError: Error, Equatable, LocalizedError, Sendable 
     case episodeNotDownloaded
     case workerUnavailable(String)
     case workerFailed(code: String, message: String)
+    /// The worker's Python interpreter was interrupted while evaluating its
+    /// own startup paths (CPython `getpath` hit `EINTR`) and aborted before
+    /// the worker read its request or reported any progress. Nothing ran: no
+    /// transcript pass, no provider request, no render. Distinct from an
+    /// ordinary no-output crash so the caller can park and resume an eligible
+    /// attempt instead of failing it; the raw stderr is never republished.
+    case workerStartupInterrupted
+    /// The caller durably parked the same generation after an early worker interruption.
+    case workerStartupWaiting
     case workerTimedOut
     case malformedWorkerResponse(String)
     case preparedAudioUnreadable
@@ -31,6 +40,9 @@ public enum PodcastPreparationError: Error, Equatable, LocalizedError, Sendable 
                 detail: detail
             )
         case .workerFailed(_, let message): "Preparation failed: \(message)"
+        case .workerStartupInterrupted:
+            "Wilted's preparation worker was interrupted while starting, before it could do any work."
+        case .workerStartupWaiting: "The preparation worker could not start. Wilted will retry."
         case .workerTimedOut: "Preparation took too long and was stopped."
         case .malformedWorkerResponse(let detail):
             Self.formatDescription(

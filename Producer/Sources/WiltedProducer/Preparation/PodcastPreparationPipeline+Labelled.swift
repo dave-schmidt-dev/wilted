@@ -152,14 +152,16 @@ extension PodcastPreparationPipeline {
     static let labellingNotSetUp = RemoteLabellingContext(
         switchOn: false, hasKey: false, confirmedFeedIDs: [], adFreeFeedIDs: [], dailyCapReached: false)
 
-    /// `policy` with ad removal off; other admitted processing choices remain.
-    static func adRemovalOff(_ policy: PodcastPreparationPolicySnapshot) -> PodcastPreparationPolicySnapshot {
+    /// A warning fallback must retain the source bytes, including their original level.
+    static func adRemovalOff(
+        _ policy: PodcastPreparationPolicySnapshot, keepingOriginal: Bool = false
+    ) -> PodcastPreparationPolicySnapshot {
         PodcastPreparationPolicySnapshot(
             transcriptPolicy: policy.transcriptPolicy,
             transcriptionPrecision: policy.transcriptionPrecision,
             removeAds: false,
             removeSelfPromotion: policy.removeSelfPromotion,
-            evenOutVoiceLoudness: policy.evenOutVoiceLoudness)
+            evenOutVoiceLoudness: policy.evenOutVoiceLoudness && !keepingOriginal)
     }
 
     /// Provenance folded into a labelled outcome; shared so digest-in-force cannot drift.
@@ -208,11 +210,26 @@ extension PodcastPreparationPipeline {
             cached = loadCueFile(for: deferral)
         }
         func original(_ reason: String, outcome: String = "uncertain") async throws -> PreparationWorkerRun {
-            let payload = try await wholeOriginal(
-                reason: reason, outcome: outcome,
-                episode: episode, audioURL: audioURL, preparedURL: preparedURL,
-                sourceHash: sourceHash, policy: policy, onStatus: onStatus)
-            return PreparationWorkerRun(payload: payload, labelledProvenance: provenance)
+            do {
+                let payload = try await wholeOriginal(
+                    reason: reason, outcome: outcome,
+                    episode: episode, audioURL: audioURL, preparedURL: preparedURL,
+                    sourceHash: sourceHash, policy: policy, onStatus: onStatus)
+                return PreparationWorkerRun(payload: payload, labelledProvenance: provenance)
+            } catch {
+                // Only a cap stop before the labelled loop can still be preflight.
+                // The scheduled caller checks the generation when it parks the ticket.
+                if (error as? PodcastPreparationError) == .workerStartupInterrupted,
+                   routing == .dailyCap, cached == nil, let deferral,
+                   let ticket = try? await store.workTicket(
+                      kind: .podcastPreparation, subjectID: deferral.episodeID.rawValue),
+                   ticket.requestSequence == deferral.attempt.requestSequence,
+                   ticket.attemptCount == deferral.attempt.attemptCount,
+                   ticket.state == .running, (ticket.deferralCount ?? 0) == 0 {
+                    throw error
+                }
+                throw Self.terminalAfterLabelling(error)
+            }
         }
         do {
             let run: PreparationWorkerRun
@@ -267,7 +284,10 @@ extension PodcastPreparationPipeline {
                 }
                 return try await original(stopLabelledPath(reason, onStatus: onStatus), outcome)
             } catch let error as PodcastPreparationError {
-                guard case .workerFailed(let code, _) = error, code == Self.labelledCuesMismatchCode else { throw error }
+                guard case .workerFailed(let code, _) = error, code == Self.labelledCuesMismatchCode else {
+                    if mismatchRestarts > 0 || cached != nil { throw Self.terminalAfterLabelling(error) }
+                    throw error
+                }
                 // A reused cue list that no longer matches is dropped with its file.
                 cached = nil
                 if let deferral { removeCueFile(for: deferral) }
@@ -325,7 +345,7 @@ extension PodcastPreparationPipeline {
         } catch let error as LabelledAttemptFailure {
             throw error
         } catch let error as PodcastPreparationError {
-            throw error
+            throw Self.terminalAfterLabelling(error)
         } catch let failure as LabellerFailure {
             throw LabelledAttemptFailure(failure: failure, transcript: transcript)
         } catch is CancellationError {
@@ -364,11 +384,25 @@ extension PodcastPreparationPipeline {
         cutRequest["labellerLevel"] = provenance.level
         cutRequest["labellerPromptVersion"] = provenance.promptVersion
         let cutData = try JSONSerialization.data(withJSONObject: cutRequest)
-        var payload = try Self.decode(try await runner.run(request: cutData, onProgress: onStatus))
+        let response: Data
+        do {
+            response = try await runner.run(request: cutData, onProgress: onStatus)
+        } catch {
+            throw Self.terminalAfterLabelling(error)
+        }
+        var payload = try Self.decode(response, evenOutVoiceLoudness: policy.evenOutVoiceLoudness)
         reportLeftInBreaks(
             workerLeftIn: payload.labelledLeftIn, rejected: reply.rejected, cues: cues, onStatus: onStatus)
         payload.adsMayRemain = payload.adsMayRemain || !reply.rejected.isEmpty
         return payload
+    }
+
+    /// A child may fail to start after labelling has already done work.
+    private static func terminalAfterLabelling(_ error: any Error) -> any Error {
+        guard (error as? PodcastPreparationError) == .workerStartupInterrupted else { return error }
+        return PodcastPreparationError.workerFailed(
+            code: "worker-startup-after-labelling",
+            message: "the worker was interrupted while starting the next step")
     }
 
     private func runTranscriptStage(
@@ -408,9 +442,10 @@ extension PodcastPreparationPipeline {
         sourceHash: String, policy: PodcastPreparationPolicySnapshot,
         onStatus: @escaping @Sendable (PodcastPreparationProgress) -> Void
     ) async throws -> WorkerPayload {
+        let requestPolicy = Self.adRemovalOff(policy, keepingOriginal: outcome == "uncertain" || warning != nil)
         let request = try await workerRequest(
             episode: episode, audioURL: audioURL, preparedURL: preparedURL, sourceHash: sourceHash,
-            policy: Self.adRemovalOff(policy), onStatus: onStatus)
+            policy: requestPolicy, onStatus: onStatus)
         var payload = try Self.decode(try await runner.run(request: request, onProgress: onStatus))
         payload.adRemovalOutcome = outcome
         payload.warning = warning
@@ -418,7 +453,7 @@ extension PodcastPreparationPipeline {
         payload.adSegments = []
         payload.removedSeconds = 0
         payload.silenceTrims = []
-        if !policy.evenOutVoiceLoudness || outcome == "uncertain" {
+        if !requestPolicy.evenOutVoiceLoudness {
             payload.audioChanged = false
             payload.keepIntervals = []
             payload.timeline = try PreparationStatus.PreparationTimeline(removed: [], kept: [])

@@ -35,16 +35,15 @@ VOICE_LEVEL_FILTER = "dynaudnorm=f=500:g=3:p=0.95:m=30:r=0.1,alimiter=limit=0.5:
 _JSON_OBJECT = re.compile(r"\{[^{}]*\}", re.DOTALL)
 
 
-def measure(path: Path, *, filter_chain: str | None = None) -> tuple[float, float]:
-    """Return ffmpeg loudnorm's measured integrated LUFS and true peak dBTP."""
+def measure(path: Path, *, filter_chain: str | None = None,
+            stage: str = "audio.loudness.measure.progress") -> tuple[float, float]:
+    """Return measured LUFS and true peak dBTP, reporting under the pass's stage."""
     analysis = ",".join(part for part in (filter_chain,
                                             f"loudnorm=I={TARGET_I}:TP={TARGET_TP}:LRA=11:print_format=json")
                           if part)
     command = ["ffmpeg", "-hide_banner", "-nostats", "-v", "info", "-i", str(path), "-map", "0:a:0",
                "-af", analysis, "-f", "null", "-"]
-    stderr = _cue._run_render_with_progress(
-        command, timeout_s=RENDER_TIMEOUT_S, stage="audio.loudness.measure.progress"
-    )
+    stderr = _cue._run_render_with_progress(command, timeout_s=RENDER_TIMEOUT_S, stage=stage)
     match = _JSON_OBJECT.search(stderr)
     if not match:
         raise WorkerError("loudness-measure-failed", "ffmpeg returned no loudness measurement")
@@ -67,7 +66,9 @@ def normalize(audio_path: Path, output_path: Path) -> tuple[dict[str, float] | N
         _cue._render_codec_arguments(output_path)
         before_duration = _cue.probe_duration(audio_path)
         before_i, before_tp = measure(audio_path)
-        leveled_i, leveled_tp = measure(audio_path, filter_chain=VOICE_LEVEL_FILTER)
+        leveled_i, leveled_tp = measure(
+            audio_path, filter_chain=VOICE_LEVEL_FILTER, stage="audio.loudness.measure.level.progress"
+        )
     except (WorkerError, OSError, subprocess.SubprocessError) as error:
         reason = error.code if isinstance(error, WorkerError) else type(error).__name__
         return None, reason
@@ -87,7 +88,7 @@ def normalize(audio_path: Path, output_path: Path) -> tuple[dict[str, float] | N
                                        stage="audio.loudness.render.progress")
         if not temporary.is_file() or temporary.stat().st_size == 0:
             raise WorkerError("loudness-output-empty", "normalization produced no playable audio")
-        after_i, after_tp = measure(temporary)
+        after_i, after_tp = measure(temporary, stage="audio.loudness.verify.progress")
         if abs(after_i - TARGET_I) > 1.0 or after_tp > TARGET_TP + 0.1:
             # One measured correction compensates for codec quantization and the
             # first pass's peak-constrained gain calculation.
@@ -96,10 +97,10 @@ def normalize(audio_path: Path, output_path: Path) -> tuple[dict[str, float] | N
             command = ["ffmpeg", "-y", "-v", "error", "-i", str(temporary), "-map", "0:a:0",
                        "-af", f"volume={correction:.6f}dB", *_cue._render_codec_arguments(output_path), str(corrected)]
             _cue._run_render_with_progress(command, timeout_s=RENDER_TIMEOUT_S,
-                                           stage="audio.loudness.render.progress")
+                                           stage="audio.loudness.correct.progress")
             if not corrected.is_file() or corrected.stat().st_size == 0:
                 raise WorkerError("loudness-output-empty", "corrected normalization produced no playable audio")
-            corrected_i, corrected_tp = measure(corrected)
+            corrected_i, corrected_tp = measure(corrected, stage="audio.loudness.verify.final.progress")
             temporary.unlink(missing_ok=True)
             temporary = corrected
             after_i, after_tp = corrected_i, corrected_tp

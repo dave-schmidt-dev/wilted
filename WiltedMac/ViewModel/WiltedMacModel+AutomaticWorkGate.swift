@@ -60,7 +60,8 @@ extension WiltedMacModel {
             withdrawPreparationRequest(for: episodeID)
         }
         updateEpisode(episodeID) {
-            if case let .preparing(stage) = $0.preparationState, stage == Self.preparationQueuedStage {
+            if case let .preparing(stage) = $0.preparationState,
+               stage == Self.preparationQueuedStage || stage == Self.startupRetryStage {
                 $0.preparationState = .notPrepared
             }
         }

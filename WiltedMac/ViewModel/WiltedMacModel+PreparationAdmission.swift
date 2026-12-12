@@ -60,15 +60,16 @@ extension WiltedMacModel {
             kind: kind, subjectID: subjectID, requestSequence: sequence, state: .pending,
             policySnapshot: policySnapshot, processingPolicy: processingPolicy, admitting: true
         )
-        guard let ticket, ticket.state == .pending, ticket.requestSequence == sequence else { return false }
-        return true
+        guard let ticket, ticket.requestSequence == sequence else { return false }
+        return ticket.state == .pending || (ticket.state == .deferred
+            && ticket.failureKind == WorkTicketStartupInterruption.interrupted.rawValue)
     }
 
     /// Records that a request owns the slot and returns the persisted running
     /// ticket, or nil when the write was not acknowledged for this sequence.
     func recordRunningPreparation(
         kind: WorkTicketKind, subjectID: String, sequence: Int,
-        policySnapshot: Data? = nil, admitting: Bool = false
+        policySnapshot: Data? = nil, admitting: Bool = false, at date: Date = Date()
     ) async -> WorkTicket? {
 #if DEBUG
         await Self.runningPreparationWriteDelayForTesting?(subjectID, sequence)
@@ -76,7 +77,7 @@ extension WiltedMacModel {
 #endif
         let ticket = await recordWorkTicketTransition(
             kind: kind, subjectID: subjectID, requestSequence: sequence, state: .running,
-            policySnapshot: policySnapshot, admitting: admitting
+            policySnapshot: policySnapshot, admitting: admitting, at: date
         )
         guard let ticket, ticket.state == .running, ticket.requestSequence == sequence else { return nil }
         return ticket

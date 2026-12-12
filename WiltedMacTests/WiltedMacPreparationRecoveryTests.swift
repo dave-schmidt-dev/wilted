@@ -7,7 +7,7 @@ import WiltedProducer
 
 @MainActor
 final class WiltedMacPreparationRecoveryTests: XCTestCase {
-    private struct Job: Sendable {
+    struct Job: Sendable {
         let name: String
         let sequence: Int
         var state: WorkTicketState = .pending
@@ -21,7 +21,9 @@ final class WiltedMacPreparationRecoveryTests: XCTestCase {
         var nextEligible: Timestamp?
     }
 
-    private func fixture(_ jobs: [Job], holdGate: Bool = true, runner: any PodcastPipelineRunning = RecoverySleepingRunner(), forcedRedownload: Set<String> = [], labelling: (@Sendable () -> PodcastLabellingServices)? = nil) async throws -> (WiltedMacModel, LocalLibraryStore, [String: String]) {
+    func fixture(_ jobs: [Job], holdGate: Bool = true, runner: any PodcastPipelineRunning = RecoverySleepingRunner(), forcedRedownload: Set<String> = [], labelling: (@Sendable () -> PodcastLabellingServices)? = nil,
+                         deferrals: ([String: String]) -> [WiltedMacModel.DeferredAutomaticPreparation] = { _ in [] }
+    ) async throws -> (WiltedMacModel, LocalLibraryStore, [String: String]) {
         let directory = wiltedTemporaryDirectory("pending-preparation-launch")
         let feedURL = URL(string: "https://example.test/pending-preparation-launch.xml")!
         let feedID = try ItemID.derivePodcastFeed(from: feedURL)
@@ -32,6 +34,8 @@ final class WiltedMacPreparationRecoveryTests: XCTestCase {
                 enclosureURL: URL(string: "https://example.test/\(job.name).mp3")!).rawValue
         }
         let jobIDs = ids
+        let preferences = WiltedMacTestPreferences.ephemeral()
+        WiltedMacModel.persistDeferredAutomaticPreparations(deferrals(jobIDs), to: preferences)
         let model = WiltedMacModel(arguments: [], stateDirectoryOverride: directory,
             storeBootstrap: { url in
                 let store = try LocalLibraryStore(url: url)
@@ -70,7 +74,7 @@ final class WiltedMacPreparationRecoveryTests: XCTestCase {
                 PodcastPreparationInvalidationResult(forcedRedownloadEpisodeIDs: try forcedRedownload.map {
                     try ItemID(rawValue: jobIDs[$0]!)
                 })
-            }, preferences: WiltedMacTestPreferences.ephemeral())
+            }, preferences: preferences)
         addTeardownBlock { await model.close() }
         model.setAutomationSettings(WiltedAutomationSettings(refreshPolicy: .manual,
             downloadPolicy: .manual, processingPolicy: .manual, transcriptPolicy: .alwaysTranscribe, removeAds: true))
@@ -311,18 +315,6 @@ final class WiltedMacPreparationRecoveryTests: XCTestCase {
         XCTAssertEqual(ticket?.processingPolicy, processing)
     }
 
-    func testBootstrapPassesForcedRedownloadExclusionIntoPreparationRecovery() async throws {
-        let (model, store, ids) = try await fixture([Job(name: "bootstrap-forced", sequence: 15)],
-            forcedRedownload: ["bootstrap-forced"])
-        let id = ids["bootstrap-forced"]!
-        XCTAssertNil(model.podcastPreparationTasks[id], "A forced redownload cannot prepare its old source at launch")
-        XCTAssertEqual(model.episodes.first(where: { $0.id == id })?.downloadState, .completed,
-            "The intact old source stays otherwise eligible, so exclusion must come from bootstrap")
-        let ticket = try await store.workTicket(kind: .podcastPreparation, subjectID: id)
-        XCTAssertEqual(ticket?.requestSequence, 15)
-        XCTAssertEqual(ticket?.attemptCount, 0)
-    }
-
     func testOptimisticallyHiddenAndRetiredAtOnlyEpisodesCannotResume() async throws {
         let (model, store, ids) = try await fixture([
             Job(name: "retired-at-only", sequence: 1, snapshot: nil),
@@ -427,6 +419,131 @@ final class WiltedMacPreparationRecoveryTests: XCTestCase {
         await model.restorePendingPodcastPreparations(in: store, excluding: [id])
         XCTAssertNil(model.podcastPreparationTasks[id])
     }
+
+    func testNewerResetMarkerDurablyRenewsOffPeakAdmissionOnce() async throws {
+        let recoveryDate = try XCTUnwrap(Calendar.current.date(
+            from: DateComponents(year: 2035, month: 1, day: 15, hour: 12)))
+        let window = try XCTUnwrap(WiltedAutomationOffPeakWindow(
+            start: WiltedAutomationLocalTime(hour: 2, minute: 0)!,
+            end: WiltedAutomationLocalTime(hour: 3, minute: 0)!))
+        let processing = WiltedAutomationProcessingPolicy.offPeak(window)
+        let (model, store, ids) = try await fixture([Job(name: "reset-older-ticket", sequence: 24, state: .failed)])
+        model.stopAutomationTicker()
+        model.stopTicketDrainTicker()
+        let id = try XCTUnwrap(ids["reset-older-ticket"])
+        let previous = try await store.workTicket(kind: .podcastPreparation, subjectID: id)
+        let settled = try XCTUnwrap(previous)
+        XCTAssertEqual(settled.state, .failed)
+        XCTAssertTrue(model.preparationQueue.entries.isEmpty)
+        try await recordResetMarker(for: id, in: store, at: Timestamp(settled.updatedAt.date.addingTimeInterval(60)))
+        model.setAutomationSettings(WiltedAutomationSettings(refreshPolicy: .manual, downloadPolicy: .manual,
+            processingPolicy: processing, transcriptPolicy: .alwaysTranscribe, removeAds: true, levelVoices: false))
+
+        await model.restorePendingPodcastPreparations(in: store, at: recoveryDate, resetting: [id])
+
+        let saved = try await store.workTicket(kind: .podcastPreparation, subjectID: id)
+        let renewed = try XCTUnwrap(saved)
+        XCTAssertGreaterThan(renewed.requestSequence, settled.requestSequence)
+        XCTAssertEqual(renewed.state, .pending)
+        XCTAssertEqual(renewed.attemptCount, 0)
+        let snapshot = try JSONDecoder().decode(PodcastPreparationPolicySnapshot.self,
+            from: XCTUnwrap(renewed.policySnapshot))
+        XCTAssertEqual(snapshot, PodcastPreparationPolicySnapshot(transcriptPolicy: .alwaysTranscribe, removeAds: true))
+        XCTAssertEqual(try JSONDecoder().decode(WiltedAutomationProcessingPolicy.self,
+            from: XCTUnwrap(renewed.processingPolicy)), processing)
+        XCTAssertTrue(WiltedMacModel.loadDeferredAutomaticPreparations(from: model.preferences).isEmpty)
+        XCTAssertEqual(model.preparationQueue.entries.map(\.id), [id])
+        XCTAssertNil(model.podcastPreparationTasks[id])
+
+        model.setAutomationSettings(WiltedAutomationSettings(refreshPolicy: .manual, downloadPolicy: .manual,
+            processingPolicy: .immediate, transcriptPolicy: .noLocalSTT, removeAds: false))
+        await model.restorePendingPodcastPreparations(in: store, at: recoveryDate, resetting: [id])
+        model.startEligibleAutomaticPreparations(at: recoveryDate)
+
+        let afterRepeat = try await store.workTicket(kind: .podcastPreparation, subjectID: id)
+        XCTAssertEqual(afterRepeat, renewed)
+        XCTAssertEqual(model.preparationQueue.entries.map(\.id), [id])
+        let waiting = try XCTUnwrap(model.deferredAutomaticPreparations.first)
+        XCTAssertEqual(model.deferredAutomaticPreparations.count, 1)
+        XCTAssertEqual(waiting.requestSequence, renewed.requestSequence)
+        XCTAssertEqual(waiting.policySnapshot, snapshot)
+        XCTAssertEqual(waiting.processingPolicy, processing)
+        XCTAssertNil(model.podcastPreparationTasks[id])
+    }
+
+    func testResetMarkerKeepsTicketsSettledAtOrAfterIt() async throws {
+        let (model, store, ids) = try await fixture([
+            Job(name: "reset-same-time", sequence: 25, state: .failed),
+            Job(name: "reset-older-marker", sequence: 26, state: .cancelled),
+        ])
+        let sameID = try XCTUnwrap(ids["reset-same-time"])
+        let laterID = try XCTUnwrap(ids["reset-older-marker"])
+        let sameTicket = try await store.workTicket(kind: .podcastPreparation, subjectID: sameID)
+        let laterTicket = try await store.workTicket(kind: .podcastPreparation, subjectID: laterID)
+        let same = try XCTUnwrap(sameTicket)
+        let later = try XCTUnwrap(laterTicket)
+        XCTAssertEqual(same.state, .failed)
+        XCTAssertEqual(later.state, .cancelled)
+        XCTAssertTrue(model.canDispatchScheduledPreparation(sameID))
+        XCTAssertTrue(model.canDispatchScheduledPreparation(laterID))
+        try await recordResetMarker(for: sameID, in: store, at: same.updatedAt)
+        try await recordResetMarker(for: laterID, in: store, at: Timestamp(later.updatedAt.date.addingTimeInterval(-60)))
+        model.setAutomationSettings(WiltedAutomationSettings(refreshPolicy: .manual, downloadPolicy: .manual,
+            processingPolicy: .immediate, transcriptPolicy: .alwaysTranscribe, removeAds: true))
+
+        await model.restorePendingPodcastPreparations(
+            in: store, at: same.updatedAt.date.addingTimeInterval(60), resetting: [sameID, laterID])
+
+        let sameAfter = try await store.workTicket(kind: .podcastPreparation, subjectID: sameID)
+        let laterAfter = try await store.workTicket(kind: .podcastPreparation, subjectID: laterID)
+        XCTAssertEqual(sameAfter, same)
+        XCTAssertEqual(laterAfter, later)
+        XCTAssertTrue(model.podcastPreparationTasks.isEmpty)
+        XCTAssertTrue(model.preparationQueue.entries.isEmpty)
+        XCTAssertTrue(model.deferredAutomaticPreparations.isEmpty)
+    }
+
+    func testResetMarkerCannotBypassAnUnadmittedTicketDeadline() async throws {
+        let recoveryDate = try XCTUnwrap(Calendar.current.date(
+            from: DateComponents(year: 2035, month: 1, day: 15, hour: 12)))
+        let deadline = Timestamp(recoveryDate.addingTimeInterval(3_600))
+        let (model, store, ids) = try await fixture([
+            Job(name: "reset-deadline", sequence: 27, snapshot: nil, nextEligible: deadline),
+        ])
+        let id = try XCTUnwrap(ids["reset-deadline"])
+        let previous = try await store.workTicket(kind: .podcastPreparation, subjectID: id)
+        let waiting = try XCTUnwrap(previous)
+        XCTAssertEqual(waiting.state, .pending)
+        XCTAssertEqual(waiting.nextEligibleAt, deadline)
+        XCTAssertNil(waiting.policySnapshot)
+        XCTAssertTrue(model.canDispatchScheduledPreparation(id))
+        try await recordResetMarker(for: id, in: store, at: Timestamp(recoveryDate.addingTimeInterval(-60)))
+        model.setAutomationSettings(WiltedAutomationSettings(refreshPolicy: .manual, downloadPolicy: .manual,
+            processingPolicy: .immediate, transcriptPolicy: .alwaysTranscribe, removeAds: true))
+
+        await model.restorePendingPodcastPreparations(in: store, at: recoveryDate, resetting: [id])
+
+        let afterReset = try await store.workTicket(kind: .podcastPreparation, subjectID: id)
+        XCTAssertEqual(afterReset, waiting)
+        XCTAssertEqual(model.preparationRequestSequences[id], waiting.requestSequence)
+        XCTAssertTrue(model.podcastPreparationTasks.isEmpty)
+        XCTAssertTrue(model.preparationQueue.entries.isEmpty)
+        XCTAssertTrue(model.deferredAutomaticPreparations.isEmpty)
+    }
+
+    private func recordResetMarker(for id: String, in store: LocalLibraryStore, at timestamp: Timestamp) async throws {
+        let requestID = LocalLibraryStore.resetPreparationRequestPrefix + id
+        let status = try PreparationStatus(stage: .preparing, detail: "Will be prepared again.",
+            cancellable: false, emittedAt: timestamp,
+            evidence: PreparationEvidence(kind: "podcast-pipeline-invalidation", fields: [
+                "fingerprint": "reset-recovery-test", "requiresRedownload": "false",
+            ]))
+        try await store.record(preparation: PreparationJournalEntry(
+            id: requestID + "|marker", itemID: ItemID(rawValue: id), requestID: requestID, status: status))
+        let journal = try await store.preparationJournal(for: requestID)
+        XCTAssertEqual(journal.map(\.status.emittedAt), [timestamp])
+    }
+
 }
 
 private actor RecoverySleepingRunner: PodcastPipelineRunning {

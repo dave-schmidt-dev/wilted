@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-11
+
 ### Fixed
 
 - Article narration now stops the encoder promptly when it receives invalid audio.
@@ -11,6 +13,14 @@ All notable changes to this project are documented in this file.
 - In Mac Settings, Off-peak now turns off immediate Larder preparation, including for previously saved settings. The schedule shows how to enable automatic downloads.
 
 - Mac Feeds keeps the next episode’s Keep and Skip buttons under the pointer when titles wrap or the refresh status changes.
+
+- On Mac, queued episodes keep their original Off-peak hours across restarts. If worker startup is interrupted before processing begins, Wilted can retry during those hours.
+
+- The Larder shows which step of voice leveling is running and how long that step has taken.
+
+- Episodes with no ads can finish leveling even when no pauses need trimming. If a warning requires keeping the original audio, Wilted skips leveling.
+
+- Wilted avoids repeatedly scanning long preparation histories between episodes.
 
 ## [0.11.1] - 2026-12-09
 

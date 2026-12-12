@@ -22,9 +22,10 @@ extension PodcastPreparationPipelineTests {
     /// lets a test make the nth cut call fail with a cue mismatch.
     func retryWorker(
         _ cue: (path: String, digest: String, cues: [LabellerCue]), fixture: Fixture,
-        cutMismatchOnCall: Int? = nil
+        cutMismatchOnCall: Int? = nil, startupInterruptionOnCall: Int? = nil
     ) -> LabelledStageWorker {
         LabelledStageWorker { request, index in
+            if index == startupInterruptionOnCall { throw PodcastPreparationError.workerStartupInterrupted }
             switch request["adStage"] as? String {
             case "transcript":
                 return ([
@@ -96,6 +97,65 @@ extension PodcastPreparationPipelineTests {
     }
 
     // MARK: Waiting
+
+    @Test(arguments: ["first transcript", "cut", "regeneration", "whole original", "cached transcript"])
+    func startupParkingIsAvailableOnlyBeforeLabellingOrTranscriptWork(stage: String) async throws {
+        let fixture = try await Fixture()
+        let (defaults, defaultsName) = makeDefaults()
+        defer { fixture.remove(); defaults.removePersistentDomain(forName: defaultsName) }
+        let clock = RetryTestClock()
+        let cached = stage == "cached transcript"
+        let first = stage == "first transcript"
+        let regeneration = stage == "regeneration"
+        let sender = LabellerSenderStub(outcomes: [
+            stage == "whole original" ? .fail(.keyRejected)
+                : cached ? .fail(.temporary)
+                : .respond(LabellerResponse(text: mustCutReply(), usage: LabellerUsage())),
+            .respond(LabellerResponse(text: mustCutReply(), usage: LabellerUsage()))
+        ])
+        try await saveFeed(in: fixture.store)
+        let worker = retryWorker(try writeCueFile(to: fixture.workDirectory), fixture: fixture,
+            cutMismatchOnCall: regeneration ? 1 : nil,
+            startupInterruptionOnCall: first ? 0 : regeneration ? 2 : 1)
+        let pipeline = retryPipeline(fixture, runner: worker,
+            labelling: configureLabelling(defaults: defaults, sender: sender), clock: clock)
+        if cached {
+            let initial = try await startTicket(fixture, clock: clock)
+            let waiting = try await prepareExpectingWait(pipeline, fixture, attempt: initial)
+            #expect(waiting?.isLabellerWaiting == true)
+            #expect(FileManager.default.fileExists(atPath: cueFileURL(fixture).path))
+            clock.advance(120)
+        }
+        let attempt = try await startTicket(fixture, clock: clock)
+        let callback = StatusLog()
+        let store = fixture.store
+        let subjectID = fixture.episodeID.rawValue
+        do {
+            _ = try await pipeline.prepare(episodeID: fixture.episodeID, attempt: attempt,
+                deferStartupInterruption: { date in
+                    callback.append("parking")
+                    return (try? await store.deferRunningWorkTicketForStartupInterruption(
+                        subjectID: subjectID, requestSequence: attempt.requestSequence,
+                        attemptCount: attempt.attemptCount, at: Timestamp(date))) != nil
+                })
+            Issue.record("the scripted interruption must end the run")
+        } catch let error as PodcastPreparationError {
+            if first {
+                #expect(error == .workerStartupWaiting)
+            } else {
+                guard case .workerFailed(let code, _) = error else {
+                    Issue.record("late startup failure must be terminal")
+                    return
+                }
+                #expect(code == "worker-startup-after-labelling")
+            }
+        }
+        #expect(callback.stages.count == (first ? 1 : 0))
+        #expect(sender.requestCount == (first ? 0 : cached ? 2 : 1))
+        let entries = try await store.preparationJournal(
+            for: PodcastPreparationPipeline.requestID(for: fixture.episodeID), attempt: attempt)
+        #expect(entries.contains { $0.status.terminal } == !first)
+    }
 
     @Test func aWaitKindFailureDefersTheTicketKeepsTheCueFileAndWritesNoTerminalRow() async throws {
         let fixture = try await Fixture()
@@ -372,6 +432,77 @@ extension PodcastPreparationPipelineTests {
         #expect(sender.requestCount == 0)
         #expect(try await stageCounts(worker) == (0, 0, 1))
         #expect(try await ticket(fixture).deferralCount == nil)
+    }
+
+    @Test(arguments: ["fresh", "cached cues", "missing cues"])
+    func anInterruptedCapStopOnlyParksBeforeAnyPriorLabellingWork(history: String) async throws {
+        let fixture = try await Fixture()
+        let (defaults, defaultsName) = makeDefaults()
+        defer { fixture.remove(); defaults.removePersistentDomain(forName: defaultsName) }
+        let noon = try #require(Calendar.current.date(from: DateComponents(
+            year: 2023, month: 11, day: 14, hour: 12, minute: 0)))
+        let clock = RetryTestClock(noon)
+        let priorWork = history != "fresh"
+        let sender = LabellerSenderStub(outcomes: [.fail(.rateLimited(retryAfter: 120))])
+        try await saveFeed(in: fixture.store)
+        let labelling = configureLabelling(defaults: defaults, sender: sender)
+        let worker = retryWorker(try writeCueFile(to: fixture.workDirectory), fixture: fixture,
+            startupInterruptionOnCall: priorWork ? 1 : 0)
+        let pipeline = retryPipeline(fixture, runner: worker, labelling: labelling, clock: clock)
+        if priorWork {
+            let waiting = try await prepareExpectingWait(
+                pipeline, fixture, attempt: try await startTicket(fixture, clock: clock))
+            #expect(waiting?.isLabellerWaiting == true)
+            #expect(FileManager.default.fileExists(atPath: cueFileURL(fixture).path))
+            if history == "missing cues" { try FileManager.default.removeItem(at: cueFileURL(fixture)) }
+            clock.advance(120)
+        }
+        labelling.preferences.dailyCap = 0
+        let attempt = try await startTicket(fixture, clock: clock)
+        let before = try await ticket(fixture)
+        let callback = StatusLog()
+        let store = fixture.store
+        let subjectID = fixture.episodeID.rawValue
+        do {
+            _ = try await pipeline.prepare(episodeID: fixture.episodeID, attempt: attempt,
+                deferStartupInterruption: { date in
+                    callback.append("parking")
+                    return (try? await store.deferRunningWorkTicketForStartupInterruption(
+                        subjectID: subjectID, requestSequence: attempt.requestSequence,
+                        attemptCount: attempt.attemptCount, at: Timestamp(date))) != nil
+                })
+            Issue.record("the cap-stop worker must be interrupted")
+        } catch let error as PodcastPreparationError {
+            if priorWork {
+                if case .workerFailed(let code, _) = error {
+                    #expect(code == "worker-startup-after-labelling")
+                } else {
+                    Issue.record("prior labelling work must make the interruption terminal")
+                }
+            } else {
+                #expect(error == .workerStartupWaiting)
+            }
+        }
+        let after = try await ticket(fixture)
+        #expect(callback.stages.count == (priorWork ? 0 : 1))
+        if priorWork {
+            #expect(after == before)
+        } else {
+            #expect(after.state == .deferred)
+            #expect(after.nextEligibleAt != nil)
+            #expect(after.requestedAt == before.requestedAt)
+            #expect(after.attemptCount == before.attemptCount)
+        }
+        #expect(sender.requestCount == (priorWork ? 1 : 0))
+        #expect(try await stageCounts(worker) == (priorWork ? 1 : 0, 0, 1))
+        labelling.preferences.dailyCap = priorWork ? 2 : 1
+        let usage = RemoteLabellingContext(preferences: labelling.preferences, hasKey: true, counter: labelling.counter)
+        #expect(!usage.dailyCapReached)
+        let entries = try await store.preparationJournal(
+            for: PodcastPreparationPipeline.requestID(for: fixture.episodeID), attempt: attempt)
+        let stop = try #require(entries.compactMap(\.status.evidence).first { $0.kind == "labeller-stop" })
+        #expect(stop.fields["kind"] == "daily-cap")
+        #expect(entries.contains { $0.status.terminal } == priorWork)
     }
 
     // MARK: Prepare Again and runs without a generation
