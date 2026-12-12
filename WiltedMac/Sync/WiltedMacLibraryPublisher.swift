@@ -105,6 +105,7 @@ actor WiltedMacLibraryPublisher {
     private var hasLoadedHeadlineProjection = false
     private let deviceID: String
     private let operationID: @Sendable () -> String
+    private let onPendingPublicationAcknowledged: (@Sendable () -> Void)?
     private var epoch: UInt64 = 0
     /// Owner-controlled generation for every change to the acknowledged local baseline.
     private var publishedBaselineGeneration: UInt64 = 0
@@ -142,7 +143,8 @@ actor WiltedMacLibraryPublisher {
         headlineProjectionProvider: (@MainActor @Sendable () -> LibraryHeadlineProjection?)? = nil,
         headlinePublishNowProvider: (@MainActor @Sendable () -> UInt64)? = nil,
         notebookAcknowledged: (@Sendable (LibraryNotebookEntry, UInt64, String?) async -> Void)? = nil,
-        operationID: @escaping @Sendable () -> String = { UUID().uuidString }
+        operationID: @escaping @Sendable () -> String = { UUID().uuidString },
+        onPendingPublicationAcknowledged: (@Sendable () -> Void)? = nil
     ) {
         self.relaysIntents = relaysIntents
         self.source = source
@@ -160,6 +162,7 @@ actor WiltedMacLibraryPublisher {
         self.headlinePublishNowProvider = headlinePublishNowProvider
         self.notebookAcknowledged = notebookAcknowledged
         self.operationID = operationID
+        self.onPendingPublicationAcknowledged = onPendingPublicationAcknowledged
     }
 
     /// One publish-then-relay pass. Returns `.disabled` without touching the source or
@@ -178,7 +181,13 @@ actor WiltedMacLibraryPublisher {
         }
         let state = try await source.currentState()
         try await verify(context)
+        let pendingPublicationID = envelope?.pending?.id
         try await publishState(state, context: context, into: &report)
+        if report.publicationCompleted, let pendingPublicationID,
+           envelope?.pending == nil, envelope?.fulfilled?.id == pendingPublicationID {
+            onPendingPublicationAcknowledged?()
+            librarySyncLog.notice("Previously pending library update acknowledged")
+        }
         try await syncHeadlineProjection(context: context)
         if includesStats { try await publishStats(context: context, into: &report) }
         if relaysIntents { try await relayIntents(context: context, into: &report) }

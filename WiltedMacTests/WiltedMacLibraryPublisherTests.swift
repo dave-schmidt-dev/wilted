@@ -32,6 +32,14 @@ private actor FakeIntentSink: LibraryIntentSink {
     }
 }
 
+private final class PublicationAcknowledgementObservation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    var observedCount: Int { lock.withLock { count } }
+    func record() { lock.withLock { count += 1 } }
+}
+
 final class WiltedMacLibraryPublisherTests: XCTestCase {
     private func id(_ name: String) -> ItemID { try! ItemID(rawValue: "item-\(name)") }
 
@@ -60,6 +68,72 @@ final class WiltedMacLibraryPublisherTests: XCTestCase {
     }
 
     private func makeServer() -> InMemoryLibraryServer { InMemoryLibraryServer(writerDeviceID: "mac") }
+
+    @MainActor
+    func testOnlyAcknowledgedPendingRetryWritesOneRecoveryNotice() async throws {
+        let fixture = try PublicationScenario()
+        await fixture.transport.setFailure(.retryable)
+        let first = try await fixture.publisher().sync()
+        XCTAssertFalse(first.publicationCompleted)
+        let pending = try await fixture.bytes.store.load(owner: "owner").pending
+        XCTAssertNotNil(pending)
+        XCTAssertNil(pending?.publishedAt)
+
+        let restartedTransport = PublicationTransport(
+            InMemoryLibraryTransport(deviceID: "mac", server: fixture.server)
+        )
+        let observation = PublicationAcknowledgementObservation()
+        let restartedPublisher = WiltedMacLibraryPublisher(
+            source: fixture.source, transport: restartedTransport, sink: PublicationSink(), relaysIntents: false,
+            clock: { Date(timeIntervalSince1970: 100) }, publicationStore: fixture.bytes.store,
+            deviceID: "mac", approvedOwner: { "owner" },
+            onPendingPublicationAcknowledged: { observation.record() }
+        )
+        await restartedTransport.setFailure(.retryable)
+        let stillPending = try await restartedPublisher.sync()
+        XCTAssertFalse(stillPending.publicationCompleted)
+        XCTAssertEqual(observation.observedCount, 0)
+        await restartedTransport.setFailure(nil)
+        let conflict = try await restartedPublisher.sync()
+        XCTAssertFalse(conflict.publicationCompleted)
+        XCTAssertEqual(conflict.conflicts, 1)
+        XCTAssertEqual(conflict.acknowledged, 0)
+        XCTAssertEqual(conflict.retryable, 0)
+        XCTAssertEqual(observation.observedCount, 0)
+        let afterConflict = try await fixture.bytes.store.load(owner: "owner").pending
+        XCTAssertEqual(afterConflict?.id, pending?.id)
+        XCTAssertEqual(afterConflict?.captured, pending?.captured)
+        XCTAssertEqual(afterConflict?.remaining, pending?.remaining)
+        XCTAssertFalse(afterConflict?.contentAcknowledged ?? true)
+        XCTAssertNil(afterConflict?.publishedAt)
+
+        let retry = try await restartedPublisher.sync()
+        XCTAssertTrue(retry.publicationCompleted)
+        XCTAssertEqual(retry.acknowledged, 1)
+        let completed = try await fixture.bytes.store.load(owner: "owner")
+        XCTAssertNil(completed.pending)
+        XCTAssertEqual(completed.fulfilled?.id, pending?.id)
+        XCTAssertEqual(observation.observedCount, 1)
+
+        let idle = try await restartedPublisher.sync()
+        XCTAssertFalse(idle.publicationCompleted)
+        XCTAssertEqual(observation.observedCount, 1)
+
+        let fresh = try PublicationScenario()
+        let freshObservation = PublicationAcknowledgementObservation()
+        let freshPublisher = WiltedMacLibraryPublisher(
+            source: fresh.source, transport: fresh.transport, sink: PublicationSink(), relaysIntents: false,
+            clock: { Date(timeIntervalSince1970: 100) }, publicationStore: fresh.bytes.store,
+            deviceID: "mac", approvedOwner: { "owner" },
+            onPendingPublicationAcknowledged: { freshObservation.record() }
+        )
+        let firstSuccess = try await freshPublisher.sync()
+        XCTAssertTrue(firstSuccess.publicationCompleted)
+        XCTAssertEqual(freshObservation.observedCount, 0)
+        let oldReceiptPass = try await freshPublisher.sync()
+        XCTAssertFalse(oldReceiptPass.publicationCompleted)
+        XCTAssertEqual(freshObservation.observedCount, 0)
+    }
 
     private func publisher(
         _ source: FakeStateSource, server: InMemoryLibraryServer, sink: FakeIntentSink = FakeIntentSink(),

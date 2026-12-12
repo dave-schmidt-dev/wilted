@@ -25,6 +25,7 @@ public actor CloudKitLibraryTransport: LibraryTransport {
     enum Operation { case fetch, send }
     private let driverFactory: CloudKitEngineDriverFactory
     private let outbox: CloudKitLibraryOutbox
+    let sendDiagnosticSuppression: CloudKitSendDiagnostics.Suppression
     let log = Logger(subsystem: "com.zerodelta.wilted", category: "CloudKitLibraryTransport")
     var driver: any CloudKitEngineDriver
     var mainEpoch = 0
@@ -98,20 +99,26 @@ public actor CloudKitLibraryTransport: LibraryTransport {
                 notebookCloudWriteMode: NotebookCloudWriteMode = .localOnly,
                 accountNotifications: NotificationCenter = .default) throws {
         let opCounters = counters ?? CloudKitOperationCounters()
+        let diagnosticSuppression = (driver as? CountingEngineDriver)?.sendDiagnosticSuppression ?? .init()
         self.counters = opCounters
+        self.sendDiagnosticSuppression = diagnosticSuppression
         self.mediaWatchdogInterval = mediaWatchdogInterval
         self.deviceID = deviceID
         self.isLibraryWriter = isLibraryWriter
         self.notebookCloudWriteMode = notebookCloudWriteMode
         self.driverFactory = { state in
             let inner = try driverFactory(state)
+            // A pre-wrapped driver already counts sends and suppresses its own repeated throws.
+            // The transport suppresses event reports separately, even across driver replacement.
             if let counting = inner as? CountingEngineDriver { return counting }
-            return CountingEngineDriver(inner: inner, counters: opCounters, outbox: outbox, mapper: mapper)
+            return CountingEngineDriver(inner: inner, counters: opCounters, outbox: outbox, mapper: mapper,
+                                        sendDiagnosticSuppression: diagnosticSuppression)
         }
         if let counting = driver as? CountingEngineDriver {
             self.driver = counting
         } else {
-            self.driver = CountingEngineDriver(inner: driver, counters: opCounters, outbox: outbox, mapper: mapper)
+            self.driver = CountingEngineDriver(inner: driver, counters: opCounters, outbox: outbox, mapper: mapper,
+                                                sendDiagnosticSuppression: diagnosticSuppression)
         }
         self.outbox = outbox
         self.mapper = mapper
@@ -520,6 +527,13 @@ public actor CloudKitLibraryTransport: LibraryTransport {
             invalidateOwnerLookup()
             if epoch == mainEpoch { await handleAccountChange(changeType, identity) }
             return
+        }
+        if epoch == mainEpoch, !quarantined,
+           case let .sent(_, failed, _, failedDeletes) = event,
+           let summary = CloudKitSendDiagnostics.eventSummary(failedSaves: failed, failedDeletes: failedDeletes) {
+            CloudKitSendDiagnostics.log(
+                summary, source: .event, logger: log, suppression: sendDiagnosticSuppression
+            )
         }
         guard epoch == activeEpoch, !quarantined else { return }
         switch event {
