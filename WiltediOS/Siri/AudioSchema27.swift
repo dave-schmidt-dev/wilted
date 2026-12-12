@@ -252,59 +252,81 @@ struct WiltedPlayAudioIntent: AudioPlaybackIntent {
     var warmupAudioQueueResult: WiltedWarmupAudioQueueResult?
     var queueLocation: WiltedQueueInsertionLocation?
 
+    /// Leave confirmation to Siri on success. A custom dialog can repeat the title of the
+    /// resolved item. Refusals still need a reason that Siri can relay.
     @MainActor
-    func perform() async throws -> some IntentResult & ProvidesDialog {
-        guard playbackAttributes.isEmpty else {
-            return .result(dialog: responseDialog(full: "Wilted doesn't support the requested playback option."))
+    func perform() async throws -> some IntentResult {
+        let route = switch audioEntity {
+        case .podcastEpisode: "episode"
+        case .podcastShow: "show"
         }
-        guard queueLocation == nil else {
-            let message = queueLocation == .next
+        // Record only fixed categories. Keep titles, queries, IDs and failure text out of the log.
+        func log(_ outcome: String) {
+            VoiceRoutingLog.shared.logAppIntent(
+                path: "WiltedPlayAudioIntent.perform", command: "playAudio, route=\(route)", outcome: outcome)
+        }
+
+        guard playbackAttributes.isEmpty else {
+            log("unsupportedOption")
+            throw AppIntentError(description: "Wilted doesn't support the requested playback option.")
+        }
+        if let queueLocation {
+            log(queueLocation == .next ? "queueNextRefused" : "queueTailRefused")
+            throw AppIntentError(description: queueLocation == .next
                 ? "Wilted can't queue this audio yet. Nothing started playing."
-                : "Wilted can't add this audio to the end of the queue yet. Nothing started playing."
-            return .result(dialog: responseDialog(full: message))
+                : "Wilted can't add this audio to the end of the queue yet. Nothing started playing.")
         }
         guard let target = await VoiceRuntime.target() else {
-            return .result(dialog: responseDialog(full: VoiceCommandRunner.unavailableDialog))
+            log("unavailable")
+            throw AppIntentError(
+                description: LocalizedStringResource(stringLiteral: VoiceCommandRunner.unavailableDialog))
         }
         let snapshot = await target.voiceSnapshot()
+        let plan: VoicePlan
         switch audioEntity {
         case let .podcastEpisode(episode):
             guard let id = try? ItemID(rawValue: episode.id),
-                  let selected = snapshot.downloaded.first(where: { $0.id == id }) else {
-                return .result(dialog: responseDialog(full: "That downloaded episode is no longer available to play now."))
+                  snapshot.downloaded.contains(where: { $0.id == id }) else {
+                log("staleEpisode")
+                throw AppIntentError(
+                    description: "That downloaded episode is no longer available to play now.")
             }
-            let command = VoiceCommandPlanner.plan(.playEpisodeByID(id), snapshot: snapshot)
-            let line = await VoiceCommandRunner.run(command, on: target)
-            let full = line == command.dialog ? "Playing \(selected.title), from \(selected.showTitle)." : line
-            return .result(dialog: responseDialog(full: full, supporting: line))
+            plan = VoiceCommandPlanner.plan(.playEpisodeByID(id), snapshot: snapshot)
         case let .podcastShow(show):
             guard let id = try? ItemID(rawValue: show.id),
                   let known = VoiceShowLookup.shows(in: snapshot).first(where: { $0.id == id }) else {
-                return .result(dialog: responseDialog(full: "I can't find that show in the Larder."))
+                log("unknownShow")
+                throw AppIntentError(description: "I can't find that show in the Larder.")
             }
             let episodes = snapshot.downloaded.filter { $0.showID == id }
-            let selected = VoiceSnapshot(
-                downloaded: episodes, knownShowTitles: [known.title], nowPlaying: snapshot.nowPlaying,
-                resumeTarget: snapshot.resumeTarget, knownShows: [known])
-            let plan = VoiceCommandPlanner.plan(.playLatest(show: nil), snapshot: selected)
-            let line = await VoiceCommandRunner.run(plan, on: target)
-            let full: String
-            if line == plan.dialog, case let .play(episodeID) = plan.action,
-               let latest = episodes.first(where: { $0.id == episodeID }) {
-                full = "Playing \(latest.title), from \(known.title)."
-            } else {
-                full = line
+            guard !episodes.isEmpty else {
+                log("noEpisodes")
+                throw AppIntentError(description: "No \(known.title) episodes are downloaded.")
             }
-            return .result(dialog: responseDialog(full: full, supporting: line))
+            // The selected feed ID scopes the planner's normal Larder order without another title match.
+            let selected = VoiceSnapshot(
+                downloaded: episodes,
+                knownShowTitles: [known.title], nowPlaying: snapshot.nowPlaying,
+                resumeTarget: snapshot.resumeTarget, knownShows: [known])
+            plan = VoiceCommandPlanner.plan(.playLatest(show: nil), snapshot: selected)
         }
-    }
-
-    private func responseDialog(full: String, supporting: String? = nil) -> IntentDialog {
-        if systemContext.isVoiceOnly { return IntentDialog(stringLiteral: full) }
-        let support = supporting ?? full
-        return IntentDialog(
-            full: LocalizedStringResource(stringLiteral: full),
-            supporting: LocalizedStringResource(stringLiteral: support))
+        guard case .play = plan.action else {
+            log("refused")
+            throw AppIntentError(description: LocalizedStringResource(stringLiteral: plan.dialog))
+        }
+        switch await target.perform(plan.action) {
+        case .done:
+            log("success")
+            return .result()
+        case .queued:
+            log("queued")
+            throw AppIntentError(
+                description: LocalizedStringResource(stringLiteral: VoiceCommandRunner.queuedDialog))
+        case .failed:
+            log("failed")
+            throw AppIntentError(
+                description: LocalizedStringResource(stringLiteral: VoiceCommandRunner.failedDialog))
+        }
     }
 }
 

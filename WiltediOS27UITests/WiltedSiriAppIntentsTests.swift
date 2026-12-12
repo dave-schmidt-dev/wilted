@@ -32,38 +32,15 @@ final class WiltedSiriAppIntentsTests: XCTestCase {
         let episodeURLIDs: [String]
         let unspecifiedEpisodeCount: Int
         let unspecifiedShowCount: Int
+        let playIntentSpeaksNoOwnDialog: Bool
+        let unspecifiedEpisodeID: String?
     }
 
-    /// One launch covers two former tests. Play Next runs first because it asserts nothing is playing yet;
-    /// the playback section then asserts the same precondition itself. XCTContext.runActivity has no
-    /// async form in this SDK, so each former test is a named helper instead of an activity.
+    /// One fresh launch verifies queue refusals before resolving and playing the unspecified search ID.
     func testAudioSchemaQueryAndPlaybackThroughSystemRunner() async throws {
         let (_, definitions) = try await launchSiriFixture()
-        try await assertPlayNextDoesNotStartPlayback(definitions)
-        try await assertAudioSchemaQueryAndPlayback(definitions)
-    }
+        try await assertQueueRequestsDoNotStartPlayback(definitions)
 
-    private func assertPlayNextDoesNotStartPlayback(_ definitions: IntentDefinitions) async throws {
-        let episodeResults = try await definitions.entities["WiltedPodcastEpisodeEntity"].entities(matching: "A Newest Episode")
-        XCTAssertEqual(episodeResults.count, 1)
-        let episode = episodeResults[0]
-        let showResults = try await definitions.entities["WiltedPodcastShowEntity"].entities(matching: "Latest Show")
-        XCTAssertEqual(showResults.count, 1)
-        let show = showResults[0]
-
-        let beforeRequest = try await probe(using: definitions)
-        XCTAssertNil(beforeRequest.nowPlayingID)
-
-        try await requestNext(episode, using: definitions)
-        let afterEpisodeRequest = try await probe(using: definitions)
-        XCTAssertNil(afterEpisodeRequest.nowPlayingID, "Play Next for a specific episode must not start playback")
-
-        try await requestNext(show, using: definitions)
-        let afterShowRequest = try await probe(using: definitions)
-        XCTAssertNil(afterShowRequest.nowPlayingID, "Play Next for a podcast show must not start playback")
-    }
-
-    private func assertAudioSchemaQueryAndPlayback(_ definitions: IntentDefinitions) async throws {
         let typedSearch = try await audioSearchProbe(using: definitions)
         XCTAssertEqual(typedSearch.showQueryIDs, ["siri-show-twin-a", "siri-show-twin-b"])
         XCTAssertEqual(typedSearch.showQuerySubtitles, ["Twin Audio A", "Twin Audio B"])
@@ -73,21 +50,38 @@ final class WiltedSiriAppIntentsTests: XCTestCase {
         XCTAssertEqual(typedSearch.episodeURLIDs, ["siri-twin-a-new"])
         XCTAssertEqual(typedSearch.unspecifiedEpisodeCount, 1)
         XCTAssertEqual(typedSearch.unspecifiedShowCount, 0)
-
-        let result = try await definitions.entities["WiltedPodcastEpisodeEntity"].entities(matching: "A Newest Episode")
-
-        XCTAssertEqual(result.count, 1)
-        let episodeID = result[0].identifier.instanceIdentifier
-        XCTAssertEqual(episodeID, "siri-twin-a-new")
-        let episode = result[0]
+        XCTAssertTrue(typedSearch.playIntentSpeaksNoOwnDialog,
+                      "the play result must carry no dialog of its own")
+        let episodeID = try XCTUnwrap(typedSearch.unspecifiedEpisodeID,
+                                      "the unspecified audio search must suggest one episode")
 
         let beforePlayback = try await probe(using: definitions)
-        XCTAssertNil(beforePlayback.nowPlayingID, "querying the registered audio schema must not start playback")
+        XCTAssertNil(beforePlayback.nowPlayingID, "reading the suggested ID must not start playback")
 
-        try await play(episode, using: definitions)
+        let resolved = try await definitions.entities["WiltedPodcastEpisodeEntity"].entities(identifiers: [episodeID])
+        XCTAssertEqual(resolved.count, 1, "the system entity query must resolve the suggested ID")
+        let suggestedEpisode = try XCTUnwrap(resolved.first)
+        XCTAssertEqual(suggestedEpisode.identifier.instanceIdentifier, episodeID)
+
+        try await play(suggestedEpisode, using: definitions)
+
+        let afterSuggestedPlayback = try await probe(using: definitions)
+        XCTAssertEqual(afterSuggestedPlayback.nowPlayingID, episodeID,
+                       "the resolved ID must be the episode that plays")
+        let suggestedNowPlaying = try XCTUnwrap(afterSuggestedPlayback.nowPlayingEntities)
+        XCTAssertTrue(suggestedNowPlaying.contains { $0.id == episodeID })
+        XCTAssertEqual(afterSuggestedPlayback.mediaPlayerEntityCount, 2)
+
+        let explicitResults = try await definitions.entities["WiltedPodcastEpisodeEntity"]
+            .entities(matching: "A Newest Episode")
+        XCTAssertEqual(explicitResults.count, 1)
+        let explicitEpisode = try XCTUnwrap(explicitResults.first)
+        XCTAssertEqual(explicitEpisode.identifier.instanceIdentifier, "siri-twin-a-new")
+        try await play(explicitEpisode, using: definitions)
 
         let afterPlayback = try await probe(using: definitions)
-        XCTAssertEqual(afterPlayback.nowPlayingID, episodeID, "PlayAudio must receive and play the query result")
+        XCTAssertEqual(afterPlayback.nowPlayingID, "siri-twin-a-new",
+                       "PlayAudio must receive and play the explicit query result")
         let nowPlayingEntities = try XCTUnwrap(afterPlayback.nowPlayingEntities)
         XCTAssertEqual(Set(nowPlayingEntities.map(\.id)), ["siri-twin-a-new", "siri-show-twin-a"])
         let entityTypes = nowPlayingEntities.map(\.type)
@@ -95,6 +89,39 @@ final class WiltedSiriAppIntentsTests: XCTestCase {
         XCTAssertTrue(entityTypes.contains { $0.hasSuffix("WiltedPodcastShowEntity") })
         XCTAssertEqual(afterPlayback.mediaPlayerEntityCount, 2,
                        "MediaPlayer Now Playing must publish both episode and show entity identifiers")
+    }
+
+    private func assertQueueRequestsDoNotStartPlayback(_ definitions: IntentDefinitions) async throws {
+        let episodeResults = try await definitions.entities["WiltedPodcastEpisodeEntity"].entities(matching: "A Newest Episode")
+        XCTAssertEqual(episodeResults.count, 1)
+        let episode = try XCTUnwrap(episodeResults.first)
+        let showResults = try await definitions.entities["WiltedPodcastShowEntity"].entities(matching: "Latest Show")
+        XCTAssertEqual(showResults.count, 1)
+        let show = try XCTUnwrap(showResults.first)
+
+        let beforeRequest = try await probe(using: definitions)
+        XCTAssertNil(beforeRequest.nowPlayingID)
+
+        let refusals = [
+            ("next", "Wilted can't queue this audio yet. Nothing started playing."),
+            ("tail", "Wilted can't add this audio to the end of the queue yet. Nothing started playing."),
+        ]
+        for entity in [episode, show] {
+            for (location, reason) in refusals {
+                var intent = definitions.intents["WiltedPlayAudioIntent"].makeIntent(
+                    audioEntity: entity, playbackAttributes: Set<String>())
+                intent.queueLocation = definitions.enums["WiltedQueueInsertionLocation"].makeCase(location)
+                do {
+                    _ = try await intent.run()
+                    XCTFail("queue insertion at \(location) must be refused")
+                } catch {
+                    // The runner wraps the localized reason. Let unrelated failures fail the test.
+                    guard error.localizedDescription.contains(reason) else { throw error }
+                }
+                let afterRequest = try await probe(using: definitions)
+                XCTAssertNil(afterRequest.nowPlayingID, "queue insertion at \(location) must not start playback")
+            }
+        }
     }
 
     /// One launch, two ambiguous queries (same-named shows, same-titled episodes). Both are only candidate lists,
@@ -188,14 +215,6 @@ final class WiltedSiriAppIntentsTests: XCTestCase {
         let intent = definitions.intents["WiltedPlayAudioIntent"].makeIntent(
             audioEntity: entity,
             playbackAttributes: Set<String>())
-        _ = try await intent.run()
-    }
-
-    private func requestNext(_ entity: AnyAppEntity, using definitions: IntentDefinitions) async throws {
-        var intent = definitions.intents["WiltedPlayAudioIntent"].makeIntent(
-            audioEntity: entity,
-            playbackAttributes: Set<String>())
-        intent.queueLocation = definitions.enums["WiltedQueueInsertionLocation"].makeCase("next")
         _ = try await intent.run()
     }
 

@@ -1,16 +1,16 @@
 # Siri voice commands
 
-## Mechanism decision (2026-09-30)
+## How Siri starts playback
 
-App Intents, not SiriKit media intents. Apple's SiriKit page says the Intents framework now only
-"provide[s] legacy support" and new work should use App Intents
-(<https://developer.apple.com/documentation/sirikit>). `AudioPlaybackIntent` (iOS 17+) marks an intent
-as playing audio so the system avoids interrupting it
-(<https://developer.apple.com/documentation/appintents/audioplaybackintent>); `AppShortcutsProvider`
-(iOS 16+) registers spoken phrases with no user setup
-(<https://developer.apple.com/documentation/appintents/appshortcutsprovider>). The deployment target
-was iOS 17 when this was written and is now iOS 26. No entitlement is needed for in-app App Intents. No Intents extension target is needed
-while the intents run in the app process (`openAppWhenRun = false`).
+Wilted exposes classic [App Shortcuts](https://developer.apple.com/documentation/appintents/appshortcutsprovider)
+on iOS 26 and later. On iOS 27 it also handles natural-language requests through the audio schema.
+Both use [AudioPlaybackIntent](https://developer.apple.com/documentation/appintents/audioplaybackintent)
+in the app process.
+
+For [SiriKit](https://developer.apple.com/documentation/sirikit) media requests, the Intents extension
+passes the request to the app. The extension never starts audio. `project.yml` embeds it only in
+non-Release builds. All three paths use the same player. Check the voice routing log to see which
+handler ran for a particular request.
 
 ## Layers
 
@@ -53,6 +53,16 @@ while the intents run in the app process (`openAppWhenRun = false`).
 "Playing" means the player holds the episode (playing or paused). The next-episode rules use the
 loaded episode, not whether it is audible.
 
+## Playback replies
+
+The table gives the classic shortcuts' replies. After a successful play, a shortcut says “Playing”
+when iOS reports an active `.carAudio` output. Other routes, including generic Bluetooth audio,
+keep the title. Explicit resume and “What's playing?” still name the episode. Reading the current
+route does not change the audio session.
+
+SiriKit supplies one title in the resolved media item. Its play handler returns a status.
+The iOS 27 audio intent below leaves the confirmation to Siri.
+
 ## Coverage map (TASKS.md v1 set)
 
 Siri also handles transport words itself ("pause", "resume", "skip") through the lock-screen remote
@@ -92,7 +102,7 @@ The sleep timer intent has no App Shortcut (see Phase 3).
 | | id downloaded (an `EpisodeEntity` Siri resolved; the id decides, so equal titles are never confused) | play it | "Playing <title>." |
 | playLatest(show) | show rules as playNext (no match, ambiguous, none downloaded) | none | same lines as playNext |
 | | no episodes downloaded (no show) | none | "No episodes are downloaded." |
-| | otherwise | play the downloaded episode (of the show, if given) with the newest `publishedAt`; ties keep Larder order. Only the SiriKit "newest" request sends this | "Playing <title>." |
+| | otherwise | play the newest download by `publishedAt`, keeping Larder order for ties. SiriKit uses this for "newest" and the iOS 27 audio intent uses it for a selected show | "Playing <title>." |
 | playFirst(show) | show rules as playNext (no match, ambiguous, none downloaded) | none | same lines as playNext |
 | | otherwise | play the first downloaded episode (of the show, if given) in the shared play order: partway through first (newest play first), then not-started oldest first, then completed; never `publishedAt` | "Playing <title>." |
 
@@ -114,18 +124,15 @@ tests and `LibraryCompletedNeverReplaysTests` cover it.
 ## App Intents metadata
 
 `WiltediOSTests/AppIntentsMetadataTests.swift` reads `Metadata.appintents/extract.actionsdata` from the
-built app (the tests are hosted in it) and asserts all 14 intents, `ShowEntity`, `EpisodeEntity`, both
-queries and the `SpeedOption` and `SleepTimerOption` enums are exported, exactly 9 App Shortcuts are declared
-(every intent except the four voiced by Siri's transport commands and the sleep timer has one), every phrase contains
-`${applicationName}`, and no phrase starts with pause, resume, continue, stop or skip. Last build log (`xcodebuild test`, Xcode 27): no `appintentsmetadataprocessor`
-warnings for the app target. The only ones are "Metadata extraction skipped, no AppIntents.framework
-dependency found" for the unit- and UI-test bundles, which do not link AppIntents.
+test host. It checks the exported intents, entities, queries and enums, including the discoverable
+`WiltedPlayAudioIntent` and four hidden test intents. It verifies that all ten App Shortcuts name
+the app in every phrase and that no phrase starts with pause, resume, continue, stop or skip.
 
 ## Outcomes and races
 
 `VoiceCommandTarget.perform` returns `VoiceOutcome` (`done`, `queued`, `failed`), not a Bool.
-- Play never toggles: `LibraryAppModel.playCachedWithoutToggling` decides after its cache read, so a start from
-  CarPlay or the phone during that await is resumed, not undone.
+- Siri and CarPlay both call `startCached` with `.select`. A play request for an already playing
+  episode keeps it playing. Concurrent selections of the same episode share a pending start.
 - Mark completed says "Marked completed." only when the decision was sent to the Mac, "Queued. It will go to
   your Mac when it's reachable." when it exists but the send failed (it is retried), and "That didn't work."
   when no markDone decision exists (not offered, or another action owns the row).
@@ -202,25 +209,38 @@ metadata. Search and URL matching never fetch a feed, episode, or audio file.
 - A show search returns every matching feed, including feeds with the same title. Its subtitle uses publisher
   or feed details so the system can distinguish choices. Selecting a show starts its newest downloaded episode
   by publication date, using the stable feed ID; an ambiguous query does not start playback before selection.
+  When the selected feed has no downloads, Wilted names that show in the error.
 - An episode search returns every matching downloaded episode. Same-title episodes retain distinct IDs and show
   names. Playback uses the selected ID and rechecks that the episode is still downloaded.
-- An unspecified audio search can suggest one item from the phone's normal Larder order. A show search never
-  chooses a feed when the request is ambiguous.
-- Wilted does not implement queue insertion or shuffle/repeat for this schema. Requests containing those options
-  return an explanatory dialog before touching playback. In particular, “Play Next” never starts an item now.
-- Voice-only requests receive a complete spoken dialog. Visible system surfaces also get a supporting line.
+- An unspecified search offers at most one download using the planner's Play Next rule.
+- A successful play returns an empty result. Wilted supplies no extra spoken title or supporting dialog.
+- Unsupported queue insertion, shuffle and repeat requests stop before playback. These refusals,
+  stale choices and failed starts return a localized `AppIntentError` for Siri to explain.
 - On iOS 27, Now Playing publishes the selected podcast episode and its feed as App Entity identifiers; the
   iOS 26 Now Playing payload and Siri shortcuts remain available as before.
 
-The system-runner checks use `AppIntentsTesting` on the dedicated iOS 27.2 simulator scheme. They exercise
-registered entity queries, explicit disambiguation, selected-item playback, queue refusal, and the durable
-Mark completed outbox while the fixture transport refuses delivery. These tests do not establish how Siri
-routes spoken requests on a physical phone or in CarPlay.
+The iOS 27.2 `AppIntentsTesting` suite checks search, selection, ambiguity, Now Playing identifiers
+and the durable Mark completed outbox. It verifies that the play result has no custom dialog,
+plays the suggested episode by ID and checks the refusal message and idle player for both
+queue positions with an episode and a show.
+Actual speech and routing need a physical check.
+
+## Parked CarPlay check
+
+1. With an updated phone connected to CarPlay and the car parked, say “Play Wilted.”
+   Listen for at most one episode title. The selected download should start once.
+2. Ask for a specific downloaded episode and check the selection in Now Playing.
+   Ask “What's playing in Wilted?” to hear the episode and show.
+3. Ask to add an episode to the queue. Listen for an explanation and check that the request
+   does not start it immediately.
+4. If the title repeats, note the time and check Settings > Diagnostics for the matching voice route.
 
 ## Voice routing log
 
-`VoiceRoutingLog` writes one line per voice request: every App Intent (`speak`), and `resolveMediaItems`
-and `handle` of `PlayMediaIntentHandler`, including requests that resolve to nothing. A SiriKit line carries
+`VoiceRoutingLog` records each classic shortcut handled by `speak`. For iOS 27 audio play requests it
+records only fixed episode or show categories and the outcome, without titles, queries or IDs.
+SiriKit records `resolveMediaItems` and `handle` of `PlayMediaIntentHandler`, including requests
+that resolve to nothing. A SiriKit line carries
 the `INMediaSearch` fields (`mediaType`, `mediaName`, `artistName`, `albumName`, `sortOrder`) and whether
 Siri had already chosen an item. Lines go to the system log (category `VoiceRouting`; readable there only in Development device builds, redacted in every other build) and the last
 50, each with a local time, are kept in `Application Support/Wilted/voice-routing.log` and shown under
