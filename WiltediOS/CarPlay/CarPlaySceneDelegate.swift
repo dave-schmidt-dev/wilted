@@ -51,6 +51,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         observeChanges()
         render()
 
+        // A connected, paused car keeps the five-minute live check while the phone's UI is inactive;
+        // the model tracks the connection across this connect and the disconnect below.
+        model?.carSceneConnected()
         Task { await runtime.start() }
     }
 
@@ -58,6 +61,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         _ templateApplicationScene: CPTemplateApplicationScene,
         didDisconnectInterfaceController interfaceController: CPInterfaceController
     ) {
+        model?.carSceneDisconnected()
         self.interfaceController = nil
         listTemplate = nil
         showsTemplate = nil

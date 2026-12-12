@@ -274,9 +274,8 @@ final class LibraryAppModel: ObservableObject {
     }
     var store: any LibraryStore
     private var reconciler: LibraryReconciler
-    private var refreshTask: Task<Void, Never>?
+    private var refreshTask: Task<Bool, Never>?
     var hasPendingRefresh: Bool { refreshTask != nil }
-    private var refreshRequested = false
     private(set) var started = false
     @Published private(set) var localStateLoaded = false
 
@@ -413,43 +412,72 @@ final class LibraryAppModel: ObservableObject {
         localStateLoaded = true
     }
 
-    /// Fetches now. Calls made while a fetch is running share it and queue exactly one rerun,
-    /// so a burst of pushes never runs overlapping syncs.
+    /// Join a running full refresh or request a full pass after a partial read.
     func refresh(_ plan: LibraryRefreshPlan = .full) async {
+        _ = await refreshAndReportResult(plan, ownedBy: nil)
+    }
+
+    /// Share the final pass result. A background wake can cancel only work it started
+    /// and only until another caller needs it.
+    func refreshAndReportResult(
+        _ plan: LibraryRefreshPlan,
+        ownedBy owner: LibraryBackgroundRefreshRun?
+    ) async -> Bool {
         if let running = refreshTask {
-            // A round of the tick joins the running fetch; only a full one asks for another pass.
-            if plan.isFull { refreshRequested = true }
-            await running.value
-            return
+            if running.isCancelled, plan.isFull, owner == nil {
+                // An expired background owner may still be draining its transport call. A new
+                // foreground full request waits for that work to unwind, then starts its own read.
+                _ = await running.value
+                guard !Task.isCancelled else { return false }
+                if let throttle = await throttleGate.state, now() < throttle.retryAt { return false }
+                return await refreshAndReportResult(plan, ownedBy: owner)
+            }
+            // Quiet and visible full plans share the same state-and-offers result. A full caller
+            // that joins a partial pass records the request before the task can finish its first pass.
+            if plan.isFull, tickState.refreshPlan?.isFull != true {
+                let pending = tickState.refreshRequestedPlan
+                if pending?.showsProgress != true || plan.showsProgress {
+                    tickState.refreshRequestedPlan = plan
+                }
+            }
+            // Once foreground work joins a task-owned round, task expiration may end the waiter but
+            // must not cancel work the foreground now depends on.
+            if owner == nil, tickState.refreshOwnerID != nil { tickState.refreshOwnerID = nil }
+            return await running.value
         }
+        tickState.refreshPlan = plan
+        tickState.refreshRequestedPlan = nil
+        tickState.refreshOwnerID = owner?.id
         let task = Task { [weak self] in
             var next = plan
-            repeat {
-                guard let self else { return }
-                self.refreshRequested = false
+            var succeeded = false
+            guard let self else { return false }
+            while true {
+                self.tickState.refreshPlan = next
+                let stateSyncsBeforePass = self.tickState.stateSyncs
                 await self.performRefresh(next)
-                next = .full
-            } while self?.refreshRequested == true
-            self?.objectWillChange.send()
-            self?.refreshTask = nil
+                succeeded = next.isFull && self.tickState.stateSyncs != stateSyncsBeforePass
+                guard !Task.isCancelled, let requested = self.tickState.refreshRequestedPlan else { break }
+                self.tickState.refreshRequestedPlan = nil
+                next = requested
+            }
+            self.tickState.refreshRequestedPlan = nil
+            self.tickState.refreshPlan = nil
+            self.tickState.refreshOwnerID = nil
+            self.objectWillChange.send()
+            self.refreshTask = nil
+            return succeeded
         }
         objectWillChange.send()
         refreshTask = task
-        await task.value
+        return await task.value
     }
 
-    /// A silent push arrived; returns true when the visible library changed.
-    func handleSilentPush() async -> Bool {
-        // The mirror and offers, not the filtered view: a push's answer must not depend on search or filter.
-        let before = (queued, readyOffers)
-        if tickState.tick != nil {
-            // The tick reads the state in its next round; a round now only if one is due.
-            tickState.forceFull = true
-            guard await tickState.tick?.requestSoon() == true else { return false }
-        } else {
-            await refresh()
-        }
-        return before != (queued, readyOffers)
+    /// Ends the refresh round `run` owns at its next fence, committing nothing further. A round
+    /// another caller started (a pull, a tick round, a foreground fetch) is never cancelled.
+    func cancelRefresh(ownedBy run: LibraryBackgroundRefreshRun) {
+        guard tickState.refreshOwnerID == run.id else { return }
+        refreshTask?.cancel()
     }
 
     /// Discards the quarantined account's replica and starts from an empty one.
@@ -517,7 +545,11 @@ final class LibraryAppModel: ObservableObject {
         guard await current() else { return }
         if plan.readsState && plan.readsOffers {
             do { try await roundStore.beginDisplayRefresh(transport: transport, expectedGeneration: generation) }
-            catch { errorMessage = Self.message(for: error); return }
+            catch {
+                guard await current() else { return }
+                errorMessage = Self.message(for: error)
+                return
+            }
         }
         guard await current() else { return }
         let startingState = await roundStore.state()
@@ -630,7 +662,11 @@ final class LibraryAppModel: ObservableObject {
             if !(failure is TransportThrottled) { LibraryRoundStop.logFailure(failure) }
             errorMessage = failure is TransportThrottled ? nil : Self.message(for: failure)
         }
-        else if plan.readsState { errorMessage = nil; lastSynchronizedAt = now() }
+        else if plan.readsState {
+            errorMessage = nil
+            lastSynchronizedAt = now()
+            if plan.readsOffers { tickState.stateSyncs += 1 }
+        }
         // A quiet offer-only success cannot clear an unresolved library-state failure.
     }
 

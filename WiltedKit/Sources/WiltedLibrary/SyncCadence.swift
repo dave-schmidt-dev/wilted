@@ -13,23 +13,30 @@ public enum SyncCadence {
     /// The one sync round of a device: the Mac while it runs, the phone while it is in front, playing,
     /// or has a pending request.
     public static let tickInterval: TimeInterval = 30
-    /// The phone idle sync round when backgrounded, not playing, and no request is pending (5 minutes).
-    public static let phoneIdleInterval: TimeInterval = 300
+    /// The phone's idle timer while backgrounded, not playing and no car is connected: one round an hour.
+    /// iOS may delay or skip the separate background refresh request, so this is a budget, not a guarantee.
+    public static let phoneIdleInterval: TimeInterval = 3600
+    /// Minimum spacing for purely idle push-prompted rounds, separate from the periodic idle timer.
+    public static let phoneIdlePushInterval: TimeInterval = 300
+    /// Live check for a connected, paused car while the phone UI is inactive.
+    public static let phoneCarPlayPausedInterval: TimeInterval = 300
     /// The Mac reads intents and every device's playback records this often, playing or not.
     public static let pollInterval: TimeInterval = tickInterval
     /// Pinned requests per idle hour for the Mac (one request per 30 s tick).
     public static let macIdleRequestsPerHour: Int = 120
-    /// Pinned requests per idle hour for the phone (one request per 5 min tick).
-    public static let phoneIdleRequestsPerHour: Int = 12
+    /// Explicit maximum hourly rate for purely idle push-prompted rounds.
+    public static let phoneIdlePushRoundsPerHour: Int = 12
+    /// One periodic idle timer round per phone idle hour.
+    public static let phoneIdleTimerRoundsPerHour: Int = 1
     /// A playing device republishes its position this often (one NowPlaying and one Progress write).
     public static let playingPublishInterval: TimeInterval = tickInterval
     /// The phone looks at the other devices this often while it plays.
     public static let phoneObserveInterval: TimeInterval = tickInterval
     /// The Mac rereads its stored positions for publishing this often while nothing plays.
     public static let storedPositionRefreshInterval: TimeInterval = 60
-    /// The phone fetches the library state (the Mac's published Larder) every this many rounds while
-    /// idle in front (every 5 min); a silent push, a pull, a foreground and a pending decision fetch it
-    /// at once. The playback records and the Mac's media offers ride every round's one batched read.
+    /// The phone fetches the library state (the Mac's published Larder) every this many active rounds
+    /// (every 5 min at 30 s), and on every hourly idle-timer round. A silent push, pull, foreground or
+    /// pending decision fetches it at once. Playback records and media offers ride every batched read.
     public static let phoneStateEveryRounds = 10
     /// The Mac's whole-zone peer scan runs every this many polls (every `pollInterval` times this)
     /// while it knows no other device. The scan is the costliest read there is.

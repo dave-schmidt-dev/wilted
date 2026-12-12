@@ -51,18 +51,35 @@ final class LibraryPushAppDelegate: NSObject, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         application.registerForRemoteNotifications()
-        startBackgroundEntryPoints()
+        if !isTestOrFixtureLaunch {
+            startBackgroundEntryPoints()
+            registerHourlyLibraryRefresh()
+        }
         return true
+    }
+
+    private var isTestOrFixtureLaunch: Bool {
+        if NSClassFromString("XCTestCase") != nil { return true }
+        #if DEBUG
+        return LibraryUITestFixture.scenario() != nil
+        #else
+        return false
+        #endif
+    }
+
+    /// The hourly library refresh: `BGTaskScheduler` needs its launch handler registered before
+    /// this method returns, exactly once, for the real app only. A test host or a UI-test fixture
+    /// launch never touches the live scheduler; the hosted tests drive the same registration path
+    /// with their own fake.
+    private func registerHourlyLibraryRefresh() {
+        guard LibraryBackgroundRefresh.shared.registerLaunchHandler() else { return }
+        Task { await LibraryBackgroundRefresh.shared.scheduleNextHour() }
     }
 
     /// A background launch for a silent push or a Watch message has no scene, so the shared runtime
     /// attaches its push handler and Watch session here. A fixture launch and the XCTest host keep
     /// the lazy runtime unbuilt, exactly as the rest of the launch path does.
     private func startBackgroundEntryPoints() {
-        guard NSClassFromString("XCTestCase") == nil else { return }
-        #if DEBUG
-        guard LibraryUITestFixture.scenario() == nil else { return }
-        #endif
         LibraryRuntime.shared.bootstrapBackgroundEntryPoints()
     }
 

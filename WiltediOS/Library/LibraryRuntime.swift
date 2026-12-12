@@ -105,6 +105,20 @@ final class LibraryRuntime {
         await startTask?.value
     }
 
+    /// The hourly background refresh's one round, for a wake with or without any scene: the shared
+    /// `prepare()`, then the model's quiet full state read, coalesced with any round already
+    /// running. Returns true only when a fresh full state read was applied and saved in this wake
+    /// or the shared round it joined.
+    func performBackgroundRefresh(run: LibraryBackgroundRefreshRun) async -> Bool {
+        await prepare()
+        return await model.backgroundStateRefresh(owner: run)
+    }
+
+    /// Ends a wake's owned round at its next fence; a round another caller started is untouched.
+    func cancelOwnedRefresh(run: LibraryBackgroundRefreshRun) {
+        model.cancelRefresh(ownedBy: run)
+    }
+
     private func performPrepare() async {
         installRemoteCommands()
         model.attachPlayer(player)
@@ -158,6 +172,7 @@ final class LibraryRuntime {
         pushHandler.attach { [weak self] in
             guard let self else { return false }
             await self.prepare()
+            if self.model.tickState.tick == nil, !(await self.model.idlePushRoundIsDue()) { return false }
             return await self.model.handleSilentPush()
         }
     }

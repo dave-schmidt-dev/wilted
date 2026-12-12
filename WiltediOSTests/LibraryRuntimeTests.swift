@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import UIKit
 import WiltedDomain
@@ -88,6 +89,13 @@ final class RuntimeFakeNowPlaying: ListenerNowPlaying, @unchecked Sendable {
         guard let onSilentPush else { return .noData }
         return await onSilentPush() ? .newData : .noData
     }
+}
+
+private final class RuntimeRefreshProgressProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    func record(_ refreshing: Bool) { lock.withLock { value = value || refreshing } }
+    var showedProgress: Bool { lock.withLock { value } }
 }
 
 @MainActor
@@ -274,6 +282,38 @@ final class LibraryRuntimeTests: XCTestCase {
         XCTAssertEqual(pushHandler.attaches, 1, "prepare does not attach a second push handler")
         XCTAssertTrue(rig.runtime.model.localStateLoaded)
         XCTAssertNotNil(rig.runtime.model.lastSynchronizedAt, "the push ran the model's refresh")
+    }
+
+    func testTwoNoSceneRuntimePushesStayQuietAndRespectFiveMinuteSpacing() async {
+        let pushHandler = RuntimeFakePushHandler()
+        let rig = await makeRig(pushHandler: pushHandler, syncs: true)
+        let progress = RuntimeRefreshProgressProbe()
+        let observation = rig.runtime.model.$isRefreshing.sink { progress.record($0) }
+        rig.runtime.bootstrapBackgroundEntryPoints()
+        let initialReads = rig.runtime.model.tickState.stateSyncs
+
+        _ = await pushHandler.receiveSilentPush()
+        let afterFirstPush = rig.runtime.model.tickState.stateSyncs
+        XCTAssertEqual(afterFirstPush, initialReads + 1, "the first cold push runs one full read")
+        _ = await pushHandler.receiveSilentPush()
+
+        XCTAssertEqual(pushHandler.pushes, 2, "both pushes enter through the runtime's installed handler")
+        XCTAssertEqual(rig.runtime.model.tickState.stateSyncs, afterFirstPush,
+                       "the second cold push inside five minutes does not start another round")
+        XCTAssertFalse(progress.showedProgress, "a background push uses the quiet full plan")
+        XCTAssertNil(rig.runtime.model.tickState.tick, "push preparation does not start a timer before start()")
+        withExtendedLifetime(observation) {}
+    }
+
+    /// The hourly background refresh's cold path: a scene-less wake prepares the shared runtime,
+    /// then runs the quiet full state read and reports success only from the applied fresh read.
+    func testABackgroundWakePreparesAndRunsTheQuietStateReadWithNoScene() async {
+        let rig = await makeRig(syncs: true)
+        XCTAssertFalse(rig.runtime.model.localStateLoaded)
+        let applied = await rig.runtime.performBackgroundRefresh(run: LibraryBackgroundRefreshRun())
+        XCTAssertTrue(applied, "the wake applied and saved a fresh full state read through the shared runtime")
+        XCTAssertTrue(rig.runtime.model.localStateLoaded, "a scene-less wake prepares before it reads")
+        XCTAssertEqual(rig.runtime.model.queued.map(\.id), [item.entryID], "the wake fetched the Mac's queued rows")
     }
 
     func testBufferedMessageIsRejectedWhenTheBridgeCannotStart() async throws {

@@ -1,10 +1,12 @@
 import SwiftUI
 import WiltedLibrary
 
-/// The newest story cards stay in the Larder after their announcement has ended.
+/// The newest stories stay available at the bottom of the Larder after their announcement ends.
 struct LibraryStoryCardsSection: View {
     @ObservedObject var state: LibraryHeadlinePhoneState
     @ObservedObject var model: LibraryAppModel
+    /// Held by the Larder, so a pull to refresh or a trip into the archive and back keeps the choice.
+    @Binding var isExpanded: Bool
     @Environment(\.colorScheme) private var colorScheme
 
     private var stories: [LibraryHeadlineStory] { Array(model.headlineStories.prefix(3)) }
@@ -13,36 +15,82 @@ struct LibraryStoryCardsSection: View {
             || !model.mutedHeadlinePublishers.isEmpty
     }
 
+    private var offlineNotice: String? {
+        guard state.refreshFailed, model.headlineProjection != nil else { return nil }
+        return "Offline. Showing the last headlines from your Mac."
+    }
+
+    /// Keep a warning on the closed row, giving an unsaved action priority over stale data.
+    private var failureNotice: String? {
+        if state.writeFailed { return "Headline actions could not be saved on this phone." }
+        return state.actionNotice ?? offlineNotice
+    }
+
     var body: some View {
         if !stories.isEmpty || hasArchive || state.writeFailed || state.actionNotice != nil {
             Section {
-                if state.refreshFailed, model.headlineProjection != nil {
-                    status("Offline. Showing the last headlines from your Mac.", symbol: "icloud.slash")
+                Button { isExpanded.toggle() } label: {
+                    disclosureLabel
                 }
-                if state.writeFailed {
-                    status("Headline actions could not be saved on this phone.", symbol: "exclamationmark.circle")
+                .buttonStyle(.plain)
+                .accessibilityLabel(failureNotice == nil ? "Headlines" : "Headlines, warning")
+                .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+                .accessibilityHint(failureNotice ?? (isExpanded ? "Hides the stories." : "Shows the latest stories and archive."))
+                .listRowBackground(WiltedTheme.color(.card, scheme: colorScheme))
+                .accessibilityIdentifier("wilted-library-headlines-section")
+                if isExpanded {
+                    expandedRows
                 }
-                if let actionNotice = state.actionNotice {
-                    status(actionNotice, symbol: "exclamationmark.circle")
-                }
-                ForEach(stories) { story in
-                    LibraryHeadlineStoryCard(
-                        state: state, model: model, story: story)
-                }
-                if hasArchive {
-                    NavigationLink {
-                        LibraryHeadlineArchiveView(
-                            state: state, model: model)
-                    } label: {
-                        Text("Recent headlines").wiltedFont(.body)
-                    }
-                    .accessibilityIdentifier("wilted-library-headlines-recent")
-                }
-            } header: {
-                Text("Headlines")
             }
-            .accessibilityIdentifier("wilted-library-headlines-section")
         }
+    }
+
+    /// The statuses, story cards and archive link, each its own row once the disclosure is open.
+    @ViewBuilder
+    private var expandedRows: some View {
+        if let offlineNotice {
+            status(offlineNotice, symbol: "icloud.slash")
+        }
+        if state.writeFailed {
+            status("Headline actions could not be saved on this phone.", symbol: "exclamationmark.circle")
+        }
+        if let actionNotice = state.actionNotice {
+            status(actionNotice, symbol: "exclamationmark.circle")
+        }
+        ForEach(stories) { story in
+            LibraryHeadlineStoryCard(
+                state: state, model: model, story: story)
+        }
+        if hasArchive {
+            NavigationLink {
+                LibraryHeadlineArchiveView(
+                    state: state, model: model)
+            } label: {
+                Text("Recent headlines").wiltedFont(.body)
+            }
+            .accessibilityIdentifier("wilted-library-headlines-recent")
+        }
+    }
+
+    private var disclosureLabel: some View {
+        HStack(spacing: WiltedTheme.Spacing.small) {
+            Text("Headlines")
+                .wiltedFont(.body)
+                .fontWeight(.semibold)
+                .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
+            if failureNotice != nil {
+                Image(systemName: "exclamationmark.circle")
+                    .foregroundStyle(WiltedTheme.color(.degraded, scheme: colorScheme))
+                    .accessibilityHidden(true)
+            }
+            Spacer(minLength: WiltedTheme.Spacing.small)
+            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                .imageScale(.small)
+                .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                .accessibilityHidden(true)
+        }
+        .frame(maxWidth: .infinity, minHeight: WiltedTheme.Spacing.minimumTouchTarget, alignment: .leading)
+        .contentShape(Rectangle())
     }
 
     private func status(_ text: String, symbol: String) -> some View {

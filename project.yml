@@ -276,6 +276,9 @@ targets:
           - _wilted-media._tcp
         BGTaskSchedulerPermittedIdentifiers:
           - com.zerodelta.wilted.ios.media-download
+          # The hourly library refresh (BGAppRefreshTaskRequest, fetch mode); a separate task
+          # from the continued download one, with its own launch handler.
+          - com.zerodelta.wilted.ios.library-refresh
         # Weather alerts: asked only when the user turns alerts on for this iPhone; approximate, foreground only.
         NSLocationWhenInUseUsageDescription: Wilted uses your approximate location, only while the app is in use, to check for severe weather alerts near you. It is rounded and sent to the National Weather Service only for that check.
         NSLocationDefaultAccuracyReduced: true
@@ -291,6 +294,8 @@ targets:
         UILaunchScreen: {}
         UIBackgroundModes:
           - audio
+          # The hourly library refresh task (BGAppRefreshTaskRequest) needs the fetch mode.
+          - fetch
           - remote-notification
         # CarPlay scene (carplay-audio entitlement, docs/carplay-requirements.md). SwiftUI supplies the
         # iPhone window scene for the WindowGroup, so only the CarPlay role is declared here.

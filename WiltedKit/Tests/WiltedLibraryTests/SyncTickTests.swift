@@ -117,4 +117,32 @@ final class SyncTickTests: XCTestCase {
         XCTAssertLessThanOrEqual(rounds.all.count, 3_600 / 30 + 1)
         await tick.stop()
     }
+
+    /// The quiet plan a background wake runs: everything a pull reads, without the spinner.
+    func testTheQuietFullPlanReadsEverythingAPullReadsWithoutTheSpinner() {
+        var expected = SyncTick.RoundPlan.full
+        expected.showsProgress = false
+        XCTAssertEqual(SyncTick.RoundPlan.quietFull, expected)
+        XCTAssertTrue(SyncTick.RoundPlan.quietFull.isFull, "a quiet full read still requests a full rerun when it joins a partial pass")
+        XCTAssertTrue(SyncTick.RoundPlan.quietFull.readsState)
+        XCTAssertTrue(SyncTick.RoundPlan.quietFull.readsOffers)
+        XCTAssertTrue(SyncTick.RoundPlan.quietFull.forcesOffers)
+    }
+
+    func testDefaultPlansMarkOnlyFullStateAndOfferReadsAsFull() {
+        let cases: [(String, SyncTick.Trigger, Int, Bool, Bool, Bool)] = [
+            ("timer poll", .timer, 1, false, false, false),
+            ("timer state poll", .timer, SyncCadence.phoneStateEveryRounds, false, false, false),
+            ("event", .event, 1, false, false, true),
+            ("refresh", .refresh, 1, false, false, true),
+            ("forced timer", .timer, 1, true, false, true),
+            ("decision timer", .timer, 1, false, true, false),
+        ]
+
+        for (name, trigger, round, forceFull, hasDecisions, expected) in cases {
+            let plan = SyncTick.RoundPlan.plan(
+                for: trigger, round: round, forceFull: forceFull, hasDecisions: hasDecisions)
+            XCTAssertEqual(plan.isFull, expected, name)
+        }
+    }
 }
