@@ -1,8 +1,10 @@
 """Tests for opt-in loudness normalization against real ffmpeg measurements."""
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from hashlib import sha256
@@ -13,6 +15,13 @@ from wilted_worker import cue_timing, loudness
 from wilted_worker import loudness as _worker_loudness
 from worker_test_support import FakeSegment, install_fake_wilted, wp
 
+_SYNTHETIC_MEASUREMENT = "import sys; sys.stderr.write(sys.argv[1]); sys.stderr.flush()"
+
+
+def synthetic_measurement_command(measurement: dict) -> list[str]:
+    """A short-lived child that stands in for one ffmpeg measurement pass."""
+    return [sys.executable, "-c", _SYNTHETIC_MEASUREMENT, json.dumps(measurement)]
+
 
 class LoudnessProgressTests(unittest.TestCase):
     def test_podcast_passes_report_distinct_stages_with_and_without_correction(self):
@@ -21,8 +30,22 @@ class LoudnessProgressTests(unittest.TestCase):
                 root = Path(scratch)
                 source, output = root / "source.mp3", root / "prepared.mp3"
                 source.write_bytes(b"source")
-                measures = iter([-24.0, -20.0, encoded_lufs, -16.0])
+                measures = iter([encoded_lufs, -16.0])
                 passes = []
+                measurement_commands = []
+                real_measurement_command = loudness._measurement_command
+
+                def built_measurement_command(path, *, filter_chain=None):
+                    command = real_measurement_command(path, filter_chain=filter_chain)
+                    if path != source:
+                        return command
+                    measurement_commands.append((filter_chain, command))
+                    if filter_chain is None:
+                        return synthetic_measurement_command({"input_i": -24.0, "input_tp": -10.0})
+                    # Only the filtered input gives +1.5 dB. Exercise both
+                    # the integrated target and the peak ceiling as the limit.
+                    values = (-17.5, -6.0) if corrected else (-20.0, -3.0)
+                    return synthetic_measurement_command({"input_i": values[0], "input_tp": values[1]})
 
                 def ffmpeg(command, *, timeout_s, stage):
                     passes.append((stage, command[command.index("-af") + 1]))
@@ -31,20 +54,33 @@ class LoudnessProgressTests(unittest.TestCase):
                     Path(command[-1]).write_bytes(b"render")
                     return ""
 
-                with mock.patch.object(cue_timing, "_run_render_with_progress", side_effect=ffmpeg), \
+                with mock.patch.object(loudness, "_measurement_command", side_effect=built_measurement_command), \
+                        mock.patch.object(loudness, "RENDER_PROGRESS_INTERVAL_S", 3600.0), \
+                        mock.patch.object(cue_timing, "_run_render_with_progress", side_effect=ffmpeg), \
                         mock.patch.object(cue_timing, "probe_duration", return_value=15.0), \
                         mock.patch.object(loudness.reporting, "progress") as report:
                     metrics, skipped = loudness.normalize(source, output)
 
                 self.assertIsNone(skipped)
+                self.assertEqual(metrics["inputIntegratedLufs"], -24.0)
+                self.assertEqual(metrics["inputTruePeakDbtp"], -10.0)
                 self.assertEqual(metrics["outputIntegratedLufs"], -16.0)
                 self.assertEqual(source.read_bytes(), b"source")
                 self.assertEqual(output.read_bytes(), b"render")
                 report.assert_called_once_with("audio.loudness.render", "normalizing to -16 LUFS")
                 analysis = "loudnorm=I=-16.0:TP=-1.5:LRA=11:print_format=json"
+                # The paired input measurements build exactly the commands the
+                # serial passes used to, in the same order and with the same
+                # roles: the unfiltered pass feeds the before metrics and the
+                # filtered pass sets the gain below.
+                self.assertEqual(measurement_commands, [
+                    (None, ["ffmpeg", "-hide_banner", "-nostats", "-v", "info", "-i", str(source),
+                            "-map", "0:a:0", "-af", analysis, "-f", "null", "-"]),
+                    (loudness.VOICE_LEVEL_FILTER,
+                     ["ffmpeg", "-hide_banner", "-nostats", "-v", "info", "-i", str(source),
+                      "-map", "0:a:0", "-af", f"{loudness.VOICE_LEVEL_FILTER},{analysis}", "-f", "null", "-"]),
+                ])
                 expected = [
-                    ("audio.loudness.measure.progress", analysis),
-                    ("audio.loudness.measure.level.progress", f"{loudness.VOICE_LEVEL_FILTER},{analysis}"),
                     ("audio.loudness.render.progress", f"{loudness.VOICE_LEVEL_FILTER},volume=1.500000dB"),
                     ("audio.loudness.verify.progress", analysis),
                 ]

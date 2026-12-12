@@ -18,6 +18,16 @@ All notable changes to this project are documented in this file.
 
 - On iPhone, switching episodes no longer briefly shows the previous episode’s playhead or marks the next episode finished.
 
+## [0.11.3] - 2026-12-12
+
+### Changed
+
+- Podcast preparation now measures the episode and its leveled voices at the same time. Wilted still checks the encoded audio before saving it.
+
+### Fixed
+
+- Wilted removes temporary audio left by a failed or cancelled loudness correction.
+
 ## [0.11.2] - 2026-12-11
 
 ### Fixed
