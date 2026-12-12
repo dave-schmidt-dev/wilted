@@ -1,4 +1,5 @@
 import Foundation
+import CloudKit
 import WiltedCloudKit
 import WiltedCloudKitLibrary
 import WiltedDomain
@@ -11,6 +12,86 @@ import XCTest
 final class WiltedMacLibrarySyncSpacingTests: XCTestCase {
     private let feedURL = URL(string: "https://feeds.example.test/spacing.xml")!
     private let created = Timestamp(Date(timeIntervalSince1970: 1_700_000_000))
+
+    func testLibrarySyncPublicFailureProjectionUsesFixedCategoriesAndDropsPayloads() throws {
+        let sentinel = "private-error-payload-sentinel"
+        let cases: [(failure: Error, expected: String?)] = [
+            (CKError(.requestRateLimited, userInfo: [NSLocalizedDescriptionKey: sentinel]), "category=cloudkit code=7"),
+            (CloudKitSyncError.cloudKit(code: 2, message: sentinel), "category=mapped code=2"),
+            (CloudKitSyncError.cloudKit(code: Int.max, message: sentinel), "category=mapped code=unknown"),
+            (CloudKitSyncError.cloudKit(code: 20, message: sentinel), "category=mapped code=20"),
+            (CloudKitSyncError.accountChanged, "category=ownerVerification"),
+            (CloudKitSyncError.quarantined, "category=ownerVerification"),
+            (CloudKitSyncError.serverRecordChanged, "category=cloudkit.conflict"),
+            (CloudKitSyncError.stateCorrupt, "category=localState.corrupt"),
+            (CloudKitSyncError.operationInProgress, "category=transport.inProgress"),
+            (CloudKitSyncError.invalidRecordIdentity, "category=mapper.invalidRecordIdentity"),
+            (CloudKitSyncError.invalidZone(sentinel), "category=mapper.invalidZone"),
+            (CloudKitSyncError.unsupportedRecordType(sentinel), "category=mapper.unsupportedRecordType"),
+            (CloudKitSyncError.missingField(sentinel), "category=mapper.missingField"),
+            (CloudKitSyncError.invalidField(sentinel), "category=mapper.invalidField"),
+            (CloudKitSyncError.assetUnavailable(sentinel), "category=media.assetUnavailable"),
+            (CloudKitSyncError.assetCopyFailed(sentinel), "category=media.assetCopyFailed"),
+            (CloudKitSyncError.cancelled, nil),
+            (WiltedMacLibraryAccountError.notApproved, "category=ownerVerification.notApproved"),
+            (LocalLibraryAccountBindingError.unhashedToken, "category=ownerVerification.binding"),
+            (LocalLibraryAccountBindingError.invalidState(sentinel), "category=ownerVerification.binding"),
+            (LocalLibraryAccountBindingError.corrupt, "category=ownerVerification.binding"),
+            (TransportThrottled(retryAt: Date(timeIntervalSince1970: 0)), "category=transport.throttled"),
+            (LibraryTransportError.staleStagedBatch, "category=transport.staleBatch"),
+            (LibraryTransportError.superseded, "category=transport.superseded"),
+            (LibraryTransportError.sendBlockedByConflicts(count: 7), "category=transport.conflicts"),
+            (LibraryTransportError.notebookTombstoneResurrection, "category=transport.tombstone"),
+            (LibraryTransportError.ownershipViolation(sentinel), "category=transport.ownership"),
+            (LibraryTransportError.transport(sentinel), "category=transport.failure"),
+            (LibraryRecordMapperError.invalidRecordName(sentinel), "category=mapper.invalidRecordName"),
+            (LibraryRecordMapperError.wrongZone(sentinel), "category=mapper.wrongZone"),
+            (LibraryRecordMapperError.missingPayload(sentinel), "category=mapper.missingPayload"),
+            (LibraryRecordMapperError.payloadTooLarge(12), "category=mapper.payloadTooLarge"),
+            (LibraryRecordMapperError.malformedPayload(recordName: sentinel, reason: sentinel), "category=mapper.malformedPayload"),
+            (LibraryRecordMapperError.identityMismatch(sentinel), "category=mapper.identityMismatch"),
+            (LibraryRecordMapperError.missingBaseEntry(sentinel), "category=mapper.missingBaseEntry"),
+            (LibraryRecordMapperError.missingVersion, "category=mapper.missingVersion"),
+            (LocalLibraryStoreError.invalidPodcastState(sentinel), "category=localStore.invalidState"),
+            (LocalLibraryStoreError.immutableRevision(try RevisionID(rawValue: sentinel), site: .readyRevision),
+             "category=localStore.immutableRevision"),
+            (LocalLibraryStoreError.revisionBelongsToDifferentItem, "category=localStore.revisionMismatch"),
+            (LocalLibraryStoreError.invalidPreparationStatus(sentinel), "category=localStore.invalidState"),
+            (LocalLibraryStoreError.migrationPreflightFailed(sentinel), "category=localStore.migrationPreflight"),
+            (LocalLibraryStoreError.invalidWorkTicketTransition(from: sentinel, to: sentinel),
+             "category=localStore.workTicketTransition"),
+            (LocalLibraryStoreError.invalidFeedAutomationPolicy(sentinel), "category=localStore.automationPolicy"),
+            (LocalLibraryStoreError.incompatibleStoreVersion(sentinel), "category=localStore.incompatibleVersion"),
+            (LocalLibraryStoreError.migrationRequired(fromVersion: 23), "category=localStore.migrationRequired"),
+            (LocalLibraryStoreError.migrationFailedRestored(backupURL: URL(fileURLWithPath: "/\(sentinel)"), reason: sentinel),
+             "category=localStore.migrationFailedRestored"),
+            (LocalLibraryStoreError.migrationRestoreFailed(backupURL: URL(fileURLWithPath: "/\(sentinel)"), reason: sentinel),
+             "category=localStore.migrationRestoreFailed"),
+            (LocalLibraryStoreError.statisticsRebuildInProgress, "category=localStore.busy"),
+            (DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: sentinel)), "category=coding.decode"),
+            (EncodingError.invalidValue(sentinel, .init(codingPath: [], debugDescription: sentinel)), "category=coding.encode"),
+            (CocoaError(.fileNoSuchFile), "category=cocoa.other"),
+            (NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError), nil),
+            (URLError(.cancelled), nil),
+            (URLError(.timedOut), "category=url.timedOut"),
+            (URLError(.cannotFindHost), "category=url.cannotFindHost"),
+            (URLError(.cannotConnectToHost), "category=url.cannotConnectToHost"),
+            (URLError(.networkConnectionLost, userInfo: [NSLocalizedDescriptionKey: sentinel]),
+             "category=url.networkConnectionLost"),
+            (URLError(.notConnectedToInternet), "category=url.notConnectedToInternet"),
+            (URLError(.secureConnectionFailed), "category=url.secureConnectionFailed"),
+            (URLError(.badURL), "category=url.other"),
+            (CancellationError(), nil),
+            (CKError(.operationCancelled), nil),
+            (NSError(domain: sentinel, code: 999, userInfo: [NSLocalizedDescriptionKey: sentinel]), "category=other"),
+        ]
+
+        for (failure, expected) in cases {
+            let output = WiltedMacLibrarySyncController.safePublishFailure(failure)
+            XCTAssertEqual(output, expected)
+            XCTAssertFalse(output?.contains(sentinel) ?? false, output ?? "cancellation is not logged")
+        }
+    }
 
     private func bootstrapped(_ name: String) async throws -> (WiltedMacModel, LocalLibraryStore) {
         let model = WiltedMacModel(

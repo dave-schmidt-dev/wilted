@@ -14,14 +14,17 @@ final class CountingEngineDriver: CloudKitEngineDriver, @unchecked Sendable {
     private let outbox: CloudKitLibraryOutbox?
     private let mapper: LibraryRecordMapper?
     private let lock = NSLock()
+    let sendDiagnosticSuppression: CloudKitSendDiagnostics.Suppression
     private var pendingChanges: [CKSyncEngine.PendingRecordZoneChange] = []
 
     init(inner: any CloudKitEngineDriver, counters: CloudKitOperationCounters,
-         outbox: CloudKitLibraryOutbox? = nil, mapper: LibraryRecordMapper? = nil) {
+         outbox: CloudKitLibraryOutbox? = nil, mapper: LibraryRecordMapper? = nil,
+         sendDiagnosticSuppression: CloudKitSendDiagnostics.Suppression = .init()) {
         self.inner = inner
         self.counters = counters
         self.outbox = outbox
         self.mapper = mapper
+        self.sendDiagnosticSuppression = sendDiagnosticSuppression
     }
 
     var events: AsyncStream<CloudKitEngineEvent> {
@@ -59,17 +62,18 @@ final class CountingEngineDriver: CloudKitEngineDriver, @unchecked Sendable {
     }
 
     func sendChanges() async throws {
-        try await countedSend { try await self.inner.sendChanges() }
+        try await countedSend(operation: .normal) { try await self.inner.sendChanges() }
     }
 
     nonisolated var supportsAtomicSend: Bool { inner.supportsAtomicSend }
 
     func sendChangesAtomically(saves: [CKRecord.ID], deletes: [CKRecord.ID]) async throws {
-        try await countedSend { try await self.inner.sendChangesAtomically(saves: saves, deletes: deletes) }
+        try await countedSend(operation: .atomic) { try await self.inner.sendChangesAtomically(saves: saves, deletes: deletes) }
     }
 
     /// One `sendChanges` operation, counted whether the send is atomic or not.
-    private func countedSend(_ send: () async throws -> Void) async throws {
+    private func countedSend(operation: CloudKitSendDiagnostics.Operation,
+                             _ send: () async throws -> Void) async throws {
         let (pending, caller) = lock.withLock { () -> ([CKSyncEngine.PendingRecordZoneChange], CloudKitOperationCaller) in
             let p = self.pendingChanges
             self.pendingChanges = []
@@ -88,6 +92,20 @@ final class CountingEngineDriver: CloudKitEngineDriver, @unchecked Sendable {
             try await send()
             note(.sendChanges, caller: caller, recordCount: pending.count, bytes: bytes, result: .ok)
         } catch {
+            let cocoaError = error as NSError
+            let isCancellation = error is CancellationError ||
+                (error as? CKError)?.code == .operationCancelled ||
+                (error as? URLError)?.code == .cancelled ||
+                (error as? CloudKitSyncError) == .cancelled ||
+                (cocoaError.domain == NSCocoaErrorDomain && cocoaError.code == NSUserCancelledError)
+            if !isCancellation {
+                let summary = CloudKitSendDiagnostics.thrownSummary(
+                    error, operation: operation, caller: caller, queuedHint: pending.count
+                )
+                CloudKitSendDiagnostics.log(
+                    summary, source: .thrown, logger: operationTraceLog, suppression: sendDiagnosticSuppression
+                )
+            }
             let result = CloudKitOperationCounters.classifyResult(error: error)
             note(.sendChanges, caller: caller, recordCount: pending.count, bytes: bytes, result: result)
             throw error

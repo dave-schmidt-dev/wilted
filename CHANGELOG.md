@@ -20,6 +20,12 @@ All notable changes to this project are documented in this file.
 
 - On iPhone, switching episodes no longer briefly shows the previous episode’s playhead or marks the next episode finished.
 
+## [0.11.4] - 2026-12-12
+
+### Fixed
+
+- When a library update fails, the Mac error log now records the causes CloudKit supplies. The Mac also notes in Console when CloudKit acknowledges a previously pending update.
+
 ## [0.11.3] - 2026-12-12
 
 ### Changed

@@ -2,6 +2,8 @@ import Foundation
 import Observation
 import os
 import OSLog
+import CloudKit
+import WiltedCloudKit
 import WiltedCloudKitLibrary
 import WiltedDomain
 import WiltedLibrary
@@ -328,11 +330,109 @@ final class WiltedMacLibrarySyncController {
             lastFailure = String(describing: error)
             // A closed gate reports itself (the Sync card); only a new kind of failure is an error.
             if !Self.isPause(error) {
-                librarySyncLog.error("Library publish failed: \(String(describing: error), privacy: .public)")
+                if let safeFailure = Self.safePublishFailure(error) {
+                    librarySyncLog.error("Library publish failed \(safeFailure, privacy: .public)")
+                }
                 // A thrown pass reports no count, so the card names none.
                 updateActivity { $0.recordSendFailure(unsent: nil) }
             }
             return false
+        }
+    }
+
+    /// Omits recognized cancellations. A mapped number alone cannot identify a cancellation.
+    /// All other public details use fixed categories and bounded codes.
+    static func safePublishFailure(_ error: Error) -> String? {
+        if error is CancellationError { return nil }
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .cancelled: return nil
+            case .timedOut: return "category=url.timedOut"
+            case .cannotFindHost: return "category=url.cannotFindHost"
+            case .cannotConnectToHost: return "category=url.cannotConnectToHost"
+            case .networkConnectionLost: return "category=url.networkConnectionLost"
+            case .notConnectedToInternet: return "category=url.notConnectedToInternet"
+            case .secureConnectionFailed: return "category=url.secureConnectionFailed"
+            default: return "category=url.other"
+            }
+        }
+        let bridged = error as NSError
+        if bridged.domain == NSCocoaErrorDomain, bridged.code == NSUserCancelledError {
+            return nil
+        }
+        if let cloudError = error as? CKError {
+            guard cloudError.code != .operationCancelled else { return nil }
+            return "category=cloudkit code=\(cloudError.code.rawValue)"
+        }
+        if let accountError = error as? WiltedMacLibraryAccountError {
+            switch accountError {
+            case .notApproved: return "category=ownerVerification.notApproved"
+            }
+        }
+        if let bindingError = error as? LocalLibraryAccountBindingError {
+            switch bindingError {
+            case .unhashedToken, .corrupt: return "category=ownerVerification.binding"
+            case .invalidState(_): return "category=ownerVerification.binding"
+            }
+        }
+        if error is TransportThrottled { return "category=transport.throttled" }
+        if let transportError = error as? LibraryTransportError {
+            switch transportError {
+            case .staleStagedBatch: return "category=transport.staleBatch"
+            case .superseded: return "category=transport.superseded"
+            case .sendBlockedByConflicts(count: _): return "category=transport.conflicts"
+            case .notebookTombstoneResurrection: return "category=transport.tombstone"
+            case .ownershipViolation(_): return "category=transport.ownership"
+            case .transport(_): return "category=transport.failure"
+            }
+        }
+        if let mapperError = error as? LibraryRecordMapperError {
+            switch mapperError {
+            case .invalidRecordName(_): return "category=mapper.invalidRecordName"
+            case .wrongZone(_): return "category=mapper.wrongZone"
+            case .missingPayload(_): return "category=mapper.missingPayload"
+            case .payloadTooLarge(_): return "category=mapper.payloadTooLarge"
+            case .malformedPayload(recordName: _, reason: _): return "category=mapper.malformedPayload"
+            case .identityMismatch(_): return "category=mapper.identityMismatch"
+            case .missingBaseEntry(_): return "category=mapper.missingBaseEntry"
+            case .missingVersion: return "category=mapper.missingVersion"
+            }
+        }
+        if let storeError = error as? LocalLibraryStoreError {
+            switch storeError {
+            case .immutableRevision(_, site: _): return "category=localStore.immutableRevision"
+            case .revisionBelongsToDifferentItem: return "category=localStore.revisionMismatch"
+            case .invalidPreparationStatus(_), .invalidPodcastState(_): return "category=localStore.invalidState"
+            case .migrationPreflightFailed(_): return "category=localStore.migrationPreflight"
+            case .invalidWorkTicketTransition(from: _, to: _): return "category=localStore.workTicketTransition"
+            case .invalidFeedAutomationPolicy(_): return "category=localStore.automationPolicy"
+            case .incompatibleStoreVersion(_): return "category=localStore.incompatibleVersion"
+            case .migrationRequired(fromVersion: _): return "category=localStore.migrationRequired"
+            case .migrationFailedRestored(backupURL: _, reason: _): return "category=localStore.migrationFailedRestored"
+            case .migrationRestoreFailed(backupURL: _, reason: _): return "category=localStore.migrationRestoreFailed"
+            case .statisticsRebuildInProgress: return "category=localStore.busy"
+            }
+        }
+        if error is DecodingError { return "category=coding.decode" }
+        if error is EncodingError { return "category=coding.encode" }
+        if error is CocoaError { return "category=cocoa.other" }
+        guard let cloudError = error as? CloudKitSyncError else { return "category=other" }
+        switch cloudError {
+        case let .cloudKit(code, _):
+            guard (-1_000_000...1_000_000).contains(code) else { return "category=mapped code=unknown" }
+            return "category=mapped code=\(code)"
+        case .accountChanged, .quarantined: return "category=ownerVerification"
+        case .cancelled: return nil
+        case .serverRecordChanged: return "category=cloudkit.conflict"
+        case .stateCorrupt: return "category=localState.corrupt"
+        case .operationInProgress: return "category=transport.inProgress"
+        case .invalidRecordIdentity: return "category=mapper.invalidRecordIdentity"
+        case .invalidZone(_): return "category=mapper.invalidZone"
+        case .unsupportedRecordType(_): return "category=mapper.unsupportedRecordType"
+        case .missingField(_): return "category=mapper.missingField"
+        case .invalidField(_): return "category=mapper.invalidField"
+        case .assetUnavailable(_): return "category=media.assetUnavailable"
+        case .assetCopyFailed(_): return "category=media.assetCopyFailed"
         }
     }
 
