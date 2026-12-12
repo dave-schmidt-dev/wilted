@@ -38,6 +38,8 @@ extension LibraryPlayer {
         }
     }
 
+    /// Records the translated command. Next Track and Skip Forward both reach this handler as
+    /// `skipForward`, and the callback does not identify the physical control.
     func logRemote(_ command: LibraryRemoteCommand, loaded: Bool, handled: Bool) {
         playerLog.notice(
             "Remote command \(command.logName, privacy: .public): loaded=\(loaded, privacy: .public) result=\(handled ? "handled" : "failed", privacy: .public)")

@@ -77,7 +77,7 @@ extension LibraryAppModel {
         newEpisodeNotice = nil
         newEpisodeConflictStates[entryID] = nil
         newEpisodeConflictNotices[entryID] = nil
-        await decide(.newEpisode(choice), entryID: entryID)
+        await decide(.newEpisode(choice), entryID: entryID, origin: .chooseNewEpisode)
     }
 
     func dismissNewEpisodeConflict(_ entryID: ItemID) {

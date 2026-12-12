@@ -6,6 +6,7 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- The private iPhone playback log records how an episode was marked complete, which system command arrived and whether the player accepted a reported end.
 - Add an explicit synthetic cloud session and offline Swift-to-Python authorization path with scoped device proofs, owner-approved enrollment, rotation, revocation, and replay checks. Local mode stays offline; live sign-in and deployment remain disabled.
 - Add injected synthetic Settings controls for per-feed consent, optional fixed sponsor labels, handoff retry and acknowledged return, with cached versus verified ownership status on iPhone.
 - Add an injectable public HTTPS fetch boundary with per-feed and per-asset origins, pinned public DNS, verified TLS, redirect rechecks, bounded downloads, and streaming media output.
@@ -22,6 +23,8 @@ All notable changes to this project are documented in this file.
 ### Fixed
 
 - On iPhone, switching episodes no longer briefly shows the previous episode’s playhead or marks the next episode finished.
+- The iPhone keeps your listening position if the audio player reports an end before the episode could have finished.
+- A feed refresh now preserves the information Restore needs to return a completed episode to its place in the Larder. This protects future refreshes only.
 
 ## [0.11.6] - 2026-12-12
 

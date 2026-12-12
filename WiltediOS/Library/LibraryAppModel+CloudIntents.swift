@@ -12,7 +12,8 @@ extension LibraryAppModel {
     }
 
     func decideCloud(_ action: LibraryDecisionAction, entryID: ItemID,
-                     requiresOffer: Bool = true, silent: Bool = false) async {
+                     requiresOffer: Bool = true, silent: Bool = false,
+                     origin: LibraryDecisionOrigin = .unknown) async {
         guard let item = cloudItemForSupplementalEntry(entryID), let revision = item.revisionID,
               let delivery = cloudState.delivery, let binding = cloudState.ownerBinding,
               !cloudDecisionIsPending(entryID),
@@ -40,6 +41,8 @@ extension LibraryAppModel {
             guard operationID == intent.operationID,
                   await cloudHostContextIsCurrent(context), cloudItemForSupplementalEntry(entryID) == item else { return }
             cloudState.appendPendingIntent(intent)
+            let name = kind == .completed ? "markDone" : "removeFromLarder"
+            journal?.note("decision-begun action=\(name) entry=\(entryID.rawValue) method=\(origin.rawValue) silent=\(silent)")
             cloudState.decisionNotices[entryID] = nil
             if !silent && (action == .markDone || action == .removeFromLarder) {
                 withdrawQueuePlayback(entryID)

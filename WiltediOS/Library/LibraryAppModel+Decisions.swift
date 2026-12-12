@@ -42,30 +42,33 @@ extension LibraryAppModel {
     // MARK: - Acting
 
     /// Fire-and-forget from a button: optimistic at once, settled by the Mac's outcome.
-    func performDecision(_ action: LibraryDecisionAction, entryID: ItemID) {
-        Task { await decide(action, entryID: entryID) }
+    func performDecision(_ action: LibraryDecisionAction, entryID: ItemID, origin: LibraryDecisionOrigin = .unknown) {
+        Task { await decide(action, entryID: entryID, origin: origin) }
     }
 
     /// Records the decision, shows its expected result and sends it. A decision the row would not
     /// offer, or a second one for an entry that already has one, is ignored.
-    func decide(_ action: LibraryDecisionAction, entryID: ItemID, requiresOffer: Bool = true, silent: Bool = false) async {
+    func decide(
+        _ action: LibraryDecisionAction, entryID: ItemID, requiresOffer: Bool = true, silent: Bool = false,
+        origin: LibraryDecisionOrigin = .unknown
+    ) async {
         if isCloudSupplementalEntry(entryID) {
-            await decideCloud(action, entryID: entryID, requiresOffer: requiresOffer, silent: silent)
+            await decideCloud(action, entryID: entryID, requiresOffer: requiresOffer, silent: silent, origin: origin)
             return
         }
-        guard let decision = begin(action, entryID: entryID, requiresOffer: requiresOffer, silent: silent) else { return }
+        guard let decision = begin(action, entryID: entryID, requiresOffer: requiresOffer, silent: silent, origin: origin) else { return }
         await deliver([decision.id])
     }
 
     /// Drops local tracking of a decision and reverts its display. The intent is already with the
     /// Mac and cannot be recalled; if the Mac still applies it, the next publish shows the result.
-    func cancelDecision(entryID: ItemID) {
+    func cancelDecision(entryID: ItemID, origin: LibraryDecisionOrigin = .unknown) {
         if cloudState.pendingIntents[entryID] != nil { return }
         if sameLogicalEpisode(undoableCompletion, entryID) { undoableCompletion = nil }
         decisions.removeAll { sameLogicalEpisode($0.entryID, entryID) }
         decisionNotices[entryID] = nil
         forgetFinishedHere(entryID, because: "stopped waiting")
-        journal?.note("decision-cancelled entry=\(entryID.rawValue)")
+        journal?.note("decision-cancelled entry=\(entryID.rawValue) method=\(origin.rawValue)")
         rebuildRows()
     }
 
@@ -136,7 +139,8 @@ extension LibraryAppModel {
                     if decision.finishesEpisode, !decision.supersededByRestore {
                         forgetFinishedHere(decision.entryID, because: "declined by the Mac")
                     }
-                    journal?.note("decision-declined \(decision.journalFields) reason=\"\(outcome.reason ?? "none")\"")
+                    // The Mac's explanation can contain free text. Only record the local decision fields.
+                    journal?.note("decision-declined \(decision.journalFields)")
                     settled = true
                 }
             }
@@ -207,7 +211,10 @@ extension LibraryAppModel {
 
     /// `requiresOffer` is false and `silent` true for an episode that just played out: the listener did
     /// not ask, so the row's own buttons do not gate it and nothing on screen changes until the Mac does.
-    private func begin(_ action: LibraryDecisionAction, entryID: ItemID, requiresOffer: Bool = true, silent: Bool = false) -> PendingDecision? {
+    private func begin(
+        _ action: LibraryDecisionAction, entryID: ItemID, requiresOffer: Bool = true, silent: Bool = false,
+        origin: LibraryDecisionOrigin = .unknown
+    ) -> PendingDecision? {
         let priorFinishes = decisions.filter { decision in
             guard !decision.isSilent, !decision.supersededByRestore, sameLogicalEpisode(decision.entryID, entryID) else { return false }
             switch decision.intent.action {
@@ -235,6 +242,7 @@ extension LibraryAppModel {
         var decision = PendingDecision(
             intent: intent, baseline: baseline, entryTitle: decisionContent.entries[entryID]?.title)
         decision.isSilent = silent
+        decision.origin = origin
         decision.retiresEpisode = decisionContent.entries[entryID]?.kind == .podcastEpisode
         // In flight before the first await, so a sync round that starts meanwhile leaves it to this send.
         decision.isSending = true
@@ -242,7 +250,7 @@ extension LibraryAppModel {
         if action == .restore { undoableCompletion = nil }
         if !silent { decisionNotices[entryID] = nil }
         decisions.append(decision)
-        journal?.note("decision-begun action=\(action) entry=\(entryID.rawValue) silent=\(silent)")
+        journal?.note("decision-begun \(decision.journalFields) silent=\(silent)")
         if !silent, action == .removeFromLarder || action == .markDone {
             for id in episodeGroup(entryID)?.memberIDs ?? [entryID] { withdrawQueuePlayback(id) }
             // After the unload: a loaded episode that is not at its end counts as played again.
@@ -300,7 +308,7 @@ extension LibraryAppModel {
         guard !sendable.isEmpty else { return }
         guard persistOutbox() else {
             markSaveFailed(true, for: sendable.map(\.id))
-            journal?.note("decision-save-failed count=\(sendable.count)")
+            for decision in sendable { journal?.note("decision-save-failed \(decision.journalFields)") }
             return
         }
         markSaveFailed(false, for: sendable.map(\.id))
@@ -357,8 +365,23 @@ extension LibraryAppModel {
 }
 
 private extension PendingDecision {
-    /// `action=<name> entry=<id>` for a journal line; the action is named as `decision-begun` names it.
+    var journalActionName: String {
+        switch intent.action {
+        case .keep: "keep"
+        case .skip: "skip"
+        case .decideNewEpisode: "decideNewEpisode"
+        case .markDone: "markDone"
+        case .removeFromLarder: "removeFromLarder"
+        case .restore: "restore"
+        case .reorder: "reorder"
+        default: "unsupported"
+        }
+    }
+
+    /// `action=<name> entry=<id> method=<origin>` for a journal line; `decision-begun` shares these fields.
     var journalFields: String {
-        "action=\(String(describing: intent.action).prefix { $0 != "(" }) entry=\(entryID.rawValue)"
+        let fields = "action=\(journalActionName) entry=\(entryID.rawValue) method=\(origin.rawValue)"
+        if case let .decideNewEpisode(_, choice) = intent.action { return fields + " choice=\(choice.rawValue)" }
+        return fields
     }
 }

@@ -165,14 +165,16 @@ final class LibraryVoiceTarget: VoiceCommandTarget {
             || model.isCloudDecisionDurablyQueued(entryID: entryID, kind: .completed) {
             if !model.isCloudDecisionDurablyQueued(entryID: entryID, kind: .completed) {
                 await IntentDonor.shared.withoutDonatingMark(of: entryID) {
-                    await model.decide(.markDone, entryID: entryID)
+                    await model.decide(.markDone, entryID: entryID, origin: .voiceTarget)
                 }
             }
             if model.cloudDecisionWasAccepted(entryID: entryID, kind: .completed) { return .done }
             return model.isCloudDecisionDurablyQueued(entryID: entryID, kind: .completed) ? .queued : .failed
         }
         if model.pendingDecision(for: entryID) == nil {
-            await IntentDonor.shared.withoutDonatingMark(of: entryID) { await model.decide(.markDone, entryID: entryID) }
+            await IntentDonor.shared.withoutDonatingMark(of: entryID) {
+                await model.decide(.markDone, entryID: entryID, origin: .voiceTarget)
+            }
         }
         guard let pending = model.pendingDecision(for: entryID), pending.intent.action == .markDone(entryID: entryID) else {
             return .failed

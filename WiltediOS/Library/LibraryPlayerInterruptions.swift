@@ -45,12 +45,13 @@ extension LibraryPlayer {
         guard status == .playing, item != nil, !isRemoteSeeking else { return false }
         do { try session.activate() } catch { return false }
         accrueListening()
+        let checkpoint = crediblePlayhead
         engineStoppedAt = nil
         speechHeldRunID = playbackRunID
         speechHeldRunTransportCount = transportCount
         engine.pause()
         lastAccrual = nil
-        position = min(max(0, engine.currentTime), duration)
+        position = checkpoint
         speechHold = LibrarySpeechHold(title: title)
         publishNowPlaying()
         return true
@@ -93,6 +94,7 @@ extension LibraryPlayer {
             return
         }
         engineStoppedAt = nil
+        engine.currentTime = position
         guard beginPlaybackRun() else {
             speechHeldRunID = nil
             speechHeldRunTransportCount = nil

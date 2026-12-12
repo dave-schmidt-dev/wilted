@@ -6,14 +6,14 @@ import WiltedPlayback
 import XCTest
 @testable import WiltediOS
 
-private final class JournalTestClock: @unchecked Sendable {
+final class JournalTestClock: @unchecked Sendable {
     private let lock = NSLock()
     private var time: TimeInterval = 1_700_000_000
     var now: Date { lock.withLock { Date(timeIntervalSince1970: time) } }
     func advance(_ seconds: TimeInterval) { lock.withLock { time += seconds } }
 }
 
-private final class JournalLogCapture: @unchecked Sendable {
+final class JournalLogCapture: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: [String] = []
     var lines: [String] { lock.withLock { stored } }
@@ -21,7 +21,7 @@ private final class JournalLogCapture: @unchecked Sendable {
 }
 
 @MainActor
-private final class JournalTestRemote: LibraryRemoteCommands {
+final class JournalTestRemote: LibraryRemoteCommands {
     var handler: (@MainActor (LibraryRemoteCommand) -> Bool)?
     func install(handler: @escaping @MainActor (LibraryRemoteCommand) -> Bool) { self.handler = handler }
 }
@@ -29,12 +29,12 @@ private final class JournalTestRemote: LibraryRemoteCommands {
 @MainActor
 final class LibraryJournalTests: XCTestCase {
     private var scratch: URL!
-    private var journalURL: URL!
+    var journalURL: URL!
     private let server = InMemoryLibraryServer(writerDeviceID: "mac")
-    private lazy var mac = InMemoryLibraryTransport(deviceID: "mac", server: server, verifiedOwnerToken: "fixture-owner")
+    lazy var mac = InMemoryLibraryTransport(deviceID: "mac", server: server, verifiedOwnerToken: "fixture-owner")
     private let revision = try! RevisionID(rawValue: "rev-1")
     private let payload = Data((0..<2_000).map { UInt8($0 % 251) })
-    private let clock = JournalTestClock()
+    let clock = JournalTestClock()
     private var versions: [LibraryRecordKey: UInt64] = [:]
     private var localSeq: UInt64 = 0
     private var cache: FileMediaCache!
@@ -52,7 +52,7 @@ final class LibraryJournalTests: XCTestCase {
         try? FileManager.default.removeItem(at: scratch)
     }
 
-    private struct Rig {
+    struct Rig {
         let model: LibraryAppModel
         let player: LibraryPlayer
         let engine: AutoEngine
@@ -61,10 +61,10 @@ final class LibraryJournalTests: XCTestCase {
         let journal: LibraryJournal
     }
 
-    private func id(_ raw: String) -> ItemID { try! ItemID(rawValue: raw) }
-    private func tag(_ raw: String) -> String { PlaybackJournalRecord.itemTag(id(raw)) }
+    func id(_ raw: String) -> ItemID { try! ItemID(rawValue: raw) }
+    func tag(_ raw: String) -> String { PlaybackJournalRecord.itemTag(id(raw)) }
 
-    private func macPush(_ changes: [LibraryChange]) async throws {
+    func macPush(_ changes: [LibraryChange]) async throws {
         let pending = changes.map { change -> PendingLibraryChange in
             localSeq += 1
             return PendingLibraryChange(localSeq: localSeq, change: change, baseVersion: versions[change.key] ?? 0)
@@ -74,23 +74,23 @@ final class LibraryJournalTests: XCTestCase {
         for ack in result.acknowledged { versions[ack.key] = ack.version }
     }
 
-    private func entry(_ raw: String, removal: LibraryRemoval = .none) throws -> LibraryEntry {
+    func entry(_ raw: String, removal: LibraryRemoval = .none) throws -> LibraryEntry {
         try LibraryEntry(
             id: id(raw), kind: .podcastEpisode, sourceID: id("show"), title: "Title \(raw)", summary: "",
             publishedAt: Date(timeIntervalSince1970: 1_600_000_000), durationSeconds: 600, removal: removal,
             removedAt: removal == .none ? nil : clock.now)
     }
 
-    private func seed() async throws {
+    func seed(_ raws: [String] = ["a", "b", "c"]) async throws {
         var changes: [LibraryChange] = [.source(LibrarySource(id: id("show"), kind: .podcastFeed, title: "The Show"))]
-        for (offset, raw) in ["a", "b", "c"].enumerated() {
+        for (offset, raw) in raws.enumerated() {
             changes.append(.entry(try entry(raw)))
             changes.append(.slot(try QueueSlot(entryID: id(raw), sortKey: Double(offset))))
         }
         try await macPush(changes)
         let bootstrap = InMemoryLibraryTransport(deviceID: "phone", server: server, verifiedOwnerToken: "fixture-owner")
         try await PreparedMediaFixture.bootstrap(FileLibraryStore(url: mirrorURL), transport: bootstrap)
-        for raw in ["a", "b", "c"] {
+        for raw in raws {
             let file = scratch.appendingPathComponent(UUID().uuidString)
             try payload.write(to: file)
             let digest = MediaHash.prefix + SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
@@ -102,16 +102,24 @@ final class LibraryJournalTests: XCTestCase {
         }
     }
 
-    private func launch(listOrder: LibraryListOrder = .mac) async -> Rig {
+    func launch(
+        listOrder: LibraryListOrder = .mac,
+        autoPlayNext: Bool = true,
+        logLine: (@Sendable (String) -> Void)? = nil
+    ) async -> Rig {
         let clock = clock
         let engine = AutoEngine()
         let remote = JournalTestRemote()
-        let journal = LibraryJournal(url: journalURL, now: { clock.now })
+        let journal = if let logLine {
+            LibraryJournal(url: journalURL, now: { clock.now }, logLine: logLine)
+        } else {
+            LibraryJournal(url: journalURL, now: { clock.now })
+        }
         let player = LibraryPlayer(
             engine: engine, session: AutoSession(), nowPlaying: AutoNowPlaying(),
             remoteCommands: remote, sessionEvents: AutoEvents(), tickInterval: .seconds(3600))
         player.apply(LibraryPlaybackPreferences(
-            defaultSpeed: 1.0, skipBackSeconds: 15, skipForwardSeconds: 30, autoPlayNext: true))
+            defaultSpeed: 1.0, skipBackSeconds: 15, skipForwardSeconds: 30, autoPlayNext: autoPlayNext))
         player.journal = journal
         let model = LibraryAppModel(
             transport: InMemoryLibraryTransport(deviceID: "phone", server: server, verifiedOwnerToken: "fixture-owner"),
@@ -135,13 +143,13 @@ final class LibraryJournalTests: XCTestCase {
         return Rig(model: model, player: player, engine: engine, remote: remote, runtime: runtime, journal: journal)
     }
 
-    private func start(_ rig: Rig, _ raw: String) async throws {
+    func start(_ rig: Rig, _ raw: String) async throws {
         let row = try XCTUnwrap(rig.model.queued.first { $0.id == id(raw) })
         await rig.model.playCached(row)
         XCTAssertEqual(rig.player.item?.entryID, id(raw))
     }
 
-    private func journalLines() throws -> [String] {
+    func journalLines() throws -> [String] {
         guard FileManager.default.fileExists(atPath: journalURL.path) else { return [] }
         let content = try String(contentsOf: journalURL, encoding: .utf8)
         return content.components(separatedBy: "\n").filter { !$0.isEmpty }
@@ -197,10 +205,10 @@ final class LibraryJournalTests: XCTestCase {
             ("start of a", ["source=phone event=start item=\(tag("a"))", "position=0.0", "position-source=zero"]),
             ("explicit pause checkpoint", ["source=phone event=pause", "cause=explicit", "result=paused", "item=\(tag("a"))"]),
             ("remote pause", ["remote-command command=pause", "result=handled", "item=\(tag("a"))"]),
-            ("Siri's mark", ["decision-begun action=markDone item=\(tag("a"))"]),
+            ("Siri's mark", ["decision-begun action=markDone item=\(tag("a"))", "method=voiceTarget", "silent=false"]),
             ("a stopped", ["stop reason=withdraw trigger=queue-removed item=\(tag("a"))"]),
             ("finished here", ["finished-here action=remember item=\(tag("a"))"]),
-            ("request sent", ["decision-sent action=markDone item=\(tag("a"))"]),
+            ("request sent", ["decision-sent action=markDone item=\(tag("a"))", "method=voiceTarget"]),
             ("second launch", ["launch build="]),
             ("remote play with nothing loaded", ["remote-command command=play", "loaded=false", "result=handled"]),
             ("the request that play made", ["start-request kind=select item=\(tag("b"))"]),
@@ -211,7 +219,7 @@ final class LibraryJournalTests: XCTestCase {
 
     /// Asserts each step's line (one holding all its fragments) follows the step before it. A miss
     /// prints the whole journal, which is the evidence a reader would have.
-    private func assertInOrder(
+    func assertInOrder(
         _ lines: [String], _ steps: [(name: String, fragments: [String])], file: StaticString = #filePath, line: UInt = #line
     ) {
         var from = lines.startIndex

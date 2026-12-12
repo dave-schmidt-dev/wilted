@@ -111,6 +111,8 @@ final class LibraryRowSwipeTests: XCTestCase {
     }
 
     func testRemoveAndMarkCompletedAskBeforeActing() async throws {
+        let journalURL = fixture.scratch.appendingPathComponent("asked.log")
+        fixture.model.journal = LibraryJournal(url: journalURL, logLine: { _ in })
         let hosted = try await host()
         XCTAssertTrue(try XCTUnwrap(hosted.element("wilted-library-title-c")).perform(customAction: "Remove from Larder"))
         XCTAssertTrue(try XCTUnwrap(hosted.element("wilted-library-title-a")).perform(customAction: "Mark completed"))
@@ -118,6 +120,10 @@ final class LibraryRowSwipeTests: XCTestCase {
         let model = fixture.model
         XCTAssertNil(model.pendingDecision(for: fixture.id("c")), "a swipe, even a full one, only opens the question")
         XCTAssertNil(model.pendingDecision(for: fixture.id("a")))
+        let journal = try String(contentsOf: journalURL, encoding: .utf8)
+        XCTAssertTrue(journal.contains("confirmation-asked action=removeFromLarder item=\(PlaybackJournalRecord.itemTag(fixture.id("c"))) method=swipeConfirmation"))
+        XCTAssertTrue(journal.contains("confirmation-asked action=markDone item=\(PlaybackJournalRecord.itemTag(fixture.id("a"))) method=swipeConfirmation"))
+        XCTAssertFalse(journal.contains("decision-begun"))
         let sent = try await intentCount()
         XCTAssertEqual(sent, 0, "nothing reached the Mac")
     }
@@ -132,6 +138,73 @@ final class LibraryRowSwipeTests: XCTestCase {
         }
         let sent = try await intentCount()
         XCTAssertEqual(sent, 2)
+    }
+
+    func testSwipeConfirmationsAndHostedRestoreButtonRecordAccurateActionsAndMethods() async throws {
+        let journalURL = fixture.scratch.appendingPathComponent("swipe-journal.log")
+        fixture.model.journal = LibraryJournal(url: journalURL, logLine: { _ in })
+        let hosted = try await host()
+        let model = fixture.model
+
+        LibrarySwipe.Confirmation.removeFromLarder(fixture.id("c")).confirmed(on: model)
+        try await fixture.eventually("removal is delivered before the next confirmation") {
+            model.pendingDecision(for: self.fixture.id("c"))?.isSent == true
+        }
+        LibrarySwipe.Confirmation.markCompleted(fixture.id("a")).confirmed(on: model)
+        try await fixture.eventually("both swipe decisions are delivered") {
+            model.decisions.filter(\.isSent).count == 2
+        }
+
+        let mac = InMemoryLibraryTransport(deviceID: "mac", server: fixture.server, verifiedOwnerToken: "fixture-owner")
+        let fetched = try await mac.fetchChanges(since: nil)
+        let versions = Dictionary(
+            fetched.changes.map { ($0.change.key, $0.version) },
+            uniquingKeysWith: { _, latest in latest })
+        let retiredA = LibraryChange.entry(try LibraryEntry(
+            id: fixture.id("a"), kind: .podcastEpisode, sourceID: fixture.id("show"),
+            title: "Title a", summary: "First paragraph.\n\nSecond paragraph.",
+            publishedAt: Date(timeIntervalSince1970: 1_600_000_000), durationSeconds: 600,
+            removal: .retired, removedAt: Date(timeIntervalSince1970: 1_700_000_000)))
+        let removedSlotA = LibraryChange.slotRemoved(entryID: fixture.id("a"))
+        let pushed = try await mac.push(changes: [
+            PendingLibraryChange(localSeq: 100, change: retiredA, baseVersion: versions[retiredA.key] ?? 0),
+            PendingLibraryChange(localSeq: 101, change: removedSlotA, baseVersion: versions[removedSlotA.key] ?? 0)
+        ])
+        XCTAssertTrue(pushed.failures.isEmpty)
+        await model.refresh()
+        hosted.settle()
+
+        let restoreButton = try XCTUnwrap(hosted.element("wilted-library-undo-completion"))
+        XCTAssertTrue(restoreButton.activate())
+        try await fixture.eventually("restore decision is delivered") {
+            model.decisions.contains { $0.intent.action == .restore(entryID: self.fixture.id("a")) && $0.isSent }
+        }
+
+        let lines = try String(contentsOf: journalURL, encoding: .utf8)
+            .components(separatedBy: "\n").filter { !$0.isEmpty }
+        let tagA = PlaybackJournalRecord.itemTag(fixture.id("a"))
+        let tagC = PlaybackJournalRecord.itemTag(fixture.id("c"))
+        XCTAssertTrue(lines.contains {
+            $0.contains("decision-begun action=removeFromLarder item=\(tagC) method=swipeConfirmation silent=false")
+        }, lines.joined(separator: "\n"))
+        XCTAssertTrue(lines.contains {
+            $0.contains("decision-sent action=removeFromLarder item=\(tagC) method=swipeConfirmation")
+        }, lines.joined(separator: "\n"))
+        XCTAssertTrue(lines.contains {
+            $0.contains("decision-begun action=markDone item=\(tagA) method=swipeConfirmation silent=false")
+        }, lines.joined(separator: "\n"))
+        XCTAssertTrue(lines.contains {
+            $0.contains("decision-sent action=markDone item=\(tagA) method=swipeConfirmation")
+        }, lines.joined(separator: "\n"))
+        XCTAssertTrue(lines.contains {
+            $0.contains("decision-begun action=restore item=\(tagA) method=restoreCompletion silent=false")
+        }, lines.joined(separator: "\n"))
+        XCTAssertTrue(lines.contains {
+            $0.contains("decision-sent action=restore item=\(tagA) method=restoreCompletion")
+        }, lines.joined(separator: "\n"))
+        for forbidden in ["Remove from the Larder?", "Mark completed?", "Title a", "Title c"] {
+            XCTAssertFalse(lines.joined(separator: "\n").contains(forbidden), "must redact \(forbidden)")
+        }
     }
 
     func testDownloadActsAtOnceAndPlayHandsTheRowToThePlayer() async throws {

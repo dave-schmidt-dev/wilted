@@ -50,7 +50,7 @@ extension LibraryAppModel {
     private func markPlayedOut(_ entryID: ItemID) async {
         guard decisionContent.listening[entryID]?.isCompleted != true else { return }
         await IntentDonor.shared.withoutDonatingMark(of: entryID) {
-            await decide(.markDone, entryID: entryID, requiresOffer: false, silent: true)
+            await decide(.markDone, entryID: entryID, requiresOffer: false, silent: true, origin: .markPlayedOut)
         }
     }
 

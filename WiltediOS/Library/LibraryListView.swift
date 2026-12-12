@@ -175,7 +175,7 @@ struct LibraryListView: View {
         List {
             if let completion = model.completionRestoreTarget {
                 Section {
-                    Button("Restore completion") { model.performDecision(.restore, entryID: completion) }
+                    Button("Restore completion") { restoreCompletion(completion) }
                         .disabled(model.pendingDecision(for: completion) != nil)
                         .accessibilityIdentifier("wilted-library-undo-completion")
                 }
@@ -260,8 +260,8 @@ struct LibraryListView: View {
             confirming?.title ?? "", isPresented: isConfirming,
             titleVisibility: .visible, presenting: confirming
         ) { question in
-            Button(question.confirmLabel, role: question.isDestructive ? .destructive : nil) { question.confirmed(on: model) }
-            Button("Cancel", role: .cancel) { model.journal?.note("confirmation-cancelled question=\"\(question.title)\"") }
+            Button(question.confirmLabel, role: question.isDestructive ? .destructive : nil) { confirmSwipe(question) }
+            Button("Cancel", role: .cancel) { model.journal?.note("confirmation-cancelled \(question.journalFields) method=swipeConfirmation") }
         } message: { question in
             Text(question.message)
         }
@@ -293,8 +293,8 @@ struct LibraryListView: View {
             canRequestAudio: model.canRequestAudio(for: row.id),
             onPlay: onPlay.map { play in { play(row) } },
             decisionStatus: model.decisionStatus(for: row.id),
-            onDecision: { model.performDecision($0, entryID: row.id) },
-            onCancelDecision: { model.cancelDecision(entryID: row.id) },
+            onDecision: { performRowDecision($0, entryID: row.id) },
+            onCancelDecision: { model.cancelDecision(entryID: row.id, origin: .episodeRow) },
             player: player, deviceKind: model.deviceKind, progress: progress,
             isCompleted: LibraryListing.completionDate(row, finished: finished) != nil,
             voiceOverActions: voiceOverActions(for: row),
@@ -312,6 +312,18 @@ struct LibraryListView: View {
 
     private var isConfirming: Binding<Bool> {
         Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } })
+    }
+
+    func restoreCompletion(_ entryID: ItemID) {
+        model.performDecision(.restore, entryID: entryID, origin: .restoreCompletion)
+    }
+
+    func confirmSwipe(_ question: LibrarySwipe.Confirmation) {
+        question.confirmed(on: model, origin: .swipeConfirmation)
+    }
+
+    func performRowDecision(_ action: LibraryDecisionAction, entryID: ItemID) {
+        model.performDecision(action, entryID: entryID, origin: .episodeRow)
     }
 
     private func leading(for row: LibraryRow) -> [LibrarySwipe] {
@@ -363,10 +375,10 @@ struct LibraryListView: View {
         switch item {
         case .removeFromLarder:
             confirming = .removeFromLarder(row.id)
-            model.journal?.note("confirmation-asked question=\"Remove from the Larder?\" entry=\(row.id.rawValue)")
+            model.journal?.note("confirmation-asked action=removeFromLarder entry=\(row.id.rawValue) method=swipeConfirmation")
         case .markCompleted:
             confirming = .markCompleted(row.id)
-            model.journal?.note("confirmation-asked question=\"Mark completed?\" entry=\(row.id.rawValue)")
+            model.journal?.note("confirmation-asked action=markDone entry=\(row.id.rawValue) method=swipeConfirmation")
         case .download: model.performMediaAction(.request, entryID: row.id)
         case .play, .pause: onPlay?(row)
         }

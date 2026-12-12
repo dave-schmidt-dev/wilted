@@ -1,4 +1,6 @@
+import AVFoundation
 import Foundation
+import WiltedDomain
 import WiltedLibrary
 import XCTest
 @testable import WiltediOS
@@ -118,6 +120,71 @@ final class LibraryPlayerSpeechEOFTests: XCTestCase {
         XCTAssertEqual(finishes, 1)
     }
 
+    func testLiveDecoderPrematureEOFCannotBeConsumedByHeldBulletinRun() async throws {
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("speech-eof-live-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let file = try makeSilentWAV(in: scratch, named: "speech-live.wav", seconds: 100)
+        let monotonic = TestMonotonicClock()
+        let wallClock = InterruptionTestClock()
+        let engine = LibraryAudioEngine(monotonicNow: { monotonic.now })
+        let speaker = StubSpeaker()
+        let player = LibraryPlayer(
+            engine: engine, session: InterruptionSession(), nowPlaying: InterruptionNowPlaying(),
+            remoteCommands: InterruptionRemote(), sessionEvents: InterruptionEvents(), tickInterval: .seconds(3600))
+        let revision = try RevisionID(rawValue: "rev-1")
+        let controller = LibraryInterruptionController(
+            player: player,
+            dependencies: .init(
+                speaker: speaker,
+                preferences: LibraryInterruptionPreferences(defaults: defaults),
+                fetchBulletins: { headlineChannel() },
+                makeMonitor: { _ in StubMonitor() },
+                location: LibraryLocationProvider(manager: InterruptionLocationManager()),
+                adBreakSeams: { _, _ in [42.5] },
+                revision: { _ in revision },
+                now: { wallClock.now },
+                isForeground: { true },
+                sleep: { _ in try await Task.sleep(for: .seconds(3600)) }))
+
+        var finishes = 0
+        player.onFinished = { _, _ in finishes += 1 }
+        let liveItem = LibraryPlayer.Item(
+            entryID: try ItemID(rawValue: "live-speech-entry"), title: "Episode", showTitle: "Show", fileURL: file)
+        XCTAssertTrue(player.start(liveItem, at: 42))
+        await waitUntil { controller.hasRevision }
+        player.position = 42
+        await controller.syncTick()
+
+        monotonic.advance(0.75)
+        wallClock.advance(0.75)
+        try XCTUnwrap(engine.decoderForTesting).currentTime = 42.75
+        player.position = 42.75
+        XCTAssertTrue(player.isHoldingForSpeech)
+
+        let heldDecoder = try XCTUnwrap(engine.decoderForTesting)
+        monotonic.advance(180)
+        heldDecoder.stop()
+        heldDecoder.currentTime = 0
+        try XCTUnwrap(heldDecoder.delegate).audioPlayerDidFinishPlaying?(heldDecoder, successfully: true)
+        await drainMainActor()
+
+        XCTAssertTrue(player.isHoldingForSpeech)
+        XCTAssertNil(player.deferredSpeechEOF)
+        XCTAssertEqual(player.position, 42.75, accuracy: 0.25)
+        XCTAssertEqual(finishes, 0)
+
+        speaker.completeSpeech()
+        await drainMainActor()
+        XCTAssertFalse(player.isHoldingForSpeech)
+        XCTAssertEqual(player.status, .playing)
+        XCTAssertTrue(engine.isPlaying)
+        XCTAssertEqual(player.position, 42.75, accuracy: 0.25)
+        XCTAssertEqual(finishes, 0)
+        player.stop()
+    }
+
     private func twoHeadlineChannel() -> LibraryBulletins {
         try! LibraryBulletins(
             alertsEnabled: false, headlinesEnabled: true,
@@ -152,7 +219,4 @@ final class LibraryPlayerSpeechEOFTests: XCTestCase {
         XCTAssertTrue(condition(), file: file, line: line)
     }
 
-    private func drainMainActor() async {
-        await Task { @MainActor in }.value
-    }
 }

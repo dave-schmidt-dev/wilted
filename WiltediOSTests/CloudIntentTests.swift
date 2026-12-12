@@ -7,6 +7,27 @@ import XCTest
 
 @MainActor
 final class CloudIntentTests: XCTestCase {
+    func testCloudDecisionJournalRecordsOnlyTheMethodThatQueuedEachIntent() async throws {
+        let rig = try await CloudJourneyRig.make(episodeIDs: ["cloud-a", "cloud-b"])
+        defer { rig.tearDown() }
+        let journalURL = rig.root.appendingPathComponent("decisions.log")
+        rig.model.journal = LibraryJournal(url: journalURL, logLine: { _ in })
+        let completed = rig.episodeID("cloud-a")
+        let removed = rig.episodeID("cloud-b")
+        await rig.api.setOnline(false)
+        await rig.model.decide(.markDone, entryID: completed, requiresOffer: false, silent: true, origin: .markPlayedOut)
+        await rig.model.decide(.markDone, entryID: completed, requiresOffer: false, origin: .voiceTarget)
+        await rig.model.decide(.removeFromLarder, entryID: removed, requiresOffer: false, origin: .episodeRow)
+        let lines = try String(contentsOf: journalURL, encoding: .utf8).split(separator: "\n")
+            .filter { $0.contains("decision-begun") }
+        XCTAssertEqual(lines.count, 2)
+        XCTAssertTrue(lines.first?.hasSuffix(
+            "action=markDone item=\(PlaybackJournalRecord.itemTag(completed)) method=markPlayedOut silent=true") == true)
+        XCTAssertTrue(lines.last?.hasSuffix(
+            "action=removeFromLarder item=\(PlaybackJournalRecord.itemTag(removed)) method=episodeRow silent=false") == true)
+        XCTAssertFalse(lines.contains { $0.contains("cloud-a") || $0.contains("cloud-b") || $0.contains("voiceTarget") })
+    }
+
     func testPendingCompletionAndRemovalHideStaleMacRowsThenReplayAndRejectByRevision() async throws {
         let rig = try await CloudJourneyRig.make(episodeIDs: ["cloud-a", "cloud-b"])
         defer { rig.tearDown() }

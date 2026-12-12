@@ -130,26 +130,41 @@ public enum PlaybackJournalPrivacy {
         "bulletin-resume", "stop", "start", "play", "playback-stop", "audio-session",
         "remote-command", "start-request", "finished-here", "remote-resume", "voice-action",
         "decision-cancelled", "decision-applied", "decision-declined", "decision-forgotten",
-        "decision-pending-on-mac", "decision-begun", "decision-sent", "decision-send-failed",
-        "voice-action-outcome", "auto-continue"
+        "decision-pending-on-mac", "decision-begun", "decision-sent", "decision-send-failed", "decision-save-failed",
+        "voice-action-outcome", "auto-continue", "decoder-finish"
     ]
     private static let stringValues: [String: Set<String>] = [
-        "action": ["remember", "forget", "markDone", "markCompleted", "skip", "pick", "remove"],
-        "command": ["play", "pause", "toggle", "next", "previous", "seek", "skip-back", "skip-forward"],
+        "action": [
+            "remember", "forget", "markDone", "markCompleted", "removeFromLarder",
+            "restore", "reorder", "decideNewEpisode", "keep", "skip", "pick", "remove"
+        ],
+        "command": [
+            "play", "pause", "toggle", "togglePlayPause", "next", "previous", "seek",
+            "skip-back", "skip-forward", "skipForward", "skipBackward", "setRate",
+            "beginSeeking", "endSeeking"
+        ],
         "event": ["interruption-began", "interruption-ended", "route-lost"],
         "failure": ["audio-session", "engine-refused", "unreadable-file", "unknown"],
         "kind": ["toggle", "select", "continue-from-mac", "remote", "queue"],
+        "method": [
+            "audioPlayerDidFinishPlaying", "markPlayedOut", "voiceTarget", "episodeRow",
+            "swipeConfirmation", "playerControls", "episodeDetail", "restoreCompletion", "chooseNewEpisode", "unknown"
+        ],
+        "choice": ["keep", "skip"],
         "outcome": ["started", "skipped", "failed", "handled", "done", "nothing-to-resume"],
         "position-source": ["zero", "own", "other-device", "mac", "phone", "unknown"],
         "reason": ["replaced", "pause", "interruption", "routeLost", "route-loss", "withdraw", "unload", "natural-end", "fail", "finished-here", "audio-session", "engine-refused", "playback-no-longer-active"],
         "pause-reason": ["direct", "interruption", "routeLost", "relinquish", "remote"],
-        "result": ["handled", "failed", "resumed", "nothing-to-resume", "already-loaded", "start-under-way", "paused", "started"],
+        "result": [
+            "handled", "failed", "resumed", "nothing-to-resume", "already-loaded",
+            "start-under-way", "paused", "started", "accepted", "premature", "stale"
+        ],
         "trigger": [
             "queue-removed", "remote", "finished-here", "explicit-stop", "eligibility-changed",
             "media-unavailable", "media-not-prepared", "media-revoked", "account-unavailable",
             "account-changed", "playback-admission-denied", "seek-admission-denied"
         ],
-        "why": ["finished-here", "user"]
+        "why": ["finished-here", "user", "declined", "library-shows-it", "applied-wait-over"]
     ]
     private static let booleanKeys: Set<String> = [
         "autoplay", "loaded", "playback-intended", "engine-playing", "speech-hold",
@@ -173,6 +188,8 @@ public enum PlaybackJournalPrivacy {
                 fields.append("item=\(PlaybackJournalRecord.itemTag(id))")
             } else if key == "position", let number = Double(value), number.isFinite, number >= 0 {
                 fields.append("position=\(String(format: "%.1f", number))")
+            } else if key == "duration", let number = Double(value), number.isFinite, number >= 0 {
+                fields.append("duration=\(String(format: "%.1f", number))")
             } else if key == "epoch", let number = Int(value), number >= 0 {
                 fields.append("epoch=\(number)")
             } else if booleanKeys.contains(key), value == "true" || value == "false" {

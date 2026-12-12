@@ -235,10 +235,17 @@ extension LocalLibraryStore {
         return urls
     }
 
+    /// A refresh keeps the creation date that identifies this episode in completion receipts.
+    /// A dismissal placeholder has no source episode yet, even if its feed is already known.
     static func apply(
         _ episode: PodcastEpisode,
         to record: LocalLibrarySchemaV13Models.PodcastEpisodeRecord
     ) throws {
+        let isDismissalPlaceholder = record.feedURL == LocalLibrarySchemaV13Models.dismissalPlaceholderURL
+            && record.enclosureURL == record.feedURL
+        let preservesGeneration = !isDismissalPlaceholder
+            && record.id == episode.itemID.rawValue
+            && record.feedID == episode.feedID.rawValue
         record.feedID = episode.feedID.rawValue
         record.feedURL = episode.feedURL.absoluteString
         record.rssGUID = episode.rssGUID
@@ -252,7 +259,9 @@ extension LocalLibraryStore {
         record.artworkURL = episode.artworkURL?.absoluteString
         record.transcriptSources = try LocalLibrarySchemaV13Models.PodcastEpisodeRecord.encode(episode.transcriptSources)
         record.notes = episode.notes
-        record.createdAt = episode.createdAt.date
+        if !preservesGeneration {
+            record.createdAt = episode.createdAt.date
+        }
     }
 
 }

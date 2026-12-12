@@ -284,4 +284,145 @@ extension LocalLibraryStoreTests {
         XCTAssertEqual(retiredAfterNewEOF, .retired, "A newer genuine EOF supersedes the old Restore choice")
     }
 
+    func testSealedManualCompletionRestoresAcrossMetadataRefreshWithUpdatedTitleAndProvenance() async throws {
+        for useBulkRefresh in [true, false] {
+            let url = makeURL()
+            defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+            let (feed, episode) = try podcastValues()
+            var store = try LocalLibraryStore(url: url)
+            try await store.save(feed: feed)
+            try await store.save(subscription: PodcastSubscription(feedID: feed.itemID, subscribedAt: feed.createdAt))
+            if useBulkRefresh {
+                _ = try await store.savePodcastEpisodes([episode], admission: .backfill)
+            } else {
+                try await store.save(episode: episode)
+            }
+            let revision = try podcastRevision(itemID: episode.itemID, id: "refresh-retained", hashDigit: "b")
+            let audio = url.deletingLastPathComponent().appendingPathComponent("refresh-retained.m4a")
+            try Data(repeating: 7, count: Int(revision.byteCount)).write(to: audio)
+            try await store.finalizePodcastDownload(revision: revision, mediaURL: audio,
+                download: completedPodcastDownload(episodeID: episode.itemID, revision: revision, mediaURL: audio))
+            let priorListening = PodcastListeningState(episodeID: episode.itemID, completedAt: nil,
+                lastRevisionID: revision.revisionID, updatedAt: episode.createdAt)
+            let playback = try PlaybackState(itemID: episode.itemID, revisionID: revision.revisionID,
+                sessionID: "refresh-progress", sequence: 1, positionSeconds: 37, durationSeconds: 90,
+                completed: false, intent: .progress, deviceID: "fixture-mac", updatedAt: episode.createdAt)
+            try await store.saveListening(priorListening)
+            try await store.save(playback: playback)
+            let before = try ItemID(rawValue: "refresh-before"), after = try ItemID(rawValue: "refresh-after")
+            let expectedQueue = try PodcastQueueState(episodeIDs: [before, episode.itemID, after],
+                currentEpisodeID: episode.itemID)
+            try await store.replacePodcastQueue(expectedQueue, addedAt: episode.createdAt)
+            let expectedEntries = try await store.queue()
+            let finishedAt = Timestamp(episode.createdAt.date.addingTimeInterval(100))
+            let completion = try await store.manuallyCompleteEpisodes([episode.itemID], at: finishedAt,
+                localNow: finishedAt.date)
+            let sealed = try await store.sealExpiredManualCompletions(at: finishedAt.date.addingTimeInterval(10))
+            XCTAssertEqual(completion.committed, [episode.itemID])
+            XCTAssertEqual(sealed, [feed.itemID])
+            store = try LocalLibraryStore(url: url)
+            let refreshAt = Timestamp(finishedAt.date.addingTimeInterval(60))
+            let refreshed = try PodcastEpisode(itemID: episode.itemID, feedID: episode.feedID,
+                feedURL: episode.feedURL, rssGUID: episode.rssGUID,
+                title: "Episode One Refreshed", author: episode.author, publishedTime: episode.publishedTime,
+                enclosureURL: episode.enclosureURL, enclosureMediaType: episode.enclosureMediaType,
+                enclosureByteCount: episode.enclosureByteCount, durationSeconds: 125,
+                artworkURL: episode.artworkURL, notes: "Updated notes", createdAt: refreshAt)
+            if useBulkRefresh {
+                let admission = try await store.savePodcastEpisodes([refreshed], admission: .incremental)
+                XCTAssertEqual(admission.saved, [episode.itemID])
+                XCTAssertTrue(admission.newlyAdmitted.isEmpty)
+            } else {
+                try await store.save(episode: refreshed)
+            }
+            let restoredAt = refreshAt.date.addingTimeInterval(30)
+            if useBulkRefresh {
+                let restored = try await store.restoreEpisodes([episode.itemID], at: restoredAt)
+                XCTAssertEqual(restored.committed, [episode.itemID])
+            } else {
+                let restored = try await store.restoreManualCompletion(episode.itemID, at: restoredAt)
+                XCTAssertEqual(restored, true)
+            }
+            let stored = try await store.podcastEpisode(for: episode.itemID)
+            let queueState = try await store.podcastQueueState()
+            let queueEntries = try await store.queue()
+            let listening = try await store.listeningState(for: episode.itemID)
+            let savedPlayback = try await store.playbackState(for: episode.itemID, revisionID: revision.revisionID)
+            let decision = try await store.episodeDecision(for: episode.itemID)
+            let removal = try await store.removalKind(for: episode.itemID)
+            XCTAssertEqual(stored?.title, "Episode One Refreshed")
+            XCTAssertEqual(stored?.notes, "Updated notes")
+            XCTAssertEqual(stored?.durationSeconds, 125)
+            XCTAssertEqual(stored?.createdAt, episode.createdAt)
+            XCTAssertEqual(queueState, expectedQueue)
+            XCTAssertEqual(queueEntries, expectedEntries)
+            XCTAssertEqual(listening, priorListening)
+            XCTAssertEqual(savedPlayback, playback)
+            XCTAssertEqual(decision, EpisodeDecisionRecord(episodeID: episode.itemID, decision: .keep,
+                source: .manual, ruleID: nil, decidedAt: Timestamp(restoredAt)))
+            XCTAssertNil(removal)
+        }
+    }
+
+    func testRecreatedAndReplacedEpisodesReceiveFreshGenerationsAndFenceStaleCompletionReceipts() async throws {
+        let url = makeURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let (feed, episode) = try podcastValues()
+        var store = try LocalLibraryStore(url: url)
+        try await store.save(feed: feed)
+        try await store.save(subscription: PodcastSubscription(feedID: feed.itemID, subscribedAt: feed.createdAt))
+        let priorListening = PodcastListeningState(episodeID: episode.itemID, completedAt: nil,
+            lastRevisionID: try RevisionID(rawValue: "stale-generation-rev"), updatedAt: episode.createdAt)
+        try await store.save(episode: episode)
+        try await store.saveListening(priorListening)
+        let before = try ItemID(rawValue: "replacement-before"), after = try ItemID(rawValue: "replacement-after")
+        try await store.replacePodcastQueue(PodcastQueueState(episodeIDs: [before, episode.itemID, after],
+            currentEpisodeID: episode.itemID), addedAt: episode.createdAt)
+        let finishedAt = Timestamp(episode.createdAt.date.addingTimeInterval(100))
+        let completion = try await store.manuallyCompleteEpisodes([episode.itemID], at: finishedAt, localNow: finishedAt.date)
+        let operationID = try XCTUnwrap(completion.operationID)
+        let removed = try await store.unsubscribeFromPodcast(feedID: feed.itemID)
+        XCTAssertEqual(removed, 1)
+        let recreatedAt = Timestamp(finishedAt.date.addingTimeInterval(120))
+        try await store.save(feed: PodcastFeed(itemID: feed.itemID, canonicalURL: feed.canonicalURL,
+            title: feed.title, author: feed.author, artworkURL: feed.artworkURL, createdAt: recreatedAt))
+        try await store.save(subscription: PodcastSubscription(feedID: feed.itemID, subscribedAt: recreatedAt))
+        let replacement = try PodcastEpisode(itemID: episode.itemID, feedID: episode.feedID,
+            feedURL: episode.feedURL, rssGUID: episode.rssGUID,
+            title: "Episode One Recreated", author: episode.author, publishedTime: episode.publishedTime,
+            enclosureURL: episode.enclosureURL, enclosureMediaType: "audio/mpeg", createdAt: recreatedAt)
+        let admitted = try await store.savePodcastEpisodes([replacement], admission: .backfill)
+        let retired = try await store.retireEpisodes([episode.itemID], at: finishedAt, asOwnerChoice: true)
+        XCTAssertEqual(admitted.newlyAdmitted, [episode.itemID])
+        XCTAssertEqual(retired.committed, [episode.itemID])
+        let undone = try await store.undoManualCompletion(operationID, at: finishedAt.date.addingTimeInterval(5))
+        XCTAssertTrue(undone.committed.isEmpty)
+        XCTAssertEqual(undone.unresolved, [episode.itemID])
+        _ = try await store.sealExpiredManualCompletions(at: finishedAt.date.addingTimeInterval(10))
+        store = try LocalLibraryStore(url: url)
+        let restoredAt = recreatedAt.date.addingTimeInterval(30)
+        let receiptRestore = try await store.restoreManualCompletion(episode.itemID, at: restoredAt)
+        let plainRestore = try await store.restoreEpisode(episode.itemID, at: restoredAt)
+        let recreatedStored = try await store.podcastEpisode(for: episode.itemID)
+        let queueAfter = try await store.podcastQueueState()
+        let listeningAfter = try await store.listeningState(for: episode.itemID)
+        XCTAssertNil(receiptRestore)
+        XCTAssertTrue(plainRestore)
+        XCTAssertEqual(recreatedStored?.createdAt, recreatedAt)
+        XCTAssertEqual(queueAfter.episodeIDs, [before, after])
+        XCTAssertNil(queueAfter.currentEpisodeID)
+        XCTAssertEqual(listeningAfter?.completedAt, finishedAt)
+        let unseenURL = URL(string: "https://podcasts.example.test/audio/unseen.mp3")!
+        let unseenID = try ItemID.derivePodcastEpisode(feedURL: feed.canonicalURL, rssGUID: "unseen", enclosureURL: unseenURL)
+        _ = try await store.dismissPodcastEpisode(unseenID, at: episode.createdAt)
+        try await store.save(episode: PodcastEpisode(itemID: unseenID, feedID: feed.itemID, feedURL: feed.canonicalURL,
+            rssGUID: "unseen", title: "Placeholder Replaced", enclosureURL: unseenURL,
+            enclosureMediaType: "audio/mpeg", createdAt: recreatedAt))
+        let replacedPlaceholder = try await store.podcastEpisode(for: unseenID)
+        XCTAssertEqual(replacedPlaceholder?.createdAt, recreatedAt)
+        let knownFeed = LocalLibrarySchemaV13Models.PodcastEpisodeRecord(placeholderForDismissalID: episode.itemID.rawValue,
+            feedID: feed.itemID.rawValue, title: nil, dismissedAt: finishedAt.date)
+        try LocalLibraryStore.apply(replacement, to: knownFeed)
+        XCTAssertEqual(knownFeed.createdAt, recreatedAt.date, "A migrated dismissal can already have the same feed ID")
+    }
 }

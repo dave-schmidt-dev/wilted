@@ -131,7 +131,7 @@ final class LibraryPlayer: ObservableObject {
     /// The speed a newly started item takes; nil leaves the player's current speed alone.
     private var defaultRate: Double?
     /// Settings: whether a finished item tells `onFinished`, which lets the app pick the next one.
-    private var autoPlayNext = true
+    private(set) var autoPlayNext = true
     /// Called with the entry that just played to its end and whether "Auto-play next episode" is on.
     /// Never called for a pause, a stop, a seek away from the end or a superseded load.
     var onFinished: ((ItemID, _ autoPlayNext: Bool) -> Void)?
@@ -145,7 +145,7 @@ final class LibraryPlayer: ObservableObject {
     private(set) var storyAutoStartEpoch: UInt64 = 0
     var onStoryQueueRearm: (@MainActor (UInt64) -> Void)?
     var onStoryQueueHold: (@MainActor (UInt64) -> Void)?
-    private var autoPausedAt: (generation: UInt64, transportCount: Int)?
+    var autoPausedAt: (generation: UInt64, transportCount: Int)?
     var admissionEpoch: UInt64 = 0
     var admissionTask: Task<Void, Never>?
     var authorizePlayback: (@MainActor (Item) async -> Bool)?
@@ -198,7 +198,9 @@ final class LibraryPlayer: ObservableObject {
     /// Shared with same-module extensions so all explicit resumes clear one stop observation.
     let engineStopGrace: Duration
     var engineStoppedAt: ContinuousClock.Instant?
-    private var loadGeneration: UInt64 = 0
+    private(set) var loadGeneration: UInt64 = 0
+    private(set) var previousGenerationEntry: (generation: UInt64, entryID: ItemID)?
+    var consumedSpeechEOFRun: (generation: UInt64, runID: UInt64)?
     var playbackRunID: UInt64?
     private var nextPlaybackRunID: UInt64 = 0
     var speechHeldRunID: UInt64?
@@ -253,7 +255,11 @@ final class LibraryPlayer: ObservableObject {
         self.engineStopGrace = engineStopGrace
         self.remoteSeekSleep = remoteSeekSleep
         self.remoteSeekNow = remoteSeekNow
-        if let completing = engine as? any LibraryRunAwareCompletingAudioEngine {
+        if let guarded = engine as? any LibraryDecoderGuardedAudioEngine {
+            guarded.installDecoderFinishHandler { [weak self] event in
+                Task { @MainActor in self?.handleDecoderFinish(event) }
+            }
+        } else if let completing = engine as? any LibraryRunAwareCompletingAudioEngine {
             completing.installCompletionHandler { [weak self] generation, runID, successfully in
                 Task { @MainActor in
                     self?.engineFinished(generation: generation, playbackRunID: runID, successfully: successfully)
@@ -302,15 +308,16 @@ final class LibraryPlayer: ObservableObject {
         transportCount &+= 1; cancelAdmission()
         if !automatic { rearmStoryQueueForExplicitStart() }
         stopTicking()
+        consumedSpeechEOFRun = nil
         deferredSpeechEOF = nil
         invalidatePlaybackRun()
         resumeAfterInterruption = false
         // "End of this episode" belongs to the episode it was set on, not to whatever plays next.
         if self.item?.entryID != item.entryID { stopsAfterCurrentItem = false }
         if let outgoing = self.item {
-            let outgoingTime = holdsOwnPosition || engineStopPending || speechHold != nil ? position : engine.currentTime
-            let outgoingPosition = duration > 0 ? min(max(0, outgoingTime), duration) : max(0, outgoingTime)
+            let outgoingPosition = crediblePlayhead
             position = outgoingPosition
+            previousGenerationEntry = (loadGeneration, outgoing.entryID)
             onWillReplaceItem?(outgoing.entryID, outgoingPosition)
         }
         loadGeneration &+= 1
@@ -378,7 +385,8 @@ final class LibraryPlayer: ObservableObject {
         resumeAfterInterruption = false
         invalidatePlaybackRun()
         if status == .ended { engine.currentTime = 0 }
-        else if holdsOwnPosition || engineStopPending { engine.currentTime = position }
+        else if holdsOwnPosition { engine.currentTime = position }
+        else if engineStopPending { position = crediblePlayhead; engine.currentTime = position }
         engineStoppedAt = nil
         guard beginPlaybackRun() else { return fail(.engineRefused) }
         guard engine.play() else {
@@ -408,12 +416,12 @@ final class LibraryPlayer: ObservableObject {
         }
         guard item != nil else { return }
         accrueListening()
+        let pausedPosition = crediblePlayhead
         invalidatePlaybackRun()
-        let engineWasPlaying = engine.isPlaying
         engine.pause()
         stopTicking()
         lastAccrual = nil
-        if !holdsOwnPosition, engineWasPlaying { position = min(engine.currentTime, duration) }
+        if !holdsOwnPosition { position = pausedPosition }
         let cause: PlaybackJournalCause = switch reason {
         case "routeLost": .routeLoss
         case "interruption": .interruption
@@ -545,7 +553,9 @@ final class LibraryPlayer: ObservableObject {
         _ = cancelRemoteSeeking()
         stopsAfterCurrentItem = false
         guard item != nil || status != .idle else { return }
+        let unloadPosition = crediblePlayhead
         accrueListening()
+        consumedSpeechEOFRun = nil
         deferredSpeechEOF = nil
         invalidatePlaybackRun()
         engine.pause()
@@ -555,7 +565,7 @@ final class LibraryPlayer: ObservableObject {
         lastAccrual = nil
         resumeAfterInterruption = false
         if let item {
-            journal?.note("stop reason=unload trigger=\(reason.rawValue) entry=\(item.entryID.rawValue) position=\(String(format: "%.1f", position))")
+            journal?.note("stop reason=unload trigger=\(reason.rawValue) entry=\(item.entryID.rawValue) position=\(String(format: "%.1f", unloadPosition))")
         }
         item = nil
         status = .idle
@@ -587,60 +597,26 @@ final class LibraryPlayer: ObservableObject {
         publishNowPlaying()
     }
 
-    // MARK: Internals
-
-    private func engineFinished(generation: UInt64, playbackRunID callbackRunID: UInt64? = nil, successfully: Bool) {
-        guard generation == loadGeneration, item != nil else { return }
-        let isCurrentRun = callbackRunID == playbackRunID
-        let isSpeechHeldRun = callbackRunID == speechHeldRunID
-            && speechHeldRunTransportCount == transportCount
-        if engine is any LibraryRunAwareCompletingAudioEngine {
-            guard callbackRunID != nil, isCurrentRun || isSpeechHeldRun else { return }
-        }
-        guard successfully else {
-            playerLog.error("Engine completion reported failure for generation \(generation, privacy: .public)")
-            if status == .playing {
-                invalidatePlaybackRun()
-                status = .paused
-                stopTicking()
-                lastAccrual = nil
-                publishNowPlaying()
-            }
-            return
-        }
-        let completionRunID = callbackRunID ?? speechHeldRunID
-        let completionTransportCount = isSpeechHeldRun
-            ? speechHeldRunTransportCount ?? transportCount
-            : transportCount
-        let shouldAutoPlayNext = autoPlayNext && !stopsAfterCurrentItem
-        if speechHold != nil {
-            guard deferredSpeechEOF == nil else { return }
-            deferredSpeechEOF = DeferredSpeechEOF(
-                generation: generation, playbackRunID: completionRunID,
-                transportCount: completionTransportCount, shouldAutoPlayNext: shouldAutoPlayNext)
-            invalidatePlaybackRun()
-            return
-        }
-        if isSpeechHeldRun {
-            let deferred = DeferredSpeechEOF(
-                generation: generation, playbackRunID: completionRunID,
-                transportCount: completionTransportCount, shouldAutoPlayNext: shouldAutoPlayNext)
-            finishNaturalCompletion(deferred: deferred)
-            return
-        }
-        let isAutoPaused = status == .paused && autoPausedAt?.generation == generation && autoPausedAt?.transportCount == transportCount
-        guard status == .playing || isAutoPaused else { return }
+    func pauseForStoppedDecoder(at crediblePosition: TimeInterval?, pauseEngine: Bool) {
+        if let crediblePosition { position = crediblePosition }
         autoPausedAt = nil
-        if isRemoteSeeking {
-            position = min(max(0, engine.currentTime), duration)
-            _ = cancelRemoteSeeking()
-            return
-        }
-        finishNaturalCompletion()
+        engineStoppedAt = nil
+        invalidatePlaybackRun()
+        if pauseEngine { engine.pause() }
+        status = .paused
+        stopTicking()
+        lastAccrual = nil
+        publishNowPlaying()
     }
+
+    // MARK: Internals
 
     func finishNaturalCompletion(deferred: DeferredSpeechEOF? = nil) {
         stopTicking()
+        if engine is any LibraryDecoderGuardedAudioEngine {
+            let checkedDuration = engine.duration
+            if checkedDuration.isFinite, checkedDuration > 0, checkedDuration != duration { duration = checkedDuration }
+        }
         invalidatePlaybackRun()
         speechHeldRunID = nil
         speechHeldRunTransportCount = nil
@@ -672,6 +648,10 @@ final class LibraryPlayer: ObservableObject {
               let runID = speechHeldRunID,
               let completing = engine as? any LibraryRunAwareCompletingAudioEngine,
               completing.consumeSuccessfulCompletion(for: runID) else { return }
+        if engine is any LibraryDecoderGuardedAudioEngine {
+            consumedSpeechEOFRun = (loadGeneration, runID)
+            logDecoderFinish(result: .accepted, generation: loadGeneration, position: position, duration: duration)
+        }
         deferredSpeechEOF = DeferredSpeechEOF(
             generation: loadGeneration, playbackRunID: runID,
             transportCount: speechHeldRunTransportCount ?? transportCount,
@@ -718,7 +698,7 @@ final class LibraryPlayer: ObservableObject {
 
     func invalidatePlaybackRun() {
         playbackRunID = nil
-        (engine as? any LibraryRunAwareCompletingAudioEngine)?.setPlaybackRunID(nil)
+        _ = (engine as? any LibraryRunAwareCompletingAudioEngine)?.setPlaybackRunID(nil)
         speechHeldRunID = nil
         speechHeldRunTransportCount = nil
     }
