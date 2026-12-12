@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.11.4] - 2026-12-12
+
 ### Fixed
 
 - When a library update fails, the Mac error log now records the causes CloudKit supplies. The Mac also notes in Console when CloudKit acknowledges a previously pending update.
