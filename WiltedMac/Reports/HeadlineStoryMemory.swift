@@ -3,7 +3,7 @@ import Foundation
 /// Remembers the stories already read as headlines, so the same story from several news feeds is
 /// read once.
 ///
-/// Two headlines are the same story when they share at least three key words and those shared
+/// Spoken bulletins match stories when they share at least three key words and those shared
 /// words make up at least 60% of the shorter headline's key words. Key words are the headline's
 /// words in lower case, without accents or punctuation, minus common filler words, update markers
 /// and words shorter than three letters (numbers always count).
@@ -121,13 +121,29 @@ struct HeadlineStoryMemory: Equatable, Sendable {
         })
     }
 
+    /// Compare two headlines within one morning report. Spoken bulletins use matchIndex instead.
     static func isSameStory(_ a: String, _ b: String) -> Bool {
+        if a == b { return true }
         let aWords = keyWords(in: a)
         let bWords = keyWords(in: b)
         let shared = aWords.intersection(bWords).count
+        guard shared >= minimumSharedWords else { return false }
         let smaller = min(aWords.count, bWords.count)
-        return shared >= Self.minimumSharedWords
-            && Double(shared) >= Self.minimumSharedFraction * Double(smaller)
+        if Double(shared) >= minimumSharedFraction * Double(smaller) { return true }
+
+        // A live update or a video caption can dilute the overlap. Require a three-word phrase
+        // and another shared word, ignoring changing counts and folding -ia/-ian place names.
+        func terms(_ title: String, _ words: Set<String>) -> [String] {
+            tokens(in: title).filter { words.contains($0) && !$0.allSatisfy(\.isNumber) }.map {
+                $0.hasSuffix("ian") ? String($0.dropLast()) : $0
+            }
+        }
+        let left = terms(a, aWords)
+        let right = terms(b, bWords)
+        guard Set(left).intersection(right).count >= 4 else { return false }
+        return left.indices.dropFirst(2).contains { end in
+            right.contains(left[(end - 2)...end])
+        }
     }
 
     static func hasUpdateMarker(_ title: String) -> Bool {

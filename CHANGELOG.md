@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.11.6] - 2026-12-12
+
+### Fixed
+
+- Morning reports now group matching news articles, live updates and video headlines into one story, leaving room for other news.
+
 ## [0.11.5] - 2026-12-12
 
 ### Changed
