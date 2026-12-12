@@ -12,13 +12,18 @@ All notable changes to this project are documented in this file.
 ### Changed
 
 - During a feed handoff, the Mac reports when work pauses or a library change could not be saved. Playback progress is preserved.
-- The app now asks iOS for an hourly background library refresh while the iPhone is idle. iOS chooses whether and when to run it. Active and playback sync remain at 30 seconds. Idle push spacing and a connected paused CarPlay check remain five minutes.
-- On iPhone, Headlines sits collapsed at the bottom of the Larder. Open it to see up to three secondary story cards, notices, and the Recent headlines link. Spoken headline playback during episodes is unchanged. The Mac keeps its headline ticker outside the Larder.
 - The WiltedKit test suite checks for a local Docker endpoint, the pinned Linux image and verified wheels before building. Tests never pull images automatically.
 
 ### Fixed
 
 - On iPhone, switching episodes no longer briefly shows the previous episode’s playhead or marks the next episode finished.
+
+## [0.11.5] - 2026-12-12
+
+### Changed
+
+- The app now asks iOS for an hourly background library refresh while the iPhone is idle. iOS chooses whether and when to run it. Active and playback sync remain at 30 seconds. Idle push spacing and a connected paused CarPlay check remain five minutes.
+- On iPhone, Headlines sits collapsed at the bottom of the Larder. Open it to see up to three secondary story cards, notices, and the Recent headlines link. Spoken headline playback during episodes is unchanged. The Mac keeps its headline ticker outside the Larder.
 
 ## [0.11.4] - 2026-12-12
 
