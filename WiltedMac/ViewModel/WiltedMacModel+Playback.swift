@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import AppKit
 import os
+import WiltedLibrary
 
 #if canImport(WiltedProducer)
 import WiltedDomain
@@ -176,6 +177,11 @@ extension WiltedMacModel {
     }
 
 #if canImport(WiltedProducer)
+    struct PodcastRetirementOutcome: Equatable {
+        let message: String
+        let succeeded: Bool
+    }
+
     /// Retires the episode the listener just finished with, taking it off
     /// the Larder shelf without deleting it.
     ///
@@ -205,7 +211,7 @@ extension WiltedMacModel {
             try? await playback.removePodcastQueueEpisode(id)
             await refreshPodcastQueueState()
         }
-        podcastOperationMessage = await completeAndRetire(id)
+        podcastOperationMessage = await completeAndRetireOutcome(id)?.message
             ?? "\(finished.title) could not be marked finished."
         await reloadLibraryRows()
     }
@@ -216,14 +222,23 @@ extension WiltedMacModel {
     /// split out to the callers that can safely do it.
     @discardableResult
     func completeAndRetire(_ episodeID: ItemID) async -> String? {
+        await completeAndRetireOutcome(episodeID)?.message
+    }
+
+    func completeAndRetireOutcome(_ episodeID: ItemID) async -> PodcastRetirementOutcome? {
         guard let store, let episode = episodes.first(where: { $0.id == episodeID.rawValue }) else { return nil }
         do {
             try await store.retireEpisode(episodeID)
             hideEpisode(episode)
             await releaseWaitingEpisodesAfterRetirement(of: episode)
-            return "Finished \(episode.title)."
+            return PodcastRetirementOutcome(message: "Finished \(episode.title).", succeeded: true)
+        } catch let authorityError as PreparationAuthorityError where authorityError == .localWorkFrozen {
+            return PodcastRetirementOutcome(
+                message: "The library completion was not saved for \(episode.title). Return the feed to Local, then retry.",
+                succeeded: false
+            )
         } catch {
-            return "\(episode.title) could not be marked finished."
+            return PodcastRetirementOutcome(message: "\(episode.title) could not be marked finished.", succeeded: false)
         }
     }
 #endif

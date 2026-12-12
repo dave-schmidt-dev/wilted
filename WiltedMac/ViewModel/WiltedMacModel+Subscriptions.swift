@@ -311,12 +311,9 @@ extension WiltedMacModel {
         trackSubscriptionWrite { [weak self] in
             guard let self else { return }
             if wasPlaying { await self.stopPlaybackForRemovedEpisode() }
-            if await self.dismissEpisode(episode) == false {
-                self.podcastOperationMessage = "\(episode.title) could not be removed."
-            } else {
-                self.undoableRemoval = self.dismissedEpisodes.first { $0.id == episode.id }
-                await self.releaseWaitingEpisodes(feedIDs: Set([episode.feedID].compactMap { $0 }))
-            }
+            guard await self.dismissEpisode(episode) else { return }
+            self.undoableRemoval = self.dismissedEpisodes.first { $0.id == episode.id }
+            await self.releaseWaitingEpisodes(feedIDs: Set([episode.feedID].compactMap { $0 }))
         }
 #endif
     }
@@ -573,6 +570,9 @@ extension WiltedMacModel {
                         ? "Podcast episodes are up to date."
                         : "Added \(result.newEpisodeIDs.count) new episode\(result.newEpisodeIDs.count == 1 ? "" : "s")."
                 }
+                if result.authorityBlockedFeedCount > 0 {
+                    self.podcastOperationMessage = "Some podcast feeds are paused while cloud preparation holds them."
+                }
             } catch is CancellationError {
                 guard self.podcastRefreshOperationID == operationID,
                       requestID == nil || self.podcastSubscriptionRequestID == requestID else { return }
@@ -599,6 +599,18 @@ extension WiltedMacModel {
                       requestID == nil || self.podcastSubscriptionRequestID == requestID else { return }
                 self.podcastFeedDraftStatus = PodcastFeedIsNotArticleFeed.message
                 self.podcastOperationMessage = PodcastFeedIsNotArticleFeed.message
+            } catch PreparationAuthorityError.localWorkFrozen {
+                guard self.podcastRefreshOperationID == operationID,
+                      requestID == nil || self.podcastSubscriptionRequestID == requestID else { return }
+                let message = "This podcast feed is paused while cloud preparation holds it."
+                if subscribing { self.podcastFeedDraftStatus = message }
+                self.podcastOperationMessage = message
+            } catch is PreparationAuthorityError {
+                guard self.podcastRefreshOperationID == operationID,
+                      requestID == nil || self.podcastSubscriptionRequestID == requestID else { return }
+                let message = "Podcast refresh stopped because local ownership could not be verified."
+                if subscribing { self.podcastFeedDraftStatus = message }
+                self.podcastOperationMessage = message
             } catch {
                 guard self.podcastRefreshOperationID == operationID,
                       requestID == nil || self.podcastSubscriptionRequestID == requestID else { return }

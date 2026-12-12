@@ -53,6 +53,7 @@ extension LocalLibraryStore {
     func applyEpisodeAssociation(
         _ preview: PodcastEpisodeAssociationPreview, at: Timestamp = Timestamp(Date())
     ) throws -> PodcastEpisodeAssociation {
+        try requirePodcastFeedLocalAdmission(feedID: preview.confirmation.feedID)
         let context = ModelContext(container)
         context.autosaveEnabled = false
         defer { if context.hasChanges { context.rollback() } }
@@ -122,6 +123,7 @@ extension LocalLibraryStore {
             throw PodcastEpisodeAssociationError.staleVersion
         }
         let association = try Self.decodeAssociation(record)
+        try requirePodcastFeedLocalAdmission(feedID: association.feedID)
         guard try Self.encodeAssociationState(records) == preview.capturedAssociations,
               try captureAssociationMembers(association.memberIDs, feedID: association.feedID) == preview.capturedMembers else {
             throw PodcastEpisodeAssociationError.conflictingOwnerState
@@ -139,10 +141,8 @@ extension LocalLibraryStore {
         guard includingReversed else { return lookup.associations }
         let reversed = try context.fetch(FetchDescriptor<AssociationRecord>()).filter { !$0.isActive }
             .compactMap { record -> PodcastEpisodeAssociation? in
-                if let evidence = try? Self.decodeEpisodeAssociationEvidence(record.evidence),
-                   evidence.isPossibleDuplicateFlag {
-                    return nil
-                }
+                guard let evidence = try? Self.decodeEpisodeAssociationEvidence(record.evidence),
+                      evidence.isOwnerAssociation else { return nil }
                 do { return try Self.decodeAssociation(record) }
                 catch { EpisodeAssociationReadLookup.reportInvalid(record.associationID); return nil }
             }

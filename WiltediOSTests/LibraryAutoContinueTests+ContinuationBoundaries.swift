@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import WiltedDomain
 import WiltedLibrary
@@ -6,6 +7,21 @@ import XCTest
 
 @MainActor
 extension LibraryAutoContinueTests {
+    func testSwitchingEpisodesNeverPublishesOutgoingSecondsForTheNewEpisode() async throws {
+        let rig = try await makeRig(entries: ["a", "b"])
+        await start(rig, "a")
+        rig.player.seek(to: 123)
+        XCTAssertEqual(rig.player.position, 123)
+        let incoming = id("b")
+        let changes = rig.model.$progress.sink { progress in
+            XCTAssertEqual(progress[incoming]?.positionSeconds ?? 0, 0, "The new episode starts at zero")
+        }
+        defer { changes.cancel() }
+        await start(rig, "b")
+        XCTAssertEqual(rig.player.item?.entryID, incoming)
+        XCTAssertEqual(rig.player.position, 0)
+    }
+
     func testRouteLossAndUnchangedRefreshKeepUnfinishedLocalEpisodeListedAndResumable() async throws {
         let rig = try await makeRig(entries: ["car-unfinished"], autoPlayNext: false)
         let episodeID = id("car-unfinished")

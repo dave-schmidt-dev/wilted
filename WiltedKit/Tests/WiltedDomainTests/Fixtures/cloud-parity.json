@@ -1,0 +1,284 @@
+{
+  "fixtureVersion": 1,
+  "caseID": "cloud-catalog-parity-v1",
+  "operation": "cloudParity",
+  "description": "Synthetic RSS identity, catalog, range, and verified-media parity for two offline consumers.",
+  "input": {
+    "identityVectors": [
+      {
+        "name": "guid-canonical",
+        "feedURL": "HTTPS://PodcastS.Example.TEST:443/feed.xml?edition=main#current",
+        "xml": "<rss version=\"2.0\" xmlns:itunes=\"http://www.itunes.com/dtds/podcast-1.0.dtd\"><channel><item><guid isPermaLink=\"false\"> \nCafé Episode 1\t </guid><enclosure url=\"HTTPS://CDN.Example.TEST:443/audio/one.mp3?source=old#download\" type=\"audio/mpeg\"/><itunes:duration>42</itunes:duration></item></channel></rss>"
+      },
+      {
+        "name": "guid-churn",
+        "feedURL": "https://podcasts.example.test/feed.xml?edition=main",
+        "xml": "<rss version=\"2.0\" xmlns:podcast=\"http://www.itunes.com/dtds/podcast-1.0.dtd\"><channel><item><guid isPermaLink=\"false\"> Café Episode 1 </guid><enclosure url=\"https://cdn.example.test/audio/two.mp3?source=new\" type=\"audio/mpeg\"/><podcast:duration>42</podcast:duration></item></channel></rss>"
+      },
+      {
+        "name": "guid-other-feed",
+        "feedURL": "https://other.example.test/feed.xml?edition=main",
+        "xml": "<rss version=\"2.0\" xmlns:podcast=\"http://www.itunes.com/dtds/podcast-1.0.dtd\"><channel><item><guid isPermaLink=\"false\">Café Episode 1</guid><enclosure url=\"https://cdn.example.test/audio/one.mp3?source=old\" type=\"audio/mpeg\"/><podcast:duration>42</podcast:duration></item></channel></rss>"
+      },
+      {
+        "name": "fallback-one",
+        "feedURL": "HTTPS://PodcastS.Example.TEST:443/feed.xml?edition=main#current",
+        "xml": "<rss version=\"2.0\"><channel><item><enclosure url=\"HTTPS://CDN.Example.TEST:443/audio/fallback.mp3?token=old#old\" type=\"audio/mpeg\"/></item></channel></rss>"
+      },
+      {
+        "name": "fallback-churn",
+        "feedURL": "https://podcasts.example.test/feed.xml?edition=main",
+        "xml": "<rss version=\"2.0\"><channel><item><enclosure url=\"https://cdn.example.test/audio/fallback.mp3?token=new\" type=\"audio/mpeg\"/></item></channel></rss>"
+      },
+      {
+        "name": "query-changed",
+        "feedURL": "https://podcasts.example.test/feed.xml?edition=bonus",
+        "xml": "<rss version=\"2.0\" xmlns:podcast=\"http://www.itunes.com/dtds/podcast-1.0.dtd\"><channel><item><guid isPermaLink=\"false\">Café Episode 1</guid><enclosure url=\"https://cdn.example.test/audio/two.mp3?source=new\" type=\"audio/mpeg\"/><podcast:duration>42</podcast:duration></item></channel></rss>"
+      },
+      {
+        "name": "unicode-url",
+        "feedURL": "HTTPS://A.Example.TEST:443/café?a=é",
+        "xml": "<rss version=\"2.0\"><channel><item><guid isPermaLink=\"false\">unicode-url</guid><enclosure url=\"https://cdn.example.test/unicode.mp3\" type=\"audio/mpeg\"/></item></channel></rss>"
+      },
+      {
+        "name": "empty-query",
+        "feedURL": "https://a.example.test/empty?#x",
+        "xml": "<rss version=\"2.0\"><channel><item><guid isPermaLink=\"false\">empty-query</guid><enclosure url=\"https://cdn.example.test/empty.mp3\" type=\"audio/mpeg\"/></item></channel></rss>"
+      },
+      {
+        "name": "percent-ascii",
+        "feedURL": "https://a.example.test/c%2fX?name=hi&v=20#frag",
+        "xml": "<rss version=\"2.0\"><channel><item><guid isPermaLink=\"false\">percent-ascii</guid><enclosure url=\"https://cdn.example.test/percent.mp3\" type=\"audio/mpeg\"/></item></channel></rss>"
+      },
+      {
+        "name": "space-url",
+        "feedURL": "https://a.example.test/with space?a=x y",
+        "xml": "<rss version=\"2.0\"><channel><item><guid isPermaLink=\"false\">space-url</guid><enclosure url=\"https://cdn.example.test/space.mp3\" type=\"audio/mpeg\"/></item></channel></rss>"
+      },
+      {
+        "name": "fallback-unicode",
+        "feedURL": "https://podcasts.example.test/fallback-unicode",
+        "xml": "<rss version=\"2.0\"><channel><item><enclosure url=\"https://cdn.example.test/café.mp3?name=é\" type=\"audio/mpeg\"/></item></channel></rss>"
+      }
+,
+      {
+        "name": "punctuation-url",
+        "feedURL": "HTTPS://Punctuation.Example.TEST:0443/folder/quote\"<tag>?q=class[1]|name",
+        "xml": "<rss version=\"2.0\"><channel><item><guid isPermaLink=\"false\">punctuation-vector</guid><enclosure url=\"https://cdn.example.test/punctuation.mp3\" type=\"audio/mpeg\"/></item></channel></rss>"
+      }
+    ],
+    "articleFeedURL": "HTTPS://PodcastS.Example.TEST:443/feed.xml?edition=main#current",
+    "mediaExamples": {
+      "primary": {
+        "utf8": "WILTED synthetic audio v1\n",
+        "range": {
+          "start": 7,
+          "end": 15
+        }
+      },
+      "changed": {
+        "utf8": "WILTED synthetic audio v2\n",
+        "range": {
+          "start": 7,
+          "end": 15
+        }
+      }
+    },
+    "labelExamples": [
+      {
+        "state": "ready"
+      },
+      {
+        "state": "preparing"
+      }
+    ],
+    "catalog": {
+      "initial": {
+        "version": 1,
+        "identityVector": "guid-canonical",
+        "mediaExample": "primary",
+        "title": "Synthetic Show",
+        "label": "Ready",
+        "cues": [
+          {
+            "startSeconds": 12.5,
+            "endSeconds": 15.0,
+            "text": "Synthetic sponsor cue"
+          }
+        ]
+      },
+      "advanced": {
+        "version": 2,
+        "identityVector": "guid-churn",
+        "mediaExample": "primary",
+        "title": "Synthetic Show, revised feed",
+        "label": "Ready",
+        "cues": [
+          {
+            "startSeconds": 12.5,
+            "endSeconds": 15.0,
+            "text": "Synthetic sponsor cue"
+          }
+        ]
+      }
+    }
+  },
+  "expected": {
+    "identityVectors": [
+      {
+        "name": "guid-canonical",
+        "canonicalFeedURL": "https://podcasts.example.test/feed.xml?edition=main",
+        "feedID": "item-21e18a5455a59e92965f6d861c33cea5b948be7473a64ce800110b9599e1b2ae",
+        "itemID": "item-c7457cb9ffbc02cd2ab959b9f468a91b079c6dbd8e6a52b9bec87763a3e7ecae",
+        "normalizedGUID": "Café Episode 1",
+        "canonicalEnclosureURL": "https://cdn.example.test/audio/one.mp3?source=old"
+      },
+      {
+        "name": "guid-churn",
+        "canonicalFeedURL": "https://podcasts.example.test/feed.xml?edition=main",
+        "feedID": "item-21e18a5455a59e92965f6d861c33cea5b948be7473a64ce800110b9599e1b2ae",
+        "itemID": "item-c7457cb9ffbc02cd2ab959b9f468a91b079c6dbd8e6a52b9bec87763a3e7ecae",
+        "normalizedGUID": "Café Episode 1",
+        "canonicalEnclosureURL": "https://cdn.example.test/audio/two.mp3?source=new"
+      },
+      {
+        "name": "guid-other-feed",
+        "canonicalFeedURL": "https://other.example.test/feed.xml?edition=main",
+        "feedID": "item-e45e76864fc3bbe407c0bec1309aa1cc0376ca39fa604f3e9fa03f5f1d343bca",
+        "itemID": "item-e3439ad02b987fc3edb60d26a02ca964bc1a6e1c09f56def52e7c3bf6a257ea4",
+        "normalizedGUID": "Café Episode 1",
+        "canonicalEnclosureURL": "https://cdn.example.test/audio/one.mp3?source=old"
+      },
+      {
+        "name": "fallback-one",
+        "canonicalFeedURL": "https://podcasts.example.test/feed.xml?edition=main",
+        "feedID": "item-21e18a5455a59e92965f6d861c33cea5b948be7473a64ce800110b9599e1b2ae",
+        "itemID": "item-0f786cb23e92da5df4f324f49e00d8ac758cff1ef52ceed1b8ca990f4f82e5fa",
+        "normalizedGUID": null,
+        "canonicalEnclosureURL": "https://cdn.example.test/audio/fallback.mp3?token=old"
+      },
+      {
+        "name": "fallback-churn",
+        "canonicalFeedURL": "https://podcasts.example.test/feed.xml?edition=main",
+        "feedID": "item-21e18a5455a59e92965f6d861c33cea5b948be7473a64ce800110b9599e1b2ae",
+        "itemID": "item-7bf7237967cfbfb32b8c5e3255d85f181aa900a401892986c1c9403ee03082cf",
+        "normalizedGUID": null,
+        "canonicalEnclosureURL": "https://cdn.example.test/audio/fallback.mp3?token=new"
+      },
+      {
+        "name": "query-changed",
+        "canonicalFeedURL": "https://podcasts.example.test/feed.xml?edition=bonus",
+        "feedID": "item-097edbf1d89a5ee3818da9b5f4f2844309d0b996066835b44c2cecbe75da5775",
+        "itemID": "item-7462fb01e22a326ce2ee3ed5f6cc2d9d3902861a7e29bb26f7fe3462c76fcd4f",
+        "normalizedGUID": "Café Episode 1",
+        "canonicalEnclosureURL": "https://cdn.example.test/audio/two.mp3?source=new"
+      },
+      {
+        "name": "unicode-url",
+        "canonicalFeedURL": "https://a.example.test/caf%C3%A9?a=%C3%A9",
+        "feedID": "item-835eb0e66a5306f4f4ee25447312047ad06bbb93be0b397cf54b6b27a35e4216",
+        "itemID": "item-101c101c415dbd7aa111fdf38dc952fa18ebe2929b12a3fb9a21a9a4e3a0720c",
+        "normalizedGUID": "unicode-url",
+        "canonicalEnclosureURL": "https://cdn.example.test/unicode.mp3"
+      },
+      {
+        "name": "empty-query",
+        "canonicalFeedURL": "https://a.example.test/empty?",
+        "feedID": "item-e2a59ccf3efae82b5555affcb39eec69d194123163bc860eeb8e6ffc1e92a8dd",
+        "itemID": "item-b0037b1d624603206a885c415571c6da838c41eb0c601f6e439415670ab1d538",
+        "normalizedGUID": "empty-query",
+        "canonicalEnclosureURL": "https://cdn.example.test/empty.mp3"
+      },
+      {
+        "name": "percent-ascii",
+        "canonicalFeedURL": "https://a.example.test/c%2fX?name=hi&v=20",
+        "feedID": "item-d297c5a01e6965b443586bcad09a675f47627315464fca9e65808d09ce66c030",
+        "itemID": "item-1659ac1975463f0daad061ebdd435fd9e0ba6a5171b68337a5d5d0c37aa333c7",
+        "normalizedGUID": "percent-ascii",
+        "canonicalEnclosureURL": "https://cdn.example.test/percent.mp3"
+      },
+      {
+        "name": "space-url",
+        "canonicalFeedURL": "https://a.example.test/with%20space?a=x%20y",
+        "feedID": "item-97379dabcacf43cd44b3cf1f51d4f54e4e2c2ced3becf00c6516e1bfb046810a",
+        "itemID": "item-1303c97ce73760af8d1102d9ccc9fe079f2ba130650cff76187fc04641f789b7",
+        "normalizedGUID": "space-url",
+        "canonicalEnclosureURL": "https://cdn.example.test/space.mp3"
+      },
+      {
+        "name": "fallback-unicode",
+        "canonicalFeedURL": "https://podcasts.example.test/fallback-unicode",
+        "feedID": "item-b711bb35bbded0ce970e2cb2a1d1838f44fa743300015e36a68b225755b7b687",
+        "itemID": "item-8fc0748e6c8ff609ac63293826d14b62ac27fcd4a01a684b15a158d219d6b028",
+        "normalizedGUID": null,
+        "canonicalEnclosureURL": "https://cdn.example.test/caf%C3%A9.mp3?name=%C3%A9"
+      }
+,
+      {
+        "name": "punctuation-url",
+        "canonicalFeedURL": "https://punctuation.example.test/folder/quote%22%3Ctag%3E?q=class%5B1%5D%7Cname",
+        "feedID": "item-399ef9f852d51c5b218499d8c209cb7fe260d2ca5417b83e1f164f89dfdef76c",
+        "itemID": "item-697c0df51cbe5a38f97991c02de11e2f063b909915504a8c162a4fe170f68630",
+        "normalizedGUID": "punctuation-vector",
+        "canonicalEnclosureURL": "https://cdn.example.test/punctuation.mp3"
+      }
+    ],
+    "labelExamples": [
+      {
+        "state": "ready",
+        "label": "Ready"
+      },
+      {
+        "state": "preparing",
+        "label": "Preparing"
+      }
+    ],
+    "namespace": {
+      "articleFeedID": "item-b4a78a734530944fee55417be92e549fe680bc577620f142e7f71e8717dfb960",
+      "podcastFeedID": "item-21e18a5455a59e92965f6d861c33cea5b948be7473a64ce800110b9599e1b2ae",
+      "articleEnclosureID": "item-b35164fd0c457893ecbec5428db87f2ded99115514aa92e8a2885b2f05256196"
+    },
+    "mediaExamples": {
+      "primary": {
+        "byteCount": 26,
+        "contentHash": "sha256:6b55a79a3c956864cb325fa3c37e353a1bcbdf74225a62a7a0e9d1a35a69e67a",
+        "revisionID": "rev-ec050b0282cb532df8543fb7d40b8cf9976b6431601b4efb54bcbff2ce7eefaf",
+        "range": {
+          "start": 7,
+          "end": 15,
+          "base64": "c3ludGhldGlj"
+        }
+      },
+      "changed": {
+        "byteCount": 26,
+        "contentHash": "sha256:2031c05bdd56b28b368b2b0e4b0c83724b92a7b80159f2e24ecbc6b6237ea3ff",
+        "revisionID": "rev-fcc98f65068fd7f659e857db84939332a550ad8497d92acf597061e1f8ce6467",
+        "range": {
+          "start": 7,
+          "end": 15,
+          "base64": "c3ludGhldGlj"
+        }
+      }
+    },
+    "catalog": {
+      "latestVersion": 2,
+      "itemID": "item-c7457cb9ffbc02cd2ab959b9f468a91b079c6dbd8e6a52b9bec87763a3e7ecae",
+      "revisionID": "rev-ec050b0282cb532df8543fb7d40b8cf9976b6431601b4efb54bcbff2ce7eefaf",
+      "title": "Synthetic Show, revised feed",
+      "label": "Ready",
+      "cues": [
+        {
+          "startSeconds": 12.5,
+          "endSeconds": 15.0,
+          "text": "Synthetic sponsor cue"
+        }
+      ],
+      "renderCount": 1
+    },
+    "rejections": {
+      "corruptBytes": true,
+      "invalidRange": true,
+      "staleRevision": true
+    }
+  }
+}

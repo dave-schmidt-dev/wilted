@@ -40,6 +40,7 @@ extension LocalLibraryStore {
         until nextEligibleAt: Timestamp, reason: WorkTicketDeferralReason,
         at now: Timestamp = Timestamp(Date())
     ) throws -> WorkTicket? {
+        try requirePodcastEpisodeLocalAdmission(episodeID: ItemID(rawValue: subjectID))
         let context = ModelContext(container)
         let id = "\(WorkTicketKind.podcastPreparation.rawValue)|\(subjectID)"
         guard let record = try workTicketRecord(id: id, in: context),
@@ -94,6 +95,7 @@ extension LocalLibraryStore {
         subjectID: String, requestSequence: Int, attemptCount: Int,
         at now: Timestamp = Timestamp(Date())
     ) throws -> WorkTicket? {
+        try requirePodcastEpisodeLocalAdmission(episodeID: ItemID(rawValue: subjectID))
         let context = ModelContext(container)
         guard !Task.isCancelled,
               !(try Self.pendingPossibleDuplicateHeldIDs(in: context)).contains(subjectID) else { return nil }

@@ -58,20 +58,31 @@ public struct PodcastEpisodePossibleDuplicateEvidence: Codable, Equatable, Senda
 enum EpisodeAssociationEvidence: Codable, Equatable, Sendable {
     case ownerConfirmed(PodcastEpisodePairConfirmation)
     case pendingPossibleDuplicate(PodcastEpisodePossibleDuplicateEvidence)
+    case explicitlyDifferent(PodcastEpisodePossibleDuplicateEvidence)
 
     var isPossibleDuplicateFlag: Bool {
         if case .pendingPossibleDuplicate = self { true } else { false }
+    }
+
+    var isOwnerAssociation: Bool {
+        if case .ownerConfirmed = self { true } else { false }
+    }
+
+    var isExplicitDifferentDecision: Bool {
+        if case .explicitlyDifferent = self { true } else { false }
     }
 
     private enum CodingKeys: String, CodingKey {
         case kind
         case ownerConfirmation
         case pendingPossibleDuplicate
+        case explicitDifferent
     }
 
     private enum Kind: String, Codable {
         case ownerConfirmed
         case pendingPossibleDuplicate
+        case explicitlyDifferent
     }
 
     static func decode(_ data: Data) throws -> EpisodeAssociationEvidence {
@@ -97,6 +108,9 @@ enum EpisodeAssociationEvidence: Codable, Equatable, Sendable {
         case .pendingPossibleDuplicate(let evidence):
             try container.encode(Kind.pendingPossibleDuplicate, forKey: .kind)
             try container.encode(evidence, forKey: .pendingPossibleDuplicate)
+        case .explicitlyDifferent(let evidence):
+            try container.encode(Kind.explicitlyDifferent, forKey: .kind)
+            try container.encode(evidence, forKey: .explicitDifferent)
         }
     }
 
@@ -107,6 +121,8 @@ enum EpisodeAssociationEvidence: Codable, Equatable, Sendable {
             self = .ownerConfirmed(try container.decode(PodcastEpisodePairConfirmation.self, forKey: .ownerConfirmation))
         case .pendingPossibleDuplicate:
             self = .pendingPossibleDuplicate(try container.decode(PodcastEpisodePossibleDuplicateEvidence.self, forKey: .pendingPossibleDuplicate))
+        case .explicitlyDifferent:
+            self = .explicitlyDifferent(try container.decode(PodcastEpisodePossibleDuplicateEvidence.self, forKey: .explicitDifferent))
         }
     }
 }

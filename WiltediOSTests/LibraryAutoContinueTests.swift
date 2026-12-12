@@ -1,3 +1,4 @@
+import Combine
 import CryptoKit
 import Foundation
 import WiltedDomain
@@ -269,6 +270,11 @@ final class LibraryAutoContinueTests: XCTestCase {
 
     func testAnEpisodePlayedToItsEndEarlierIsNotPickedUpAgain() async throws {
         let rig = try await makeRig()
+        let next = id("c")
+        let changes = rig.model.$finished.sink { finished in
+            XCTAssertNil(finished[next], "The new episode must never inherit the previous episode's end")
+        }
+        defer { changes.cancel() }
         await start(rig, "a")
         rig.engine.finishNaturally()
         try await eventually("b") { rig.player.item?.entryID == self.id("b") }

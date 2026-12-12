@@ -113,6 +113,7 @@ extension LocalLibraryStore {
                 claimed: []
             )
         }
+        try requirePodcastFeedsLocalAdmission(uniqueEpisodes.map(\.feedID))
         let context = ModelContext(container)
         context.autosaveEnabled = false
         defer { if context.hasChanges { context.rollback() } }
@@ -211,6 +212,7 @@ extension LocalLibraryStore {
         scope: PodcastDownloadClaimScope = .untouched,
         at claimedAt: Timestamp = Timestamp(Date())
     ) throws -> Bool {
+        try requirePodcastEpisodeLocalAdmission(episodeID: episodeID)
         let context = ModelContext(container)
         let records = try context.fetch(FetchDescriptor<LocalLibrarySchemaV10Models.PodcastDownloadRecord>())
         let existing = records.first(where: { $0.episodeID == episodeID.rawValue })
@@ -271,6 +273,7 @@ extension LocalLibraryStore {
     /// or automatic admission returns `false` and leaves the existing row intact.
     @discardableResult
     public func subscribeIfNeeded(_ subscription: PodcastSubscription) throws -> Bool {
+        try requirePodcastFeedLocalAdmission(feedID: subscription.feedID)
         let context = ModelContext(container)
         let records = try context.fetch(FetchDescriptor<LocalLibraryCurrentSubscriptionRecord>())
         guard !records.contains(where: { $0.feedID == subscription.feedID.rawValue }) else { return false }

@@ -207,6 +207,14 @@ extension WiltedMacModel {
             return committed
         } catch {
             for episode in candidates { rollbackEpisodeCompletionProjection(episode.id, title: episode.title) }
+            if let authorityError = error as? PreparationAuthorityError,
+               authorityError == .localWorkFrozen {
+                if candidates.count == 1, let episode = candidates.first {
+                    podcastOperationMessage = "\(episode.title) was not saved as completed. This feed is paused. Return the feed to Local, then retry."
+                } else {
+                    podcastOperationMessage = "These podcast completions were not saved. A feed is paused. Return the feed or feeds to Local, then retry."
+                }
+            }
             return []
         }
     }

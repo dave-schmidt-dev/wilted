@@ -119,6 +119,7 @@ extension LocalLibraryStore {
         importedDeferrals: [WorkTicketImportedDeferral],
         progress: (@Sendable (WorkTicketReconciliationProgress) -> Void)? = nil
     ) throws -> WorkTicketReconciliation {
+        let productionLocalAdmission = try requirePodcastStoreLocalAdmissionIfProduction()
         let context = ModelContext(container)
         var errors: [WorkTicketReconciliationError] = []
 
@@ -144,6 +145,9 @@ extension LocalLibraryStore {
                 #if DEBUG
                 try Self.injectWorkTicketReconciliationFailure(for: .importingDeferrals, subjectID: deferral.subjectID)
                 #endif
+                if !productionLocalAdmission {
+                    try requirePodcastEpisodeLocalAdmission(episodeID: ItemID(rawValue: deferral.subjectID))
+                }
                 let id = "\(WorkTicketKind.podcastPreparation.rawValue)|\(deferral.subjectID)"
                 let records = try context.fetch(FetchDescriptor<LocalLibrarySchemaV22Models.WorkTicketRecord>())
                 if let existing = records.first(where: { $0.id == id }) {
@@ -194,6 +198,7 @@ extension LocalLibraryStore {
                 #if DEBUG
                 try Self.injectWorkTicketReconciliationFailure(for: .adoptingDownloads, subjectID: subjectID)
                 #endif
+                if !productionLocalAdmission { try requirePodcastEpisodeLocalAdmission(episodeID: download.episodeID) }
                 let id = "\(WorkTicketKind.podcastDownload.rawValue)|\(subjectID)"
                 let records = try context.fetch(FetchDescriptor<LocalLibrarySchemaV22Models.WorkTicketRecord>())
                 guard !records.contains(where: { $0.id == id }) else { continue }
@@ -229,6 +234,10 @@ extension LocalLibraryStore {
                 #if DEBUG
                 try Self.injectWorkTicketReconciliationFailure(for: .closingInterruptedRuns, subjectID: record.subjectID)
                 #endif
+                if !productionLocalAdmission,
+                   let kind = WorkTicketKind(rawValue: record.kind), kind != .articlePreparation {
+                    try requirePodcastEpisodeLocalAdmission(episodeID: ItemID(rawValue: record.subjectID))
+                }
                 let quitInterruptedDownload = record.kind == WorkTicketKind.podcastDownload.rawValue
                     && record.failureKind == WorkTicketFailure.interrupted.rawValue
                 let isPreparation = record.kind != WorkTicketKind.podcastDownload.rawValue
@@ -333,6 +342,10 @@ extension LocalLibraryStore {
                 #if DEBUG
                 try Self.injectWorkTicketReconciliationFailure(for: .pruningTickets, subjectID: record.subjectID)
                 #endif
+                if !productionLocalAdmission,
+                   let kind = WorkTicketKind(rawValue: record.kind), kind != .articlePreparation {
+                    try requirePodcastEpisodeLocalAdmission(episodeID: ItemID(rawValue: record.subjectID))
+                }
                 context.delete(record)
                 prunedCount += 1
             } catch {

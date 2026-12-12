@@ -66,6 +66,7 @@ extension PodcastPreparationPipeline {
         onStatus: @escaping @Sendable (PodcastPreparationProgress) -> Void = { _ in },
         onJournaled: @escaping @Sendable () async -> Void = {}
     ) async throws -> PodcastPrepareAgainOutcome {
+        try await store.requirePodcastEpisodeLocalAdmission(episodeID: candidate.episodeID)
         let policy = policy ?? defaultPolicy
         let episodeID = candidate.episodeID
         let requestID = Self.requestID(for: episodeID)
@@ -126,6 +127,7 @@ extension PodcastPreparationPipeline {
 
         let staged: StagedPodcastAudio
         do {
+            try await store.requirePodcastEpisodeLocalAdmission(episodeID: episodeID)
             staged = try await stage()
         } catch {
             let cancelled = error is CancellationError || Task.isCancelled
@@ -139,6 +141,7 @@ extension PodcastPreparationPipeline {
             throw cancelled ? PodcastPreparationError.cancelled : error
         }
         defer { staged.discard(in: store) }
+        try await store.requirePodcastEpisodeLocalAdmission(episodeID: episodeID)
 
         let exact = kept != nil && candidate.sourceHash == staged.contentHash
         if position > 0, !exact {
@@ -160,6 +163,7 @@ extension PodcastPreparationPipeline {
                                          alignedTranscriptModel: policy.alignedTranscriptModel)))
         do {
             let sourceChapters = try await chapterMarks(for: episode, audioURL: staged.url)
+            try await store.requirePodcastEpisodeLocalAdmission(episodeID: episodeID)
             let preparedURL = preparedAudioURL(for: staged.url)
             store.inFlightMedia.begin(preparedURL)
             defer { store.inFlightMedia.end(preparedURL) }
@@ -176,6 +180,7 @@ extension PodcastPreparationPipeline {
             }
             report(Self.resultProgress(payload))
             for (index, ad) in payload.adSegments.enumerated() { report(Self.adProgress(ad, ordinal: index + 1)) }
+            try await store.requirePodcastEpisodeLocalAdmission(episodeID: episodeID)
 
             if payload.adRemovalOutcome == "uncertain" || payload.warning != nil {
                 guard URL(fileURLWithPath: payload.audioPath).resolvingSymlinksInPath().standardizedFileURL

@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import SwiftData
 import WiltedDomain
+import WiltedLibrary
 
 /// Actor-isolated SwiftData adapter for the producer's local library.
 public actor LocalLibraryStore {
@@ -12,6 +13,9 @@ public actor LocalLibraryStore {
     /// shape so Task 2.3 does not silently mutate a released SwiftData schema.
     static let podcastCurrentPositionOffset = 1_000_000_000
     public let url: URL
+    /// Local by default. Synthetic transfer state is injectable only through
+    /// the DEBUG-only, marked temporary-root factory.
+    let preparationAuthorityEnvironment: PreparationAuthorityStoreEnvironment
     public let schemaVersion: LocalLibrarySchemaVersion = .current
     public let cloudKitDatabase: String? = nil
     public let migrationBackupURL: URL?
@@ -87,8 +91,10 @@ public actor LocalLibraryStore {
     /// original. A store newer than this build, or unrecognised, is refused
     /// without any write. With `migrate: false`, a store that needs a
     /// migration is refused instead of migrated.
-    public init(url: URL, migrate: Bool = true) throws {
-        try self.init(url: url, migrate: migrate, hooks: LocalLibraryOpenHooks())
+    public init(url: URL, migrate: Bool = true,
+                preparationAuthorityEnvironment: PreparationAuthorityStoreEnvironment = .productionLocal) throws {
+        try self.init(url: url, migrate: migrate, hooks: LocalLibraryOpenHooks(),
+                      preparationAuthorityEnvironment: preparationAuthorityEnvironment)
     }
 
     #if DEBUG
@@ -97,12 +103,19 @@ public actor LocalLibraryStore {
     internal init(url: URL, migrate: Bool = true,
                   migrationFailure: (@Sendable () throws -> Void)?, retainingAt: URL? = nil) throws {
         try self.init(url: url, migrate: migrate,
-                      hooks: LocalLibraryOpenHooks(beforeMigration: migrationFailure, retainingAt: retainingAt))
+                      hooks: LocalLibraryOpenHooks(beforeMigration: migrationFailure, retainingAt: retainingAt),
+                      preparationAuthorityEnvironment: .productionLocal)
     }
     #endif
 
-    init(url: URL, migrate: Bool, hooks: LocalLibraryOpenHooks) throws {
+    init(url: URL, migrate: Bool, hooks: LocalLibraryOpenHooks,
+         preparationAuthorityEnvironment: PreparationAuthorityStoreEnvironment = .productionLocal) throws {
         self.url = url
+        self.preparationAuthorityEnvironment = preparationAuthorityEnvironment
+        // Check the store boundary before SwiftData opens or migrates it. The
+        // bootstrap feed key is not a podcast row and causes no per-episode scan.
+        _ = try PreparationAuthorityJournalStore(libraryURL: url, feedID: "store-bootstrap",
+                                                 environment: preparationAuthorityEnvironment)
         let opened = try Self.openContainer(at: url, migrate: migrate, hooks: hooks)
         container = opened.container
         migrationBackupURL = opened.backupURL

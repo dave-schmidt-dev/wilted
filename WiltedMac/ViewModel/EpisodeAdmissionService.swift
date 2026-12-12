@@ -3,6 +3,7 @@ import os
 
 #if canImport(WiltedProducer)
 import WiltedDomain
+import WiltedLibrary
 import WiltedProducer
 
 private let episodeAdmissionLog = Logger(subsystem: "com.zerodelta.wilted.mac", category: "EpisodeAdmission")
@@ -162,6 +163,7 @@ extension WiltedMacModel {
             _ = try await refreshArticleFeed(url: url, subscribing: false, store: store)
             return []
         }
+        try await requirePodcastLocalAuthorityBeforeLoad(url, store: store)
         let loaded = try await podcastFeedClient.load(url)
         try await store.save(feed: loaded.feed)
         let saved = try await store.savePodcastEpisodes(loaded.episodes, admission: .incremental)

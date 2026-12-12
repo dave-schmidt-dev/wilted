@@ -250,20 +250,22 @@ final class WiltedMacBulletinHubTests: XCTestCase {
             render: { _, voiceID, outputURL in
                 try Data(repeating: 0x59, count: 128).write(to: outputURL)
                 return try await gate.wait(voiceID: voiceID, outputURL: outputURL)
-            }, availability: { _ in .available })
-        defer { narration.shutdown() }
+            }, availability: { _ in .available }, directory: wiltedTemporaryDirectory("late-weather"))
         let speaker = HubStartingSpeaker()
         let rig = try await makeRig(speaker: speaker, weatherNarration: narration)
+        // A direct hub injection races the monitor's initial active-ID refresh.
+        // Let the monitor own the alert and the registered model own teardown.
+        let now = Date()
+        let issuedAlert = NWSAlert(
+            id: "local-weather-off", event: "Severe Weather Warning", areaDesc: "Washington",
+            severity: "Extreme", headline: "A severe weather warning is active.",
+            sent: now, expires: now.addingTimeInterval(3_600))
+        rig.source.setResponse(NWSAlertsResponse(alerts: [issuedAlert], pollInterval: 3_600))
         set(rig.model, interruptions: true)
         rig.model.playEpisode(rig.library.episodes[0])
         await rig.model.waitForPlaybackOperationForTesting()
         await WiltedMacHeadless.eventually("the alert monitor starts") { rig.hub.alertMonitorIsRunning }
 
-        let now = Date()
-        let alert = try Bulletin(
-            id: "local-weather-off", kind: .alert, text: "A severe weather warning is active.",
-            severity: .extreme, issuedAt: now, expiresAt: now.addingTimeInterval(3_600))
-        rig.hub.receive(alert: alert)
         try await gate.waitForCount(1)
         set(rig.model, interruptions: true, alerts: false)
         XCTAssertFalse(rig.hub.alertMonitorIsRunning)

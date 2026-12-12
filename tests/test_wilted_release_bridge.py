@@ -6,6 +6,10 @@ from __future__ import annotations
 import importlib.util
 import hashlib
 import json
+import os
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,6 +26,197 @@ SPEC.loader.exec_module(BRIDGE)
 
 
 class IdentityAllocationTests(unittest.TestCase):
+    def test_cloud_parity_sources_rekey_the_shared_swift_test_gate(self) -> None:
+        adapter = json.loads((ROOT / ".release" / "release-adapter.json").read_text(encoding="utf-8"))
+        inputs = adapter["gateLegs"]["legs"]["wiltedkit-tests"]["inputs"]
+        common_inputs = adapter["gateLegs"]["commonInputs"]
+        self.assertIn("Server/**/*.py", inputs)
+        self.assertIn("Server/auth-requirements.lock", inputs)
+        self.assertIn("Server/tests/fixtures/authority.json", inputs)
+        self.assertIn("WiltedKit/Tests/**/*", inputs)
+        self.assertIn("contracts/fixtures/*.json", inputs)
+        self.assertIn("tests/test-cloud-server.sh", inputs)
+        self.assertIn("scripts/prepare-cloud-runtime.py", inputs)
+        self.assertIn("Makefile", inputs)
+        self.assertIn("scripts/test-gate.sh", common_inputs)
+
+        gate = (ROOT / "scripts/test-gate.sh").read_text(encoding="utf-8")
+        start = gate.index("leg_wiltedkit_tests() {")
+        end = gate.index("\nleg_wiltedproducer_tests()", start)
+        leg = gate[start:end]
+        preflight = leg.index("tests/test-cloud-server.sh")
+        build = leg.index("swift build --package-path")
+        xctest = leg.index("run_package_xctest_bundles")
+        self.assertEqual(leg.count("tests/test-cloud-server.sh"), 1)
+        self.assertLess(preflight, build)
+        self.assertLess(preflight, xctest)
+
+    def test_offline_cloud_preflight_rejects_conflicting_remote_context(self) -> None:
+        script = ROOT / "tests/test-cloud-server.sh"
+        bridge = (ROOT / "WiltedKit/Tests/WiltedLibraryTests/CloudOfflineBridge.swift").read_text(encoding="utf-8")
+        source = script.read_text(encoding="utf-8")
+        self.assertIn("--preflight-only", source)
+        self.assertIn("--preflight-endpoint", source)
+        self.assertIn("--pull=never", source)
+        self.assertIn("--network none", source)
+        self.assertIn("--preflight-endpoint", bridge)
+        self.assertIn('dockerEnvironment["DOCKER_HOST"] = dockerEndpoint', bridge)
+        self.assertIn('dockerEnvironment.removeValue(forKey: name)', bridge)
+
+        with tempfile.TemporaryDirectory(prefix="wilted-cloud-preflight-") as temporary:
+            fake_bin = Path(temporary) / "bin"
+            fake_bin.mkdir()
+            fake_docker = fake_bin / "docker"
+            fake_docker.write_text(
+                "#!/bin/sh\n"
+                "if [ \"$1\" = context ] && [ \"$2\" = inspect ]; then\n"
+                "  printf '%s\\n' 'ssh://remote.synthetic.invalid'\n"
+                "  exit 0\n"
+                "fi\n"
+                "exit 99\n",
+                encoding="utf-8",
+            )
+            fake_docker.chmod(0o755)
+            environment = dict(os.environ)
+            environment.update({
+                "PATH": f"{fake_bin}:/usr/bin:/bin",
+                "WILTED_BOUNDED_ENTRY": "1",
+                "DOCKER_CONTEXT": "remote-fixture",
+                "DOCKER_HOST": "unix:///tmp/local-fixture.sock",
+            })
+            result = subprocess.run(
+                ["/bin/bash", str(script), "--preflight-only"], cwd=ROOT,
+                env=environment, capture_output=True, text=True, timeout=10, check=False,
+            )
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("local Unix-socket Docker context", result.stderr)
+
+    def test_container_gate_uses_verified_endpoint_and_propagates_runner_failure(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="wilted-cloud-gate-") as temporary:
+            temp_root = Path(temporary)
+            fake_bin = temp_root / "bin"
+            repo = temp_root / "repo"
+            scratch = temp_root / "scratch"
+            wheel_dir = repo / ".build/cloud-server/wheels"
+            fake_bin.mkdir()
+            wheel_dir.mkdir(parents=True)
+            scratch.mkdir()
+
+            source = (ROOT / "tests/test-cloud-server.sh").read_text(encoding="utf-8")
+            wheel_data = {
+                "cffi-2.0.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl": b"synthetic cffi wheel",
+                "cryptography-50.0.2-cp311-abi3-manylinux_2_28_x86_64.whl": b"synthetic cryptography wheel",
+                "pycparser-3.0-py3-none-any.whl": b"synthetic pycparser wheel",
+            }
+            pins = []
+            for name, data in wheel_data.items():
+                (wheel_dir / name).write_bytes(data)
+                pins.append(f"{name}|{len(data)}|{hashlib.sha256(data).hexdigest()}")
+            wheels_marker = "done <<'WHEELS'\n"
+            pins_start = source.index(wheels_marker) + len(wheels_marker)
+            pins_end = source.index("\nWHEELS\n", pins_start)
+            source = source[:pins_start] + "\n".join(pins) + source[pins_end:]
+
+            (repo / "tests").mkdir()
+            (repo / "tests/test-cloud-server.sh").write_text(source, encoding="utf-8")
+            (repo / "Server").mkdir()
+            (repo / "Server/bootstrap.py").write_text("# synthetic fixture\n", encoding="utf-8")
+            fixture = repo / "contracts/fixtures/cloud-parity.json"
+            fixture.parent.mkdir(parents=True)
+            fixture.write_text("{}\n", encoding="utf-8")
+            lib = repo / "scripts/lib"
+            lib.mkdir(parents=True)
+            for name in ("test-temp-state.sh", "canonical-path.sh", "canonical_path.py"):
+                shutil.copy2(ROOT / "scripts/lib" / name, lib / name)
+
+            fake_docker = fake_bin / "docker"
+            fake_docker.write_text(
+                "#!/bin/sh\n"
+                "if [ \"$1\" = context ] && [ \"$2\" = show ]; then\n"
+                "  printf '%s\\n' \"${FAKE_CONTEXT_SHOW-}\"; exit 0\n"
+                "fi\n"
+                "if [ \"$1\" = context ] && [ \"$2\" = inspect ]; then\n"
+                "  printf '%s\\n' \"${FAKE_ENDPOINT-unix:///tmp/context-local.sock}\"; exit 0\n"
+                "fi\n"
+                "if [ \"$1\" = --host ]; then endpoint=\"$2\"; shift 2; fi\n"
+                "printf '%s\\n' \"$*\" >>\"$DOCKER_COMMAND_LOG\"\n"
+                "case \"$1\" in\n"
+                "  info) exit 0 ;;\n"
+                "  image) printf '%s\\n' 'linux/amd64'; exit 0 ;;\n"
+                "  run) printf '%s\\n' \"$endpoint\" >>\"$DOCKER_ENDPOINT_LOG\"; exit 37 ;;\n"
+                "esac\n"
+                "exit 99\n",
+                encoding="utf-8",
+            )
+            fake_docker.chmod(0o755)
+            fake_ps = fake_bin / "ps"
+            fake_ps.write_text("#!/bin/sh\nprintf '%s\\n' 'Sat Dec 12 08:00:00 2026'\n", encoding="utf-8")
+            fake_ps.chmod(0o755)
+
+            command_log = temp_root / "docker-commands.txt"
+            endpoint_log = temp_root / "docker-endpoint.txt"
+            environment = dict(os.environ)
+            for name in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"):
+                environment.pop(name, None)
+            environment.update({
+                "PATH": f"{fake_bin}:{Path(sys.executable).parent}:/usr/bin:/bin",
+                "TMPDIR": str(scratch),
+                "WILTED_BOUNDED_ENTRY": "1",
+                "DOCKER_COMMAND_LOG": str(command_log),
+                "DOCKER_ENDPOINT_LOG": str(endpoint_log),
+                "FAKE_ENDPOINT": "unix:///tmp/context-local.sock",
+            })
+
+            def run_gate(*arguments: str, context: str | None = "local-fixture") -> subprocess.CompletedProcess[str]:
+                command_log.unlink(missing_ok=True)
+                endpoint_log.unlink(missing_ok=True)
+                run_environment = dict(environment)
+                if context is None:
+                    run_environment.pop("DOCKER_CONTEXT", None)
+                    run_environment.pop("DOCKER_HOST", None)
+                    run_environment["FAKE_CONTEXT_SHOW"] = ""
+                else:
+                    run_environment["DOCKER_CONTEXT"] = context
+                    run_environment["DOCKER_HOST"] = "unix:///tmp/conflicting-host.sock"
+                return subprocess.run(
+                    ["/bin/bash", str(repo / "tests/test-cloud-server.sh"), *arguments],
+                    cwd=repo, env=run_environment, capture_output=True, text=True, timeout=15, check=False,
+                )
+
+            # With set -u active, an empty default context must fail before daemon access.
+            empty_context = run_gate("--preflight-only", context=None)
+            self.assertEqual(empty_context.returncode, 3, empty_context.stderr)
+            self.assertIn("local Unix-socket Docker context", empty_context.stderr)
+            self.assertFalse(command_log.exists())
+
+            missing_name = next(iter(wheel_data))
+            (wheel_dir / missing_name).unlink()
+            missing_wheel = run_gate("--preflight-only")
+            self.assertEqual(missing_wheel.returncode, 4, missing_wheel.stderr)
+            self.assertIn("pinned cloud test wheel is missing", missing_wheel.stderr)
+            self.assertEqual(command_log.read_text(encoding="utf-8").splitlines(), ["info"])
+            (wheel_dir / missing_name).write_bytes(wheel_data[missing_name])
+
+            bad_name = next(iter(wheel_data))
+            # A length check alone must not let same-size corruption pass.
+            (wheel_dir / bad_name).write_bytes(b"!" + wheel_data[bad_name][1:])
+            wrong_hash = run_gate("--preflight-only")
+            self.assertEqual(wrong_hash.returncode, 4, wrong_hash.stderr)
+            self.assertIn("failed integrity checks", wrong_hash.stderr)
+            self.assertEqual(command_log.read_text(encoding="utf-8").splitlines(), ["info"])
+            (wheel_dir / bad_name).write_bytes(wheel_data[bad_name])
+
+            result = run_gate()
+            commands = command_log.read_text(encoding="utf-8").splitlines()
+            used_endpoint = endpoint_log.read_text(encoding="utf-8") if endpoint_log.exists() else ""
+
+        self.assertEqual(result.returncode, 37, f"{result.stderr}\n{result.stdout}")
+        self.assertIn("cloud-server.container.begin", result.stdout)
+        self.assertEqual(used_endpoint, "unix:///tmp/context-local.sock\n")
+        self.assertEqual(commands[0], "info")
+        self.assertTrue(commands[1].startswith("image inspect "))
+        self.assertTrue(commands[2].startswith("run --rm --pull=never "))
+
     def test_post_upload_proof_includes_a_fresh_observation_time(self) -> None:
         proof = BRIDGE._proof("compliance", "0.1.7-6", "build-6")
 

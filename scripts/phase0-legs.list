@@ -9,6 +9,7 @@ test-log-conventions test-log-conventions.sh
 test-sweep-test-preferences test-sweep-test-preferences.sh
 assert-mac-first-docs test-mac-first-docs.sh
 test-contract-fixtures test-contract-fixtures.sh
+test-cloud-server test-cloud-server.sh
 test-domain-contract test-domain-contract.sh
 test-audit-walkthrough test-audit-walkthrough.sh
 test-pipeline-worker test-pipeline-worker.sh

@@ -1,0 +1,177 @@
+{
+  "activeScope": {
+    "epoch": 1,
+    "feedID": "feed-fixture-a",
+    "ownerID": "owner-fixture",
+    "producerID": "mac-fixture-a",
+    "projectID": "project-fixture",
+    "protocolVersion": 1
+  },
+  "emptyFeedSnapshot": {
+    "complete": true,
+    "digest": "sha256:f716e1ce73ecd12003459793354d5b7f2ca0462daaafdfb233d5e9bafcb29d43",
+    "recordCount": 2,
+    "records": [
+      {
+        "cursor": {
+          "admission": "incremental",
+          "sequence": 0
+        },
+        "id": "feed-cursor",
+        "kind": "cursor"
+      },
+      {
+        "id": "feed-policy",
+        "kind": "policy",
+        "policy": {
+          "autoDownload": false,
+          "autoKeep": true,
+          "autoPrepare": true,
+          "keptLimit": 50,
+          "removeAds": false,
+          "timezone": "UTC"
+        }
+      }
+    ],
+    "schemaVersion": 1,
+    "scope": {
+      "epoch": 0,
+      "feedID": "feed-empty",
+      "ownerID": "owner-fixture",
+      "producerID": "mac-fixture-a",
+      "projectID": "project-fixture",
+      "protocolVersion": 1
+    }
+  },
+  "localScopeAfterReturn": {
+    "epoch": 2,
+    "feedID": "feed-fixture-a",
+    "ownerID": "owner-fixture",
+    "producerID": "mac-fixture-a",
+    "projectID": "project-fixture",
+    "protocolVersion": 1
+  },
+  "schemaVersion": 1,
+  "snapshot": {
+    "complete": true,
+    "digest": "sha256:5daa6921a501d077d2f747470acb7a4d2d396b4a4638ff33f3adc3438cc36f35",
+    "recordCount": 7,
+    "records": [
+      {
+        "episode": {
+          "byteCount": 8800,
+          "decision": "keep",
+          "duplicateMembers": [
+            "episode-a",
+            "episode-b"
+          ],
+          "duplicateState": "held",
+          "durationMilliseconds": 42000,
+          "eligibility": "eligible",
+          "episodeID": "episode-a",
+          "fingerprint": "sha256:a0031fa30403458cbf4660344adf27655273853b3f9570cc541aff371fb0b363",
+          "publishedAtMilliseconds": 1765320000000
+        },
+        "id": "episode-a",
+        "kind": "episode"
+      },
+      {
+        "episode": {
+          "byteCount": 8700,
+          "decision": "undecided",
+          "duplicateMembers": [],
+          "duplicateState": "none",
+          "durationMilliseconds": 41000,
+          "eligibility": "eligible",
+          "episodeID": "episode-b",
+          "fingerprint": "sha256:0864e979f7cd9d70efc4d19cb4a69c973b03037a869636e85dd1ef99a02537a4",
+          "publishedAtMilliseconds": 1765320001000
+        },
+        "id": "episode-b",
+        "kind": "episode"
+      },
+      {
+        "episode": {
+          "byteCount": 8600,
+          "decision": "keep",
+          "duplicateMembers": [
+            "episode-c",
+            "episode-d"
+          ],
+          "duplicateState": "same",
+          "durationMilliseconds": 40000,
+          "eligibility": "eligible",
+          "episodeID": "episode-c",
+          "fingerprint": "sha256:2209f3f7dd58371c872023723f6cc452b39674c68803b9b4361d78e40b86b402",
+          "preparedRevisionID": "rev-fixture-c",
+          "publishedAtMilliseconds": 1765320002000
+        },
+        "id": "episode-c",
+        "kind": "episode"
+      },
+      {
+        "episode": {
+          "byteCount": 8500,
+          "decision": "keep",
+          "duplicateMembers": [
+            "episode-c",
+            "episode-d"
+          ],
+          "duplicateState": "same",
+          "durationMilliseconds": 39000,
+          "eligibility": "eligible",
+          "episodeID": "episode-d",
+          "fingerprint": "sha256:8a434ac525460eecdf16e85e72634811f32c5742cb9c62c2a59505e66cac0815",
+          "publishedAtMilliseconds": 1765320003000
+        },
+        "id": "episode-d",
+        "kind": "episode"
+      },
+      {
+        "episode": {
+          "byteCount": 8400,
+          "decision": "skip",
+          "duplicateMembers": [],
+          "duplicateState": "none",
+          "durationMilliseconds": 38000,
+          "eligibility": "excluded",
+          "episodeID": "episode-e",
+          "fingerprint": "sha256:bcdfb01dbabc28ab6d54771c0a1c35f5a3233b5fc8cf976b9280f896aed8bb1c",
+          "publishedAtMilliseconds": 1765320004000
+        },
+        "id": "episode-e",
+        "kind": "episode"
+      },
+      {
+        "cursor": {
+          "admission": "incremental",
+          "sequence": 10,
+          "tokenDigest": "sha256:10f74df2331ab0dc531b8fb4032eb2116dfc609f3c43e78370ead5e725e11ae1"
+        },
+        "id": "feed-cursor",
+        "kind": "cursor"
+      },
+      {
+        "id": "feed-policy",
+        "kind": "policy",
+        "policy": {
+          "autoDownload": false,
+          "autoKeep": true,
+          "autoPrepare": true,
+          "keptLimit": 50,
+          "removeAds": false,
+          "timezone": "UTC"
+        }
+      }
+    ],
+    "schemaVersion": 1,
+    "scope": {
+      "epoch": 0,
+      "feedID": "feed-fixture-a",
+      "ownerID": "owner-fixture",
+      "producerID": "mac-fixture-a",
+      "projectID": "project-fixture",
+      "protocolVersion": 1
+    }
+  }
+}

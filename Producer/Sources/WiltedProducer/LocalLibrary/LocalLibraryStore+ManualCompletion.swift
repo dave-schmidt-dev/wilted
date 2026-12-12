@@ -1,6 +1,7 @@
 import Foundation
 import SwiftData
 import WiltedDomain
+import WiltedLibrary
 
 private typealias ReceiptRecord = LocalLibrarySchemaV19Models.ManualCompletionReceiptRecord
 private typealias ListeningRecord = LocalLibrarySchemaV10Models.PodcastListeningRecord
@@ -129,6 +130,7 @@ extension LocalLibraryStore {
         contextFactory: (@Sendable () throws -> ModelContext)? = nil,
         undoWindowStartedAt: Date? = nil
     ) throws -> PodcastManualCompletionResult {
+        try requirePodcastEpisodesLocalAdmission(requested)
         // Internal fault qualification can open the same synthetic store with
         // a supported read-only configuration; staging and save stay identical.
         let context = try contextFactory?() ?? ModelContext(container)
@@ -298,14 +300,37 @@ extension LocalLibraryStore {
         let expired = FetchDescriptor<ReceiptRecord>(predicate: #Predicate {
             $0.undoAvailableUntil != sealed && $0.undoAvailableUntil <= now
         })
-        for receipt in try context.fetch(expired) {
-            var members = try JSONDecoder().decode([CompletionMember].self, from: receipt.members)
+        let expiredReceipts = try context.fetch(expired)
+        var candidates: [(receipt: ReceiptRecord, members: [CompletionMember], feeds: Set<ItemID>)] = []
+        for receipt in expiredReceipts {
+            let members = try JSONDecoder().decode([CompletionMember].self, from: receipt.members)
+            let episodeIDs = try members.map { try ItemID(rawValue: $0.episodeID) }
+            let feeds = try Set(members.map { try ItemID(rawValue: $0.feedID) })
+            guard !members.isEmpty, Set(episodeIDs).count == members.count,
+                  members.allSatisfy({ $0.capacityReservation >= 0 }) else {
+                throw DecodingError.dataCorrupted(.init(codingPath: [],
+                                                         debugDescription: "invalid manual completion receipt members"))
+            }
+            candidates.append((receipt, members, feeds))
+        }
+        var sealable: [(receipt: ReceiptRecord, members: [CompletionMember])] = []
+        for candidate in candidates {
+            do { try requirePodcastFeedsLocalAdmission(candidate.feeds) }
+            catch let error as PreparationAuthorityError where error == .localWorkFrozen {
+                // A receipt spanning feeds is one Undo transaction: defer the
+                // whole receipt until every selected feed has returned to Local.
+                continue
+            }
+            sealable.append((candidate.receipt, candidate.members))
+        }
+        for candidate in sealable {
+            var members = candidate.members
             for index in members.indices {
                 if members[index].reservesCapacity, let id = try? ItemID(rawValue: members[index].feedID) { feeds.insert(id) }
                 members[index].capacityReservation = 0
             }
-            receipt.members = try JSONEncoder().encode(members)
-            receipt.undoAvailableUntil = .distantPast
+            candidate.receipt.members = try JSONEncoder().encode(members)
+            candidate.receipt.undoAvailableUntil = .distantPast
         }
         if context.hasChanges { try context.save() }
         return feeds
@@ -323,6 +348,8 @@ extension LocalLibraryStore {
         }) else {
             return PodcastManualCompletionResult(operationID: operationID, committed: [], unresolved: [], undoAvailableUntil: nil)
         }
+        let members = try JSONDecoder().decode([CompletionMember].self, from: receipt.members)
+        try requirePodcastEpisodesLocalAdmission(try members.map { try ItemID(rawValue: $0.episodeID) })
         let result = try Self.stageReceiptRestore(receipt, only: nil, explicitRestore: false, at: at, in: context)
         if !result.committed.isEmpty { try context.save() }
         return result
@@ -331,6 +358,7 @@ extension LocalLibraryStore {
     /// Explicit Restore resolves the newest raw-ID/generation receipt even
     /// after its short Undo window. A conflicting receipt fails closed.
     public func restoreManualCompletion(_ episodeID: ItemID, asOwnerChoice: Bool = true, at: Date? = nil) throws -> Bool? {
+        try requirePodcastEpisodeLocalAdmission(episodeID: episodeID)
         let context = ModelContext(container)
         context.autosaveEnabled = false
         defer { if context.hasChanges { context.rollback() } }
@@ -492,6 +520,7 @@ extension LocalLibraryStore {
     /// owned by their separate callers and must not be mutated here.
     @discardableResult
     public func completeAndRetireEpisode(listening: PodcastListeningState, at: Timestamp = Timestamp(Date())) throws -> Bool {
+        try requirePodcastEpisodeLocalAdmission(episodeID: listening.episodeID)
         let context = ModelContext(container)
         context.autosaveEnabled = false
         defer { if context.hasChanges { context.rollback() } }

@@ -449,6 +449,8 @@ leg_wiltedkit_tests() {
   assert_test_sources wiltedkit-tests "$package/Tests"
   require_tool swift
   require_tool xcrun
+  run_bounded_native_command env WILTED_BOUNDED_ENTRY=1 bash \
+    "$repo_root/tests/test-cloud-server.sh" --preflight-only || return $?
   cache_path="$(build_cache_path swiftpm "$cache_key")"
   run_with_build_cache swiftpm "$cache_key" swift build --package-path "$package" --build-tests || return $?
   # The installed Swift toolchain accepts the SwiftPM xUnit flag but does not

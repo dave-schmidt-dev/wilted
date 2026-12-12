@@ -43,7 +43,10 @@ extension LocalLibraryStore {
     /// is no longer kept out of automatic download and preparation. It is never
     /// compared again, because only an ID not yet stored is checked on a refresh.
     @discardableResult
-    public func clearPodcastEpisodePossibleDuplicate(_ episodeID: ItemID) throws -> Bool {
+    public func clearPodcastEpisodePossibleDuplicate(
+        _ episodeID: ItemID, at resolvedAt: Timestamp = Timestamp(Date())
+    ) throws -> Bool {
+        try requirePodcastEpisodeLocalAdmission(episodeID: episodeID)
         let context = ModelContext(container)
         context.autosaveEnabled = false
         defer { if context.hasChanges { context.rollback() } }
@@ -52,7 +55,17 @@ extension LocalLibraryStore {
             predicate: #Predicate { $0.representativeID == id && !$0.isActive && $0.reversedAt == nil }
         ))
         guard !flags.isEmpty else { return false }
-        flags.forEach(context.delete)
+        let encoder = Self.evidenceEncoder()
+        for record in flags {
+            guard case let .pendingPossibleDuplicate(evidence) = try Self.decodeEpisodeAssociationEvidence(record.evidence),
+                  evidence.incomingID.rawValue == record.representativeID,
+                  evidence.feedID.rawValue == record.feedID else {
+                throw PodcastEpisodeAssociationError.corruptAssociation
+            }
+            record.evidence = try encoder.encode(EpisodeAssociationEvidence.explicitlyDifferent(evidence))
+            record.reversedAt = resolvedAt.date
+            record.version += 1
+        }
         try context.save()
         return true
     }

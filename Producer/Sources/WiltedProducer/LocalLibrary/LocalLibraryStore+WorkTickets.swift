@@ -82,6 +82,7 @@ extension LocalLibraryStore {
     /// a ticket its place in the queue.
     @discardableResult
     public func upsertWorkTicket(_ ticket: WorkTicket) throws -> WorkTicket {
+        try requireLocalAuthority(for: ticket.kind, subjectID: ticket.subjectID)
         let context = ModelContext(container)
         if let existing = try workTicketRecord(id: ticket.id, in: context) {
             existing.apply(ticket)
@@ -110,6 +111,7 @@ extension LocalLibraryStore {
         policySnapshot: Data? = nil, processingPolicy: Data? = nil, requestedAt: Timestamp,
         requestSequence: Int? = nil
     ) throws -> WorkTicket {
+        try requireLocalAuthority(for: kind, subjectID: subjectID)
         let context = ModelContext(container)
         let id = "\(kind.rawValue)|\(subjectID)"
         if let existing = try workTicketRecord(id: id, in: context) {
@@ -187,6 +189,7 @@ extension LocalLibraryStore {
     public func interruptPodcastDownloadForTermination(
         subjectID: String, requestSequence: Int, attemptCount: Int, at now: Timestamp
     ) throws -> WorkTicket? {
+        try requirePodcastEpisodeLocalAdmission(episodeID: ItemID(rawValue: subjectID))
         let context = ModelContext(container)
         let id = "\(WorkTicketKind.podcastDownload.rawValue)|\(subjectID)"
         guard let record = try workTicketRecord(id: id, in: context),
@@ -219,6 +222,7 @@ extension LocalLibraryStore {
         subjectID: String, requestSequence: Int, attemptCount: Int,
         claimingDownload: Bool = false, at now: Timestamp
     ) throws -> WorkTicket? {
+        try requirePodcastEpisodeLocalAdmission(episodeID: ItemID(rawValue: subjectID))
         let context = ModelContext(container)
         let id = "\(WorkTicketKind.podcastDownload.rawValue)|\(subjectID)"
         guard let record = try workTicketRecord(id: id, in: context),
@@ -255,6 +259,7 @@ extension LocalLibraryStore {
     public func beginManualInterruptedPodcastDownload(
         subjectID: String, requestSequence: Int, attemptCount: Int, at now: Timestamp
     ) throws -> WorkTicket? {
+        try requirePodcastEpisodeLocalAdmission(episodeID: ItemID(rawValue: subjectID))
         let context = ModelContext(container)
         let id = "\(WorkTicketKind.podcastDownload.rawValue)|\(subjectID)"
         guard let record = try workTicketRecord(id: id, in: context),
@@ -304,6 +309,7 @@ extension LocalLibraryStore {
         at now: Timestamp,
         reAdmitting: Bool
     ) throws -> WorkTicket {
+        try requireLocalAuthority(for: kind, subjectID: subjectID)
         let context = ModelContext(container)
         let id = "\(kind.rawValue)|\(subjectID)"
         let existingRecord = try workTicketRecord(id: id, in: context)

@@ -6,6 +6,7 @@ extension LocalLibraryStore {
     /// Applies retention to the snapshot bootstrap already needs for interrupted-run
     /// recovery. Selection and deletion share one actor turn and model context.
     public func prunePreparationHistoryAndFetchOpenRuns() throws -> [PreparationRunSummary] {
+        let productionLocalAdmission = try requirePodcastStoreLocalAdmissionIfProduction()
         let context = ModelContext(container)
         let (records, runs, unreadableRows) = try preparationRunSnapshotChecked(in: context)
         let podcasts = runs.filter { $0.requestID == PodcastPreparationPipeline.requestID(for: $0.itemID) }
@@ -54,9 +55,25 @@ extension LocalLibraryStore {
                     ticket: protection.ticketAttempts[item.rawValue]))
             }
         }
+        var pruned = false
         if !removals.isEmpty {
-            for record in records where removals.contains(record.id) { context.delete(record) }
-            try context.save()
+            var admissionByEpisode: [String: Bool] = [:]
+            for record in records where removals.contains(record.id) {
+                guard let episodeID = try? ItemID(rawValue: record.itemID) else { continue }
+                if !productionLocalAdmission {
+                    let allowed: Bool
+                    if let cached = admissionByEpisode[episodeID.rawValue] {
+                        allowed = cached
+                    } else {
+                        allowed = (try? requirePodcastEpisodeLocalAdmission(episodeID: episodeID)) != nil
+                        admissionByEpisode[episodeID.rawValue] = allowed
+                    }
+                    guard allowed else { continue }
+                }
+                context.delete(record)
+                pruned = true
+            }
+            if pruned { try context.save() }
         }
         return open
     }

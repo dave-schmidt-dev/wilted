@@ -52,6 +52,7 @@ extension LocalLibraryStore {
     /// outright, such as by unsubscribing); without it only an episode that is known and keeps no media
     /// is refused.
     public func save(download: PodcastDownload, requireEpisode: Bool = false) throws {
+        try requirePodcastEpisodeLocalAdmission(episodeID: download.episodeID)
         let context = ModelContext(container)
         let episodeID = download.episodeID.rawValue
         var descriptor = FetchDescriptor<LocalLibrarySchemaV10Models.PodcastDownloadRecord>(
@@ -86,6 +87,7 @@ extension LocalLibraryStore {
     public func finalizePodcastDownload(
         revision: AudioRevision, mediaURL: URL, download: PodcastDownload, requireEpisode: Bool = false
     ) throws {
+        try requirePodcastEpisodeLocalAdmission(episodeID: revision.itemID)
         guard revision.itemID == download.episodeID,
               download.status == .completed,
               download.localURL == mediaURL,
@@ -180,6 +182,7 @@ extension LocalLibraryStore {
         expectingSupersededPlayback expected: SupersededPlaybackExpectation = .unchecked,
         lifetimeStatistics: [LifetimeStatisticContribution] = []
     ) throws {
+        try requirePodcastEpisodeLocalAdmission(episodeID: revision.itemID)
         guard transcript.itemID == revision.itemID, transcript.revisionID == revision.revisionID else {
             throw LocalLibraryStoreError.revisionBelongsToDifferentItem
         }

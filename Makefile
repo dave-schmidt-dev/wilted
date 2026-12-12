@@ -1,4 +1,4 @@
-.PHONY: validate validate-inner native-meta native native-mac-unit native-ios-unit native-ios-appintents-27 native-ui lint deadcode file-size check-fast install-hooks worktree-setup install install-walkthrough app-icon ad-corpus ad-corpus-adopt ad-feedback-drafts ad-feedback-weekly ad-feedback-mark-handled retention-report retention-apply retention-install
+.PHONY: validate validate-inner native-meta native native-mac-unit native-ios-unit native-ios-appintents-27 native-ui lint deadcode file-size check-fast install-hooks worktree-setup install install-walkthrough app-icon ad-corpus ad-corpus-adopt ad-feedback-drafts ad-feedback-weekly ad-feedback-mark-handled retention-report retention-apply retention-install prepare-cloud-runtime
 
 # The runtime venv every target shares (Producer/Runtime/Makefile pins the same path).
 export UV_PROJECT_ENVIRONMENT := $(CURDIR)/Producer/Runtime/.venv
@@ -6,7 +6,7 @@ export UV_PROJECT_ENVIRONMENT := $(CURDIR)/Producer/Runtime/.venv
 # Python outside Producer/Runtime is linted by the root ruff.toml.
 lint:
 	@$(MAKE) -C Producer/Runtime lint
-	"$(UV_PROJECT_ENVIRONMENT)/bin/ruff" check Producer/Workers/wilted_worker scripts app tests
+	"$(UV_PROJECT_ENVIRONMENT)/bin/ruff" check Producer/Workers/wilted_worker scripts app tests Server
 
 deadcode:
 	@$(MAKE) -C Producer/Runtime deadcode
@@ -17,6 +17,11 @@ file-size:
 check-fast: file-size lint deadcode
 	@python3 scripts/test-settings-section-inventory.py
 	@python3 scripts/check-no-global-tmp.py
+
+# Explicitly prepares only the pinned Linux wheels required by the isolated
+# offline cloud authorization tests. Nothing downloads during normal gates.
+prepare-cloud-runtime:
+	@python3 scripts/prepare-cloud-runtime.py
 
 install-hooks:
 	@$(MAKE) -C Producer/Runtime install-hooks

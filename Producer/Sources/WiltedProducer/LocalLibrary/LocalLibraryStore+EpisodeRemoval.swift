@@ -42,6 +42,7 @@ extension LocalLibraryStore {
     /// dismissal was always the stronger of the two removals.
     @discardableResult
     public func dismissPodcastEpisode(_ episodeID: ItemID, at dismissedAt: Timestamp = Timestamp(Date())) throws -> Bool {
+        try requirePodcastEpisodeLocalAdmission(episodeID: episodeID)
         let context = ModelContext(container)
         let identifier = episodeID.rawValue
         let existing = try context.fetch(FetchDescriptor<LocalLibrarySchemaV13Models.PodcastEpisodeRecord>())
@@ -116,7 +117,8 @@ extension LocalLibraryStore {
     ///   record changed.
     @discardableResult
     public func unsubscribeFromPodcast(feedID: ItemID) throws -> Int {
-        try Self.performRemoval(.unsubscribe, startingAt: .subscription) { stage in
+        try requirePodcastFeedLocalAdmission(feedID: feedID)
+        return try Self.performRemoval(.unsubscribe, startingAt: .subscription) { stage in
             let context = ModelContext(container)
             context.autosaveEnabled = false
             defer { if context.hasChanges { context.rollback() } }

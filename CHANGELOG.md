@@ -4,6 +4,20 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Add an explicit synthetic cloud session and offline Swift-to-Python authorization path with scoped device proofs, owner-approved enrollment, rotation, revocation, and replay checks. Local mode stays offline; live sign-in and deployment remain disabled.
+- Add an injectable public HTTPS fetch boundary with per-feed and per-asset origins, pinned public DNS, verified TLS, redirect rechecks, bounded downloads, and streaming media output.
+
+### Changed
+
+- During a feed handoff, the Mac reports when work pauses or a library change could not be saved. Playback progress is preserved.
+- The WiltedKit test suite checks for a local Docker endpoint, the pinned Linux image and verified wheels before building. Tests never pull images automatically.
+
+### Fixed
+
+- On iPhone, switching episodes no longer briefly shows the previous episode’s playhead or marks the next episode finished.
+
 ## [0.11.2] - 2026-12-11
 
 ### Fixed

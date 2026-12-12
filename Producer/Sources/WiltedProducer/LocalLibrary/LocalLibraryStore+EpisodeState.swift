@@ -36,6 +36,7 @@ extension LocalLibraryStore {
     /// Appends unique IDs in caller order using one queue read and one durable
     /// replacement. Existing positions and the current episode stay intact.
     public func appendPodcastQueueEpisodes(_ requested: [ItemID]) throws -> PodcastQueueAppendResult {
+        try requirePodcastEpisodesLocalAdmission(requested)
         let state = try podcastQueueState()
         let unique = uniqueEpisodeIDs(requested)
         let context = ModelContext(container)
@@ -89,6 +90,7 @@ extension LocalLibraryStore {
         _ requested: [ItemID], at retiredAt: Timestamp = Timestamp(Date()), asOwnerChoice: Bool = false,
         deferringMediaDeletion: Bool = false
     ) throws -> PodcastEpisodeBatchResult {
+        try requirePodcastEpisodesLocalAdmission(requested)
         let context = ModelContext(container)
         context.autosaveEnabled = false
         defer { if context.hasChanges { context.rollback() } }
@@ -179,6 +181,7 @@ extension LocalLibraryStore {
     /// Restores only Feed-retired rows. A dismissed row remains the stronger
     /// removal and continues through its existing explicit restore pathway.
     public func restoreEpisodes(_ requested: [ItemID], at: Date? = nil) throws -> PodcastEpisodeBatchResult {
+        try requirePodcastEpisodesLocalAdmission(requested)
         let unique = uniqueEpisodeIDs(requested)
         let context = ModelContext(container)
         context.autosaveEnabled = false
@@ -201,6 +204,7 @@ extension LocalLibraryStore {
     }
 
     public func savePreparationOutcome(_ outcome: PodcastPreparationOutcome) throws {
+        try requirePodcastEpisodeLocalAdmission(episodeID: outcome.episodeID)
         let context = ModelContext(container)
         try upsertPreparationOutcome(outcome, in: context)
         try context.save()
@@ -273,6 +277,7 @@ extension LocalLibraryStore {
     /// history, and preparation journal survive, so Restore and history work.
     @discardableResult
     public func retireEpisode(_ episodeID: ItemID, at retiredAt: Timestamp = Timestamp(Date())) throws -> Bool {
+        try requirePodcastEpisodeLocalAdmission(episodeID: episodeID)
         let context = ModelContext(container)
         let identifier = episodeID.rawValue
         guard let record = try context.fetch(FetchDescriptor<LocalLibrarySchemaV13Models.PodcastEpisodeRecord>())
@@ -309,6 +314,7 @@ extension LocalLibraryStore {
     /// on live members; ordinary no-op calls preserve decision provenance.
     @discardableResult
     public func restoreEpisode(_ episodeID: ItemID, at: Date? = nil, recordLiveOwnerChoice: Bool = false) throws -> Bool {
+        try requirePodcastEpisodeLocalAdmission(episodeID: episodeID)
         let context = ModelContext(container)
         context.autosaveEnabled = false
         defer { if context.hasChanges { context.rollback() } }
@@ -347,17 +353,18 @@ extension LocalLibraryStore {
     /// step's fetch always sees a fully persisted prior step rather than
     /// racing an uncommitted `ModelContext`.
     public func reconcilePodcastStateV10() throws {
+        let productionLocalAdmission = try requirePodcastStoreLocalAdmissionIfProduction()
         let context = ModelContext(container)
-        try backfillPreparationOutcomesForV10Reconciliation(in: context)
+        try backfillPreparationOutcomesForV10Reconciliation(in: context, productionLocalAdmission: productionLocalAdmission)
         try context.save()
-        try backfillListeningRecordsForV10Reconciliation(in: context)
+        try backfillListeningRecordsForV10Reconciliation(in: context, productionLocalAdmission: productionLocalAdmission)
         try context.save()
         // Step 3: `retiredAt` is left `nil` for every existing row here. A
         // completed-but-unretired episode is a real, one-time retirement on
         // first launch after Phase 5, not a no-op backfill, so it is handled
         // by the separate `retireCompletedEpisodesMissingRetirement()` rather
         // than folded into this function's idempotent-by-construction steps.
-        try translateLegacyInvalidationMarkersForV10Reconciliation(in: context)
+        try translateLegacyInvalidationMarkersForV10Reconciliation(in: context, productionLocalAdmission: productionLocalAdmission)
         try context.save()
     }
 
@@ -378,6 +385,7 @@ extension LocalLibraryStore {
     /// method existed. On first launch after this ships, every already-Played
     /// episode with a matching ready revision leaves the Larder at once.
     public func retireCompletedEpisodesMissingRetirement() throws {
+        let productionLocalAdmission = try requirePodcastStoreLocalAdmissionIfProduction()
         let context = ModelContext(container)
         let listeningRecords = try context.fetch(FetchDescriptor<LocalLibrarySchemaV10Models.PodcastListeningRecord>())
             .filter { $0.completedAt != nil }
@@ -396,6 +404,8 @@ extension LocalLibraryStore {
                   let episodeID = try? ItemID(rawValue: listening.id),
                   let ready = readyRevisions[episodeID.rawValue],
                   let completedAt = listening.completedAt else { continue }
+            guard productionLocalAdmission
+                    || (try? requirePodcastEpisodeLocalAdmission(episodeID: episodeID)) != nil else { continue }
             // An explicit later Keep/Restore wins old legacy EOF evidence.
             // A genuine completion after that choice remains eligible to heal.
             if let keptAt = manualKeeps[listening.id], keptAt > completedAt { continue }
@@ -416,7 +426,9 @@ extension LocalLibraryStore {
     /// `pipelineFingerprint` means "prepared by an unknown earlier pipeline"
     /// and still evaluates to `.current` -- legacy artifacts must stay
     /// playable.
-    private func backfillPreparationOutcomesForV10Reconciliation(in context: ModelContext) throws {
+    private func backfillPreparationOutcomesForV10Reconciliation(
+        in context: ModelContext, productionLocalAdmission: Bool
+    ) throws {
         let decoder = JSONDecoder()
         let episodes = try context.fetch(FetchDescriptor<LocalLibrarySchemaV13Models.PodcastEpisodeRecord>())
         let existingOutcomeIDs = Set(
@@ -427,6 +439,8 @@ extension LocalLibraryStore {
         for episodeRecord in episodes {
             guard let episodeID = try? ItemID(rawValue: episodeRecord.id),
                   let ready = readyRevisions[episodeID.rawValue] else { continue }
+            guard productionLocalAdmission
+                    || (try? requirePodcastEpisodeLocalAdmission(episodeID: episodeID)) != nil else { continue }
             let outcomeID = "\(episodeID.rawValue)|\(ready.revisionID.rawValue)"
             guard !existingOutcomeIDs.contains(outcomeID) else { continue }
             let entries: [PreparationJournalEntry] = journalRecords
@@ -473,7 +487,9 @@ extension LocalLibraryStore {
     /// Step 2: an episode whose ready revision has a completed `PlaybackRecord`
     /// and no listening row yet gets one, so "I finished this" survives the
     /// migration that introduced the item-scoped fact.
-    private func backfillListeningRecordsForV10Reconciliation(in context: ModelContext) throws {
+    private func backfillListeningRecordsForV10Reconciliation(
+        in context: ModelContext, productionLocalAdmission: Bool
+    ) throws {
         let episodes = try context.fetch(FetchDescriptor<LocalLibrarySchemaV13Models.PodcastEpisodeRecord>())
         let existingListeningIDs = Set(
             try context.fetch(FetchDescriptor<LocalLibrarySchemaV10Models.PodcastListeningRecord>()).map(\.id)
@@ -484,6 +500,8 @@ extension LocalLibraryStore {
             guard let episodeID = try? ItemID(rawValue: episodeRecord.id),
                   !existingListeningIDs.contains(episodeID.rawValue),
                   let ready = readyRevisions[episodeID.rawValue] else { continue }
+            guard productionLocalAdmission
+                    || (try? requirePodcastEpisodeLocalAdmission(episodeID: episodeID)) != nil else { continue }
             guard let playback = playbackRecords.first(where: {
                 $0.itemID == episodeID.rawValue && $0.revisionID == ready.revisionID.rawValue && $0.completed
             }) else { continue }
@@ -516,7 +534,9 @@ extension LocalLibraryStore {
     /// legacy case this step exists for: no rule has fired through the new
     /// mechanism for that episode, so a surviving marker can only be a
     /// leftover pre-V10 write.
-    private func translateLegacyInvalidationMarkersForV10Reconciliation(in context: ModelContext) throws {
+    private func translateLegacyInvalidationMarkersForV10Reconciliation(
+        in context: ModelContext, productionLocalAdmission: Bool
+    ) throws {
         let markers = try context.fetch(FetchDescriptor<LocalLibrarySchemaV3Models.PreparationRecord>()).filter {
             $0.requestID.hasPrefix(Self.forcedRedownloadRequestPrefix)
                 || $0.requestID.hasPrefix(Self.resetPreparationRequestPrefix)
@@ -538,6 +558,8 @@ extension LocalLibraryStore {
                   outcome.eligibility == PodcastPreparationEligibility.current.rawValue else {
                 continue
             }
+            guard productionLocalAdmission
+                    || (try? requirePodcastEpisodeLocalAdmission(episodeID: episodeID)) != nil else { continue }
             // A matching `.current` outcome row exists with no invalidation
             // rule having fired for it, so this is the true legacy case: the
             // marker's information is either applied below or superseded by

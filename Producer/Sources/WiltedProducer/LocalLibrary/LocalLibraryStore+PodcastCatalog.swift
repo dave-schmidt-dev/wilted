@@ -5,6 +5,7 @@ import WiltedDomain
 
 extension LocalLibraryStore {
     public func save(feed: PodcastFeed) throws {
+        try requirePodcastFeedLocalAdmission(feedID: feed.itemID)
         let context = ModelContext(container)
         let records = try context.fetch(FetchDescriptor<LocalLibrarySchemaV17Models.PodcastFeedRecord>())
         if let existing = records.first(where: { $0.id == feed.itemID.rawValue }) {
@@ -34,6 +35,7 @@ extension LocalLibraryStore {
     }
 
     public func save(episode: PodcastEpisode) throws {
+        try requirePodcastFeedLocalAdmission(feedID: episode.feedID)
         try savePodcastChapterSource(episode.chapterSource, for: episode.itemID)
         let context = ModelContext(container)
         let records = try context.fetch(FetchDescriptor<LocalLibrarySchemaV13Models.PodcastEpisodeRecord>())
@@ -93,6 +95,7 @@ extension LocalLibraryStore {
     }
 
     public func save(subscription: PodcastSubscription) throws {
+        try requirePodcastFeedLocalAdmission(feedID: subscription.feedID)
         let context = ModelContext(container)
         let records = try context.fetch(FetchDescriptor<LocalLibraryCurrentSubscriptionRecord>())
         if let existing = records.first(where: { $0.feedID == subscription.feedID.rawValue }) {
@@ -103,6 +106,7 @@ extension LocalLibraryStore {
 
     /// Renames only a followed feed. Nil or whitespace restores its current publisher title.
     public func setSubscriptionDisplayName(feedID: ItemID, displayName: String?) throws {
+        try requirePodcastFeedLocalAdmission(feedID: feedID)
         let context = ModelContext(container)
         guard let record = try context.fetch(FetchDescriptor<LocalLibraryCurrentSubscriptionRecord>())
             .first(where: { $0.feedID == feedID.rawValue }) else {

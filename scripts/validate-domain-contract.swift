@@ -219,6 +219,7 @@ func validateFixture(_ fixture: JSON, _ path: String) throws -> (String, String)
     try validateTimestamps(fixture, stringPolicy: .nonEmptyString)
 
     switch operation {
+    case "cloudParity": try validateCloudParity(input: input, expected: expected, path: path)
     case "publishDecode":
         try exactKeys(input, ["article", "revision"], "\(path).input")
         let article = try object(input["article"], "\(path).input.article")
@@ -348,15 +349,25 @@ do {
     let urls = enumerator.compactMap { $0 as? URL }.filter { $0.pathExtension.lowercased() == "json" }.sorted { $0.path < $1.path }
     guard !urls.isEmpty else { try fail("zero JSON fixtures discovered") }
     var seen = Set<String>()
+    var cloudParitySeen = false
     for url in urls {
         let fixture = try object(JSONSerialization.jsonObject(with: Data(contentsOf: url)), url.lastPathComponent)
         let (caseID, operation) = try validateFixture(fixture, url.lastPathComponent)
+        if operation == "cloudParity" {
+            guard url.lastPathComponent == "cloud-parity.json", caseID == "cloud-catalog-parity-v1", !cloudParitySeen else {
+                try fail("cloud parity fixture must be the single cloud-parity.json vector")
+            }
+            cloudParitySeen = true
+            print("PASS \(url.lastPathComponent): \(caseID) [\(operation)]")
+            continue
+        }
         guard let expectedOperation = expected[caseID] else { try fail("fixture \(caseID) is not declared in schema fixtureCoverage") }
         guard expectedOperation == operation else { try fail("fixture \(caseID) operation mismatch: expected \(expectedOperation), got \(operation)") }
         guard seen.insert(caseID).inserted else { try fail("duplicate fixture caseID \(caseID)") }
         print("PASS \(url.lastPathComponent): \(caseID) [\(operation)]")
     }
     guard seen == Set(expected.keys) else { try fail("fixture coverage mismatch: expected \(expected.count), found \(seen.count)") }
+    guard cloudParitySeen else { try fail("required cloud-parity.json fixture is missing") }
     print("Validated domain schema and \(seen.count) fixture cases")
 } catch {
     fputs("FAIL domain contract: \(error)\n", stderr)

@@ -1,0 +1,292 @@
+import Foundation
+@testable import WiltedLibrary
+
+/// One pinned, network-disabled Linux server process for signed Swift interop tests.
+final class CloudOfflineBridge: CloudRequestTransport, @unchecked Sendable {
+    private static let image = "python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
+    private static let frameLimit = 3_000_000
+
+    private let process: Process
+    private let input: FileHandle
+    private let output: FileHandle
+    private let lock = NSLock()
+    private var closed = false
+    private var outputBuffer = Data()
+
+    init(repositoryRoot: URL, issuerPublicKey: Data, macOwnerPublicKey: Data) throws {
+        guard issuerPublicKey.count == 32, macOwnerPublicKey.count == 32 else {
+            throw CloudOfflineBridgeError.invalidSetup
+        }
+        let server = repositoryRoot.appendingPathComponent("Server", isDirectory: true).standardizedFileURL
+        let fixture = repositoryRoot.appendingPathComponent("contracts/fixtures/cloud-parity.json").standardizedFileURL
+        let wheels = repositoryRoot.appendingPathComponent(".build/cloud-server/wheels", isDirectory: true).standardizedFileURL
+        let preflight = repositoryRoot.appendingPathComponent("tests/test-cloud-server.sh").standardizedFileURL
+        guard FileManager.default.fileExists(atPath: server.appendingPathComponent("test_transport.py").path),
+              FileManager.default.fileExists(atPath: fixture.path),
+              FileManager.default.fileExists(atPath: preflight.path) else {
+            throw CloudOfflineBridgeError.preflightFailed(
+                "Offline cloud test files are missing; restore the checkout and rerun the Swift interop test."
+            )
+        }
+        let dockerEndpoint = try Self.runPreflight(preflight, repositoryRoot: repositoryRoot.standardizedFileURL)
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = [
+            "docker", "run", "--rm", "-i", "--init", "--stop-timeout", "5",
+            "--pull=never", "--platform", "linux/amd64", "--network", "none", "--read-only",
+            "--user", "65534:65534", "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges",
+            "--tmpfs", "/work:rw,exec,nosuid,nodev,uid=65534,gid=65534,mode=0700,size=128m",
+            "--env", "PYTHONDONTWRITEBYTECODE=1", "--env", "TMPDIR=/work",
+            "--mount", "type=bind,src=\(server.path),dst=/Server,readonly",
+            "--mount", "type=bind,src=\(fixture.path),dst=/contracts/fixtures/cloud-parity.json,readonly",
+            "--mount", "type=bind,src=\(wheels.path),dst=/wheels,readonly",
+            "--workdir", "/", Self.image, "python", "-I", "-B", "/Server/bootstrap.py", "--stdio-bridge",
+        ]
+        var dockerEnvironment = ProcessInfo.processInfo.environment
+        for name in ["DOCKER_CONTEXT", "DOCKER_HOST", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"] {
+            dockerEnvironment.removeValue(forKey: name)
+        }
+        // Force the exact local endpoint verified by the shared preflight.
+        dockerEnvironment["DOCKER_HOST"] = dockerEndpoint
+        process.environment = dockerEnvironment
+        process.standardInput = Pipe()
+        process.standardOutput = Pipe()
+        process.standardError = FileHandle.nullDevice
+        guard let inputPipe = process.standardInput as? Pipe,
+              let outputPipe = process.standardOutput as? Pipe else {
+            throw CloudOfflineBridgeError.runtimeUnavailable
+        }
+        self.process = process
+        self.input = inputPipe.fileHandleForWriting
+        self.output = outputPipe.fileHandleForReading
+        do { try process.run() }
+        catch { throw CloudOfflineBridgeError.runtimeUnavailable }
+
+        let setup = CloudBridgeSetup(issuerPublicKey: Self.base64URL(issuerPublicKey),
+                                     deviceKeys: ["mac-fixture-owner": Self.base64URL(macOwnerPublicKey)])
+        try writeFrame(setup)
+        let ready = try JSONDecoder().decode(CloudBridgeReady.self, from: readFrame(timeout: 120))
+        guard ready.ready else { throw CloudOfflineBridgeError.runtimeUnavailable }
+    }
+
+    deinit { close() }
+
+    func send(_ request: CloudHTTPRequest) async throws -> CloudHTTPResponse {
+        try await Task.detached(priority: .utility) { try self.sendSynchronously(request) }.value
+    }
+
+    func close() {
+        let shouldWait = lock.withLock { () -> Bool in
+            guard !closed else { return false }
+            closed = true
+            try? input.close()
+            return true
+        }
+        guard shouldWait, process.isRunning else { return }
+        let runningProcess = process
+        let stopped = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async {
+            runningProcess.waitUntilExit()
+            stopped.signal()
+        }
+        if stopped.wait(timeout: .now() + 10) != .success {
+            runningProcess.terminate()
+            _ = stopped.wait(timeout: .now() + 2)
+        }
+    }
+
+    private func sendSynchronously(_ request: CloudHTTPRequest) throws -> CloudHTTPResponse {
+        try lock.withLock {
+            guard !closed else { throw CloudOfflineBridgeError.closed }
+            let frame = CloudBridgeRequest(method: request.method, origin: request.origin, path: request.path,
+                                           headers: request.headers.map { [$0.name, $0.value] },
+                                           body: Self.base64URL(request.body))
+            try writeFrame(frame)
+            let response = try JSONDecoder().decode(CloudBridgeResponse.self, from: readFrame(timeout: 30))
+            guard (100...599).contains(response.status), let body = Self.decodeBase64URL(response.body) else {
+                throw CloudOfflineBridgeError.invalidResponse
+            }
+            return CloudHTTPResponse(status: response.status, body: body)
+        }
+    }
+
+    private func writeFrame<Value: Encodable>(_ value: Value) throws {
+        var frame = try CloudWireEncoding.encode(value)
+        guard frame.count <= Self.frameLimit else { throw CloudOfflineBridgeError.invalidResponse }
+        frame.append(0x0A)
+        let bytes = frame
+        let result = CloudBridgeWriteResult()
+        let completed = DispatchGroup()
+        completed.enter()
+        DispatchQueue.global(qos: .utility).async {
+            do {
+                try self.input.write(contentsOf: bytes)
+                result.finish(.success(()))
+            } catch {
+                result.finish(.failure(error))
+            }
+            completed.leave()
+        }
+        guard completed.wait(timeout: .now() + 30) == .success else {
+            if process.isRunning { process.terminate() }
+            _ = completed.wait(timeout: .now() + 2)
+            throw CloudOfflineBridgeError.timeout
+        }
+        do { try result.value().get() }
+        catch { throw CloudOfflineBridgeError.transportFailure }
+    }
+
+    private func readFrame(timeout: TimeInterval) throws -> Data {
+        let result = CloudFrameReadResult()
+        let completed = DispatchGroup()
+        completed.enter()
+        DispatchQueue.global(qos: .utility).async {
+            do { result.finish(.success(try self.readFrameBlocking())) }
+            catch { result.finish(.failure(error)) }
+            completed.leave()
+        }
+        guard completed.wait(timeout: .now() + timeout) == .success else {
+            if process.isRunning { process.terminate() }
+            _ = completed.wait(timeout: .now() + 2)
+            throw CloudOfflineBridgeError.timeout
+        }
+        do { return try result.value().get() }
+        catch let error as CloudOfflineBridgeError { throw error }
+        catch { throw CloudOfflineBridgeError.transportFailure }
+    }
+
+    private func readFrameBlocking() throws -> Data {
+        while outputBuffer.count <= Self.frameLimit {
+            if let newline = outputBuffer.firstIndex(of: 0x0A) {
+                guard newline == outputBuffer.index(before: outputBuffer.endIndex) else {
+                    throw CloudOfflineBridgeError.invalidResponse
+                }
+                let frame = Data(outputBuffer[..<newline])
+                outputBuffer.removeAll(keepingCapacity: true)
+                return frame
+            }
+            let chunk = output.availableData
+            guard !chunk.isEmpty else { throw CloudOfflineBridgeError.transportFailure }
+            outputBuffer.append(chunk)
+        }
+        throw CloudOfflineBridgeError.invalidResponse
+    }
+
+    private static func base64URL(_ data: Data) -> String {
+        data.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    }
+
+    private static func decodeBase64URL(_ value: String) -> Data? {
+        guard value.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0)
+            || (48...57).contains($0) || $0 == 45 || $0 == 95 }) else { return nil }
+        let normalized = value.replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let padded = normalized + String(repeating: "=", count: (4 - normalized.count % 4) % 4)
+        guard let data = Data(base64Encoded: padded), base64URL(data) == value else { return nil }
+        return data
+    }
+
+    private static func runPreflight(_ script: URL, repositoryRoot: URL) throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = [script.path, "--preflight-endpoint"]
+        process.currentDirectoryURL = repositoryRoot
+        process.standardInput = FileHandle.nullDevice
+        let output = Pipe()
+        process.standardOutput = output
+        let errors = Pipe()
+        process.standardError = errors
+        var environment = ProcessInfo.processInfo.environment
+        environment["WILTED_BOUNDED_ENTRY"] = "1"
+        process.environment = environment
+
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
+        do { try process.run() }
+        catch {
+            throw CloudOfflineBridgeError.preflightFailed(
+                "Cannot start the offline cloud preflight; run tests/test-cloud-server.sh --preflight-only."
+            )
+        }
+        guard exited.wait(timeout: .now() + 20) == .success else {
+            if process.isRunning { process.terminate() }
+            _ = exited.wait(timeout: .now() + 2)
+            throw CloudOfflineBridgeError.preflightFailed(
+                "Offline cloud preflight timed out; run tests/test-cloud-server.sh --preflight-only for prerequisites."
+            )
+        }
+        let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard process.terminationStatus == 0 else {
+            throw CloudOfflineBridgeError.preflightFailed(
+                message.isEmpty ? "Offline cloud preflight failed; run tests/test-cloud-server.sh --preflight-only." : message
+            )
+        }
+        let endpoint = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard endpoint.hasPrefix("unix:///"), !endpoint.contains("\n"), !endpoint.contains("\r") else {
+            throw CloudOfflineBridgeError.preflightFailed(
+                "Offline cloud preflight did not return a local Docker socket; run tests/test-cloud-server.sh --preflight-only."
+            )
+        }
+        return endpoint
+    }
+}
+
+private enum CloudOfflineBridgeError: Error, LocalizedError {
+    case invalidSetup
+    case runtimeUnavailable
+    case preflightFailed(String)
+    case closed
+    case invalidResponse
+    case transportFailure
+    case timeout
+
+    var errorDescription: String? {
+        if case let .preflightFailed(message) = self { return message }
+        return nil
+    }
+}
+
+private final class CloudFrameReadResult: @unchecked Sendable {
+    private let lock = NSLock()
+    private var result: Result<Data, Error>?
+
+    func finish(_ value: Result<Data, Error>) { lock.withLock { result = value } }
+    func value() -> Result<Data, Error> {
+        lock.withLock { result ?? .failure(CloudOfflineBridgeError.transportFailure) }
+    }
+}
+
+private final class CloudBridgeWriteResult: @unchecked Sendable {
+    private let lock = NSLock()
+    private var result: Result<Void, Error>?
+
+    func finish(_ value: Result<Void, Error>) { lock.withLock { result = value } }
+    func value() -> Result<Void, Error> {
+        lock.withLock { result ?? .failure(CloudOfflineBridgeError.transportFailure) }
+    }
+}
+
+private struct CloudBridgeSetup: Encodable {
+    let issuerPublicKey: String
+    let deviceKeys: [String: String]
+}
+
+private struct CloudBridgeReady: Decodable { let ready: Bool }
+
+private struct CloudBridgeRequest: Encodable {
+    let method: String
+    let origin: String
+    let path: String
+    let headers: [[String]]
+    let body: String
+}
+
+private struct CloudBridgeResponse: Decodable {
+    let status: Int
+    let body: String
+}

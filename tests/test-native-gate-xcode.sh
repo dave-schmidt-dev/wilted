@@ -169,26 +169,22 @@ xcode_test_leg "$2" "$repo_root" WiltediOS "platform=iOS Simulator,id=11111111-1
         self.assertEqual(Path(record['embeddedWatch']).read_text(), 'built watch SDK product')
         self.assertEqual(list((self.root / 'legs/ios-pixel-snapshot-tests/work').iterdir()), [])
 
+    def test_package_preflight_failure_prevents_build_and_cached_tests(self):
+        self.assert_package_leg(self.package_leg_harness(), 'leg_wiltedkit_tests', preflight=19)
+
     def test_package_build_failure_never_executes_available_cached_tests(self):
         harness = self.package_leg_harness()
         for name in ['leg_wiltedkit_tests', 'leg_wiltedproducer_tests']:
             for build_status in [65, 17, 124]:
                 with self.subTest(package=name, build_status=build_status):
-                    self.events.write_text('')
-                    result = self.invoke('bash', str(harness), name, env=dict(self.env, FAKE_REPO=str(self.root), FAKE_BUILD_STATUS=str(build_status), FAKE_XCTEST_STATUS='0'))
-                    events = self.events.read_text().splitlines()
-                    self.assertEqual(result.returncode, build_status, result.stderr + repr(events))
-                    self.assertEqual(events, ['build'], 'cached discovery/execution must not follow a failed build')
+                    self.assert_package_leg(harness, name, build=build_status)
 
     def test_package_successful_build_preserves_cached_test_status(self):
         harness = self.package_leg_harness()
         for name in ['leg_wiltedkit_tests', 'leg_wiltedproducer_tests']:
             for test_status in [0, 23]:
                 with self.subTest(package=name, test_status=test_status):
-                    self.events.write_text('')
-                    result = self.invoke('bash', str(harness), name, env=dict(self.env, FAKE_REPO=str(self.root), FAKE_BUILD_STATUS='0', FAKE_XCTEST_STATUS=str(test_status)))
-                    self.assertEqual(result.returncode, test_status, result.stderr)
-                    self.assertEqual(self.events.read_text().splitlines(), ['build', 'cached'])
+                    self.assert_package_leg(harness, name, cached=test_status)
         missing = self.invoke('bash', str(harness), 'leg_wiltedproducer_tests', env=dict(self.env, FAKE_REPO=str(self.root), FAKE_BUILD_STATUS='0', FAKE_XCTEST_STATUS='0', FAKE_XCTEST_LOG='/dev/null'))
         self.assertEqual((missing.returncode, 'missing real-audio EOF cases' in missing.stderr), (1, True), missing.stderr)
 

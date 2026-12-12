@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import AppKit
 import os
+import WiltedLibrary
 
 #if canImport(WiltedProducer)
 import WiltedDomain
@@ -21,7 +22,11 @@ extension WiltedMacModel {
     /// here when it did not. A committed dismissal still needs undo and capacity
     /// follow-up even if its manual record fails; that failure gets accurate copy.
     func dismissEpisode(_ episode: WiltedMacEpisode) async -> Bool {
-        guard let store, let id = try? ItemID(rawValue: episode.id) else { return false }
+        guard let store, let id = try? ItemID(rawValue: episode.id) else {
+            hiddenEpisodeIDs.remove(episode.id)
+            podcastOperationMessage = "\(episode.title) could not be removed."
+            return false
+        }
         do {
             try await store.dismissPodcastEpisode(id)
             let recorded = await recordOwnerDecision(.skip, for: episode.id, store: store)
@@ -40,6 +45,12 @@ extension WiltedMacModel {
             return true
         } catch {
             hiddenEpisodeIDs.remove(episode.id)
+            if let authorityError = error as? PreparationAuthorityError,
+               authorityError == .localWorkFrozen {
+                podcastOperationMessage = "\(episode.title) was not removed. This feed is paused. Return the feed to Local, then retry."
+            } else {
+                podcastOperationMessage = "\(episode.title) could not be removed."
+            }
             return false
         }
     }

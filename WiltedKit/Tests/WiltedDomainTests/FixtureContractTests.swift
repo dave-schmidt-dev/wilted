@@ -10,7 +10,8 @@ final class FixtureContractTests: XCTestCase {
         XCTAssertEqual(manifest["manifestVersion"] as? Int, 1)
         XCTAssertEqual(manifest["hashAlgorithm"] as? String, "sha256")
         let expected = try XCTUnwrap(manifest["fixtures"] as? [String: String])
-        XCTAssertEqual(expected.count, 7)
+        XCTAssertEqual(expected.count, 8)
+        XCTAssertNotNil(expected["cloud-parity.json"])
         let actualNames = try FileManager.default.contentsOfDirectory(atPath: directory.path)
             .filter { $0 != "FixtureManifest.json" && $0.hasSuffix(".json") }
         XCTAssertEqual(Set(actualNames), Set(expected.keys))

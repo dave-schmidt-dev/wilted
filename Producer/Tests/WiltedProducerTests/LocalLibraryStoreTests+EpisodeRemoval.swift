@@ -3,10 +3,80 @@ import Foundation
 import SwiftData
 import XCTest
 import WiltedDomain
+import WiltedLibrary
 @testable import WiltedProducer
 
 extension LocalLibraryStoreTests {
     // MARK: - Episode removal
+
+    func testUnsubscribeRefusesPendingAndActiveOwnershipWhileOtherFeedStaysLocal() async throws {
+        let root = OwnedTestTemp.root
+            .appendingPathComponent("wilted-authority-test-unsubscribe-\(UUID().uuidString.lowercased())")
+        let environment = try PreparationAuthorityStoreEnvironment.createIsolatedSyntheticDirectory(at: root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("library.sqlite")
+        let store = try LocalLibraryStore(url: url, preparationAuthorityEnvironment: environment)
+        let origin = Timestamp(Date(timeIntervalSince1970: 1_700_000_000))
+        let (feedA, episodesA) = try episodes(
+            feedURL: URL(string: "https://podcasts.example.test/held-a/feed.xml")!, origin: origin.date, daysAgo: [1]
+        )
+        let (feedB, episodesB) = try episodes(
+            feedURL: URL(string: "https://podcasts.example.test/local-b/feed.xml")!, origin: origin.date, daysAgo: [1]
+        )
+        try await store.save(feed: feedA)
+        try await store.save(feed: feedB)
+        try await store.save(subscription: PodcastSubscription(feedID: feedA.itemID, subscribedAt: origin))
+        try await store.save(subscription: PodcastSubscription(feedID: feedB.itemID, subscribedAt: origin))
+        try await store.savePodcastEpisodes(episodesA, admission: .backfill)
+        try await store.savePodcastEpisodes(episodesB, admission: .backfill)
+
+        let localScope = try PreparationAuthorityScope(ownerID: "owner-test", projectID: "project-test",
+                                                       producerID: "mac-test", feedID: feedA.itemID.rawValue, epoch: 0)
+        let episode = try PreparationAuthorityEpisode(
+            episodeID: episodesA[0].itemID.rawValue,
+            fingerprint: "sha256:" + String(repeating: "0", count: 64),
+            publishedAtMilliseconds: nil, durationMilliseconds: nil, byteCount: nil,
+            eligibility: .eligible, decision: .undecided, duplicateState: .none, duplicateMembers: []
+        )
+        let cursor = try PreparationAuthorityCursor(sequence: 0, tokenDigest: nil)
+        let policy = try PreparationAuthorityPolicy(autoKeep: false, autoDownload: false, autoPrepare: false,
+                                                     keptLimit: nil, removeAds: true, timezone: "UTC",
+                                                     offPeakStartMinute: nil, offPeakEndMinute: nil)
+        let snapshot = try PreparationAuthoritySnapshot(scope: localScope, records: [
+            .episode(episode), .cursor(cursor), .policy(policy)
+        ])
+        let journalStore = try PreparationAuthorityJournalStore(libraryURL: url, feedID: feedA.itemID.rawValue,
+                                                                 environment: environment)
+        let draining = try PreparationAuthorityJournal(phase: .drainingLocal, scope: localScope,
+                                                       transferID: "transfer-test", snapshot: snapshot)
+        try journalStore.save(draining, expectedGeneration: 0)
+        do {
+            _ = try await store.unsubscribeFromPodcast(feedID: feedA.itemID)
+            XCTFail("pending local ownership must not be removed")
+        } catch {
+            XCTAssertEqual(error as? PreparationAuthorityError, .localWorkFrozen)
+        }
+        let pendingFeed = try await store.podcastFeed(for: feedA.itemID)
+        XCTAssertNotNil(pendingFeed)
+
+        let cloudScope = try localScope.advancingEpoch()
+        let active = try draining.advancing(to: .activeCloud, scope: cloudScope)
+        try journalStore.save(active, expectedGeneration: draining.generation)
+        do {
+            _ = try await store.unsubscribeFromPodcast(feedID: feedA.itemID)
+            XCTFail("active cloud ownership must not be removed")
+        } catch {
+            XCTAssertEqual(error as? PreparationAuthorityError, .localWorkFrozen)
+        }
+        let removedLocalFeedRows = try await store.unsubscribeFromPodcast(feedID: feedB.itemID)
+        XCTAssertGreaterThan(removedLocalFeedRows, 0)
+        let activeFeed = try await store.podcastFeed(for: feedA.itemID)
+        let localFeed = try await store.podcastFeed(for: feedB.itemID)
+        let activeEpisodes = try await store.podcastEpisodes(for: feedA.itemID)
+        XCTAssertNotNil(activeFeed)
+        XCTAssertNil(localFeed)
+        XCTAssertEqual(activeEpisodes.count, 1)
+    }
 
     /// The bug this covers: removing an episode used to hide it in memory only,
     /// so the next refresh -- which re-reads the same feed -- put it straight

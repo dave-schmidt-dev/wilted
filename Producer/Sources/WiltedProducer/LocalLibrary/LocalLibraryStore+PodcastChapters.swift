@@ -13,6 +13,7 @@ private struct StoredPodcastChapterSource: Codable {
 /// are keyed by episode and carry their exact audio revision in the payload.
 extension LocalLibraryStore {
     public func savePodcastChapterSource(_ source: PodcastChapterSource?, for episodeID: ItemID) throws {
+        try requirePodcastEpisodeLocalAdmission(episodeID: episodeID)
         let file = chapterSourceURL(for: episodeID)
         if let source {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -36,6 +37,7 @@ extension LocalLibraryStore {
         for episodeID: ItemID,
         revisionID: RevisionID
     ) throws {
+        try requirePodcastEpisodeLocalAdmission(episodeID: episodeID)
         guard let ready = try readyRevision(for: episodeID, revisionID: revisionID),
               FileManager.default.fileExists(atPath: ready.mediaURL.path) else {
             throw LocalLibraryStoreError.invalidPodcastState("chapter revision is not the current ready audio")

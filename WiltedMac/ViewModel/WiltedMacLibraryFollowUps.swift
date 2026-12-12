@@ -124,9 +124,28 @@ extension WiltedMacModel {
     func enqueueRetirement(of id: ItemID) {
         libraryFollowUps.enqueue { [weak self] in
             guard let self else { return }
-            _ = await self.completeAndRetire(id)
+            let before = self.podcastOperationMessage
+            let outcome = await self.completeAndRetireOutcome(id)
             if !self.isClosingTemporaryState { await self.reloadLibraryRows() }
+            if let outcome {
+                self.podcastOperationMessage = Self.statusAfterRetirementOutcome(
+                    outcome, previousMessage: before, currentMessage: self.podcastOperationMessage
+                )
+            }
         }
+    }
+
+    /// Keeps a failed library write visible alongside any later status that
+    /// arrived while the serialized retirement was suspended. Success leaves
+    /// that later status alone, preserving the existing feedback order.
+    static func statusAfterRetirementOutcome(
+        _ outcome: PodcastRetirementOutcome, previousMessage: String?, currentMessage: String?
+    ) -> String? {
+        guard !outcome.succeeded else { return currentMessage }
+        guard let currentMessage, !currentMessage.isEmpty else { return outcome.message }
+        if currentMessage == previousMessage { return outcome.message }
+        guard !currentMessage.contains(outcome.message) else { return currentMessage }
+        return currentMessage + " " + outcome.message
     }
 
     /// A normal quit's step for the lane: queue a saved natural end's

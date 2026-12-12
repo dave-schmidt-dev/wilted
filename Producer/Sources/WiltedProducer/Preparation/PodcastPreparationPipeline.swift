@@ -225,6 +225,7 @@ public actor PodcastPreparationPipeline {
         deferStartupInterruption: (@Sendable (Date) async -> Bool)? = nil,
         onJournaled: @escaping @Sendable () async -> Void = {}
     ) async throws -> PodcastPreparationResult {
+        try await store.requirePodcastEpisodeLocalAdmission(episodeID: episodeID)
         let policy = policy ?? defaultPolicy
         let requestID = Self.requestID(for: episodeID)
         // The journal is one attempt deep. Left in place, the previous
@@ -257,6 +258,7 @@ public actor PodcastPreparationPipeline {
         let route = await labelledAttemptRoute(episode: episode, policy: policy)
         let codeRevision = await runner.codeRevision()
         let attemptDigest = Self.policyDigest(policy, labelled: route.provenance)
+        try await store.requirePodcastEpisodeLocalAdmission(episodeID: episodeID)
         let provenance = provenanceEvidence(sourceRevisionID: stored.revision.revisionID,
                                             sourceHash: stored.revision.contentHash, codeRevision: codeRevision,
                                             policyDigest: attemptDigest,
@@ -264,6 +266,7 @@ public actor PodcastPreparationPipeline {
         report(PodcastPreparationProgress(stage: "pipeline.start", detail: episode.title, evidence: provenance))
         do {
             let sourceChapters = try await chapterMarks(for: episode, audioURL: audioURL)
+            try await store.requirePodcastEpisodeLocalAdmission(episodeID: episodeID)
             // The prepared output exists before its revision record does.
             // Register it until this run is over so a concurrent sweep cannot
             // reclaim a synthesis that is still being written.
@@ -284,6 +287,7 @@ public actor PodcastPreparationPipeline {
             }
             report(Self.resultProgress(payload))
             for (index, ad) in payload.adSegments.enumerated() { report(Self.adProgress(ad, ordinal: index + 1)) }
+            try await store.requirePodcastEpisodeLocalAdmission(episodeID: episodeID)
             let result = try await commit(payload, episode: episode, download: download,
                                           downloadedRevision: stored.revision, audioURL: audioURL,
                                           policy: policy, labelledProvenance: run.labelledProvenance,

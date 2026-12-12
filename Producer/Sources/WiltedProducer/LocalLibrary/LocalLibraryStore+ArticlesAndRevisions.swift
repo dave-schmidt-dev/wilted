@@ -71,6 +71,7 @@ extension LocalLibraryStore {
     }
 
     public func saveReadyRevision(_ revision: AudioRevision, mediaURL: URL) throws {
+        try requirePodcastEpisodeLocalAdmission(episodeID: revision.itemID)
         let context = ModelContext(container)
         let records = try context.fetch(FetchDescriptor<LocalLibrarySchemaV3Models.RevisionRecord>())
         if let existing = records.first(where: { $0.id == revision.revisionID.rawValue }) {
@@ -95,6 +96,7 @@ extension LocalLibraryStore {
         transcript: Transcript,
         lifetimeStatistics: [LifetimeStatisticContribution] = []
     ) throws {
+        try requirePodcastEpisodeLocalAdmission(episodeID: revision.itemID)
         guard transcript.itemID == revision.itemID, transcript.revisionID == revision.revisionID else {
             throw LocalLibraryStoreError.revisionBelongsToDifferentItem
         }
@@ -124,6 +126,7 @@ extension LocalLibraryStore {
         outcome: PodcastPreparationOutcome,
         lifetimeStatistics: [LifetimeStatisticContribution] = []
     ) throws {
+        try requirePodcastEpisodeLocalAdmission(episodeID: revision.itemID)
         guard transcript.itemID == revision.itemID, transcript.revisionID == revision.revisionID else {
             throw LocalLibraryStoreError.revisionBelongsToDifferentItem
         }
@@ -149,6 +152,7 @@ extension LocalLibraryStore {
 
     /// Saves one versioned transcript without changing its item or revision identity.
     public func save(transcript: Transcript) throws {
+        try requirePodcastEpisodeLocalAdmission(episodeID: transcript.itemID)
         let context = ModelContext(container)
         try upsert(transcript, in: context)
         try context.save()

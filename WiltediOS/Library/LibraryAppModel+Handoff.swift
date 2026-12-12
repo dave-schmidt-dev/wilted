@@ -186,11 +186,12 @@ extension LibraryAppModel {
         player.onStoryQueueRearm = { [weak self] epoch in self?.rearmStoryQueueAfterExplicitStart(at: epoch) }
         player.restoreStoryAutoStartEpoch(preferences.object(forKey: Self.listenNextPlaybackHoldKey) as? UInt64 ?? 0)
         player.onStoryQueueHold = { [weak self] epoch in self?.persistStoryQueueHold(at: epoch) }
-        player.$item.sink { [weak self] item in
-            // `@Published` emits before the value changes, so hand the new item over rather than re-reading it.
+        player.$item.sink { [weak self] _ in
+            // The incoming item is published while the outgoing playhead is still loaded.
+            // Sample both together once this synchronous player change has finished.
             MainActor.assumeIsolated {
                 self?.handoffState.lastLocalSave = nil
-                self?.refreshProgress(playingEntry: item?.entryID)
+                Task { @MainActor [weak self] in self?.refreshProgress() }
                 self?.enqueueHandoffSync()
             }
         }.store(in: &handoffState.subscriptions)

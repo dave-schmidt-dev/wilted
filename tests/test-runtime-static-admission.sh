@@ -111,7 +111,7 @@ class StaticAdmissionTests(unittest.TestCase):
         shutil.copyfile(ROOT / 'Producer/Runtime/Makefile', runtime / 'Makefile')
         (runtime / 'pyproject.toml').write_text('[tool.ruff]\n')
         (runtime / 'vulture_allowlist.py').write_text('')
-        paths = ('Producer/Workers/wilted_worker', 'scripts', 'app', 'tests')
+        paths = ('Producer/Workers/wilted_worker', 'scripts', 'app', 'tests', 'Server')
         for name in paths:
             (project / name).mkdir(parents=True)
             (project / name / 'clean_module.py').write_text('value = 1\n')

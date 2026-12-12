@@ -663,13 +663,11 @@ final class LibraryAppModel: ObservableObject {
     }
 
     /// Recomputes `progress` from every device's records and what the player has loaded.
-    func refreshProgress() { refreshProgress(playingEntry: handoffState.player?.item?.entryID) }
-
-    func refreshProgress(playingEntry: ItemID?) {
+    func refreshProgress() {
         refreshEpisodeProjection()
         let completed = Set(projectedEpisodeContent.listening.filter { $0.value.isCompleted }.keys)
         let player = handoffState.player
-        let playing = playingEntry.map { (id: $0, position: player?.position ?? 0, isPlaying: player?.isPlaying ?? false) }
+        let playing = player?.item.map { (id: $0.entryID, position: player?.position ?? 0, isPlaying: player?.isPlaying ?? false) }
         let next = InProgressOrdering.progress(
             checkpoints: checkpoints, ownPositions: handoffState.ownPositions, completed: completed,
             durations: entryDurations, nowPlaying: playing, now: now().addingTimeInterval(handoffState.clockOffset))

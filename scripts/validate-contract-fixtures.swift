@@ -214,6 +214,10 @@ func executeFixture(_ fixture: JSONObject) throws -> String {
     case "schemaCompatibility": try executeSchemaCompatibility(input: input, expected: expected)
     case "preparationFailure": try executePreparationFailure(input: input, expected: expected)
     case "timeoutTerminalError": try executeTimeoutTerminalError(input: input, expected: expected)
+    case "cloudParity":
+        try cloudExactKeys(fixture, ["fixtureVersion", "caseID", "operation", "description", "input", "expected"], "fixture")
+        try assertEqual(caseID, "cloud-catalog-parity-v1", "cloud parity caseID")
+        try validateCloudParity(input: input, expected: expected, path: "fixture")
     default: try fail("unknown operation \(operation)")
     }
     return caseID

@@ -162,7 +162,7 @@ extension WiltedMacModel {
         libraryFollowUps.enqueue { [weak self] in
             guard let self else { return }
             var note: String?
-            if retires, let finishedID { note = await self.completeAndRetire(finishedID) }
+            if retires, let finishedID { note = await self.completeAndRetireOutcome(finishedID)?.message }
             guard !self.isClosingTemporaryState else { return }
             await self.refreshPodcastQueueState()
             await self.reloadLibraryRows()

@@ -218,6 +218,13 @@ GATE_HARNESS_CACHE_PATH="$FAKE_REPO/cache"
 GATE_HARNESS_BUILD_EVENTS_FILE="$FAKE_EVENTS"
 GATE_HARNESS_BUILD_STATUS="$FAKE_BUILD_STATUS"
 source "$repo_root/tests/lib/gate-harness-stubs.sh"
+run_bounded_native_command() {
+ [[ "$#" == 5 && "$1" == env && "$2" == WILTED_BOUNDED_ENTRY=1 && "$3" == bash &&
+    "$4" == "$repo_root/tests/test-cloud-server.sh" && "$5" == --preflight-only ]] ||
+   fail "unexpected package prerequisite"
+ echo preflight >>"$FAKE_EVENTS"
+ return "${FAKE_PREFLIGHT_STATUS:-0}"
+}
 run_package_xctest_bundles() {
  echo cached >>"$FAKE_EVENTS"
  printf '%s\\n' 'testFixtureManifestPinsAllAuthoritativeCopies' 'testPublishDecodeFixture' >"$3"
@@ -226,6 +233,21 @@ run_package_xctest_bundles() {
 }
 """ + '\n'.join(functions) + '\nresult=0; if "$1"; then result=0; else result=$?; fi; exit "$result"\n')
         return harness
+
+    def assert_package_leg(self, harness, name, *, preflight=0, build=0, cached=0):
+        """Check the first failing exit and the exact build steps reached before it."""
+        self.events.write_text('')
+        env = dict(self.env, FAKE_REPO=str(self.root), FAKE_PREFLIGHT_STATUS=str(preflight),
+                   FAKE_BUILD_STATUS=str(build), FAKE_XCTEST_STATUS=str(cached))
+        result = self.invoke('bash', str(harness), name, env=env)
+        expected = ['preflight'] if name == 'leg_wiltedkit_tests' else []
+        if not preflight:
+            expected.append('build')
+            if not build:
+                expected.append('cached')
+        events = self.events.read_text().splitlines()
+        self.assertEqual(result.returncode, preflight or build or cached, result.stderr + repr(events))
+        self.assertEqual(events, expected, 'no build or cached tests may follow a failed step')
 
     def tearDown(self): self.temp.cleanup()
     def wait_for(self, predicate, what, deadline):

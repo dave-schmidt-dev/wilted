@@ -70,6 +70,7 @@ extension LocalLibraryStore {
     /// checked here as well as on read so invalid values never reach disk.
     public func save(feedAutomationPolicy policy: FeedAutomationPolicy, for feedID: ItemID,
                      updatedAt: Timestamp = Timestamp(Date())) throws {
+        try requirePodcastFeedLocalAdmission(feedID: feedID)
         let keptLimit: Int?
         switch policy.keptLimit {
         case .useGlobal: keptLimit = nil
@@ -100,6 +101,7 @@ extension LocalLibraryStore {
     /// Stores the news flag, creating an inheriting policy row when the feed
     /// has none. The other policy fields are left as they are.
     public func save(isNews: Bool, feedID: ItemID, updatedAt: Timestamp = Timestamp(Date())) throws {
+        try requirePodcastFeedLocalAdmission(feedID: feedID)
         let context = ModelContext(container)
         if let record = try context.fetch(FetchDescriptor<FeedPolicyRecord>()).first(where: { $0.feedID == feedID.rawValue }) {
             record.isNews = isNews; record.updatedAt = updatedAt.date
@@ -126,6 +128,7 @@ extension LocalLibraryStore {
     /// expressions. Storage order is normalized to contiguous array indices.
     public func replaceEpisodeMatchRules(_ rules: EpisodeMatchRules, for feedID: ItemID,
                                          updatedAt: Timestamp = Timestamp(Date())) throws {
+        try requirePodcastFeedLocalAdmission(feedID: feedID)
         try rules.validate()
         let context = ModelContext(container)
         for record in try context.fetch(FetchDescriptor<MatchRuleRecord>()) where record.feedID == feedID.rawValue {
@@ -149,6 +152,7 @@ extension LocalLibraryStore {
 
     @discardableResult
     public func save(episodeDecision value: EpisodeDecisionRecord) throws -> PodcastEpisodeDecisionWriteResult {
+        try requirePodcastEpisodeLocalAdmission(episodeID: value.episodeID)
         let context = ModelContext(container)
         context.autosaveEnabled = false
         defer { if context.hasChanges { context.rollback() } }
@@ -191,6 +195,7 @@ extension LocalLibraryStore {
     public func restoreEpisodeDecisions(_ prior: [ItemID: EpisodeDecisionRecord?], queue: PodcastQueueState,
                                         unretiring: Set<ItemID> = [],
                                         addedAt: Timestamp = Timestamp(Date())) throws {
+        try requirePodcastEpisodesLocalAdmission(prior.keys)
         let context = ModelContext(container)
         // Automatic rollback cannot replace a newer explicit member choice.
         let lookup = try EpisodeAssociationReadLookup(in: context)
@@ -254,6 +259,7 @@ extension LocalLibraryStore {
     public func admitEpisode(_ value: EpisodeDecisionRecord, enqueue: Bool = true,
                              workTicketKinds: [WorkTicketKind] = [], requestedAt: Timestamp = Timestamp(Date()),
                              automaticKeptLimit: Int? = nil) throws -> [WorkTicket] {
+        try requirePodcastEpisodeLocalAdmission(episodeID: value.episodeID)
         let context = ModelContext(container)
         context.autosaveEnabled = false
         defer { if context.hasChanges { context.rollback() } }
@@ -355,6 +361,7 @@ extension LocalLibraryStore {
                                         at decidedAt: Timestamp = Timestamp(Date()),
                                         protecting livePlayback: Set<ItemID> = [],
                                         lease: MediaDeletionLease? = nil) throws -> Bool {
+        try requirePodcastEpisodeLocalAdmission(episodeID: episodeID)
         guard !livePlayback.contains(episodeID) else { return false }
         let context = ModelContext(container)
         let identifier = episodeID.rawValue

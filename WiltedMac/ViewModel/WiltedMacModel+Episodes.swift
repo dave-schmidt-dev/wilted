@@ -5,6 +5,7 @@ import os
 
 #if canImport(WiltedProducer)
 import WiltedDomain
+import WiltedLibrary
 import WiltedProducer
 #endif
 
@@ -48,6 +49,7 @@ extension WiltedMacModel {
         var successfulFeedTitles: [String] = []
         var successfulFeedCount = 0
         var failedFeedCount = 0
+        var authorityBlockedFeedCount = 0
         /// How each refreshed feed ended, keyed by the URL it was loaded from.
         var feedOutcomes: [URL: WiltedMacFeedRefreshState] = [:]
     }
@@ -94,6 +96,7 @@ extension WiltedMacModel {
                     markFeedRefresh(forURL: url, .done)
                     continue
                 }
+                try await requirePodcastLocalAuthorityBeforeLoad(url, store: store)
                 let loaded = try await podcastFeedClient.load(url)
                 try Task.checkCancellation()
                 guard requestID == nil || podcastSubscriptionRequestID == requestID else {
@@ -177,6 +180,21 @@ extension WiltedMacModel {
                 throw CancellationError()
             } catch PodcastFeedClientError.cancelled {
                 throw PodcastFeedClientError.cancelled
+            } catch let authorityError as PreparationAuthorityError {
+                if subscribing, let persistedSubscriptionTitle {
+                    throw PodcastSubscriptionPartialFailure(
+                        feedTitle: persistedSubscriptionTitle, wasAlreadySubscribed: wasAlreadySubscribed
+                    )
+                }
+                guard !subscribing else { throw authorityError }
+                guard authorityError == .localWorkFrozen else { throw authorityError }
+                // Frozen feeds are expected during cloud ownership. Keep them
+                // visible as paused while allowing other selected feeds to load.
+                try Task.checkCancellation()
+                result.failedFeedCount += 1
+                result.authorityBlockedFeedCount += 1
+                result.feedOutcomes[url] = .failed
+                markFeedRefresh(forURL: url, .failed)
             } catch {
                 if subscribing, let persistedSubscriptionTitle {
                     throw PodcastSubscriptionPartialFailure(
@@ -192,6 +210,9 @@ extension WiltedMacModel {
             }
         }
         if !subscribing, result.successfulFeedCount == 0, result.failedFeedCount > 0 {
+            if result.authorityBlockedFeedCount == result.failedFeedCount {
+                throw PreparationAuthorityError.localWorkFrozen
+            }
             throw PodcastRefreshAllFeedsFailed()
         }
         withheldPodcastEpisodeCount = withheld

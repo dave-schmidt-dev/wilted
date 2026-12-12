@@ -5,6 +5,7 @@ import WiltedDomain
 
 extension LocalLibraryStore {
     public func record(preparation entry: PreparationJournalEntry) throws {
+        try requirePodcastEpisodeLocalAdmission(episodeID: entry.itemID)
         let context = ModelContext(container)
         // Delayed callbacks cannot append to, or overwrite, another generation.
         if let attempt = entry.status.attempt {
@@ -37,6 +38,11 @@ extension LocalLibraryStore {
     /// Clears legacy unbound rows for compatibility callers. Bound generations
     /// retain their revision provenance and cannot be erased by failed admission.
     public func clearPreparationJournal(for requestID: String) throws {
+        let podcastPrefix = "podcast-prepare|"
+        if requestID.hasPrefix(podcastPrefix) {
+            let episodeID = try ItemID(rawValue: String(requestID.dropFirst(podcastPrefix.count)))
+            try requirePodcastEpisodeLocalAdmission(episodeID: episodeID)
+        }
         let context = ModelContext(container)
         let query = FetchDescriptor<LocalLibrarySchemaV3Models.PreparationRecord>(
             predicate: #Predicate { $0.requestID == requestID }

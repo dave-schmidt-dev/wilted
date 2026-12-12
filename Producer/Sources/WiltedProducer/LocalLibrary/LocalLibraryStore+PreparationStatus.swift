@@ -131,6 +131,7 @@ extension LocalLibraryStore {
     public func closeInactivePreparationRun(
         _ run: PreparationRunSummary, at now: Timestamp, detail: String
     ) throws -> Bool {
+        try requirePodcastEpisodeLocalAdmission(episodeID: run.itemID)
         guard !run.isTerminal, let expected = run.entries.last,
               let attempt = expected.status.attempt,
               run.requestID == PodcastPreparationPipeline.requestID(for: run.itemID),
