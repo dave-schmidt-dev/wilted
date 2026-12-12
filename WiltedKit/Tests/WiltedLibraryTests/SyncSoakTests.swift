@@ -264,8 +264,9 @@ final class SyncSoakTests: XCTestCase {
         }
     }
 
-    /// Virtual-clock 24-hour soak asserting hourly limits under both Mac (30 s) and phone (300 s)
-    /// cadences, zero transport calls during Retry-After, and recovery bounded by Retry-After plus backoff.
+    /// Virtual-clock 24-hour soak asserting hourly round budgets under Mac (30 s) and phone (hourly idle)
+    /// cadences, zero transport calls during Retry-After, and recovery bounded
+    /// by Retry-After plus backoff.
     func testTwentyFourHourSyncSoakWithThrottlingFaultsAndCadenceSwitch() async throws {
         let startWall = Date()
         let startTime = Date(timeIntervalSince1970: 1_000_000)
@@ -279,7 +280,9 @@ final class SyncSoakTests: XCTestCase {
             end: startTime.addingTimeInterval(3 * 3600 + 730),
             retryAfter: 60
         )
-        // Window 2: in Hour 16 (phone idle cadence, 300 s tick), 100 s duration, Retry-After 60 s.
+        // Window 2: in Hour 16 (phone hourly idle cadence, one round an hour), 100 s duration,
+        // Retry-After 60 s. It opens exactly on hour 16's actual hourly tick, so the tick's own
+        // round meets the rate limit.
         let window2 = ThrottleWindow(
             start: startTime.addingTimeInterval(16 * 3600),
             end: startTime.addingTimeInterval(16 * 3600 + 100),
@@ -353,22 +356,15 @@ final class SyncSoakTests: XCTestCase {
             }
         }
 
-        // Phone idle cadence (hours 12..<24, phoneIdleInterval = 300 s):
-        for h in 12..<24 {
-            let count = faultInjector.count(forHour: h)
-            XCTAssertLessThanOrEqual(
-                count,
-                SyncCadence.phoneIdleRequestsPerHour,
-                "Hour \(h) must not exceed phoneIdleRequestsPerHour"
+        // The switch at 12:00 starts a full hour of waiting. The clock includes the 24:00
+        // endpoint and the counter assigns each boundary tick to the hour it starts.
+        XCTAssertEqual(faultInjector.count(forHour: 12), 0, "no extra round when entering the idle cadence")
+        for h in 13...24 {
+            XCTAssertEqual(
+                faultInjector.count(forHour: h),
+                SyncCadence.phoneIdleTimerRoundsPerHour,
+                "Idle hour \(h) must equal the one-round hourly idle budget"
             )
-            // Hour 12 holds the switch from the 30 s cadence, so its first round waits a whole idle interval.
-            if h != 12, h != 16 {
-                XCTAssertEqual(
-                    count,
-                    SyncCadence.phoneIdleRequestsPerHour,
-                    "Idle hour \(h) must equal phoneIdleRequestsPerHour"
-                )
-            }
         }
 
         // 3. Throttle Window assertions: no call reaches the transport before Retry-After.
@@ -413,7 +409,8 @@ final class SyncSoakTests: XCTestCase {
 
         // Window 2 recovery:
         let w2Failures = allFailures.filter { $0.window.start == window2.start }
-        XCTAssertGreaterThanOrEqual(w2Failures.count, 1, "Window 2 must produce at least one throttling failure")
+        XCTAssertEqual(w2Failures.count, 1, "the one hourly round must hit the second throttle window")
+        XCTAssertEqual(w2Failures.first?.at, window2.start, "the fourth hourly tick lands at 16:00")
 
         let w2Success = try XCTUnwrap(
             allSuccesses.first { $0 >= window2.end },

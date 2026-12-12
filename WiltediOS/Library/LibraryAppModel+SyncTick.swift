@@ -12,20 +12,34 @@ typealias LibraryRefreshPlan = SyncTick.RoundPlan
 /// properties of its own; touched only on the main actor.
 @MainActor
 final class LibraryTickState {
-    /// Running while the app is in front or audio plays from this phone.
+    /// One timer for the active, paused CarPlay and idle intervals.
     var tick: SyncTick?
     var sceneActive = false
+    /// True while the tick runs the hourly idle cadence: backgrounded, not playing, no connected car.
+    var idle = false
+    /// True while a CarPlay scene is connected (`carSceneConnected`).
+    var carConnected = false
     /// Rounds the timer or a push has run, to space the state and offer reads.
     var rounds = 0
     /// The next round reads everything: set by a foreground, a push and a first sync.
     var forceFull = false
+    /// When the last purely idle push-prompted round ran; idle pushes keep the five-minute spacing.
+    var lastIdlePushRoundAt: Date?
+    /// Successful state-and-offer reads fetched, applied and saved this session.
+    var stateSyncs = 0
+    /// The background run that owns the running refresh round, if any (`LibraryBackgroundRefresh`).
+    var refreshOwnerID: UUID?
+    /// The plan currently served by the model's single-flight refresh task.
+    var refreshPlan: LibraryRefreshPlan?
+    /// Follow-up needed when joining a partial pass or receiving a push after a read began.
+    var refreshRequestedPlan: LibraryRefreshPlan?
     /// The offers as of the last read, with when they were read.
     var offers: [ItemID: LibraryMediaOffer] = [:]
     var offersReadAt: Date?
 }
 
-/// The phone's side of the cadence rule (`SyncCadence`): one `SyncTick`, running only while the phone
-/// is in front or plays audio. Everything periodic rides its rounds: the
+/// The phone's side of the cadence rule (`SyncCadence`): one `SyncTick` that adjusts for active work,
+/// background idle time and the connected paused-car check. Everything periodic rides its rounds: the
 /// playback records, the offers, the Mac's outcomes for pending decisions, the playing checkpoint.
 /// A user action sends its own write at once; any read that confirms it waits for the next round.
 extension LibraryAppModel {
@@ -43,6 +57,7 @@ extension LibraryAppModel {
     /// only when one is due.
     func sceneBecameActive() async {
         tickState.sceneActive = true
+        LibraryBackgroundRefresh.retryScheduleOnLiveActivation()
         resumeSuspendedDirectRuns()
         handoffState.interruptions?.appBecameActive()
         guard started else { return }
@@ -59,11 +74,16 @@ extension LibraryAppModel {
     }
 
     /// Starts or adjusts the tick to match the phone's cadence: 30 s while playing, a request is
-    /// pending, or the app is in front; otherwise 5 minutes.
+    /// pending, or the app is in front; the existing five-minute live check for a connected, paused
+    /// car while the phone's UI is inactive; one hour otherwise. The paused-car check and the
+    /// hourly idle timer stay distinct.
     func updateSyncTick() async {
         let activeCadence = tickState.sceneActive || handoffState.reportedPlaying
             || media.values.contains { $0.isInFlight } || hasListenNextSyncWork
-        let interval = activeCadence ? handoffTiming.observeInterval : SyncCadence.phoneIdleInterval
+        let pausedCarCheck = tickState.carConnected && !activeCadence
+        tickState.idle = !activeCadence && !pausedCarCheck
+        let interval = activeCadence ? handoffTiming.observeInterval
+            : pausedCarCheck ? SyncCadence.phoneCarPlayPausedInterval : SyncCadence.phoneIdleInterval
         if let tick = tickState.tick {
             await tick.setInterval(interval)
         } else {
@@ -88,12 +108,69 @@ extension LibraryAppModel {
         await handoffState.interruptions?.syncTick()
     }
 
+    /// The car screen connected (`CarPlaySceneDelegate`). While it stays connected, a paused car
+    /// keeps the existing five-minute check, so resuming from the car meets fresh state.
+    func carSceneConnected() {
+        tickState.carConnected = true
+        Task { await self.updateSyncTick() }
+    }
+
+    /// The car screen disconnected: the hourly idle cadence returns; active work keeps its own rate.
+    func carSceneDisconnected() {
+        tickState.carConnected = false
+        Task { await self.updateSyncTick() }
+    }
+
+    /// One purely idle push-prompted round at most every `SyncCadence.phoneIdlePushInterval`: the
+    /// explicit idle push cap, separate from the hourly idle timer. A silent push never waits out
+    /// an idle hour, and a burst of pushes cannot round more often than the old idle cadence allowed.
+    func idlePushRoundIsDue() async -> Bool {
+        guard !accountQuarantined else { return false }
+        if let throttle = await throttleGate.state, now() < throttle.retryAt { return false }
+        let saved = await store.state()
+        guard !accountQuarantined, !saved.reviewHold else { return false }
+        let current = now()
+        if let last = tickState.lastIdlePushRoundAt, current.timeIntervalSince(last) < SyncCadence.phoneIdlePushInterval {
+            return false
+        }
+        tickState.lastIdlePushRoundAt = current
+        return true
+    }
+
+    /// A silent push returns true only when the visible library changed.
+    func handleSilentPush() async -> Bool {
+        let queuedBefore = queued
+        let offersBefore = readyOffers
+        let newEpisodesBefore = newEpisodeRows
+        if let tick = tickState.tick, !tickState.idle {
+            tickState.forceFull = true
+            guard await tick.requestSoon() else { return false }
+        } else {
+            if let tick = tickState.tick {
+                guard await idlePushRoundIsDue() else { return false }
+                tickState.forceFull = false
+                await tick.noteExternalRound()
+            } else if let throttle = await throttleGate.state, now() < throttle.retryAt {
+                return false
+            }
+            // The Mac change can be newer than an in-flight state read. Coalesce it into a
+            // single follow-up before reporting the push result, even if that read was full.
+            if tickState.refreshPlan?.isFull == true { tickState.refreshRequestedPlan = .quietFull }
+            await refresh(.quietFull)
+        }
+        return queued != queuedBefore || readyOffers != offersBefore || newEpisodeRows != newEpisodesBefore
+    }
+
     private func nextPlan(for trigger: SyncTick.Trigger = .timer) -> LibraryRefreshPlan {
         let state = tickState
         state.rounds += 1
         let forced = state.forceFull
         state.forceFull = false
-        return .plan(for: trigger, round: state.rounds, forceFull: forced, hasDecisions: !decisions.isEmpty)
+        var plan = LibraryRefreshPlan.plan(for: trigger, round: state.rounds, forceFull: forced, hasDecisions: !decisions.isEmpty)
+        // An idle round is the one read of its hour, so it always reads the state; the
+        // every-tenth-round rule stays for the 30 s active rounds.
+        if state.idle { plan.readsState = true }
+        return plan
     }
 
     /// Keeps the offers a round read, for a request that waits for the Mac's.

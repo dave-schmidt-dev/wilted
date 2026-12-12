@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.11.5] - 2026-12-12
+
+### Changed
+
+- The app now asks iOS for an hourly background library refresh while the iPhone is idle. iOS chooses whether and when to run it. Active and playback sync remain at 30 seconds. Idle push spacing and a connected paused CarPlay check remain five minutes.
+- On iPhone, Headlines sits collapsed at the bottom of the Larder. Open it to see up to three secondary story cards, notices, and the Recent headlines link. Spoken headline playback during episodes is unchanged. The Mac keeps its headline ticker outside the Larder.
+
 ## [0.11.4] - 2026-12-12
 
 ### Fixed

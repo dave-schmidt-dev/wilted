@@ -222,9 +222,19 @@ final class WiltediOSMVPFlowUITests: XCTestCase {
         assertNoLiveTransport(in: app)
     }
 
+    private func openHeadlines(in app: XCUIApplication) {
+        let disclosure = app.buttons["wilted-library-headlines-section"]
+        for _ in 0..<6 where !disclosure.exists || !disclosure.isHittable { app.swipeUp() }
+        XCTAssertTrue(disclosure.isHittable, "the Headlines row is reachable by scrolling")
+        XCTAssertTrue(waitForValue("Collapsed", on: disclosure))
+        disclosure.tap()
+        XCTAssertTrue(waitForValue("Expanded", on: disclosure))
+    }
+
     /// The story remains readable in the idle Larder when headline speech is turned off.
     func testLibraryRootShowsHeadlineCardAndReadLinkWhileSpeechIsOff() {
         let app = launchLibraryRoot(.headlines)
+        openHeadlines(in: app)
         XCTAssertTrue(app.staticTexts["Fixture story with a clear Read link"].waitForExistence(timeout: 10))
         let metadata = app.descendants(matching: .any)["wilted-library-headline-metadata-fixture-headline-story"]
         XCTAssertTrue(metadata.exists)
@@ -237,11 +247,16 @@ final class WiltediOSMVPFlowUITests: XCTestCase {
     }
 
     /// The spoken item can differ from the newest catalog card; Now Playing names and links the actual item.
+    /// The Larder cards wait behind the bottom disclosure, so the journey opens it, checks the newest
+    /// card, then restores the list so the first episode's Play stays tappable.
     func testNowPlayingShowsTheSpokenStoryAmongTwoCandidatesAndKeepsItsReadLink() {
         let app = launchLibraryRoot(.spokenHeadlines)
+        openHeadlines(in: app)
         XCTAssertTrue(app.staticTexts["Newest headline in the Larder"].waitForExistence(timeout: 5))
         let play = app.buttons["wilted-library-play-\(Self.firstEpisode)"]
+        for _ in 0..<6 where !play.exists || !play.isHittable { app.swipeDown() }
         XCTAssertTrue(play.waitForExistence(timeout: 5))
+        XCTAssertTrue(play.isHittable, "opening the headlines keeps the episode's Play reachable")
         play.tap()
         let expand = app.buttons["wilted-player-expand"]
         XCTAssertTrue(expand.waitForExistence(timeout: 5))

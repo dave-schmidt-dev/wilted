@@ -150,6 +150,9 @@ struct LibraryListView: View {
     @State private var opened: ItemID?
     /// A swipe choice waiting for a yes (Remove from Larder, Mark completed).
     @State private var confirming: LibrarySwipe.Confirmation?
+    /// Whether the Larder's bottom Headlines disclosure is open. Owned here so a pull to refresh or a
+    /// trip into the archive and back keeps the reader's choice; a fresh Larder always starts closed.
+    @State private var headlinesExpanded = false
 
     /// The entry the player is playing right now; its row offers Pause instead of Play.
     var playingID: ItemID?
@@ -196,7 +199,6 @@ struct LibraryListView: View {
                     .accessibilityIdentifier("wilted-library-notebook-button")
                 }
             }
-            LibraryStoryCardsSection(state: model.headlinePhoneState, model: model)
             LibraryNewEpisodesSection(model: model)
             if rows.isEmpty {
                 emptyState
@@ -226,6 +228,8 @@ struct LibraryListView: View {
                     }
                 }
             }
+            // The Larder ends with its headline cards folded behind one bottom disclosure row.
+            LibraryStoryCardsSection(state: model.headlinePhoneState, model: model, isExpanded: $headlinesExpanded)
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)

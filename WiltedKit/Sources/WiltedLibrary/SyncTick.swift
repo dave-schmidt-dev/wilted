@@ -1,7 +1,7 @@
 import Foundation
 
-/// A device's one sync timer: every background request the device makes happens inside a round
-/// of this tick, so the device never talks to the server more than once per `interval` on its own.
+/// A device's one periodic sync timer. On iPhone, an iOS background wake or idle push can also
+/// start a refresh. Those callers use `noteExternalRound()` to restart the timer from that read.
 ///
 /// What a round holds is up to the app (reads of intents and playback records, the publish of
 /// changes and position checkpoints, pending-decision checks); the tick only decides when it runs:
@@ -34,7 +34,12 @@ public actor SyncTick {
         public var showsProgress: Bool
 
         public static let full = RoundPlan(readsState: true, readsOffers: true, forcesOffers: true, showsProgress: true)
-        public var isFull: Bool { self == .full }
+        /// The quiet full read a background wake runs: everything a pull reads, with no spinner.
+        /// The phone's hourly background refresh and an idle push use it.
+        public static let quietFull = RoundPlan(readsState: true, readsOffers: true, forcesOffers: true, showsProgress: false)
+        /// A full read, including a quiet one, reads state and offers and forces the offer records.
+        /// Progress presentation does not change whether a joiner must wait for a full pass.
+        public var isFull: Bool { readsState && readsOffers && forcesOffers }
 
         public init(readsState: Bool, readsOffers: Bool, forcesOffers: Bool = false, showsProgress: Bool = false) {
             self.readsState = readsState
@@ -43,9 +48,9 @@ public actor SyncTick {
             self.showsProgress = showsProgress
         }
 
-        /// The plan for round number `round` (counted from 1). A timer round reads the state every
-        /// `SyncCadence.phoneStateEveryRounds` rounds or while a decision waits; an event round (push,
-        /// foreground) reads everything quietly.
+        /// The default plan for round number `round` (counted from 1). A timer round reads state every
+        /// `SyncCadence.phoneStateEveryRounds` rounds or while a decision waits; the iPhone's hourly
+        /// idle round also forces state. An event round (push, foreground) reads everything quietly.
         public static func plan(for trigger: Trigger, round: Int, forceFull: Bool = false, hasDecisions: Bool = false) -> RoundPlan {
             switch trigger {
             case .refresh:
@@ -120,7 +125,7 @@ public actor SyncTick {
 
     public var isRunning: Bool { loop != nil }
 
-    /// Adjusts the timer interval (e.g. stretching to 5 min when idle in background or 30 s when active).
+    /// Adjusts the timer interval, such as one hour on an idle iPhone or 30 seconds while active.
     public func setInterval(_ newInterval: TimeInterval) {
         guard interval != newInterval else { return }
         interval = newInterval
@@ -153,11 +158,24 @@ public actor SyncTick {
         return true
     }
 
+    /// Anchors the next timer round when a full refresh is about to use the model's single-flight
+    /// work from outside this tick (a silent push or background wake).
+    public func noteExternalRound() async {
+        guard !Task.isCancelled else { return }
+        lastStartedAt = clock()
+        startsImmediately = false
+        nap?.cancel()
+    }
+
     // MARK: - Timer
 
     private func runLoop() async {
         while !Task.isCancelled {
-            let wait = await secondsToWait()
+            // An interval change during the gate lookup has no nap to cancel. Read the
+            // latest interval after that suspension and install the nap without yielding.
+            let state = await gate?.state
+            guard !Task.isCancelled else { return }
+            let wait = secondsToWait(retryAt: state?.retryAt)
             if wait > 0 {
                 let napping = Task { try await self.sleep(wait) }
                 nap = napping
@@ -173,7 +191,7 @@ public actor SyncTick {
         }
     }
 
-    private func secondsToWait() async -> TimeInterval {
+    private func secondsToWait(retryAt: Date?) -> TimeInterval {
         let now = clock()
         var wait: TimeInterval = 0
         if let last = lastStartedAt {
@@ -183,7 +201,7 @@ public actor SyncTick {
         } else if !startsImmediately {
             wait = interval
         }
-        if let state = await gate?.state { wait = max(wait, state.retryAt.timeIntervalSince(now)) }
+        if let retryAt { wait = max(wait, retryAt.timeIntervalSince(now)) }
         return wait
     }
 

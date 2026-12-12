@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 import WiltedDomain
 import WiltedLibrary
 import XCTest
@@ -80,9 +81,14 @@ final class LibraryHeadlineCardsTests: XCTestCase {
         let model = fixture.model
         model.headlinePhoneState.bindLocalOwner("owner-a", generation: 0, reviewHold: false)
         model.headlinePhoneState.replaceProjection(projection, owner: "owner-a", generation: 0)
-        let host = HostedView(NavigationStack {
-            List { LibraryStoryCardsSection(state: model.headlinePhoneState, model: model) }
-        })
+        let host = HostedView(HeadlineDisclosureHost(state: model.headlinePhoneState, model: model))
+
+        // The cards and the archive link wait behind the disclosure, which starts closed.
+        XCTAssertNil(host.element("wilted-library-headline-metadata-\(recent.id)"), "the cards start hidden behind the disclosure")
+        XCTAssertNil(host.element("wilted-library-headlines-recent"), "the archive link starts hidden")
+        XCTAssertTrue(try XCTUnwrap(host.element("wilted-library-headlines-section")).activate(),
+                      "the disclosure opens on its real activation")
+        host.settle()
 
         let recentListenID = "wilted-library-headline-listen-next-\(recent.id)"
         XCTAssertEqual(host.elements().filter { $0.identifier == recentListenID }.count, 1)
@@ -102,6 +108,235 @@ final class LibraryHeadlineCardsTests: XCTestCase {
         })
         XCTAssertEqual(notebook.elements().filter { $0.identifier == savedListenID }.count, 1,
                        "an expired saved headline keeps one Listen next action in Notebook")
+    }
+
+    /// The real Larder keeps its headline cards behind one bottom row and preserves the story actions.
+    /// Retains closed and expanded renders and exercises collapse in the hosted list.
+    func testLarderHeadlineDisclosureKeepsCardsActionsAndArchiveAtTheBottom() async throws {
+        await HostedAccessibility.prepare()
+        let fixture = try LibraryViewFixture()
+        defer { fixture.tearDown() }
+        let model = fixture.model
+        try await fixture.seed(["episode-1"])
+
+        // Four synthetic stories, so the open row still shows only the newest three.
+        let now = Date()
+        let stories = try (1...4).map { index -> LibraryHeadlineStory in
+            try sampleStory(
+                id: "larder-story-\(index)",
+                firstSeenAt: now.addingTimeInterval(TimeInterval(-index * 60)),
+                lastSeenAt: now)
+        }
+        let generation = await model.transport.operationGeneration()
+        model.headlinePhoneState.bindLocalOwner("fixture-owner", generation: generation, reviewHold: false)
+
+        // Keep both renders inside the viewport. The interaction test below scrolls the longer list.
+        let renderProjection = try sampleProjection(story: stories[0], revision: 1, updatedAt: now)
+        model.headlinePhoneState.replaceProjection(renderProjection, owner: "fixture-owner", generation: generation)
+        let renderHost = HostedView(
+            NavigationStack { LibraryListView(model: model, onPlay: { _ in }) },
+            size: CGSize(width: 390, height: 1200))
+        let renderDisclosure = try XCTUnwrap(renderHost.element("wilted-library-headlines-section"))
+        XCTAssertEqual(renderDisclosure.value, "Collapsed")
+        XCTAssertTrue(renderHost.window.bounds.intersects(renderDisclosure.frame))
+        XCTAssertNotNil(renderHost.element("wilted-library-title-episode-1"), "the episode is in the render")
+        picture(renderHost, named: "iphone-larder-headlines-closed")
+
+        XCTAssertTrue(try XCTUnwrap(renderHost.element("wilted-library-headlines-section")).activate())
+        renderHost.settle()
+        XCTAssertEqual(renderHost.element("wilted-library-headlines-section")?.value, "Expanded")
+        let renderedStory = try XCTUnwrap(renderHost.element("wilted-library-headline-metadata-larder-story-1"))
+        let renderedArchive = try XCTUnwrap(renderHost.element("wilted-library-headlines-recent"))
+        XCTAssertTrue(renderHost.window.bounds.intersects(renderedStory.frame))
+        XCTAssertTrue(renderHost.window.bounds.intersects(renderedArchive.frame))
+        picture(renderHost, named: "iphone-larder-headlines-expanded")
+
+        let interactionProjection = try sampleProjection(stories: stories, revision: 2, updatedAt: now)
+        model.headlinePhoneState.replaceProjection(interactionProjection, owner: "fixture-owner", generation: generation)
+
+        var played = 0
+        var openedReadURL: URL?
+        let host = HostedView(NavigationStack {
+            LibraryListView(model: model, onPlay: { _ in played += 1 })
+                .environment(\.openURL, OpenURLAction { url in
+                    openedReadURL = url
+                    return .handled
+                })
+        })
+
+        let closedListHeight = try XCTUnwrap(largestScrollView(in: host.window)).contentSize.height
+        XCTAssertTrue(host.scrollToBottom(), "the hosted Larder exposes its scroll view")
+        let disclosureID = "wilted-library-headlines-section"
+        let disclosure = try XCTUnwrap(host.element(disclosureID), "the Headlines row is at the Larder's bottom")
+        XCTAssertTrue(disclosure.isButton, "the row is one real activation target")
+        XCTAssertEqual(disclosure.label, "Headlines")
+        XCTAssertEqual(disclosure.value, "Collapsed")
+        XCTAssertGreaterThanOrEqual(disclosure.frame.height, 44, "the closed row keeps its touch target")
+        XCTAssertNil(host.element("wilted-library-headline-metadata-larder-story-1"),
+                     "the cards start hidden")
+        XCTAssertNil(host.element("wilted-library-headlines-recent"), "the archive link starts hidden")
+        let episodeTitle = try XCTUnwrap(host.element("wilted-library-title-episode-1"),
+                                         "the episode title is an accessible leaf")
+        XCTAssertLessThan(episodeTitle.frame.minY, disclosure.frame.minY,
+                          "the Headlines row follows the ordinary episode pane")
+        if let hint = host.element("wilted-library-swipe-hint") {
+            XCTAssertLessThan(hint.frame.minY, disclosure.frame.minY, "the row follows the swipe hint")
+        }
+        let play = try XCTUnwrap(host.element("wilted-library-play-episode-1"))
+        XCTAssertTrue(play.activate(), "the episode's Play still acts")
+        XCTAssertEqual(played, 1)
+
+        XCTAssertTrue(try XCTUnwrap(host.element(disclosureID)).activate(),
+                      "the Headlines row opens on real activation")
+        await Task.yield()
+        host.settle(0.8)
+        XCTAssertEqual(host.element(disclosureID)?.value, "Expanded")
+        XCTAssertTrue(host.scrollToBottom(), "the open cards scroll into view")
+        XCTAssertNotNil(host.element("wilted-library-headline-metadata-larder-story-3"),
+                        "a story card exposes its metadata leaf")
+        XCTAssertNil(host.element("wilted-library-headline-metadata-larder-story-4"),
+                     "the fourth story stays outside the three-card limit")
+        let read = try XCTUnwrap(host.element("wilted-library-headline-read-larder-story-3"),
+                                 "Read stays an actionable link")
+        XCTAssertTrue(read.traits.contains(.link), "Read keeps its Link behavior")
+        XCTAssertTrue(read.activate(), "Read activates through the in-memory link handler")
+        XCTAssertEqual(openedReadURL, try XCTUnwrap(stories.first { $0.id == "larder-story-3" }?.link))
+        let save = try XCTUnwrap(host.element("wilted-library-headline-save-larder-story-3"))
+        let mute = try XCTUnwrap(host.element("wilted-library-headline-mute-larder-story-3"))
+        let listenNext = try XCTUnwrap(host.element("wilted-library-headline-listen-next-larder-story-3"))
+        XCTAssertTrue(save.isButton)
+        XCTAssertTrue(mute.isButton)
+        XCTAssertTrue(listenNext.isButton)
+
+        XCTAssertTrue(try XCTUnwrap(host.element("wilted-library-headlines-recent")).activate(),
+                      "Recent headlines still navigates")
+        await Task.yield()
+        host.settle()
+        XCTAssertNotNil(host.element("wilted-library-headline-metadata-larder-story-4"),
+                        "the archive exposes the older recent story as an accessible card leaf")
+        let navButtons = host.elements().filter(\.isButton)
+        let back = try XCTUnwrap(navButtons.first {
+            let label = ($0.label ?? "").lowercased()
+            return label.contains("back") || label == "larder"
+        }, "the archive exposes Back; buttons: \(navButtons.map { $0.label ?? "" })")
+        XCTAssertTrue(back.isButton)
+        let navController = try XCTUnwrap(
+            findNavigationController(in: host.controller),
+            "the hosted NavigationStack has a child navigation controller")
+        XCTAssertNotNil(navController.popViewController(animated: false),
+                        "the archive returns to the Larder")
+        await Task.yield()
+        host.settle()
+        XCTAssertNil(host.element("wilted-library-headline-metadata-larder-story-4"),
+                     "the archive-only story disappears after returning")
+        XCTAssertEqual(host.element(disclosureID)?.value, "Expanded",
+                       "navigation returns to the same expanded Larder row")
+
+        await model.pullToRefresh()
+        host.settle()
+        XCTAssertEqual(host.element(disclosureID)?.value, "Expanded",
+                       "refresh preserves the reader's open row")
+
+        XCTAssertTrue(try XCTUnwrap(host.element(disclosureID)).activate(), "the row collapses again")
+        await Task.yield()
+        host.settle(0.8)
+        XCTAssertEqual(host.element(disclosureID)?.value, "Collapsed")
+        XCTAssertTrue(host.scrollToBottom(), "the collapsed Larder scrolls to its end")
+        let collapsedListHeight = try XCTUnwrap(largestScrollView(in: host.window)).contentSize.height
+        XCTAssertEqual(collapsedListHeight, closedListHeight, accuracy: 1,
+                       "collapse restores the closed list's content height")
+        if let cachedStory = host.element("wilted-library-headline-metadata-larder-story-3") {
+            XCTAssertFalse(host.window.bounds.intersects(cachedStory.frame),
+                           "a cached story leaf is outside the collapsed viewport")
+        }
+        if let cachedArchive = host.element("wilted-library-headlines-recent") {
+            XCTAssertFalse(host.window.bounds.intersects(cachedArchive.frame),
+                           "the cached archive link is outside the collapsed viewport")
+        }
+        XCTAssertFalse(host.elements().contains {
+            $0.identifier == "wilted-library-headlines-status"
+        }, "collapse leaves no empty status row")
+
+        XCTAssertTrue(try XCTUnwrap(host.element(disclosureID)).activate(), "the row reopens")
+        await Task.yield()
+        host.settle(0.8)
+        XCTAssertEqual(host.element(disclosureID)?.value, "Expanded")
+        XCTAssertTrue(host.scrollToBottom())
+        XCTAssertNotNil(host.element("wilted-library-headline-metadata-larder-story-3"),
+                        "reopening restores its accessible card leaf")
+
+        // The card actions still execute through the open row; fixture transports stay in-memory.
+        XCTAssertTrue(try XCTUnwrap(host.element("wilted-library-headline-listen-next-larder-story-3")).activate(),
+                      "Listen next still acts")
+        try await fixture.eventually("Listen next is handled by the in-memory fixture") {
+            !model.listenNextRequests.isEmpty || model.errorMessage != nil
+        }
+        XCTAssertTrue(try XCTUnwrap(host.element("wilted-library-headline-save-larder-story-3")).activate(),
+                      "Save to Notebook still acts")
+        try await fixture.eventually("Save enqueues its command") {
+            model.headlinePhoneState.commands.contains { $0.storyID == "larder-story-3" }
+        }
+        // A new Larder starts closed at the largest standard Dynamic Type size.
+        let largeTypeHost = HostedView(
+            NavigationStack { LibraryListView(model: model, onPlay: { _ in }) },
+            size: CGSize(width: 390, height: 1200),
+            contentSizeCategory: .extraExtraExtraLarge)
+        XCTAssertNil(largeTypeHost.element("wilted-library-headline-metadata-larder-story-1"))
+        let largeDisclosure = try XCTUnwrap(largeTypeHost.element(disclosureID))
+        XCTAssertEqual(largeDisclosure.value, "Collapsed")
+        XCTAssertGreaterThanOrEqual(largeDisclosure.frame.height, 44)
+        XCTAssertTrue(largeDisclosure.activate())
+        await Task.yield()
+        largeTypeHost.settle()
+        XCTAssertEqual(largeTypeHost.element(disclosureID)?.value, "Expanded")
+        XCTAssertNotNil(largeTypeHost.element("wilted-library-headline-metadata-larder-story-1"),
+                        "the cards open with larger text")
+
+        XCTAssertTrue(try XCTUnwrap(host.element("wilted-library-headline-mute-larder-story-3")).activate(),
+                      "Mute source still acts")
+        try await fixture.eventually("Mute enqueues its command") {
+            model.headlinePhoneState.commands.contains { $0.publisherID == "feed-1" }
+        }
+
+    }
+
+    /// An action failure names itself on the closed row through the warning glyph's accessible
+    /// description, never by expanding the row on its own; the full message waits inside.
+    func testClosedHeadlineRowNamesAnActionFailureWithoutExpandingItself() async throws {
+        await HostedAccessibility.prepare()
+        let currentNow = Date()
+        let story = try sampleStory(id: "failing-story", firstSeenAt: currentNow, lastSeenAt: currentNow)
+        let projection = try sampleProjection(story: story, updatedAt: currentNow)
+        let fixture = try LibraryViewFixture()
+        defer { fixture.tearDown() }
+        let model = fixture.model
+        let generation = await model.transport.operationGeneration()
+        model.headlinePhoneState.bindLocalOwner("fixture-owner", generation: generation, reviewHold: false)
+        model.headlinePhoneState.replaceProjection(projection, owner: "fixture-owner", generation: generation)
+        model.headlinePhoneState.noteRefreshFailure(true)
+        let host = HostedView(HeadlineDisclosureHost(state: model.headlinePhoneState, model: model))
+        let rowID = "wilted-library-headlines-section"
+        XCTAssertEqual(host.element(rowID)?.label, "Headlines, warning", "saved headlines are offline")
+        XCTAssertEqual(host.element(rowID)?.value, "Collapsed")
+        model.headlinePhoneState.noteRefreshFailure(false)
+        host.settle()
+        XCTAssertEqual(host.element(rowID)?.label, "Headlines", "the warning clears after a successful refresh")
+
+        model.headlinePhoneState.actionNotice = "This action could not be saved on this phone."
+        host.settle()
+        let disclosure = try XCTUnwrap(host.element("wilted-library-headlines-section"))
+        XCTAssertTrue(disclosure.isButton)
+        XCTAssertEqual(disclosure.label, "Headlines, warning")
+        XCTAssertEqual(disclosure.value, "Collapsed")
+        XCTAssertNil(host.element("wilted-library-headline-metadata-failing-story"),
+                     "a failure never expands the row on its own")
+        XCTAssertTrue(disclosure.activate(), "the reader opens the row explicitly")
+        await Task.yield()
+        host.settle()
+        XCTAssertEqual(host.element("wilted-library-headlines-section")?.value, "Expanded")
+        XCTAssertTrue(host.elements().contains { $0.label == "This action could not be saved on this phone." },
+                      "the full message waits inside the open row")
+        XCTAssertNotNil(host.element("wilted-library-headline-metadata-failing-story"))
     }
 
     func testProjectionAndCommandsSurviveOfflineRelaunchWithoutChangingDecisionOutbox() throws {
@@ -414,5 +649,51 @@ final class LibraryHeadlineCardsTests: XCTestCase {
             recent: stories.filter { $0.lastSeenAt >= updatedAt.addingTimeInterval(-LibraryHeadlineProjection.recentRetention) },
             saved: stories.filter(\.isSaved),
             publishers: [try LibraryHeadlinePublisher(id: "feed-1", name: "Example News", isMuted: false, revision: 0)])
+    }
+
+    /// Compare the actual list height across collapse, including offscreen rows.
+    private func largestScrollView(in window: UIWindow) -> UIScrollView? {
+        var scrollViews: [UIScrollView] = []
+        func visit(_ view: UIView) {
+            if let scrollView = view as? UIScrollView { scrollViews.append(scrollView) }
+            view.subviews.forEach(visit)
+        }
+        visit(window)
+        return scrollViews.max { $0.contentSize.height < $1.contentSize.height }
+    }
+
+    private func findNavigationController(in controller: UIViewController) -> UINavigationController? {
+        if let navigationController = controller as? UINavigationController { return navigationController }
+        for child in controller.children {
+            if let navigationController = findNavigationController(in: child) { return navigationController }
+        }
+        return nil
+    }
+
+    private func picture<Content: View>(_ hosted: HostedView<Content>, named name: String) {
+        hosted.settle()
+        hosted.window.layoutIfNeeded()
+        let renderer = UIGraphicsImageRenderer(bounds: hosted.window.bounds)
+        let image = renderer.image { context in hosted.window.layer.render(in: context.cgContext) }
+        let attachment = XCTAttachment(image: image)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}
+
+/// Hosts the headline section as the Larder does: the expansion state lives in the hosting view,
+/// so tests exercise the same binding the production list owns.
+private struct HeadlineDisclosureHost: View {
+    @ObservedObject var state: LibraryHeadlinePhoneState
+    @ObservedObject var model: LibraryAppModel
+    @State private var isExpanded = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                LibraryStoryCardsSection(state: state, model: model, isExpanded: $isExpanded)
+            }
+        }
     }
 }
