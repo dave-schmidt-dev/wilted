@@ -40,10 +40,21 @@ public struct CloudHeader: Codable, CustomDebugStringConvertible, CustomStringCo
 public struct CloudHTTPResponse: Equatable, Sendable {
     public let status: Int
     public let body: Data
+    public let headers: [CloudHeader]
+    let identityRefreshUsed: Bool
 
-    public init(status: Int, body: Data) {
+    public init(status: Int, body: Data, headers: [CloudHeader] = [], identityRefreshUsed: Bool = false) {
         self.status = status
         self.body = body
+        self.headers = headers
+        self.identityRefreshUsed = identityRefreshUsed
+    }
+
+    /// Returns one response header without depending on HTTP header casing.
+    public func header(named name: String) -> String? {
+        let matches = headers.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+        guard matches.count == 1 else { return nil }
+        return matches[0].value
     }
 }
 

@@ -134,6 +134,10 @@ extension LocalLibraryStore {
         let holds = Self.possibleDuplicateHolds(
             incoming: admitted, existing: storedEpisodes, existingIDs: existing
         )
+        // A cloud revision that could not yet be reconciled with local RSS
+        // metadata has a durable wildcard import marker. Do not turn a feed
+        // refresh into a competing local download while that marker exists.
+        let pendingCloudImportIDs = Set(try cloudImportJournalAttemptsByEpisode(in: context).keys)
         try upsertPodcastEpisodes(admitted, in: context)
         let newlyAdmitted = admitted.filter { !existing.contains($0.itemID.rawValue) }
         for hold in holds {
@@ -157,6 +161,7 @@ extension LocalLibraryStore {
             let eligible = Self.newestFirst(newlyAdmitted.filter {
                 !tracked.contains($0.itemID.rawValue)
                     && !identityHeldIDs.contains($0.itemID.rawValue)
+                    && !pendingCloudImportIDs.contains($0.itemID.rawValue)
             })
             for episode in eligible.prefix(limit) {
                 let claim = try PodcastDownload(episodeID: episode.itemID, status: .queued, updatedAt: claimedAt)
@@ -226,6 +231,9 @@ extension LocalLibraryStore {
         case .notInFlight, .automaticNotInFlight:
             if scope == .automaticNotInFlight {
                 guard try !Self.hasPendingPossibleDuplicateHold(for: episodeID, in: context) else { return false }
+                guard try !cloudImportJournalAttemptsByEpisode(in: context).keys.contains(episodeID.rawValue) else {
+                    return false
+                }
             }
             let inFlight = existing.flatMap { PodcastDownloadStatus(rawValue: $0.status) }
                 .map { $0 == .queued || $0 == .downloading } ?? false

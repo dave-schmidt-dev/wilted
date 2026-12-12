@@ -34,6 +34,10 @@ extension WiltedMacModel {
                          ignoringExisting: Bool = false, automaticRecovery: Bool = false,
                          automatic: Bool = false) {
 #if canImport(WiltedProducer)
+        if isCloudLarderEpisode(episode.id) {
+            downloadCloudEpisode(episode)
+            return
+        }
         guard !isClosingTemporaryState, podcastDownloadTasks[episode.id] == nil,
               let coordinator = podcastDownloadCoordinator,
               let itemID = try? ItemID(rawValue: episode.id) else { return }
@@ -287,7 +291,7 @@ extension WiltedMacModel {
     /// is a flag list that could not be read, which is nothing to go on about this episode. It
     /// blocks new automatic work like `suppressed`, but a caller that would give up waiting work
     /// must leave it alone.
-    enum AutomaticPreparationVerdict { case allowed, suppressed, unknown }
+    enum AutomaticPreparationVerdict { case allowed, suppressed, cloudHandbackHold, unknown }
 
     func automaticPreparationVerdict(for episode: WiltedMacEpisode) async -> AutomaticPreparationVerdict {
         if !fixtureMode {
@@ -295,6 +299,15 @@ extension WiltedMacModel {
             // The flag is read from the store each time.
             guard let held = await refreshPossibleDuplicateHolds(from: store) else { return .unknown }
             if held.contains(episode.id) { return .suppressed }
+            guard let itemID = try? ItemID(rawValue: episode.id) else { return .unknown }
+            guard let cloudImport = try? await store.cloudPreparationImportState(for: itemID) else {
+                return .unknown
+            }
+            switch cloudImport {
+            case .pending: return .cloudHandbackHold
+            case .verified: return .suppressed
+            case .none: break
+            }
         }
         guard let store, let rawFeedID = episode.feedID,
               let feedID = try? ItemID(rawValue: rawFeedID) else { return .allowed }
@@ -312,6 +325,20 @@ extension WiltedMacModel {
             return
         }
         arrivalPreparationsAwaitingFlagList.remove(episode.id)
+        if verdict == .cloudHandbackHold {
+            removeDeferredAutomaticPreparation(episode.id)
+            if preparationRequestSequences[episode.id] != nil {
+                withdrawPreparationRequest(for: episode.id)
+            }
+            updateEpisode(episode.id) {
+                if case let .preparing(stage) = $0.preparationState,
+                   stage == Self.preparationQueuedStage || stage == Self.startupRetryStage {
+                    $0.preparationState = .notPrepared
+                }
+            }
+            podcastOperationMessage = Self.cloudHandbackPrepareInstruction(episode.title)
+            return
+        }
         if verdict == .suppressed {
             // A feed-level Off is a hard stop, including for the global
             // prepare-everything override. Explicit Prepare never

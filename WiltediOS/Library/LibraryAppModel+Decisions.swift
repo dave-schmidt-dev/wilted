@@ -12,6 +12,12 @@ extension LibraryAppModel {
 
     /// What to show under the row: the state of its decision or why one was rolled back.
     func decisionStatus(for entryID: ItemID) -> LibraryDecisionStatus? {
+        if isCloudCatalogEntry(entryID), cloudDecisionIsPending(entryID) {
+            return .pendingOnCloud
+        }
+        if isCloudCatalogEntry(entryID), let notice = cloudState.decisionNotices[entryID] {
+            return .failed(notice)
+        }
         if let pending = pendingDecision(for: entryID) {
             if pending.saveFailed { return .failed(Self.decisionNotSavedText) }
             switch pending.phase {
@@ -25,7 +31,12 @@ extension LibraryAppModel {
 
     /// The buttons a row offers now; none while it has a decision in flight.
     func decisionActions(for row: LibraryRow) -> [LibraryDecisionAction] {
-        pendingDecision(for: row.id) == nil ? LibraryRowActions.actions(for: row, onPhone: media[row.id] == .onPhone) : []
+        if isCloudSupplementalEntry(row.id) {
+            return !cloudDecisionIsPending(row.id)
+                ? LibraryRowActions.actions(for: row, onPhone: media[row.id] == .onPhone) : []
+        }
+        return pendingDecision(for: row.id) == nil
+            ? LibraryRowActions.actions(for: row, onPhone: media[row.id] == .onPhone) : []
     }
 
     // MARK: - Acting
@@ -38,6 +49,10 @@ extension LibraryAppModel {
     /// Records the decision, shows its expected result and sends it. A decision the row would not
     /// offer, or a second one for an entry that already has one, is ignored.
     func decide(_ action: LibraryDecisionAction, entryID: ItemID, requiresOffer: Bool = true, silent: Bool = false) async {
+        if isCloudSupplementalEntry(entryID) {
+            await decideCloud(action, entryID: entryID, requiresOffer: requiresOffer, silent: silent)
+            return
+        }
         guard let decision = begin(action, entryID: entryID, requiresOffer: requiresOffer, silent: silent) else { return }
         await deliver([decision.id])
     }
@@ -45,6 +60,7 @@ extension LibraryAppModel {
     /// Drops local tracking of a decision and reverts its display. The intent is already with the
     /// Mac and cannot be recalled; if the Mac still applies it, the next publish shows the result.
     func cancelDecision(entryID: ItemID) {
+        if cloudState.pendingIntents[entryID] != nil { return }
         if sameLogicalEpisode(undoableCompletion, entryID) { undoableCompletion = nil }
         decisions.removeAll { sameLogicalEpisode($0.entryID, entryID) }
         decisionNotices[entryID] = nil

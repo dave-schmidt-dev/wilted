@@ -220,7 +220,7 @@ GATE_HARNESS_BUILD_STATUS="$FAKE_BUILD_STATUS"
 source "$repo_root/tests/lib/gate-harness-stubs.sh"
 run_bounded_native_command() {
  [[ "$#" == 5 && "$1" == env && "$2" == WILTED_BOUNDED_ENTRY=1 && "$3" == bash &&
-    "$4" == "$repo_root/tests/test-cloud-server.sh" && "$5" == --preflight-only ]] ||
+    "$4" == "$repo_root/tests/test-cloud-journey.sh" && "$5" == --preflight-only ]] ||
    fail "unexpected package prerequisite"
  echo preflight >>"$FAKE_EVENTS"
  return "${FAKE_PREFLIGHT_STATUS:-0}"
@@ -228,6 +228,10 @@ run_bounded_native_command() {
 run_package_xctest_bundles() {
  echo cached >>"$FAKE_EVENTS"
  printf '%s\\n' 'testFixtureManifestPinsAllAuthoritativeCopies' 'testPublishDecodeFixture' >"$3"
+ if [[ "$1" == WiltedKit ]]; then
+  printf '%s\n' "Test Case '-[WiltedKitTests.CloudCatalogInteropTests testLinuxParakeetPublishesOneRevisionToPhoneAndMacWithVerifiedRanges]' passed (0.100 seconds)." >>"$3"
+  printf '%s\n' 'cloud-journey.passed linuxReady=true journey=complete renderCount=1 duplicatePoll=true revisionCount=1 phoneMacRanges=verified handoff=exact-revision progress=published receipts=durable' >>"$3"
+ fi
  cat "${FAKE_XCTEST_LOG:-$FAKE_REPO/real-audio-pass.log}" >>"$3"
  return "$FAKE_XCTEST_STATUS"
 }

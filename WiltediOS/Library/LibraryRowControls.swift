@@ -168,7 +168,7 @@ struct LibraryStatusLine: View {
 
     private func tone(_ status: LibraryDecisionStatus) -> WiltedStatusTone {
         switch status {
-        case .waiting, .confirming: .active
+        case .waiting, .confirming, .pendingOnCloud: .active
         case .pendingOnMac: .caution
         case .failed: .failure
         }

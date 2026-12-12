@@ -214,7 +214,10 @@ extension WiltedMacModel {
                     try await accountGated.run { _ = try await (rawTransport as? CloudKitLibraryTransport)?.discoverPeers() }
                 }
             },
-            onDeviceRecords: { records in await importer.handle(records) }, maintenance: inboundMaintenance,
+            onDeviceRecords: { [weak self] records in
+                if let self { await self.retainSupplementalPlaybackProgress(from: records, deviceID: deviceID, store: store) }
+                await importer.handle(records)
+            }, maintenance: inboundMaintenance,
             beforePollerStart: { await previousShutdown?.value },
             onRoundFinished: { [weak self] error in
                 await MainActor.run { self?.recordLibraryCheck(error) }

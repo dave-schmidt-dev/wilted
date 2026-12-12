@@ -216,7 +216,7 @@ extension LibraryAppModel {
         media[entryID] = nil
         mediaJobStore.removeJob(entryID: entryID, ownerToken: outboxState.ownerToken)
         do {
-            try await mediaCache.remove(entryID: entryID)
+            try await mediaCache(for: entryID).remove(entryID: entryID)
             if isCurrent(entryID, run.id) { unacknowledgedMedia[entryID] = nil }
         } catch {
             setMedia(.failed("Could not remove the audio: \(error.localizedDescription)"), entryID, run.id)

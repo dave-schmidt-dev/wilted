@@ -18,7 +18,23 @@ domain_validator="$tmp_dir/validate-domain-contract"
 bash "$root_dir/scripts/build-contract-validator.sh" "$root_dir/scripts/validate-domain-contract.swift" "$domain_validator"
 
 # The executable fixture gate is its own leg (scripts/phase0-legs.list), so it is not re-run here.
-"$domain_validator" "$schema" "$fixtures"
+domain_report="$("$domain_validator" "$schema" "$fixtures")"
+printf '%s\n' "$domain_report"
+expected_fixture_count="$(find "$fixtures" -type f -name '*.json' | wc -l | tr -d '[:space:]')"
+if ! grep -Fqx "Validated domain schema and $expected_fixture_count fixture cases" <<<"$domain_report"; then
+    echo "error: domain validator summary omitted the checked cloud-parity fixture" >&2
+    exit 1
+fi
+
+# The required cloud parity vector cannot be silently dropped.
+missing_cloud_fixtures="$tmp_dir/missing-cloud-fixtures"
+cp -R "$fixtures" "$missing_cloud_fixtures"
+rm "$missing_cloud_fixtures/cloud-parity.json"
+if "$domain_validator" "$schema" "$missing_cloud_fixtures" >/dev/null 2>&1; then
+    echo "error: domain validator accepted missing cloud-parity.json" >&2
+    exit 1
+fi
+echo "PASS negative mutation: required cloud parity fixture enforced"
 
 # Unknown operations are contractual errors and must fail closed.
 cp -R "$fixtures" "$tmp_dir/fixtures"

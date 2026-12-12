@@ -97,6 +97,73 @@ assert_contains 'native.passed count=10' "$log"
 assert_absent 'native.filtered' "$log"
 assert_absent 'native.leg.skipped' "$log"
 
+# Hermetic checks for the one Linux/Swift journey's preflight and XCTest evidence.
+python3 - "$repo_root" "$tmp_dir" <<'PYJOURNEY'
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+root, work = map(Path, sys.argv[1:])
+repo = work / "cloud-journey-fixture"
+(repo / "tests").mkdir(parents=True)
+(repo / "scripts/lib").mkdir(parents=True)
+helper = repo / "tests/test-cloud-journey.sh"
+shutil.copy2(root / "tests/test-cloud-journey.sh", helper)
+server = repo / "tests/test-cloud-server.sh"
+server.write_text("""#!/bin/bash
+case "$1" in
+  --preflight-only) printf '%s\\n' "${FAKE_SPEECH_REPORT:-}"; exit "${FAKE_SPEECH_STATUS:-0}" ;;
+  --preflight-endpoint) printf '%s\\n' "${FAKE_ENDPOINT_OUTPUT:-}"; exit "${FAKE_ENDPOINT_STATUS:-0}" ;;
+  *) exit 64 ;;
+esac
+""", encoding="utf-8")
+
+def run_helper(mode, **overrides):
+    env = dict(os.environ)
+    env.update(WILTED_BOUNDED_ENTRY="1", FAKE_SPEECH_STATUS="0",
+               FAKE_SPEECH_REPORT="cloud-server.preflight.passed speech-assets=verified network=none pulls=disabled",
+               FAKE_ENDPOINT_STATUS="0", FAKE_ENDPOINT_OUTPUT="unix:///fixture/docker.sock")
+    env.update(overrides)
+    command = ["bash", str(helper)] + ([] if mode is None else [mode])
+    return subprocess.run(command, cwd=repo, env=env,
+                          capture_output=True, text=True, timeout=5, check=False)
+
+default = run_helper(None)
+assert default.returncode == 0 and "cloud-journey.preflight.passed" in default.stdout, default
+success = run_helper("--preflight-endpoint")
+assert success.returncode == 0 and success.stdout == "unix:///fixture/docker.sock\n", success
+assert "cloud-journey.preflight.begin" in success.stderr, success
+stale = run_helper("--preflight-only", FAKE_SPEECH_REPORT="cloud-server.preflight.passed speech-assets=missing")
+assert stale.returncode != 0, stale
+bad_endpoint = run_helper("--preflight-endpoint", FAKE_ENDPOINT_OUTPUT="ssh://remote.invalid")
+assert bad_endpoint.returncode != 0, bad_endpoint
+stale_endpoint = run_helper("--preflight-endpoint", FAKE_ENDPOINT_OUTPUT="old result\nunix:///fixture/docker.sock")
+assert stale_endpoint.returncode != 0, stale_endpoint
+bad_report_status = run_helper("--preflight-only", FAKE_SPEECH_REPORT="stale", FAKE_SPEECH_STATUS="7")
+assert bad_report_status.returncode == 7, bad_report_status
+
+gate = (root / "scripts/test-gate.sh").read_text(encoding="utf-8")
+assertion = next(line.strip() for line in gate.splitlines()
+                 if line.strip().startswith("grep -Eq '") and "testLinuxParakeetPublishesOneRevisionToPhoneAndMacWithVerifiedRanges" in line)
+pattern = assertion.split("grep -Eq '", 1)[1].split("' ", 1)[0]
+good = "Test Case '-[WiltedLibraryTests.CloudCatalogInteropTests testLinuxParakeetPublishesOneRevisionToPhoneAndMacWithVerifiedRanges]' passed (0.01 seconds).\n"
+missing = "Test Case '-[WiltedLibraryTests.CloudCatalogInteropTests testOther]' passed (0.01 seconds).\n"
+stale_xctest = "Test Case '-[WiltedLibraryTests.CloudCatalogInteropTests testLinuxParakeetPublishesOneRevisionToPhoneAndMacWithVerifiedRanges]' started.\n"
+for label, output, expected in (("pass", good, 0), ("missing", missing, 1), ("stale", stale_xctest, 1)):
+    result = subprocess.run(["grep", "-Eq", pattern], input=output, text=True, capture_output=True, check=False)
+    assert result.returncode == expected, (label, result.returncode, result.stderr)
+marker_line = next(line.strip() for line in gate.splitlines()
+                   if line.strip().startswith("grep -Fq '") and "cloud-journey.passed" in line)
+marker = marker_line.split("grep -Fq '", 1)[1].split("' ", 1)[0]
+for label, output, expected in (("complete", marker, 0), ("missing-marker", "", 1),
+                                ("stale-marker", marker.replace("revisionCount=1", "revisionCount=0"), 1)):
+    result = subprocess.run(["grep", "-Fq", marker], input=output, text=True, capture_output=True, check=False)
+    assert result.returncode == expected, (label, result.returncode, result.stderr)
+print("native.cloud-journey.meta.passed preflight=isolated xctest=positive-negative")
+PYJOURNEY
+
 # A full validate's evidence option must not reserve its directory in Phase0 fake gates.
 log="$tmp_dir/inherited-results.log"
 inherited_results="$tmp_dir/not-an-evidence-root"

@@ -114,6 +114,12 @@ extension WiltedMacModel {
 #endif
 
     func cancelEpisodeDownload(_ episode: WiltedMacEpisode) {
+#if canImport(WiltedProducer)
+        if isCloudLarderEpisode(episode.id) || cloudDownloadTasks[episode.id] != nil {
+            cancelCloudDownload(episode.id)
+            return
+        }
+#endif
         podcastDownloadTasks[episode.id]?.cancel()
     }
 

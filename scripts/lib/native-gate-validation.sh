@@ -266,26 +266,39 @@ parse_xctest_output_count() {
   local output_file="$1"
   local reported
 
-  # xcrun xctest emits an XCTest summary after the bundle has actually run.
-  # Prefer the final aggregate; fall back to terminal case records so a
-  # truncated or otherwise malformed runner log cannot pass as a test run.
+  # Each xctest bundle repeats its count at nested suite levels. Sum only the
+  # outer All tests totals, then add Swift Testing summaries. Older aggregate
+  # only logs have no All tests suite, so retain their final Executed count.
   reported="$(awk '
-    /Executed [0-9]+ tests,/ {
+    /^Test Suite .*All tests/ { all_tests_seen = 1 }
+    /^Test Suite .*All tests.* passed/ { awaiting_all_tests_total = 1; next }
+    /Executed [0-9]+ tests?,/ {
       line = $0
       sub(/^.*Executed /, "", line)
-      sub(/ tests,.*$/, "", line)
-      if (line ~ /^[0-9]+$/) { xctest = line; seen = 1 }
+      sub(/ tests?,.*$/, "", line)
+      if (line ~ /^[0-9]+$/) {
+        last_executed = line
+        executed_seen = 1
+        if (awaiting_all_tests_total) { xctest += line; all_total_seen = 1 }
+      }
+      if (awaiting_all_tests_total) awaiting_all_tests_total = 0
+      next
     }
+    awaiting_all_tests_total && NF { awaiting_all_tests_total = 0 }
     # Each Swift Testing product prints its own run summary (a package with an
     # XCTest-only product also prints an empty one), so they add up rather
     # than the last one winning.
-    /Test run with [0-9]+ tests / {
+    /Test run with [0-9]+ tests? / {
       line = $0
       sub(/^.*Test run with /, "", line)
-      sub(/ tests.*$/, "", line)
-      if (line ~ /^[0-9]+$/) { swift_testing += line; seen = 1 }
+      sub(/ tests?.*$/, "", line)
+      if (line ~ /^[0-9]+$/) { swift_testing += line; swift_seen = 1 }
     }
-    END { if (seen) print xctest + swift_testing }
+    END {
+      if (all_tests_seen && all_total_seen) print xctest + swift_testing
+      else if (!all_tests_seen && executed_seen) print last_executed + swift_testing
+      else if (swift_seen) print swift_testing
+    }
   ' "$output_file")"
   if [[ -z "$reported" ]]; then
     reported="$(grep -Ec "^Test Case '.*' (passed|failed|skipped)" "$output_file" || true)"

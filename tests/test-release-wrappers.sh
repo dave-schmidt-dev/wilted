@@ -17,6 +17,7 @@ cd "$root"
 python3 -m unittest tests.test_release_archive_ios
 python3 -m unittest app.test_release_stage_readiness
 python3 -m unittest app.test_wilted_device_profile
+python3 "$root/tests/test_cloud_speech.py"
 python3 "$root/tests/test_wilted_release_bridge.py"
 python3 "$root/tests/test_wilted_release_bridge_worktree.py"
 

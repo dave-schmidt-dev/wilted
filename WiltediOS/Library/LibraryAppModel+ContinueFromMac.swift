@@ -8,9 +8,11 @@ extension LibraryAppModel {
     /// Recomputes the banner from fresh device records. Runs on every sync, so it covers app
     /// activation, pull to refresh and silent pushes.
     func updateContinuation(from records: LibraryDeviceRecords) async {
-        // The fetch that produced `records` replaced the own positions with what the server holds, which
-        // for a position saved offline is older: put the saved ones back once they are settled or kept.
-        let pending = handoffState.unpublished
+        // Keep Local's existing rebind behavior when cloud delivery is off. With cloud enabled,
+        // only actual Local entries may be rebound; a cloud-only pause must keep its stored revision.
+        let pending = handoffState.unpublished.filter { entryID, _ in
+            cloudState.delivery == nil || decisionContent.entries[entryID] != nil
+        }
         await republishUnpublishedPositions()
         for (entryID, saved) in pending { await rememberOwnPosition(entryID, position: saved.position) }
         if let own = records.nowPlaying.first(where: { $0.record.deviceID == deviceID }),
@@ -104,7 +106,7 @@ extension LibraryAppModel {
             handoffMessage = "Could not read the Mac's playback. Check your connection."
             return nil
         }
-        let walked = await mediaCache.cachedEntries()
+        let walked = await cachedMediaEntries()
         let inventory = await continuationInventory(walked: walked)
         guard let plan = LibraryContinuationPlanner.plan(
             records: records, deviceID: deviceID, cachedRevisions: inventory.revisions, durations: entryDurations,

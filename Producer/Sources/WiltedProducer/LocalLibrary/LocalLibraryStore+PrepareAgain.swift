@@ -1,6 +1,7 @@
 import Foundation
 import SwiftData
 import WiltedDomain
+import WiltedLibrary
 
 /// One episode the Larder may offer to prepare again with the current engine,
 /// and what the store knows about the audio it would replace.
@@ -94,7 +95,8 @@ extension LocalLibraryStore {
     public func podcastEpisodesToPrepareAgain(
         restoringCutsOnFeeds adFreeFeedIDs: Set<ItemID> = [],
         labelledDigestInForce: (@Sendable (_ feedID: ItemID, _ audioURL: URL) -> String?)? = nil,
-        preparationPolicyDigestsInForce: (@Sendable (_ feedID: ItemID, _ audioURL: URL) -> (current: String, alternateVoiceLevel: String)?)? = nil
+        preparationPolicyDigestsInForce: (@Sendable (_ feedID: ItemID, _ audioURL: URL) -> (current: String, alternateVoiceLevel: String)?)? = nil,
+        cloudPreparationIntentInForce: (@Sendable (_ episodeID: ItemID, _ revisionID: RevisionID) -> CloudPreparationIntent?)? = nil
     ) throws -> [PodcastPrepareAgainCandidate] {
         let adFreeFeeds = Set(adFreeFeedIDs.map(\.rawValue))
         let context = ModelContext(container)
@@ -125,6 +127,31 @@ extension LocalLibraryStore {
             else { continue }
             let attempts = attemptsByEpisode[record.id] ?? []
             let producing = Self.attemptProducing(ready.revisionID, in: attempts)
+            switch Self.cloudImportForReadyRevision(
+                episodeID: itemID, revisionID: ready.revisionID,
+                attempts: attempts, hasLocalProducer: producing != nil
+            ) {
+            case .hold:
+                continue
+            case .verified(let provenance):
+                guard let intent = cloudPreparationIntentInForce?(itemID, ready.revisionID),
+                      intent.episodeID == itemID, intent.revisionID == ready.revisionID,
+                      CloudPreparationProvenance.intentDigest(intent.intentID)
+                        != CloudPreparationProvenance.intentDigest(provenance.intentID) else { continue }
+                switch intent.reason {
+                case .policyChanged where intent.policyDigest == provenance.policyDigest:
+                    continue
+                case .policyChanged, .reprocess:
+                    break
+                }
+                candidates.append(PodcastPrepareAgainCandidate(
+                    episodeID: itemID, readyRevision: ready, isCut: true,
+                    keptTimeline: nil, sourceHash: nil, enclosureURL: enclosureURL
+                ))
+                continue
+            case .none:
+                break
+            }
             if let newest = Self.newestFinishedAttempt(attempts),
                let engine = newest.engineVersion, engine == PodcastPreparationPipeline.semanticVersion {
                 let hasRemovedAdvertisements = !(producing?.timeline?.removed.isEmpty ?? true)
@@ -188,6 +215,12 @@ extension LocalLibraryStore {
     /// eligibility needs.
     struct JournalAttempt {
         let entries: [PreparationJournalEntry]
+        let unknownCloudImportRevisionIDs: Set<String>
+
+        init(entries: [PreparationJournalEntry], unknownCloudImportRevisionIDs: Set<String> = []) {
+            self.entries = entries
+            self.unknownCloudImportRevisionIDs = unknownCloudImportRevisionIDs
+        }
 
         var terminal: PreparationStatus? { entries.last(where: { $0.status.terminal })?.status }
         var provenance: PreparationEvidence? {
@@ -241,12 +274,54 @@ extension LocalLibraryStore {
     func journalAttemptsByEpisode(in context: ModelContext) throws -> [String: [JournalAttempt]] {
         let decoder = JSONDecoder()
         var generations: [String: [PreparationJournalEntry]] = [:]
+        var unknownCloudImports: [String: Set<String>] = [:]
+        func holdCloudImport(for itemID: String, revisionID: String?) {
+            unknownCloudImports[itemID, default: []].insert(revisionID ?? "*")
+        }
         for record in try context.fetch(FetchDescriptor<LocalLibrarySchemaV3Models.PreparationRecord>()) {
             guard !record.requestID.hasPrefix(Self.forcedRedownloadRequestPrefix),
-                  !record.requestID.hasPrefix(Self.resetPreparationRequestPrefix),
-                  let status = try? decoder.decode(PreparationStatus.self, from: record.statusData),
-                  let itemID = try? ItemID(rawValue: record.itemID) else { continue }
-            let generation = record.requestID + (status.attempt.map { "|" + $0.key } ?? "")
+                  !record.requestID.hasPrefix(Self.resetPreparationRequestPrefix) else { continue }
+            let importRequest = record.requestID.hasPrefix(CloudPreparationProvenance.evidenceKindPrefix)
+            let requestScope = CloudPreparationProvenance.importRequestScope(record.requestID)
+            let rowItemID = try? ItemID(rawValue: record.itemID)
+            if importRequest {
+                if let requestScope {
+                    if record.itemID != requestScope.episodeID.rawValue {
+                        holdCloudImport(for: requestScope.episodeID.rawValue, revisionID: requestScope.revisionID)
+                        if let rowItemID {
+                            holdCloudImport(for: rowItemID.rawValue, revisionID: requestScope.revisionID)
+                        }
+                    }
+                } else if let rowItemID {
+                    holdCloudImport(for: rowItemID.rawValue, revisionID: nil)
+                }
+            }
+            guard let status = try? decoder.decode(PreparationStatus.self, from: record.statusData),
+                  let itemID = rowItemID else {
+                if let requestScope {
+                    holdCloudImport(for: requestScope.episodeID.rawValue, revisionID: requestScope.revisionID)
+                }
+                continue
+            }
+            if let requestScope {
+                let evidence = status.evidence.flatMap { try? CloudPreparationProvenance(evidence: $0) }
+                guard record.itemID == requestScope.episodeID.rawValue,
+                      let revision = requestScope.revisionID,
+                      let intentDigest = requestScope.intentDigest,
+                      requestScope.kind == CloudPreparationProvenance.evidenceKind,
+                      let evidence,
+                      evidence.episodeID == requestScope.episodeID,
+                      evidence.revisionID.rawValue == revision,
+                      CloudPreparationProvenance.intentDigest(evidence.intentID) == intentDigest else {
+                    holdCloudImport(for: requestScope.episodeID.rawValue, revisionID: requestScope.revisionID)
+                    if let evidence {
+                        holdCloudImport(for: evidence.episodeID.rawValue, revisionID: evidence.revisionID.rawValue)
+                    }
+                    continue
+                }
+            }
+            let generation = itemID.rawValue + "\n" + record.requestID
+                + (status.attempt.map { "|" + $0.key } ?? "")
             generations[generation, default: []].append(
                 PreparationJournalEntry(id: record.id, itemID: itemID, requestID: record.requestID, status: status)
             )
@@ -258,7 +333,12 @@ extension LocalLibraryStore {
             byEpisode[last.itemID.rawValue, default: []].append(JournalAttempt(entries: ordered))
         }
         for key in byEpisode.keys {
-            byEpisode[key]?.sort { !Self.journalAttemptIsNewer($0.entries, than: $1.entries) }
+            byEpisode[key]?.sort { Self.journalAttemptIsNewer($1.entries, than: $0.entries) }
+        }
+        for (episodeID, revisions) in unknownCloudImports {
+            byEpisode[episodeID, default: []].append(
+                JournalAttempt(entries: [], unknownCloudImportRevisionIDs: revisions)
+            )
         }
         return byEpisode
     }
@@ -273,8 +353,53 @@ extension LocalLibraryStore {
     /// The newest attempt whose success is the ready revision. A later failed
     /// or refused run is not the one that produced the audio, so only this
     /// attempt can say what was cut and where.
-    private static func attemptProducing(_ revisionID: RevisionID, in attempts: [JournalAttempt]) -> JournalAttempt? {
+    static func attemptProducing(_ revisionID: RevisionID, in attempts: [JournalAttempt]) -> JournalAttempt? {
         attempts.last { $0.producedRevisionID == revisionID }
+    }
+
+    enum CloudImportSelection {
+        case none
+        case verified(CloudPreparationProvenance)
+        case hold
+    }
+
+    /// Recognizes only complete import evidence bound to this ready revision.
+    /// A locally produced revision remains governed by its own journal if a
+    /// stale, malformed import marker is also present.
+    static func cloudImportForReadyRevision(
+        episodeID: ItemID, revisionID: RevisionID, attempts: [JournalAttempt],
+        hasLocalProducer: Bool
+    ) -> CloudImportSelection {
+        if attempts.contains(where: {
+            $0.unknownCloudImportRevisionIDs.contains("*")
+                || $0.unknownCloudImportRevisionIDs.contains(revisionID.rawValue)
+        }) { return .hold }
+        if !hasLocalProducer, attempts.contains(where: { !$0.unknownCloudImportRevisionIDs.isEmpty }) {
+            return .hold
+        }
+        let evidence = attempts.flatMap(\.entries).compactMap(\.status.evidence).filter {
+            $0.kind.hasPrefix(CloudPreparationProvenance.evidenceKindPrefix)
+        }
+        guard !evidence.isEmpty else { return .none }
+        var matching: [CloudPreparationProvenance] = []
+        var mismatchedRevision = false
+        for row in evidence {
+            guard row.kind == CloudPreparationProvenance.evidenceKind,
+                  let provenance = try? CloudPreparationProvenance(evidence: row),
+                  provenance.episodeID == episodeID else {
+                return hasLocalProducer ? .none : .hold
+            }
+            if provenance.revisionID == revisionID {
+                matching.append(provenance)
+            } else {
+                mismatchedRevision = true
+            }
+        }
+        if matching.isEmpty {
+            return mismatchedRevision && !hasLocalProducer ? .hold : .none
+        }
+        guard matching.dropFirst().allSatisfy({ $0 == matching[0] }) else { return .hold }
+        return .verified(matching[0])
     }
 
     /// Which of two journalled attempts is the newer one.

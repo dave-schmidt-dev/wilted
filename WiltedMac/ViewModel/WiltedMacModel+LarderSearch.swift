@@ -250,7 +250,8 @@ extension WiltedMacModel {
     }
 
     func canAddEpisodeToLarder(_ episode: WiltedMacEpisode) -> Bool {
-        canPlayEpisode(episode) && currentPodcastEpisodeID != episode.id && !podcastQueueIDs.contains(episode.id)
+        !isCloudLarderEpisode(episode.id) && canPlayEpisode(episode)
+            && currentPodcastEpisodeID != episode.id && !podcastQueueIDs.contains(episode.id)
     }
 
     /// Prepared podcast rows in the same newest/oldest order the Larder uses.

@@ -173,7 +173,7 @@ struct LibraryListView: View {
         let finished = model.logicalFinished
         let sections = LibraryListing.organize(rows, sort: sort, group: group)
         List {
-            if let completion = model.undoableCompletion {
+            if let completion = model.completionRestoreTarget {
                 Section {
                     Button("Restore completion") { model.performDecision(.restore, entryID: completion) }
                         .disabled(model.pendingDecision(for: completion) != nil)
@@ -185,6 +185,7 @@ struct LibraryListView: View {
                     LibrarySyncBannerView(banner: banner) { Task { await model.recoverFromAccountChange() } }
                 }
             }
+            LibraryCloudStatusSection(state: model.cloudState, suppressed: model.syncBanner != nil)
             if model.showsMacLinkNotice {
                 Section { LibraryMacLinkNotice(deviceKind: model.deviceKind) }
             }
@@ -289,7 +290,7 @@ struct LibraryListView: View {
             row: row, media: model.mediaState(for: row.id),
             isPlaying: model.sameLogicalEpisode(playingID, row.id),
             onMedia: { model.performMediaAction($0, entryID: row.id) },
-            canRequestAudio: model.canRequestAudio,
+            canRequestAudio: model.canRequestAudio(for: row.id),
             onPlay: onPlay.map { play in { play(row) } },
             decisionStatus: model.decisionStatus(for: row.id),
             onDecision: { model.performDecision($0, entryID: row.id) },
@@ -324,7 +325,7 @@ struct LibraryListView: View {
         guard !row.isPreparationOnly else { return [] }
         return LibrarySwipe.trailing(
             media: model.mediaState(for: row.id), isPlaying: model.sameLogicalEpisode(playingID, row.id),
-            canRequest: model.canRequestAudio)
+            canRequest: model.canRequestAudio(for: row.id))
     }
 
     private func swipeHint(for rows: [LibraryRow]) -> String? {
@@ -462,6 +463,32 @@ struct LibraryListView: View {
             }
             .listRowBackground(Color.clear)
             .accessibilityIdentifier("wilted-library-no-results")
+        }
+    }
+}
+
+struct LibraryCloudStatusSection: View {
+    @ObservedObject var state: LibraryCloudState
+    var suppressed = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        if !suppressed && state.isInjected && (state.notice != nil || state.refreshing) {
+            Section {
+                HStack(spacing: WiltedTheme.Spacing.small) {
+                    if state.refreshing {
+                        ProgressView()
+                    } else {
+                        Image(systemName: "icloud.slash").accessibilityHidden(true)
+                    }
+                    Text(state.notice ?? "Refreshing cloud episodes…")
+                }
+                .wiltedFont(.utility)
+                .foregroundStyle(WiltedStatusTone.caution.color(colorScheme))
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier(state.refreshing
+                    ? "wilted-library-cloud-progress" : "wilted-library-cloud-status")
+            }
         }
     }
 }

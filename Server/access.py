@@ -10,7 +10,7 @@ from typing import Any
 from Server.authorization import AuthorizationRejected, RequestBinding, authorize_in_transaction
 from Server.ingress import IngressRejected, IngressRequest, parse_json
 from Server.issuer import IdentityRejected, IdentityTokenVerifier
-from Server.proof import DeviceProof, ProofRejected, SYNTHETIC_ORIGIN
+from Server.proof import DeviceProof, ProofRejected, SYNTHETIC_ORIGIN, canonical_range
 from Server.routes import Route, resolve
 
 
@@ -69,8 +69,20 @@ def authenticate_request(request: IngressRequest, *, verifier: IdentityTokenVeri
     headers = _headers(request)
     if set(headers) - _ALLOWED_HEADERS or "authorization" not in headers or "x-wilted-device-id" not in headers or "x-wilted-proof" not in headers:
         raise AccessRejected("invalid_headers")
-    if headers.get("content-type") != "application/json" or headers.get("range") is not None:
+    if headers.get("content-type") != "application/json":
         raise AccessRejected("invalid_headers")
+    range_header = headers.get("range")
+    if route.action == "media":
+        try:
+            byte_range = canonical_range(range_header)
+        except ProofRejected as error:
+            raise AccessRejected("invalid_range") from error
+        if byte_range == "-":
+            raise AccessRejected("invalid_range")
+    else:
+        if range_header is not None:
+            raise AccessRejected("invalid_headers")
+        byte_range = "-"
     authorization = headers["authorization"]
     if not authorization.startswith("Bearer ") or authorization.count(" ") != 1:
         raise AccessRejected("invalid_identity")
@@ -91,7 +103,7 @@ def authenticate_request(request: IngressRequest, *, verifier: IdentityTokenVeri
     if claims.principal not in route.allowed_principals:
         raise AccessRejected("identity_principal")
     binding = RequestBinding(request.method, request.origin, request.path, request.body,
-                             "-", claims.principal, route.role_principals, expected_project_id)
+                             byte_range, claims.principal, route.role_principals, expected_project_id)
     return request_body, proof, claims, binding
 
 

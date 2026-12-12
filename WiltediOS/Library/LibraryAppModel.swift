@@ -199,6 +199,9 @@ final class LibraryAppModel: ObservableObject {
     let directState = LibraryDirectState()
     let now: @Sendable () -> Date
     let mediaCache: any LibraryMediaCache
+    /// A separately scoped cache and delivery facade for explicitly selected cloud episodes.
+    /// Both stay nil in the default Local configuration.
+    let cloudState: LibraryCloudState
     let mediaTiming: LibraryMediaTiming
     /// This device's side of live handoff; the only writer of its playback records.
     let coordinator: HandoffCoordinator
@@ -286,6 +289,10 @@ final class LibraryAppModel: ObservableObject {
         deviceKind: String? = nil,
         recovery: LibraryAccountRecovery? = nil,
         mediaCache: (any LibraryMediaCache)? = nil,
+        cloudDelivery: CloudDelivery? = nil,
+        cloudOwnerBinding: LibraryCloudOwnerBinding? = nil,
+        cloudMediaCache: (any LibraryMediaCache)? = nil,
+        cloudStateURL: URL? = nil,
         mediaTiming: LibraryMediaTiming = LibraryMediaTiming(),
         handoffTiming: LibraryHandoffTiming = LibraryHandoffTiming(),
         decisionTiming: LibraryDecisionTiming = LibraryDecisionTiming(),
@@ -316,6 +323,21 @@ final class LibraryAppModel: ObservableObject {
         self.transport = throttledTransport
         self.storyAudioTransport = throttledTransport as? any LibraryStoryAudioTransport
         self.mediaCache = mediaCache ?? FileMediaCache(rootURL: FileMediaCache.defaultRoot())
+        let cloudCacheRoot = FileMediaCache.defaultRoot()
+            .appendingPathComponent("Cloud", isDirectory: true)
+            .appendingPathComponent(cloudDelivery?.cacheScopeKey ?? "disabled", isDirectory: true)
+        let resolvedCloudCache = cloudDelivery.map { _ in
+            cloudMediaCache ?? FileMediaCache(rootURL: cloudCacheRoot)
+        }
+        let cloudOwnerTag = cloudOwnerBinding.map {
+            String(LibraryCloudDownloadStore.ownerFingerprint($0.libraryOwnerToken).prefix(16))
+        } ?? "unbound"
+        let cloudStateName = "cloud-delivery-v1-\(cloudDelivery?.cacheScopeKey ?? "disabled")-\(cloudOwnerTag).json"
+        let resolvedCloudStateURL = cloudStateURL
+            ?? outboxURL?.deletingLastPathComponent().appendingPathComponent(cloudStateName)
+            ?? cloudCacheRoot.appendingPathComponent(cloudStateName)
+        self.cloudState = LibraryCloudState(delivery: cloudDelivery, ownerBinding: cloudOwnerBinding,
+                                            mediaCache: resolvedCloudCache, storeURL: resolvedCloudStateURL)
         self.mediaTiming = mediaTiming
         self.handoffTiming = handoffTiming
         self.decisionTiming = decisionTiming
@@ -410,6 +432,7 @@ final class LibraryAppModel: ObservableObject {
         rebuildRows()
         await refreshMediaFromCache(acknowledging: false)
         localStateLoaded = true
+        await restoreCloudLarderFromDisk()
     }
 
     /// Join a running full refresh or request a full pass after a partial read.
@@ -518,6 +541,7 @@ final class LibraryAppModel: ObservableObject {
     }
 
     private func performRefresh(_ plan: LibraryRefreshPlan) async {
+        defer { Task { @MainActor [weak self] in await self?.refreshCloudLarder() } }
         if !localStateLoaded { await loadLocalState() }
         let priorQueue = Set(decisionContent.queue.map(\.entryID))
         let roundStore = store, roundReconciler = reconciler
@@ -689,37 +713,6 @@ final class LibraryAppModel: ObservableObject {
         }
     }
 
-    /// Projects the fetched content, with unsettled decisions laid over it, into queue-ordered rows.
-    func rebuildRows() {
-        refreshEpisodeProjection()
-        let visible = projectedEpisodeContent
-        queued = LibraryRowBuilder.rows(
-            content: visible, checkpoints: checkpoints, clock: clockFormat, started: startedEntries)
-        refreshProgress()
-    }
-
-    /// Recomputes `progress` from every device's records and what the player has loaded.
-    func refreshProgress() {
-        refreshEpisodeProjection()
-        let completed = Set(projectedEpisodeContent.listening.filter { $0.value.isCompleted }.keys)
-        let player = handoffState.player
-        let playing = player?.item.map { (id: $0.entryID, position: player?.position ?? 0, isPlaying: player?.isPlaying ?? false) }
-        let next = InProgressOrdering.progress(
-            checkpoints: checkpoints, ownPositions: handoffState.ownPositions, completed: completed,
-            durations: entryDurations, nowPlaying: playing, now: now().addingTimeInterval(handoffState.clockOffset))
-        if next != progress { progress = next }
-        // Playing an episode again takes it out of the played-out set; its new position decides from here.
-        if let loaded = player?.item?.entryID, player?.status != .ended {
-            playedOut[loaded] = nil
-            forgetFinishedHere(loaded, because: "played again")
-        }
-        var ended = InProgressOrdering.finished(
-            checkpoints: checkpoints, ownPositions: handoffState.ownPositions, completed: completed,
-            durations: entryDurations, nowPlaying: playing, now: now().addingTimeInterval(handoffState.clockOffset))
-        for (id, at) in playedOut where !completed.contains(id) { ended[id] = max(ended[id] ?? .distantPast, at) }
-        if ended != finished { finished = ended }
-    }
-
     /// Stops listing `entryID` until a refresh sees the Mac offer it again.
     func dropOffer(_ entryID: ItemID) {
         readyOffers.remove(entryID)
@@ -750,6 +743,10 @@ final class LibraryAppModel: ObservableObject {
         let others = (records.nowPlaying + records.progress).filter { $0.record.deviceID != deviceID }
         return Dictionary(grouping: others, by: { $0.record.entryID }).compactMapValues(HandoffResolver.winner(among:))
     }
+
+    func installProjectedRows(_ rows: [LibraryRow]) { queued = rows }
+    func installProgressProjection(_ value: [ItemID: EpisodeProgress]) { progress = value }
+    func installFinishedProjection(_ value: [ItemID: Date]) { finished = value }
 
     /// Lays a fresh read of `entries`' records over the checkpoints, keeping whichever record ranks
     /// higher: the read is narrower than a round's, so it never removes or downgrades one.

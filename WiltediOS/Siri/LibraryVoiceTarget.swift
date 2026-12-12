@@ -161,6 +161,16 @@ final class LibraryVoiceTarget: VoiceCommandTarget {
     /// unsent one that could not be saved, a row that started no decision, or one whose pending decision
     /// is some other action, is a failure: Siri never promises what a relaunch could lose.
     private func markCompleted(_ entryID: ItemID) async -> VoiceOutcome {
+        if model.isCloudCatalogEntry(entryID)
+            || model.isCloudDecisionDurablyQueued(entryID: entryID, kind: .completed) {
+            if !model.isCloudDecisionDurablyQueued(entryID: entryID, kind: .completed) {
+                await IntentDonor.shared.withoutDonatingMark(of: entryID) {
+                    await model.decide(.markDone, entryID: entryID)
+                }
+            }
+            if model.cloudDecisionWasAccepted(entryID: entryID, kind: .completed) { return .done }
+            return model.isCloudDecisionDurablyQueued(entryID: entryID, kind: .completed) ? .queued : .failed
+        }
         if model.pendingDecision(for: entryID) == nil {
             await IntentDonor.shared.withoutDonatingMark(of: entryID) { await model.decide(.markDone, entryID: entryID) }
         }

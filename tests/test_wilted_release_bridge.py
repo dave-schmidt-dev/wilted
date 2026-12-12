@@ -32,24 +32,72 @@ class IdentityAllocationTests(unittest.TestCase):
         common_inputs = adapter["gateLegs"]["commonInputs"]
         self.assertIn("Server/**/*.py", inputs)
         self.assertIn("Server/auth-requirements.lock", inputs)
-        self.assertIn("Server/tests/fixtures/authority.json", inputs)
+        self.assertIn("Server/speech-requirements.lock", inputs)
+        self.assertIn("Server/model.lock", inputs)
+        self.assertIn("Server/Dockerfile", inputs)
+        self.assertIn("Server/Dockerfile.dockerignore", inputs)
+        self.assertIn("Server/NOTICE", inputs)
+        self.assertIn("Server/tests/fixtures/*.json", inputs)
         self.assertIn("WiltedKit/Tests/**/*", inputs)
         self.assertIn("contracts/fixtures/*.json", inputs)
         self.assertIn("tests/test-cloud-server.sh", inputs)
         self.assertIn("scripts/prepare-cloud-runtime.py", inputs)
+        self.assertIn("scripts/prepare-cloud-speech.py", inputs)
+        self.assertIn("scripts/prepare-cloud-model.py", inputs)
+        self.assertIn("scripts/prepare-cloud-dependencies.py", inputs)
+        self.assertIn("scripts/prepare-cloud-fixture.py", inputs)
+        self.assertIn("scripts/lib/contract-validation-common.swift", inputs)
+        self.assertIn("tests/test-domain-contract.sh", inputs)
         self.assertIn("Makefile", inputs)
         self.assertIn("scripts/test-gate.sh", common_inputs)
+
+        producer_inputs = adapter["gateLegs"]["legs"]["wiltedproducer-tests"]["inputs"]
+        for required in ("Server/**/*.py", "Server/speech-requirements.lock", "Server/model.lock",
+                         "Server/Dockerfile", "contracts/fixtures/cloud-parity.json",
+                         "scripts/prepare-cloud-speech.py", "scripts/prepare-cloud-model.py",
+                         "scripts/prepare-cloud-dependencies.py", "scripts/prepare-cloud-fixture.py",
+                         "tests/test-cloud-server.sh", "tests/test_wilted_release_bridge.py"):
+            self.assertIn(required, producer_inputs)
 
         gate = (ROOT / "scripts/test-gate.sh").read_text(encoding="utf-8")
         start = gate.index("leg_wiltedkit_tests() {")
         end = gate.index("\nleg_wiltedproducer_tests()", start)
         leg = gate[start:end]
-        preflight = leg.index("tests/test-cloud-server.sh")
+        preflight = leg.index("tests/test-cloud-journey.sh")
         build = leg.index("swift build --package-path")
         xctest = leg.index("run_package_xctest_bundles")
-        self.assertEqual(leg.count("tests/test-cloud-server.sh"), 1)
+        self.assertEqual(leg.count("tests/test-cloud-journey.sh"), 1)
+        self.assertNotIn("tests/test-cloud-server.sh", leg)
         self.assertLess(preflight, build)
         self.assertLess(preflight, xctest)
+
+    def test_cloud_journey_is_registered_and_cache_keyed(self) -> None:
+        adapter = json.loads((ROOT / ".release" / "release-adapter.json").read_text(encoding="utf-8"))
+        inputs = adapter["gateLegs"]["legs"]["wiltedkit-tests"]["inputs"]
+        for required in ("Server/**/*.py", "Server/speech-requirements.lock", "Server/model.lock",
+                         "Server/tests/fixtures/*.json", "WiltedKit/Sources/**/*", "WiltedKit/Tests/**/*",
+                         "contracts/fixtures/*.json", "scripts/prepare-cloud-runtime.py",
+                         "scripts/prepare-cloud-speech.py", "scripts/prepare-cloud-model.py",
+                         "scripts/prepare-cloud-dependencies.py", "scripts/prepare-cloud-fixture.py",
+                         "tests/test-cloud-journey.sh"):
+            self.assertIn(required, inputs)
+        self.assertIn("test-cloud-journey test-cloud-journey.sh", (ROOT / "scripts/phase0-legs.list").read_text())
+        gate = (ROOT / "scripts/test-gate.sh").read_text(encoding="utf-8")
+        start = gate.index("leg_wiltedkit_tests() {")
+        end = gate.index("\nleg_wiltedproducer_tests()", start)
+        leg = gate[start:end]
+        self.assertEqual(leg.count("test-cloud-journey.sh"), 1)
+        self.assertLess(leg.index("test-cloud-journey.sh"), leg.index("swift build --package-path"))
+        self.assertIn("run_package_xctest_bundles", leg)
+        self.assertRegex(leg, r"grep -Eq .*testLinuxParakeetPublishesOneRevisionToPhoneAndMacWithVerifiedRanges.*passed")
+        marker = "cloud-journey.passed linuxReady=true journey=complete renderCount=1 duplicatePoll=true revisionCount=1 phoneMacRanges=verified handoff=exact-revision progress=published receipts=durable"
+        self.assertIn(marker, leg)
+        bridge = (ROOT / "WiltedKit/Tests/WiltedLibraryTests/CloudOfflineBridge.swift").read_text(encoding="utf-8")
+        self.assertIn("test-cloud-journey.sh", bridge)
+        interop = ROOT / "WiltedKit/Tests/WiltedLibraryTests/CloudCatalogInteropTests.swift"
+        interop_source = interop.read_text()
+        self.assertIn("testLinuxParakeetPublishesOneRevisionToPhoneAndMacWithVerifiedRanges", interop_source)
+        self.assertIn(marker, interop_source)
 
     def test_offline_cloud_preflight_rejects_conflicting_remote_context(self) -> None:
         script = ROOT / "tests/test-cloud-server.sh"
@@ -98,8 +146,13 @@ class IdentityAllocationTests(unittest.TestCase):
             repo = temp_root / "repo"
             scratch = temp_root / "scratch"
             wheel_dir = repo / ".build/cloud-server/wheels"
+            speech_wheel_dir = repo / ".build/cloud-server/speech-wheels"
+            asset_dir = repo / ".build/cloud-server"
             fake_bin.mkdir()
             wheel_dir.mkdir(parents=True)
+            speech_wheel_dir.mkdir(parents=True)
+            (asset_dir / "model").mkdir()
+            (repo / ".git").mkdir()
             scratch.mkdir()
 
             source = (ROOT / "tests/test-cloud-server.sh").read_text(encoding="utf-8")
@@ -117,10 +170,42 @@ class IdentityAllocationTests(unittest.TestCase):
             pins_end = source.index("\nWHEELS\n", pins_start)
             source = source[:pins_start] + "\n".join(pins) + source[pins_end:]
 
+            speech_wheel_data = {
+                "imageio_ffmpeg-0.8.2-py3-none-manylinux_2_28_x86_64.whl": b"synthetic ffmpeg wheel",
+                "numpy-2.5.5-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl": b"synthetic numpy wheel",
+                "sherpa_onnx-2.0.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl": b"synthetic sherpa wheel",
+                "sherpa_onnx_core-2.0.4-py3-none-manylinux2014_x86_64.whl": b"synthetic core wheel",
+            }
+            speech_pins = []
+            for name, data in speech_wheel_data.items():
+                (speech_wheel_dir / name).write_bytes(data)
+                speech_pins.append(f"{name}|{len(data)}|{hashlib.sha256(data).hexdigest()}")
+            speech_marker = "done <<'SPEECH_WHEELS'\n"
+            speech_start = source.index(speech_marker) + len(speech_marker)
+            speech_end = source.index("\nSPEECH_WHEELS\n", speech_start)
+            source = source[:speech_start] + "\n".join(speech_pins) + source[speech_end:]
+
             (repo / "tests").mkdir()
             (repo / "tests/test-cloud-server.sh").write_text(source, encoding="utf-8")
             (repo / "Server").mkdir()
             (repo / "Server/bootstrap.py").write_text("# synthetic fixture\n", encoding="utf-8")
+            (repo / "Server/auth-requirements.lock").write_text("# fixture\n", encoding="utf-8")
+            (repo / "Server/speech-requirements.lock").write_text("# fixture\n", encoding="utf-8")
+            (repo / "Server/model.lock").write_text("{}\n", encoding="utf-8")
+            (repo / "Server/NOTICE").write_text("fixture\n", encoding="utf-8")
+            server_tests = repo / "Server/tests"
+            server_tests.mkdir()
+            (server_tests / "test_fixture.py").write_text("# fixture\n", encoding="utf-8")
+            (server_tests / "fixtures").mkdir()
+            (server_tests / "fixtures/authority.json").write_text("{}\n", encoding="utf-8")
+            shutil.copy2(ROOT / "Server/Dockerfile", repo / "Server/Dockerfile")
+            shutil.copy2(ROOT / "Server/Dockerfile.dockerignore", repo / "Server/Dockerfile.dockerignore")
+            for name in ("tokens.txt", "encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx"):
+                (asset_dir / "model" / name).write_bytes(b"synthetic model " + name.encode("ascii"))
+            (asset_dir / "sample.raw").write_bytes(b"synthetic fixture")
+            prepare = repo / "scripts/prepare-cloud-speech.py"
+            prepare.parent.mkdir(parents=True)
+            prepare.write_text("print('cloud-speech.assets.verified')\n", encoding="utf-8")
             fixture = repo / "contracts/fixtures/cloud-parity.json"
             fixture.parent.mkdir(parents=True)
             fixture.write_text("{}\n", encoding="utf-8")
@@ -142,8 +227,9 @@ class IdentityAllocationTests(unittest.TestCase):
                 "printf '%s\\n' \"$*\" >>\"$DOCKER_COMMAND_LOG\"\n"
                 "case \"$1\" in\n"
                 "  info) exit 0 ;;\n"
-                "  image) printf '%s\\n' 'linux/amd64'; exit 0 ;;\n"
-                "  run) printf '%s\\n' \"$endpoint\" >>\"$DOCKER_ENDPOINT_LOG\"; exit 37 ;;\n"
+                "  image) case \"$*\" in *'{{.Os}}/{{.Architecture}}'*) printf '%s\\n' 'linux/amd64' ;; *) printf '%s\\n' 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' ;; esac; exit 0 ;;\n"
+                "  build) previous=; for argument in \"$@\"; do if [ \"$previous\" = iidfile ]; then printf '%s\\n' 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' >\"$argument\"; break; fi; if [ \"$argument\" = --iidfile ]; then previous=iidfile; fi; done; exit 0 ;;\n"
+                "  run) printf '%s\\n' \"$endpoint\" >>\"$DOCKER_ENDPOINT_LOG\"; if [ \"${FAKE_RUN_MODE-}\" = missing-speech-evidence ]; then case \"$*\" in *--unittest*) printf '%s\\n' 'Ran 1 test in 0.1s'; exit 0 ;; *--speech-gate*) exit 0 ;; esac; fi; exit 37 ;;\n"
                 "esac\n"
                 "exit 99\n",
                 encoding="utf-8",
@@ -167,10 +253,12 @@ class IdentityAllocationTests(unittest.TestCase):
                 "FAKE_ENDPOINT": "unix:///tmp/context-local.sock",
             })
 
-            def run_gate(*arguments: str, context: str | None = "local-fixture") -> subprocess.CompletedProcess[str]:
+            def run_gate(*arguments: str, context: str | None = "local-fixture",
+                         run_mode: str = "failure") -> subprocess.CompletedProcess[str]:
                 command_log.unlink(missing_ok=True)
                 endpoint_log.unlink(missing_ok=True)
                 run_environment = dict(environment)
+                run_environment["FAKE_RUN_MODE"] = run_mode
                 if context is None:
                     run_environment.pop("DOCKER_CONTEXT", None)
                     run_environment.pop("DOCKER_HOST", None)
@@ -206,16 +294,47 @@ class IdentityAllocationTests(unittest.TestCase):
             self.assertEqual(command_log.read_text(encoding="utf-8").splitlines(), ["info"])
             (wheel_dir / bad_name).write_bytes(wheel_data[bad_name])
 
+            missing_speech_wheel = next(iter(speech_wheel_data))
+            (speech_wheel_dir / missing_speech_wheel).unlink()
+            speech_preflight = run_gate("--preflight-only")
+            self.assertEqual(speech_preflight.returncode, 4, speech_preflight.stderr)
+            self.assertIn("offline speech wheel is missing", speech_preflight.stderr)
+            self.assertEqual(command_log.read_text(encoding="utf-8").splitlines()[0], "info")
+            (speech_wheel_dir / missing_speech_wheel).write_bytes(speech_wheel_data[missing_speech_wheel])
+
+            for cache in (wheel_dir, speech_wheel_dir):
+                extra = cache / ".unexpected-fixture"
+                extra.write_text("synthetic extra file\n", encoding="utf-8")
+                unexpected = run_gate("--preflight-only")
+                self.assertEqual(unexpected.returncode, 4, unexpected.stderr)
+                self.assertIn("unexpected file", unexpected.stderr)
+                extra.unlink()
+
+            cloud_cache = repo / ".build/cloud-server"
+            moved_cache = temp_root / "moved-cloud-server"
+            cloud_cache.rename(moved_cache)
+            cloud_cache.symlink_to(moved_cache, target_is_directory=True)
+            symlinked_cache = run_gate("--preflight-endpoint")
+            cloud_cache.unlink()
+            moved_cache.rename(cloud_cache)
+            self.assertEqual(symlinked_cache.returncode, 4, symlinked_cache.stderr)
+            self.assertIn("contains a symlink", symlinked_cache.stderr)
+
             result = run_gate()
             commands = command_log.read_text(encoding="utf-8").splitlines()
             used_endpoint = endpoint_log.read_text(encoding="utf-8") if endpoint_log.exists() else ""
+            missing_evidence = run_gate(run_mode="missing-speech-evidence")
 
         self.assertEqual(result.returncode, 37, f"{result.stderr}\n{result.stdout}")
         self.assertIn("cloud-server.container.begin", result.stdout)
         self.assertEqual(used_endpoint, "unix:///tmp/context-local.sock\n")
         self.assertEqual(commands[0], "info")
         self.assertTrue(commands[1].startswith("image inspect "))
-        self.assertTrue(commands[2].startswith("run --rm --pull=never "))
+        self.assertTrue(commands[2].startswith("build --pull=false --network=none "))
+        self.assertTrue(commands[3].startswith("run --rm --pull=never "))
+
+        self.assertEqual(missing_evidence.returncode, 1, missing_evidence.stderr)
+        self.assertIn("omitted its completion evidence", missing_evidence.stderr)
 
     def test_post_upload_proof_includes_a_fresh_observation_time(self) -> None:
         proof = BRIDGE._proof("compliance", "0.1.7-6", "build-6")
@@ -242,6 +361,7 @@ class IdentityAllocationTests(unittest.TestCase):
         self.assertEqual(BRIDGE.marketing_version(), "0.11.6")
         project = (ROOT / "project.yml").read_text(encoding="utf-8")
         self.assertRegex(project, r'(?m)^    CURRENT_PROJECT_VERSION:\s*"35"\s*$')
+
 
     def test_assignment_reconciliation_is_read_only_and_binds_the_exact_group_and_build(self) -> None:
         for index, (group_builds, expected) in enumerate((([], "absent"), ([{"type": "builds", "id": "build-1"}], "found")), start=1):

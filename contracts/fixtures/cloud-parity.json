@@ -92,6 +92,67 @@
         "state": "preparing"
       }
     ],
+    "labelPromptVersion": "labeller-prompt-v1",
+    "labelVectors": [
+      {
+        "name": "mixed-valid-and-unknown",
+        "durationSeconds": 20.0,
+        "cues": [
+          {"id": 0, "start": 1.0, "end": 2.5, "text": "This episode is sponsored"},
+          {"id": 1, "start": 2.5, "end": 4.0, "text": "by Blue Mountain Coffee."}
+        ],
+        "cueDigest": "5040425d83c3106ff21368fea584b1d4bb59c7210d6a2be4fbc9f4cbec33917b",
+        "reply": "{\"breaks\":[{\"startSegment\":0,\"endSegment\":1,\"kind\":\"sponsor\",\"label\":\"must-cut\",\"advertisers\":[\"Blue Mountain Coffee\"]},{\"startSegment\":99,\"endSegment\":99,\"kind\":\"sponsor\",\"label\":\"must-cut\",\"advertisers\":[]}]}",
+        "expected": {
+          "accepted": [
+            {"startSegment": 0, "endSegment": 1, "kind": "sponsor", "label": "must-cut", "advertisers": ["Blue Mountain Coffee"], "startSeconds": 1.0, "endSeconds": 4.0}
+          ],
+          "rejected": [
+            {"startSegment": 99, "endSegment": 99, "kind": "sponsor", "label": "must-cut", "advertisers": [], "reason": "unknown cue ID"}
+          ]
+        }
+      },
+      {
+        "name": "acceptable-house-promo",
+        "durationSeconds": 20.0,
+        "cues": [
+          {"id": 8, "start": 5.0, "end": 6.0, "text": "Join the garden club"},
+          {"id": 9, "start": 6.0, "end": 8.0, "text": "for our listener community."}
+        ],
+        "cueDigest": "6ef06afa9045be994e721e46daed4c64f482527018f16090a96a505df3e9bb63",
+        "reply": "{\"breaks\":[{\"startSegment\":8,\"endSegment\":9,\"kind\":\"house-promo\",\"label\":\"acceptable-cut\",\"advertisers\":[]}]}",
+        "expected": {
+          "accepted": [
+            {"startSegment": 8, "endSegment": 9, "kind": "house-promo", "label": "acceptable-cut", "advertisers": [], "startSeconds": 5.0, "endSeconds": 8.0}
+          ],
+          "rejected": []
+        }
+      },
+      {
+        "name": "overlong-break",
+        "durationSeconds": 700.0,
+        "cues": [
+          {"id": 20, "start": 0.0, "end": 300.0, "text": "First passage."},
+          {"id": 21, "start": 300.0, "end": 601.0, "text": "Second passage."}
+        ],
+        "cueDigest": "7e137cd27687d3d84d00a48bed8d204e2d04816caa6ce698c29dd881fbf14fd9",
+        "reply": "{\"breaks\":[{\"startSegment\":20,\"endSegment\":21,\"kind\":\"sponsor\",\"label\":\"must-cut\",\"advertisers\":[]}]}",
+        "expected": {
+          "accepted": [],
+          "rejected": [
+            {"startSegment": 20, "endSegment": 21, "kind": "sponsor", "label": "must-cut", "advertisers": [], "reason": "longer than 600 s"}
+          ]
+        }
+      },
+      {
+        "name": "invalid-envelope",
+        "durationSeconds": 10.0,
+        "cues": [],
+        "cueDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "reply": "{\"breaks\":{}}",
+        "expected": {"unusable": true}
+      }
+    ],
     "catalog": {
       "initial": {
         "version": 1,

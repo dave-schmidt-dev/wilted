@@ -293,8 +293,14 @@ extension LibraryAppModel {
                 // A listen with no session (offline, a failed takeover) is published on the next sync.
                 if !state.reportedPlaying, state.localSaveTokens[item.entryID] ?? 0 == localSaveToken {
                     state.unpublished[item.entryID] = (position, clock)
-                    await rememberOwnPosition(item.entryID, position: position,
+                    if let checkpoint = await rememberOwnPosition(item.entryID, position: position,
                         unless: { state.localSaveTokens[item.entryID] ?? 0 != localSaveToken })
+                    {
+                        await persistCloudPlaybackCheckpoint(checkpoint, whileCurrent: {
+                            state.localSaveTokens[item.entryID] ?? 0 == localSaveToken
+                                && state.ownPositions[item.entryID]?.record == checkpoint
+                        })
+                    }
                 }
             } else if hasJumped(to: position, rate: player.rate, at: clock) {
                 try? await coordinator.seeked(to: position)
@@ -320,8 +326,16 @@ extension LibraryAppModel {
             }
             if !published {
                 state.unpublished[item.entryID] = (position, clock)
-                await rememberOwnPosition(item.entryID, position: position)
-                await republishUnpublishedPositions()
+                if let checkpoint = await rememberOwnPosition(item.entryID, position: position,
+                    unless: { state.localSaveTokens[item.entryID] ?? 0 != localSaveToken }) {
+                    await persistCloudPlaybackCheckpoint(checkpoint, whileCurrent: {
+                        state.localSaveTokens[item.entryID] ?? 0 == localSaveToken
+                            && state.ownPositions[item.entryID]?.record == checkpoint
+                    })
+                    if state.localSaveTokens[item.entryID] ?? 0 == localSaveToken {
+                        await republishUnpublishedPositions()
+                    }
+                }
             }
             refreshProgress()
         }
@@ -331,6 +345,8 @@ extension LibraryAppModel {
     /// retries one that did not. A pause the session did not publish, because it already belongs to
     /// the next episode, is kept and goes out as a stored position.
     private func publishPause(_ entryID: ItemID?, at position: Double, stopped: Bool, clock: Date) async {
+        let state = handoffState
+        let localSaveToken = entryID.map { state.localSaveTokens[$0] ?? 0 }
         var published = true
         do {
             published = stopped
@@ -344,9 +360,19 @@ extension LibraryAppModel {
             source: .phone, event: published ? .pausePublished : .pauseQueued,
             itemID: entryID, positionSeconds: position, epoch: await coordinator.epoch,
             result: published ? .published : .pending))
-        if let entryID {
-            await rememberOwnPosition(entryID, position: position)
-            handoffState.unpublished[entryID] = published ? nil : (position, clock)
+        if let entryID, let localSaveToken,
+           state.localSaveTokens[entryID] ?? 0 == localSaveToken,
+           let checkpoint = await rememberOwnPosition(entryID, position: position,
+                unless: { state.localSaveTokens[entryID] ?? 0 != localSaveToken }) {
+            if state.localSaveTokens[entryID] ?? 0 == localSaveToken {
+                await persistCloudPlaybackCheckpoint(checkpoint, whileCurrent: {
+                    state.localSaveTokens[entryID] ?? 0 == localSaveToken
+                        && state.ownPositions[entryID]?.record == checkpoint
+                })
+            }
+            if state.localSaveTokens[entryID] ?? 0 == localSaveToken {
+                state.unpublished[entryID] = published ? nil : (position, clock)
+            }
         }
         await updateSyncTick()
     }
@@ -365,9 +391,14 @@ extension LibraryAppModel {
         handoffState.lastLocalSave = position
         return Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.rememberOwnPosition(entryID, position: position, unless: { self.handoffState.localSaveTokens[entryID] != token })
-            guard self.handoffState.localSaveTokens[entryID] == token, self.handoffState.ownPositions[entryID] != nil else { return }
-            self.handoffState.unpublished[entryID] = (position, self.now())
+            guard let checkpoint = await self.rememberOwnPosition(entryID, position: position,
+                unless: { self.handoffState.localSaveTokens[entryID] != token }),
+                self.handoffState.localSaveTokens[entryID] == token else { return }
+            self.handoffState.unpublished[entryID] = (position, checkpoint.publishedAt ?? self.now())
+            await self.persistCloudPlaybackCheckpoint(checkpoint, whileCurrent: {
+                self.handoffState.localSaveTokens[entryID] == token
+                    && self.handoffState.ownPositions[entryID]?.record == checkpoint
+            })
         }
     }
 
@@ -386,43 +417,126 @@ extension LibraryAppModel {
     /// an episode after playing another one resumes here rather than at an older record. `stale`
     /// is asked again after the lookups, so a write that a newer one overtook is dropped. `walked`
     /// is a cache inventory the caller already read, so the revision lookup does not walk again.
+    @discardableResult
     func rememberOwnPosition(_ entryID: ItemID, position: Double, walked: [ItemID: CachedMedia]? = nil,
-                             unless stale: () -> Bool = { false }) async {
+                             unless stale: () -> Bool = { false }) async -> DevicePlaybackPosition? {
         // The highest epoch this phone knows for the entry, so its own position outranks an older
         // Mac record when the phone resumes offline.
         let epoch = max(await coordinator.epoch ?? 0, checkpoints[entryID]?.record.epoch ?? 0)
         let cached: CachedMedia?
-        if let walked { cached = walked[entryID] } else { cached = await mediaCache.cachedEntries()[entryID] }
-        guard let revision = cached?.revisionID, !stale(),
-              let record = try? DevicePlaybackPosition(
+        if let walked { cached = walked[entryID] } else { cached = await cachedMediaEntries()[entryID] }
+        let loadedItem = handoffState.player?.item.flatMap { $0.entryID == entryID ? $0 : nil }
+        let isCloudOnly = decisionContent.entries[entryID] == nil && cloudState.managedItem(entryID) != nil
+        let pendingPosition = isCloudOnly && handoffState.unpublished[entryID] != nil
+            ? handoffState.ownPositions[entryID]?.record : nil
+        let revision = isCloudOnly
+            ? loadedItem?.feedbackRevisionID ?? pendingPosition?.revision ?? cached?.revisionID
+            : cached?.revisionID
+        guard let revision, !stale(),
+                  let record = try? DevicePlaybackPosition(
                   deviceID: deviceID, entryID: entryID, revision: revision, positionSeconds: max(0, position),
-                  isPlaying: false, epoch: epoch, publishedAt: now()) else { return }
+                  isPlaying: false, epoch: epoch, publishedAt: now()) else { return nil }
         handoffState.ownPositions[entryID] = ObservedPlayback(
             record: record, serverModifiedAt: now().addingTimeInterval(handoffState.clockOffset))
         refreshProgress()
+        return record
     }
 
-    /// Publishes positions saved while a write failed, as paused Progress records. Anything the
-    /// coordinator declines (another device is playing the entry or saved it later) is settled
-    /// too; a failed write keeps them for the next sync.
+    /// Publishes paused Progress records. Cloud-only positions stay pending until the same
+    /// device, entry, revision and playhead are confirmed. Local entries keep their usual retry rules.
     func republishUnpublishedPositions() async {
         let state = handoffState
         guard !state.unpublished.isEmpty else { return }
-        let cached = await mediaCache.cachedEntries()
+        let cached = await cachedMediaEntries()
         let pending = state.unpublished
+        let cloudPendingIDs = Set(pending.keys.filter {
+            decisionContent.entries[$0] == nil
+                && (cloudState.delivery != nil || cloudState.managedItem($0) != nil)
+        })
         do {
-            // Stored positions, not the session: they publish at the entry's highest epoch (a Mac
-            // takeover since the session began has outranked the session's own) and need no session.
+            if cloudPendingIDs.isEmpty {
+                var stored: [HandoffCoordinator.StoredPosition] = []
+                for (entryID, saved) in pending {
+                    if state.player?.isPlaying == true, state.player?.item?.entryID == entryID { continue }
+                    if let revision = cached[entryID]?.revisionID {
+                        stored.append(.init(entryID: entryID, revision: revision,
+                            positionSeconds: saved.position, updatedAt: saved.savedAt))
+                    }
+                }
+                _ = try await coordinator.publishStoredPositions(stored)
+                for (entryID, saved) in pending where state.unpublished[entryID]?.savedAt == saved.savedAt {
+                    state.unpublished[entryID] = nil
+                }
+                return
+            }
+
             var stored: [HandoffCoordinator.StoredPosition] = []
+            var expectedRecords: [ItemID: DevicePlaybackPosition] = [:]
+            var cloudEntries = Set<ItemID>()
             for (entryID, saved) in pending {
-                // An entry playing right now is left to its takeover, which clears the record.
+                // The entry playing here remains queued until it becomes eligible for a stored save.
                 if state.player?.isPlaying == true, state.player?.item?.entryID == entryID { continue }
-                if let revision = cached[entryID]?.revisionID {
-                    stored.append(.init(entryID: entryID, revision: revision, positionSeconds: saved.position, updatedAt: saved.savedAt))
+                if cloudPendingIDs.contains(entryID) {
+                    // A cloud-only ID missing during a catalog reset is still cloud-owned. Keep it
+                    // pending until its current exact revision can be checked; never use Mac cache bytes.
+                    guard let item = cloudState.managedItem(entryID) else { continue }
+                    guard cloudCatalogIsCurrent, item.state == .ready, !item.isTombstone else { continue }
+                    guard let revision = item.revisionID,
+                          let observed = state.ownPositions[entryID],
+                          let position = LibraryPendingPlaybackReplay.storedPosition(
+                            entryID: entryID, pending: saved, observed: observed,
+                            deviceID: deviceID, currentRevision: revision) else { continue }
+                    stored.append(position)
+                    expectedRecords[entryID] = observed.record
+                    cloudEntries.insert(entryID)
+                } else {
+                    if let revision = cached[entryID]?.revisionID {
+                        stored.append(.init(entryID: entryID, revision: revision,
+                            positionSeconds: saved.position, updatedAt: saved.savedAt))
+                    }
                 }
             }
+            guard !stored.isEmpty else { return }
+            let cloudContext = cloudEntries.isEmpty ? nil : await cloudHostContext()
+            guard cloudEntries.isEmpty || cloudContext != nil else { return }
             _ = try await coordinator.publishStoredPositions(stored)
-            for (entryID, saved) in pending where state.unpublished[entryID]?.savedAt == saved.savedAt {
+            for (entryID, saved) in pending where !cloudPendingIDs.contains(entryID)
+                && state.unpublished[entryID]?.savedAt == saved.savedAt {
+                state.unpublished[entryID] = nil
+            }
+            guard !cloudEntries.isEmpty else { return }
+            let verified = try await transport.fetchDeviceRecords(entries: cloudEntries)
+            if let cloudContext {
+                guard await cloudHostContextIsCurrent(cloudContext) else { return }
+            }
+            let currentCache = await cachedMediaEntries()
+            for position in stored {
+                let entryID = position.entryID
+                guard let saved = pending[entryID], let expected = expectedRecords[entryID],
+                      state.unpublished[entryID]?.savedAt == saved.savedAt,
+                      state.ownPositions[entryID]?.record == expected,
+                      LibraryPendingPlaybackReplay.isResolved(expected, by: verified) else { continue }
+                if cloudEntries.contains(entryID) {
+                    guard let cloudContext, let delivery = cloudState.delivery,
+                          let binding = cloudState.ownerBinding,
+                          await cloudHostContextIsCurrent(cloudContext), cloudCatalogIsCurrent,
+                          cloudState.managedItem(entryID)?.revisionID == expected.revision else { continue }
+                    if let checkpoint = try await delivery.pendingPlaybackProgress().first(where: {
+                        $0.entryID == entryID && $0.revisionID == expected.revision
+                    }) {
+                        guard LibraryPendingPlaybackReplay.isExactCloudCheckpoint(
+                                checkpoint, scope: binding.scope, position: expected),
+                              state.unpublished[entryID]?.savedAt == saved.savedAt,
+                              state.ownPositions[entryID]?.record == expected,
+                              await cloudHostContextIsCurrent(cloudContext) else { continue }
+                        try await delivery.acknowledgePlaybackProgress(checkpoint)
+                        guard await cloudHostContextIsCurrent(cloudContext),
+                              state.unpublished[entryID]?.savedAt == saved.savedAt,
+                              state.ownPositions[entryID]?.record == expected else { continue }
+                    }
+                } else {
+                    guard currentCache[entryID]?.revisionID == expected.revision else { continue }
+                }
                 state.unpublished[entryID] = nil
             }
         } catch {
@@ -444,7 +558,7 @@ extension LibraryAppModel {
            state.reportedEntry == item.entryID { return }
         state.reportedEntry = item.entryID
         let localSaveToken = state.localSaveTokens[item.entryID] ?? 0
-        guard let revision = await mediaCache.cachedEntries()[item.entryID]?.revisionID else {
+        guard let revision = await cachedMediaEntries()[item.entryID]?.revisionID else {
             state.lastTakeoverFailure = clock
             handoffLog.warning("Playing item has no cached revision; handoff not published")
             return

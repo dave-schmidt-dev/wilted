@@ -368,7 +368,7 @@ do {
     }
     guard seen == Set(expected.keys) else { try fail("fixture coverage mismatch: expected \(expected.count), found \(seen.count)") }
     guard cloudParitySeen else { try fail("required cloud-parity.json fixture is missing") }
-    print("Validated domain schema and \(seen.count) fixture cases")
+    print("Validated domain schema and \(urls.count) fixture cases")
 } catch {
     fputs("FAIL domain contract: \(error)\n", stderr)
     exit(1)

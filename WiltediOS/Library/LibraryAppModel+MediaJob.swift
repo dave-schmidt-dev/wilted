@@ -42,6 +42,7 @@ extension LibraryAppModel {
     /// Asks the Mac for the episode's audio, then downloads, verifies and caches it, as a durable job.
     /// Does nothing while a request is already running or the audio is already on the phone.
     func startMediaRequest(entryID: ItemID) {
+        if isCloudSupplementalEntry(entryID) { startCloudDownload(entryID: entryID); return }
         guard mediaRuns[entryID] == nil, mediaState(for: entryID) != .onPhone else { return }
         guard !accountQuarantined, !mediaRevocations.contains(entryID) else { return }
         launchMediaJob(LibraryMediaJob(entryID: entryID, intentID: UUID().uuidString, createdAt: now()), persisting: true)
@@ -84,6 +85,10 @@ extension LibraryAppModel {
     /// Stops a request and returns the row to "Get audio". Its job leaves the file and nothing more is
     /// sent for it.
     func cancelMediaRequest(entryID: ItemID) {
+        if cloudState.downloadJobs[entryID] != nil {
+            cancelCloudDownload(entryID: entryID)
+            return
+        }
         mediaJobStore.removeJob(entryID: entryID, ownerToken: outboxState.ownerToken)
         guard let run = mediaRuns.removeValue(forKey: entryID) else { return }
         run.task?.cancel()

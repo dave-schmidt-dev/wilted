@@ -125,7 +125,8 @@ struct CloudDeviceProof: CustomDebugStringConvertible, CustomStringConvertible, 
     static func validRoute(_ route: String) -> Bool {
         ["/v1/preparation/status", "/v1/preparation/begin-opt-in",
          "/v1/preparation/activate-opt-in", "/v1/preparation/begin-return",
-         "/v1/preparation/finish-return", "/v1/devices/enroll", "/v1/devices/revoke"].contains(route)
+         "/v1/preparation/finish-return", "/v1/devices/enroll", "/v1/devices/revoke",
+         "/v1/catalog", "/v1/media", "/v1/intents", "/v1/receipts"].contains(route)
     }
 
     private static func base64URL(_ data: Data) -> String {

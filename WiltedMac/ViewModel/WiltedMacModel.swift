@@ -265,6 +265,9 @@ final class WiltedMacModel {
     var currentTranscript: WiltedMacTranscript?
     var podcastQueueIDs: [String] = []
     var currentPodcastEpisodeID: String?
+#if canImport(WiltedProducer)
+    var cloudState = WiltedMacCloudState()
+#endif
     var currentListenNextStory: WiltedMacListenNextNowPlaying?
     /// Removed spans per episode, filled in as each episode's transcript
     /// loads. Keyed rather than held as one current value so that changing
@@ -310,13 +313,11 @@ final class WiltedMacModel {
     /// recovery control is gated on this so it is a manual retry, not a second
     /// action competing with the automatic repair.
     var audioRouteFault = false
-
     let fixtureMode: Bool
     /// The arguments this model was built from. A fixture session can build a
     /// later model inside the same process, so fixture reads use these rather
     /// than the process's own launch arguments.
     let launchArguments: [String]
-
 #if canImport(WiltedProducer)
     /// Explicit fixture failures survive SwiftUI rebuilding their source closures.
     @ObservationIgnored var fixtureEpisodeInfoReadCounts: [String: WiltedMacFixtureEpisodeInfoReadCounts] = [:]
@@ -423,7 +424,6 @@ final class WiltedMacModel {
     ) async throws -> LocalLibraryStore.PodcastEpisodeAdmissionResult)?
     /// Durable removals remain visible even when no feed is subscribed.
     var dismissedEpisodes: [WiltedMacDismissedEpisode] = []
-
     let libraryURL: URL
     let mediaDirectory: URL
     let storeBootstrap: WiltedMacStoreBootstrap
@@ -628,15 +628,16 @@ final class WiltedMacModel {
          pastedLinkClassifier: PastedLinkClassifier = PastedLinkClassifier(),
          nowPlayingSink: (any WiltedNowPlayingSink)? = nil,
          remoteCommandSource: (any WiltedRemoteCommandSource)? = nil,
+         cloudDelivery: CloudDelivery? = nil,
+         cloudDeliveryFactory: (@Sendable (PreparationAuthorityScope) -> CloudDelivery?)? = nil,
          preferences: UserDefaults) {
         let usesFixtureMode = Self.isFixtureLaunch(arguments: arguments)
         fixtureMode = usesFixtureMode
         launchArguments = arguments
         self.nowPlayingSink = nowPlayingSink
         self.remoteCommandSource = remoteCommandSource
-        // Required rather than defaulted to `.standard`: the unit-test host is
-        // the app bundle itself, so a defaulted `.standard` let tests write
-        // into the daily driver's own preferences.
+        // Must not default to `.standard`: tests run in the app bundle and otherwise
+        // write into the daily driver's own preferences.
         let fixtureSuite = usesFixtureMode ? Self.fixturePreferencesSuiteName() : nil
         fixturePreferencesSuite = fixtureSuite
         self.preferences = fixtureSuite.map { Self.fixturePreferences(suiteName: $0) } ?? preferences
@@ -709,16 +710,18 @@ final class WiltedMacModel {
         seamMarkerOutput = (Self.hostsTests || usesFixtureMode)
             ? WiltedMacSilentSeamMarkerOutput()
             : WiltedMacAVSeamMarkerOutput()
-
+#if canImport(WiltedProducer)
+        self.cloudState.delivery = cloudDelivery
+        self.cloudState.deliveryFactory = cloudDeliveryFactory
+#endif
         if usesFixtureMode { launchFixture(arguments: arguments, larderDemo: larderDemo) }
 #else
         _ = arguments
 #endif
         restoreStoredPreferences()
 #if canImport(WiltedProducer)
-        // Fixture launches build their controller above, before the stored
-        // rate is known; production builds it later, in
-        // `configureStoreDependencies`, which reads the rate itself.
+        // Fixture controllers are built before the stored rate is known.
+        // Production builds later in `configureStoreDependencies`, which reads the rate.
         playback?.defaultRate = Float(playbackRate)
 #endif
         installRemoteCommands()
@@ -781,15 +784,12 @@ final class WiltedMacModel {
     }
 
 #if canImport(WiltedProducer)
-    /// Test seam: every bootstrap step as it is announced, so a test can
-    /// assert the readout walks the awaited steps in order.
+    /// Test seam for checking the order of awaited bootstrap steps.
     var startupStepObserverForTesting: ((WiltedMacStartupStep) -> Void)?
-
 #endif
 
-    /// Items whose stored transcript contains the current query. Empty until
-    /// the store answers, so a row matching only in its transcript arrives a
-    /// moment after the rows matching text the list already holds.
+    /// Stored transcript matches start empty until the store answers; transcript-only
+    /// rows arrive after text matches already in the list.
     var transcriptSearchMatches: Set<String> = []
 
     /// A search that reaches disk has to say so rather than let the list grow

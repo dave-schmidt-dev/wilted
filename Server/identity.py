@@ -144,6 +144,68 @@ def normalize_rss_guid(value: str) -> str:
     return normalized
 
 
+def normalize_episode_title(value: str) -> str:
+    """Normalize titles with the same conservative rules as Wilted on Swift.
+
+    Punctuation remains significant. Unsupported controls, unassigned code
+    points and lone surrogates are refused so a caller can hold the episode
+    for review instead of making an unsafe non-match.
+    """
+    if not isinstance(value, str):
+        raise ValueError("episode title must be text")
+    if any(ord(character) in range(0x1C, 0x20) or unicodedata.category(character) == "Cn"
+           or 0xD800 <= ord(character) <= 0xDFFF for character in value):
+        raise ValueError("episode title contains unsupported characters")
+
+    value = unicodedata.normalize("NFC", value)
+    # Foundation's en_US_POSIX fold preserves these historical Cyrillic
+    # characters where Python casefold would map them differently.
+    folded = "".join(
+        character if 0x1C80 <= ord(character) <= 0x1C88
+        else character.casefold().lower()
+        for character in value
+    )
+    folded = unicodedata.normalize("NFC", folded)
+    output: list[str] = []
+    prior_original = ""
+    after_zs_space = False
+    forbidden_before_space = {0x0D4E, 0x111C2, 0x111C3, 0x113D1, 0x1193F,
+                              0x11941, 0x11D46, 0x11F02, *range(0x11A84, 0x11A8A)}
+    for character in folded:
+        if (unicodedata.category(character) == "Zs" and prior_original
+                and (unicodedata.category(prior_original) == "Cf" or ord(prior_original) in forbidden_before_space)):
+            raise ValueError("episode title contains unsupported grapheme adjacency")
+        if character.isspace():
+            output.append(" ")
+            after_zs_space = unicodedata.category(character) == "Zs"
+        elif after_zs_space:
+            category = unicodedata.category(character)
+            codepoint = ord(character)
+            is_extender = (
+                category in {"Mn", "Me"}
+                or codepoint in {0x0E33, 0x0EB3, 0xFF9E, 0xFF9F, 0x200C, 0x200D}
+                or 0x1F3FB <= codepoint <= 0x1F3FF
+                or 0xE0020 <= codepoint <= 0xE007F
+            )
+            if category == "Mc":
+                raise ValueError("episode title contains unsupported grapheme adjacency")
+            if is_extender:
+                prior_original = character
+                continue
+            output.append(character)
+            after_zs_space = False
+        else:
+            output.append(character)
+            after_zs_space = False
+        prior_original = character
+    return " ".join("".join(output).split())
+
+
+def episode_fingerprint(value: str) -> str:
+    """Hash the shared title identity used by the consented handover baseline."""
+    return "sha256:" + hashlib.sha256(normalize_episode_title(value).encode("utf-8")).hexdigest()
+
+
 def _namespaced_sha256(namespace: str, value: str) -> str:
     digest = hashlib.sha256(f"{namespace}\n{value}".encode("utf-8")).hexdigest()
     return f"item-{digest}"

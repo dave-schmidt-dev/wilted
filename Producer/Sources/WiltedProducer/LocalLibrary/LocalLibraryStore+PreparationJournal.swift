@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import SwiftData
 import WiltedDomain
+import WiltedLibrary
 
 extension LocalLibraryStore {
     public func record(preparation entry: PreparationJournalEntry) throws {
@@ -182,6 +183,24 @@ extension LocalLibraryStore {
                 currentOutcomeProducedAt: producedAt, in: context, decoder: decoder)
             if !generations.isEmpty { generationsByItemID[itemID] = generations }
         }
+        let cloudImportAttempts = try cloudImportJournalAttemptsByEpisode(in: context)
+        var cloudProtectedIDs = Set<String>()
+        for raw in itemRaws {
+            guard let ready = readyRevisions[raw],
+                  let itemID = try? ItemID(rawValue: raw) else { continue }
+            let importAttempts = cloudImportAttempts[raw] ?? []
+            let localAttempts = (generationsByItemID[itemID] ?? []).map { JournalAttempt(entries: $0.entries) }
+            let hasLocalProducer = Self.attemptProducing(ready.revisionID, in: localAttempts) != nil
+            switch Self.cloudImportForReadyRevision(
+                episodeID: itemID, revisionID: ready.revisionID,
+                attempts: importAttempts, hasLocalProducer: hasLocalProducer
+            ) {
+            case .none:
+                break
+            case .verified, .hold:
+                cloudProtectedIDs.insert(raw)
+            }
+        }
         func newerGeneration(_ lhs: Generation, _ rhs: Generation) -> Bool {
             let left = lhs.entries.first?.status.attempt
             let right = rhs.entries.first?.status.attempt
@@ -219,6 +238,7 @@ extension LocalLibraryStore {
             let rows = generation.rows
             let entries = generation.entries
             let itemID = generation.itemID
+            guard !cloudProtectedIDs.contains(itemID.rawValue) else { continue }
             let readyRevisionID = readyRevisions[itemID.rawValue]?.revisionID.rawValue
             let terminal = entries.last(where: { $0.status.terminal })?.status.terminalResult
             let outcomeRecord = readyRevisionID.flatMap { revisionID in
@@ -329,6 +349,7 @@ extension LocalLibraryStore {
         let visitedIDs = reconciledIDs.union(currentIDs)
         for outcomeRecord in outcomes where outcomeRecord.eligibility == PodcastPreparationEligibility.current.rawValue {
             guard let itemID = try? ItemID(rawValue: outcomeRecord.episodeID), !visitedIDs.contains(itemID),
+                  !cloudProtectedIDs.contains(itemID.rawValue),
                   let ready = readyRevisions[itemID.rawValue], ready.revisionID.rawValue == outcomeRecord.revisionID,
                   outcomeRecord.pipelineFingerprint != currentFingerprint else { continue }
             let subject = PodcastPreparationInvalidationSubject(
@@ -373,6 +394,108 @@ extension LocalLibraryStore {
             resetEpisodeIDs: resetIDs.sorted { $0.rawValue < $1.rawValue },
             forcedRedownloadEpisodeIDs: forcedIDs.sorted { $0.rawValue < $1.rawValue }
         )
+    }
+
+    /// Reads only durable cloud-import markers for stale-preparation protection.
+    /// Pages and counts these rows separately from the local history window. A
+    /// malformed marker holds its episode instead of exposing older success.
+    func cloudImportJournalAttemptsByEpisode(
+        in context: ModelContext
+    ) throws -> [String: [JournalAttempt]] {
+        let prefix = CloudPreparationProvenance.evidenceKindPrefix
+        let decoder = JSONDecoder()
+        let pageSize = Self.maintenanceDiscoveryWindow
+        var generations: [String: [PreparationJournalEntry]] = [:]
+        var unknown: [String: Set<String>] = [:]
+        var markerCounts: [String: Int] = [:]
+        var oversizedEpisodes = Set<String>()
+        func hold(_ itemID: ItemID, revisionID: String?) {
+            unknown[itemID.rawValue, default: []].insert(revisionID ?? "*")
+        }
+        func countMarker(for itemID: ItemID) -> Bool {
+            let raw = itemID.rawValue
+            guard !oversizedEpisodes.contains(raw) else { return false }
+            let count = markerCounts[raw, default: 0] + 1
+            markerCounts[raw] = count
+            guard count <= Self.maintenanceGenerationRowCeiling else {
+                oversizedEpisodes.insert(raw)
+                hold(itemID, revisionID: nil)
+                for key in generations.keys.filter({ $0.hasPrefix(raw + "\n") }) {
+                    generations.removeValue(forKey: key)
+                }
+                return false
+            }
+            return true
+        }
+
+        var offset = 0
+        while true {
+            var query = FetchDescriptor<LocalLibrarySchemaV3Models.PreparationRecord>(
+                predicate: #Predicate { $0.requestID.starts(with: prefix) },
+                sortBy: [SortDescriptor(\.id, order: .forward)]
+            )
+            query.fetchLimit = pageSize
+            query.fetchOffset = offset
+            let page = try context.fetch(query)
+            preparationMaintenanceRowsRead += page.count
+            guard !page.isEmpty else { break }
+            offset += page.count
+            for record in page {
+                let rowItem = try? ItemID(rawValue: record.itemID)
+                let scope = CloudPreparationProvenance.importRequestScope(record.requestID)
+                var withinEpisodeBounds = true
+                var counted = Set<String>()
+                for itemID in [rowItem, scope?.episodeID].compactMap({ $0 }) where counted.insert(itemID.rawValue).inserted {
+                    if !countMarker(for: itemID) { withinEpisodeBounds = false }
+                }
+                guard let scope else {
+                    if let rowItem { hold(rowItem, revisionID: nil) }
+                    continue
+                }
+                if record.itemID != scope.episodeID.rawValue, let rowItem {
+                    hold(rowItem, revisionID: scope.revisionID)
+                }
+                guard withinEpisodeBounds,
+                      scope.kind == CloudPreparationProvenance.evidenceKind,
+                      let revisionID = scope.revisionID,
+                      let requestDigest = scope.intentDigest,
+                      record.itemID == scope.episodeID.rawValue,
+                      let status = try? decoder.decode(PreparationStatus.self, from: record.statusData),
+                      let evidence = status.evidence,
+                      let provenance = try? CloudPreparationProvenance(evidence: evidence),
+                      provenance.episodeID == scope.episodeID,
+                      provenance.revisionID.rawValue == revisionID,
+                      CloudPreparationProvenance.intentDigest(provenance.intentID) == requestDigest else {
+                    hold(scope.episodeID, revisionID: scope.revisionID)
+                    if let status = try? decoder.decode(PreparationStatus.self, from: record.statusData),
+                       let evidence = status.evidence,
+                       let provenance = try? CloudPreparationProvenance(evidence: evidence) {
+                        hold(provenance.episodeID, revisionID: provenance.revisionID.rawValue)
+                    }
+                    continue
+                }
+                let attempt = status.attempt
+                let generation = scope.episodeID.rawValue + "\n" + record.requestID
+                    + (attempt.map { "|" + $0.key } ?? "")
+                generations[generation, default: []].append(PreparationJournalEntry(
+                    id: record.id, itemID: scope.episodeID, requestID: record.requestID, status: status
+                ))
+            }
+            if page.count < pageSize { break }
+        }
+
+        var attemptsByEpisode: [String: [JournalAttempt]] = [:]
+        for entries in generations.values {
+            let ordered = entries.sorted(by: preparationEntryPrecedes)
+            guard let last = ordered.last else { continue }
+            attemptsByEpisode[last.itemID.rawValue, default: []].append(JournalAttempt(entries: ordered))
+        }
+        for (episodeID, revisions) in unknown {
+            attemptsByEpisode[episodeID, default: []].append(
+                JournalAttempt(entries: [], unknownCloudImportRevisionIDs: revisions)
+            )
+        }
+        return attemptsByEpisode
     }
 
     /// Re-hashes the bytes instead of trusting two persisted copies of the

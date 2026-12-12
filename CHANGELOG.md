@@ -8,11 +8,14 @@ All notable changes to this project are documented in this file.
 
 - Add an explicit synthetic cloud session and offline Swift-to-Python authorization path with scoped device proofs, owner-approved enrollment, rotation, revocation, and replay checks. Local mode stays offline; live sign-in and deployment remain disabled.
 - Add an injectable public HTTPS fetch boundary with per-feed and per-asset origins, pinned public DNS, verified TLS, redirect rechecks, bounded downloads, and streaming media output.
+- Prepare synthetic podcasts on Linux with pinned Parakeet and FFmpeg assets. Fixed test labels exercise sponsor removal without contacting a live provider.
+- In isolated test libraries, opt one public feed into cloud preparation. Download verified episodes on demand on Mac and iPhone, keep listening offline, and carry the exact playback position and saved decisions back to Local.
 
 ### Changed
 
 - During a feed handoff, the Mac reports when work pauses or a library change could not be saved. Playback progress is preserved.
 - The WiltedKit test suite checks for a local Docker endpoint, the pinned Linux image and verified wheels before building. Tests never pull images automatically.
+- Cloud speech assets now have a fixed clean-checkout preparation recipe; normal gates remain cache-only and reject unreviewed model, wheel, or fixture files.
 
 ### Fixed
 

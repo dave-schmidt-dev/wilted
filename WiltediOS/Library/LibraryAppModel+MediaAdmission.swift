@@ -67,6 +67,42 @@ extension LibraryAppModel {
             && cached.url.pathExtension == FileMediaCache.fileExtension(for: offer.mediaType)
     }
 
+    /// The cloud cache has its own owner and scope ledger, separate from the Mac's CloudKit cache.
+    func cloudCachedProofMatches(_ cached: CachedMedia, item: CloudCatalogItem) async -> Bool {
+        guard let binding = cloudState.ownerBinding, let delivery = cloudState.delivery,
+              let cache = cloudState.mediaCache, let offer = item.mediaOffer,
+              cloudCatalogIsCurrent, item.state == .ready, !item.isTombstone,
+              let proof = cached.preparation, proof.ownerToken == binding.libraryOwnerToken,
+              proof.libraryScope == delivery.cacheScopeKey,
+              Self.samePreparedIdentity(proof.offer, offer), proof.offer.entryID == item.entryID,
+              proof.offer.revisionID == cached.revisionID,
+              cached.byteCount == offer.byteCount,
+              cached.url.pathExtension == FileMediaCache.fileExtension(for: offer.mediaType),
+              let admission = await cache.admission(entryID: item.entryID,
+                ownerToken: binding.libraryOwnerToken, libraryScope: delivery.cacheScopeKey,
+                transportGeneration: await transport.operationGeneration()),
+              admission.ownerEpoch == proof.ownerEpoch,
+              admission.entryRevocationEpoch == proof.entryRevocationEpoch else { return false }
+        return await cache.permits(admission, for: offer)
+    }
+
+    /// Uses cloud-certified bytes only for cloud-only rows; a same-ID Mac row keeps the Mac cache.
+    func mediaCache(for entryID: ItemID) -> any LibraryMediaCache {
+        if isCloudSupplementalEntry(entryID), let cache = cloudState.mediaCache { return cache }
+        return mediaCache
+    }
+
+    /// One playback walk includes the selected source cache while preserving Mac media on ID collisions.
+    func cachedMediaEntries() async -> [ItemID: CachedMedia] {
+        var entries = await mediaCache.cachedEntries()
+        guard cloudCatalogIsCurrent, let cache = cloudState.mediaCache else { return entries }
+        for (entryID, cached) in await cache.cachedEntries()
+            where isCloudSupplementalEntry(entryID) && entries[entryID] == nil {
+            entries[entryID] = cached
+        }
+        return entries
+    }
+
     /// One final local boundary for row starts, Continue and retained system playback.
     /// Exact owner-bound preparation remains usable offline until a semantic withdrawal is observed.
     ///
@@ -76,6 +112,9 @@ extension LibraryAppModel {
     func verifiedCachedMedia(_ entryID: ItemID, token: UInt64, walked: [ItemID: CachedMedia]? = nil) async -> CachedMedia? {
         LibraryPlaybackTrace.shared.record(.admissionBegan, token: token)
         defer { LibraryPlaybackTrace.shared.record(.admissionSettled, token: token) }
+        if isCloudSupplementalEntry(entryID) {
+            return await verifiedCloudCachedMedia(entryID, token: token, walked: walked)
+        }
         guard let context = await mediaContext() else { return nil }
         let identity = context.storeIdentity
         guard let entry = decisionContent.entries[entryID] else { return nil }
@@ -96,6 +135,36 @@ extension LibraryAppModel {
         guard await mediaContextIsCurrent(context, entryID: entryID), current(),
               currentGeneration == generation, cached.fileIdentity() == identityBefore,
               cachedProofMatches(cached, entryID: entryID, context: context) else { return nil }
+        return cached
+    }
+
+    private func verifiedCloudCachedMedia(
+        _ entryID: ItemID, token: UInt64, walked: [ItemID: CachedMedia]?
+    ) async -> CachedMedia? {
+        guard let context = await cloudHostContext(), let binding = cloudState.ownerBinding,
+              let delivery = cloudState.delivery, let cache = cloudState.mediaCache,
+              context.ownerToken == binding.libraryOwnerToken,
+              let item = cloudItemForSupplementalEntry(entryID), let offer = item.mediaOffer else { return nil }
+        let generation = context.generation
+        func current() -> Bool {
+            commandState.token == token && !accountQuarantined && cloudCatalogIsCurrent
+                && cloudState.delivery?.scope == delivery.scope
+                && cloudState.ownerBinding == binding
+                && cloudItemForSupplementalEntry(entryID) == item
+                && queued.contains { $0.id == entryID } && media[entryID] == .onPhone
+        }
+        guard current(), await cloudHostContextIsCurrent(context) else { return nil }
+        let found: CachedMedia?
+        if let walked { found = walked[entryID] }
+        else { found = await cache.cachedEntries()[entryID] }
+        guard current(), let cached = found, await cloudCachedProofMatches(cached, item: item),
+              let identity = cached.fileIdentity(), await cache.verifies(cached), current(),
+              await cloudHostContextIsCurrent(context),
+              await transport.operationGeneration() == generation,
+              cached.fileIdentity() == identity,
+              Self.samePreparedIdentity(cached.preparation?.offer ?? .notReady(entryID: entryID), offer) else {
+            return nil
+        }
         return cached
     }
 

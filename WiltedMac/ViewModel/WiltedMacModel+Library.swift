@@ -135,7 +135,15 @@ extension WiltedMacModel {
     /// records are not on the shelf; presentation applies its active-podcast
     /// exclusion separately so queue and playback code retain this full set.
     var larderVisibleEpisodes: [WiltedMacEpisode] {
-        logicalEpisodeRows(episodes.filter { !hiddenEpisodeIDs.contains($0.id) && $0.retiredAt == nil }, hidesTerminal: true)
+        let localRows = logicalEpisodeRows(
+            episodes.filter {
+                !hiddenEpisodeIDs.contains($0.id) && !cloudSuppressedLocalEpisodeIDs.contains($0.id)
+                    && $0.retiredAt == nil
+            }, hidesTerminal: true
+        )
+        let localIDs = Set(localRows.map(\.id))
+        let cloudRows = cloudLarderEpisodeIDs.compactMap(cloudLarderEpisode).filter { !localIDs.contains($0.id) }
+        return localRows + cloudRows
     }
 
     /// The Larder is a waiting list; its active podcast is represented by Now

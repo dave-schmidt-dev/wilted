@@ -1,0 +1,13 @@
+**
+!Server/
+!Server/*.py
+!Server/*-requirements.lock
+!Server/model.lock
+!Server/NOTICE
+!Server/tests/
+!Server/tests/*.py
+!Server/tests/fixtures/
+!Server/tests/fixtures/authority.json
+!contracts/
+!contracts/fixtures/
+!contracts/fixtures/cloud-parity.json

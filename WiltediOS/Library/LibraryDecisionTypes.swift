@@ -163,6 +163,7 @@ enum LibraryDecisionStatus: Equatable, Sendable {
     case waiting
     case confirming
     case pendingOnMac
+    case pendingOnCloud
     case failed(String)
 
     var text: String {
@@ -170,6 +171,7 @@ enum LibraryDecisionStatus: Equatable, Sendable {
         case .waiting: "Waiting for the Mac to confirm"
         case .confirming: "Confirmed by the Mac, updating"
         case .pendingOnMac: "Pending on Mac: not applied yet. Showing the last state the Mac published."
+        case .pendingOnCloud: "Waiting for cloud confirmation"
         case let .failed(reason): reason
         }
     }

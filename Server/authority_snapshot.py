@@ -107,11 +107,27 @@ def _validate_cursor(record: dict[str, Any]) -> None:
 
 def _validate_policy(record: dict[str, Any]) -> None:
     fields = {"autoKeep", "autoDownload", "autoPrepare", "removeAds", "timezone"}
-    optional = {"keptLimit", "offPeakStartMinute", "offPeakEndMinute"}
+    optional = {"keptLimit", "offPeakStartMinute", "offPeakEndMinute", "adFree",
+                "removeSelfPromotion", "cloudLabellingApproved", "cloudLabelProvider"}
     _keys(record["policy"], fields, optional)
     policy = record["policy"]
     if any(type(policy[name]) is not bool for name in ("autoKeep", "autoDownload", "autoPrepare", "removeAds")):
         raise SnapshotError("invalid feed policy flags")
+    for name in ("adFree", "removeSelfPromotion", "cloudLabellingApproved"):
+        if name in policy and type(policy[name]) is not bool:
+            raise SnapshotError("invalid label consent flag")
+    provider = policy.get("cloudLabelProvider")
+    if "cloudLabelProvider" in policy and (type(provider) is not str or provider != "fixture"):
+        raise SnapshotError("unsupported label provider")
+    ad_free = policy.get("adFree") is True
+    approved = policy.get("cloudLabellingApproved") is True
+    if policy.get("removeSelfPromotion") is True and (not policy["removeAds"] or ad_free):
+        raise SnapshotError("contradictory self-promotion policy")
+    if approved and (not policy["removeAds"] or policy.get("adFree") is not False
+                     or provider != "fixture"):
+        raise SnapshotError("incomplete label approval")
+    if provider is not None and not approved:
+        raise SnapshotError("label provider without approval")
     limit = policy.get("keptLimit")
     if limit is not None and (type(limit) is not int or not 1 <= limit <= 100_000):
         raise SnapshotError("invalid kept limit")

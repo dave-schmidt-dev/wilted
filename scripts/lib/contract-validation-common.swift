@@ -165,7 +165,7 @@ func cloudID(_ value: Any?, _ prefix: String, _ path: String) throws -> String {
 }
 
 func validateCloudParity(input: JSONObject, expected: JSONObject, path: String) throws {
-    try cloudExactKeys(input, ["identityVectors", "articleFeedURL", "mediaExamples", "labelExamples", "catalog"], "\(path).input")
+    try cloudExactKeys(input, ["identityVectors", "articleFeedURL", "mediaExamples", "labelExamples", "catalog", "labelPromptVersion", "labelVectors"], "\(path).input")
     try cloudExactKeys(expected, ["identityVectors", "labelExamples", "namespace", "mediaExamples", "catalog", "rejections"], "\(path).expected")
     let names: Set<String> = [
         "guid-canonical", "guid-churn", "guid-other-feed", "fallback-one", "fallback-churn", "query-changed",
@@ -291,6 +291,102 @@ func validateCloudParity(input: JSONObject, expected: JSONObject, path: String) 
         }
     }
     guard outputStates == states else { try fail("input and expected label states differ") }
+
+    let promptVersion = try nonEmptyString(input["labelPromptVersion"], "\(path).input.labelPromptVersion")
+    guard promptVersion == "labeller-prompt-v1" else { try fail("unsupported label prompt version") }
+    guard let labelVectors = input["labelVectors"] as? [Any], labelVectors.count == 4 else {
+        try fail("cloud parity must contain exactly four label vectors")
+    }
+    let expectedVectorNames: Set<String> = [
+        "mixed-valid-and-unknown", "acceptable-house-promo", "overlong-break", "invalid-envelope"
+    ]
+    var seenLabelVectorNames = Set<String>()
+    for (index, rawVector) in labelVectors.enumerated() {
+        let vectorPath = "\(path).input.labelVectors[\(index)]"
+        let vector = try object(rawVector, vectorPath)
+        try cloudExactKeys(vector, ["name", "durationSeconds", "cues", "cueDigest", "reply", "expected"], vectorPath)
+        let name = try nonEmptyString(vector["name"], "\(vectorPath).name")
+        guard expectedVectorNames.contains(name), seenLabelVectorNames.insert(name).inserted else {
+            try fail("cloud parity has an unknown or duplicate label vector")
+        }
+        let duration = try number(vector["durationSeconds"], "\(vectorPath).durationSeconds")
+        guard duration.isFinite, duration > 0, duration <= 24 * 60 * 60 else {
+            try fail("\(vectorPath).durationSeconds is outside the supported range")
+        }
+        guard let cues = vector["cues"] as? [Any], cues.count <= 100_000 else {
+            try fail("\(vectorPath).cues must be a bounded array")
+        }
+        var cueIDs = Set<Int>()
+        var previousEnd = -Double.infinity
+        for (cueIndex, rawCue) in cues.enumerated() {
+            let cuePath = "\(vectorPath).cues[\(cueIndex)]"
+            let cue = try object(rawCue, cuePath)
+            try cloudExactKeys(cue, ["id", "start", "end", "text"], cuePath)
+            let cueID = try integer(cue["id"], "\(cuePath).id")
+            let start = try number(cue["start"], "\(cuePath).start")
+            let end = try number(cue["end"], "\(cuePath).end")
+            let text = try nonEmptyString(cue["text"], "\(cuePath).text")
+            guard cueID >= 0, cueIDs.insert(cueID).inserted,
+                  start.isFinite, end.isFinite, start >= previousEnd, end > start, end <= duration,
+                  text.utf8.count <= 4_096 else {
+                try fail("\(cuePath) is not a bounded chronological cue")
+            }
+            previousEnd = end
+        }
+        let digest = try nonEmptyString(vector["cueDigest"], "\(vectorPath).cueDigest")
+        guard digest.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) != nil else {
+            try fail("\(vectorPath).cueDigest must be lowercase SHA-256")
+        }
+        let reply = try nonEmptyString(vector["reply"], "\(vectorPath).reply")
+        guard reply.utf8.count <= 16_384 else { try fail("\(vectorPath).reply is too large") }
+        let expectedOutcome = try object(vector["expected"], "\(vectorPath).expected")
+        if name == "invalid-envelope" {
+            try cloudExactKeys(expectedOutcome, ["unusable"], "\(vectorPath).expected")
+            guard try bool(expectedOutcome["unusable"], "\(vectorPath).expected.unusable"), cues.isEmpty else {
+                try fail("invalid-envelope vector must describe an unusable empty-cue reply")
+            }
+        } else {
+            try cloudExactKeys(expectedOutcome, ["accepted", "rejected"], "\(vectorPath).expected")
+            guard let accepted = expectedOutcome["accepted"] as? [Any],
+                  let rejected = expectedOutcome["rejected"] as? [Any],
+                  accepted.count + rejected.count <= 256 else {
+                try fail("\(vectorPath).expected outcomes must be bounded arrays")
+            }
+            for (outcomeName, values) in [("accepted", accepted), ("rejected", rejected)] {
+                for (outcomeIndex, rawOutcome) in values.enumerated() {
+                    let outcomePath = "\(vectorPath).expected.\(outcomeName)[\(outcomeIndex)]"
+                    let outcome = try object(rawOutcome, outcomePath)
+                    let keys: Set<String> = outcomeName == "accepted"
+                        ? ["startSegment", "endSegment", "kind", "label", "advertisers", "startSeconds", "endSeconds"]
+                        : ["startSegment", "endSegment", "kind", "label", "advertisers", "reason"]
+                    try cloudExactKeys(outcome, keys, outcomePath)
+                    let first = try integer(outcome["startSegment"], "\(outcomePath).startSegment")
+                    let last = try integer(outcome["endSegment"], "\(outcomePath).endSegment")
+                    guard first >= 0, last >= first,
+                          ["sponsor", "house-promo"].contains(try nonEmptyString(outcome["kind"], "\(outcomePath).kind")),
+                          ["must-cut", "acceptable-cut"].contains(try nonEmptyString(outcome["label"], "\(outcomePath).label")),
+                          let advertisers = outcome["advertisers"] as? [Any], advertisers.count <= 32 else {
+                        try fail("\(outcomePath) has an invalid segment or label")
+                    }
+                    for (advertiserIndex, advertiser) in advertisers.enumerated() {
+                        let value = try nonEmptyString(advertiser, "\(outcomePath).advertisers[\(advertiserIndex)]")
+                        guard value.utf8.count <= 256 else { try fail("\(outcomePath) advertiser is too large") }
+                    }
+                    if outcomeName == "accepted" {
+                        let start = try number(outcome["startSeconds"], "\(outcomePath).startSeconds")
+                        let end = try number(outcome["endSeconds"], "\(outcomePath).endSeconds")
+                        guard start.isFinite, end.isFinite, start >= 0, end > start, end <= duration else {
+                            try fail("\(outcomePath) is outside the source clock")
+                        }
+                    } else {
+                        let reason = try nonEmptyString(outcome["reason"], "\(outcomePath).reason")
+                        guard reason.utf8.count <= 256 else { try fail("\(outcomePath).reason is too large") }
+                    }
+                }
+            }
+        }
+    }
+    guard seenLabelVectorNames == expectedVectorNames else { try fail("cloud parity is missing a label vector") }
 
     let catalog = try object(input["catalog"], "\(path).input.catalog")
     try cloudExactKeys(catalog, ["initial", "advanced"], "\(path).input.catalog")

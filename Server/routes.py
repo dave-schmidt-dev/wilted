@@ -46,6 +46,10 @@ for _operation in ("beginOptIn", "activateOptIn", "beginReturn", "finishReturn")
     _add(f"/v1/preparation/{_path}", _operation, MAC_PAIR)
 _add("/v1/devices/enroll", "enroll", MAC_PAIR, action="device")
 _add("/v1/devices/revoke", "revoke", MAC_PAIR, action="device")
+_add("/v1/catalog", "catalog", STATUS_PAIRS, action="catalog")
+_add("/v1/media", "media", STATUS_PAIRS, action="media")
+_add("/v1/intents", "intent", STATUS_PAIRS, action="intent")
+_add("/v1/receipts", "receipts", STATUS_PAIRS, action="receipts")
 
 
 def resolve(method: str, path: str) -> Route:

@@ -16,11 +16,21 @@ extension LibraryAppModel {
         guard let player = handoffState.player, let completion = player.naturalCompletion(after: endedID) else { return }
         playedOut[endedID] = now().addingTimeInterval(handoffState.clockOffset)
         rememberFinishedHere(endedID)
+        let localSaveToken = (handoffState.localSaveTokens[endedID] ?? 0) &+ 1
+        handoffState.localSaveTokens[endedID] = localSaveToken
         handoffState.unpublished[endedID] = (completion.duration, now())
         // One cache walk serves the final position and the advance's candidate snapshot; each
         // candidate's own start still looks the file up afresh.
-        let walked = await mediaCache.cachedEntries()
-        await rememberOwnPosition(endedID, position: completion.duration, walked: walked)
+        let walked = await cachedMediaEntries()
+        if let checkpoint = await rememberOwnPosition(endedID, position: completion.duration, walked: walked,
+            unless: { handoffState.localSaveTokens[endedID] != localSaveToken }),
+           handoffState.localSaveTokens[endedID] == localSaveToken {
+            handoffState.unpublished[endedID] = (completion.duration, checkpoint.publishedAt ?? now())
+            await persistCloudPlaybackCheckpoint(checkpoint, whileCurrent: {
+                handoffState.localSaveTokens[endedID] == localSaveToken
+                    && handoffState.ownPositions[endedID]?.record == checkpoint
+            })
+        }
         // The completion was accepted above, before the first await, so it stays durable even
         // when a command arrives while the final position was being remembered: the Mac is still
         // told the episode played out. Only the advance is cancelled, and `autoContinue` does
@@ -79,7 +89,7 @@ extension LibraryAppModel {
         guard !suffixIDs.isEmpty else { return }
 
         let cached: [ItemID: CachedMedia]
-        if let walked { cached = walked } else { cached = await mediaCache.cachedEntries() }
+        if let walked { cached = walked } else { cached = await cachedMediaEntries() }
         guard let player = handoffState.player, player.owns(completion) else { return }
 
         let queuedByID = Dictionary(uniqueKeysWithValues: logicalQueued.map { ($0.id, $0) })
@@ -135,7 +145,7 @@ extension LibraryAppModel {
             guard let player = handoffState.player, player.owns(completion) else { return }
             if !automaticContinuationIsEligible(candidate.id) { continue }
 
-            let remainingCache = await mediaCache.cachedEntries()
+            let remainingCache = await cachedMediaEntries()
             // Recheck both playback intent and candidate eligibility after the cache await.
             guard let player = handoffState.player, player.owns(completion) else { return }
             if !automaticContinuationIsEligible(candidate.id) { continue }
@@ -148,8 +158,9 @@ extension LibraryAppModel {
     /// current row/listening/removal state after every awaited admission step;
     /// explicit replay of a completed episode remains a separate user action.
     func automaticContinuationIsEligible(_ entryID: ItemID) -> Bool {
+        let isCloudEpisode = isCloudSupplementalEntry(entryID)
         guard let row = logicalRow(for: entryID),
-              decisionContent.entries[entryID]?.removal == LibraryRemoval.none,
+              (isCloudEpisode || decisionContent.entries[entryID]?.removal == LibraryRemoval.none),
               decisionContent.listening[entryID]?.isCompleted != true,
               mediaState(for: entryID) == .onPhone, !isFinishedHere(entryID) else { return false }
         return LibraryListing.completionDate(row, finished: logicalFinished) == nil

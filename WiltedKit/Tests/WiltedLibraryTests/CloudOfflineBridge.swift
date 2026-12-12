@@ -12,18 +12,44 @@ final class CloudOfflineBridge: CloudRequestTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var closed = false
     private var outputBuffer = Data()
+    private(set) var journeyEvidence: CloudBridgeReady? = nil
+    private var mediaRangeRequests = 0
+    private var mediaRangeBytes = 0
+    private var catalogRequests = 0
+    private var macRequests = 0
+    private var phoneRequests = 0
 
-    init(repositoryRoot: URL, issuerPublicKey: Data, macOwnerPublicKey: Data) throws {
-        guard issuerPublicKey.count == 32, macOwnerPublicKey.count == 32 else {
+    var journeyMetrics: CloudBridgeMetrics {
+        lock.withLock {
+            CloudBridgeMetrics(mediaRangeRequests: mediaRangeRequests,
+                               mediaRangeBytes: mediaRangeBytes, catalogRequests: catalogRequests,
+                               macRequests: macRequests, phoneRequests: phoneRequests)
+        }
+    }
+
+    init(repositoryRoot: URL, issuerPublicKey: Data, macOwnerPublicKey: Data,
+         iosListenerPublicKey: Data? = nil, cloudJourney: Bool = false) throws {
+        guard issuerPublicKey.count == 32, macOwnerPublicKey.count == 32,
+              iosListenerPublicKey == nil || iosListenerPublicKey?.count == 32,
+              !cloudJourney || iosListenerPublicKey != nil else {
             throw CloudOfflineBridgeError.invalidSetup
         }
         let server = repositoryRoot.appendingPathComponent("Server", isDirectory: true).standardizedFileURL
         let fixture = repositoryRoot.appendingPathComponent("contracts/fixtures/cloud-parity.json").standardizedFileURL
         let wheels = repositoryRoot.appendingPathComponent(".build/cloud-server/wheels", isDirectory: true).standardizedFileURL
-        let preflight = repositoryRoot.appendingPathComponent("tests/test-cloud-server.sh").standardizedFileURL
+        let preflightName = cloudJourney ? "test-cloud-journey.sh" : "test-cloud-server.sh"
+        let preflight = repositoryRoot.appendingPathComponent("tests/\(preflightName)").standardizedFileURL
+        let speechWheels = repositoryRoot.appendingPathComponent(".build/cloud-server/speech-wheels",
+                                                                 isDirectory: true).standardizedFileURL
+        let model = repositoryRoot.appendingPathComponent(".build/cloud-server/model", isDirectory: true)
+            .standardizedFileURL
+        let sample = repositoryRoot.appendingPathComponent(".build/cloud-server/sample.raw").standardizedFileURL
         guard FileManager.default.fileExists(atPath: server.appendingPathComponent("test_transport.py").path),
               FileManager.default.fileExists(atPath: fixture.path),
-              FileManager.default.fileExists(atPath: preflight.path) else {
+              FileManager.default.fileExists(atPath: preflight.path),
+              !cloudJourney || (FileManager.default.fileExists(atPath: speechWheels.path)
+                  && FileManager.default.fileExists(atPath: model.path)
+                  && FileManager.default.fileExists(atPath: sample.path)) else {
             throw CloudOfflineBridgeError.preflightFailed(
                 "Offline cloud test files are missing; restore the checkout and rerun the Swift interop test."
             )
@@ -32,18 +58,29 @@ final class CloudOfflineBridge: CloudRequestTransport, @unchecked Sendable {
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = [
+        var arguments = [
             "docker", "run", "--rm", "-i", "--init", "--stop-timeout", "5",
             "--pull=never", "--platform", "linux/amd64", "--network", "none", "--read-only",
             "--user", "65534:65534", "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges",
-            "--tmpfs", "/work:rw,exec,nosuid,nodev,uid=65534,gid=65534,mode=0700,size=128m",
+            "--cpus=2", "--memory=4g", "--pids-limit=64",
+            "--tmpfs", "/work:rw,exec,nosuid,nodev,uid=65534,gid=65534,mode=0700,size=\(cloudJourney ? "700m" : "128m")",
             "--env", "PYTHONDONTWRITEBYTECODE=1", "--env", "TMPDIR=/work",
+            "--env", "OMP_NUM_THREADS=2", "--env", "OPENBLAS_NUM_THREADS=2", "--env", "OMP_THREAD_LIMIT=2",
             "--mount", "type=bind,src=\(server.path),dst=/Server,readonly",
             "--mount", "type=bind,src=\(fixture.path),dst=/contracts/fixtures/cloud-parity.json,readonly",
             "--mount", "type=bind,src=\(wheels.path),dst=/wheels,readonly",
-            "--workdir", "/", Self.image, "python", "-I", "-B", "/Server/bootstrap.py", "--stdio-bridge",
         ]
+        if cloudJourney {
+            arguments += [
+                "--mount", "type=bind,src=\(speechWheels.path),dst=/speech-wheels,readonly",
+                "--mount", "type=bind,src=\(model.path),dst=/model,readonly",
+                "--mount", "type=bind,src=\(sample.path),dst=/fixture/sample.raw,readonly",
+            ]
+        }
+        arguments += ["--workdir", "/", Self.image, "python", "-I", "-B", "/Server/bootstrap.py",
+                      cloudJourney ? "--cloud-journey" : "--stdio-bridge"]
+        process.arguments = arguments
         var dockerEnvironment = ProcessInfo.processInfo.environment
         for name in ["DOCKER_CONTEXT", "DOCKER_HOST", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"] {
             dockerEnvironment.removeValue(forKey: name)
@@ -53,7 +90,7 @@ final class CloudOfflineBridge: CloudRequestTransport, @unchecked Sendable {
         process.environment = dockerEnvironment
         process.standardInput = Pipe()
         process.standardOutput = Pipe()
-        process.standardError = FileHandle.nullDevice
+        process.standardError = FileHandle.standardError
         guard let inputPipe = process.standardInput as? Pipe,
               let outputPipe = process.standardOutput as? Pipe else {
             throw CloudOfflineBridgeError.runtimeUnavailable
@@ -64,11 +101,26 @@ final class CloudOfflineBridge: CloudRequestTransport, @unchecked Sendable {
         do { try process.run() }
         catch { throw CloudOfflineBridgeError.runtimeUnavailable }
 
-        let setup = CloudBridgeSetup(issuerPublicKey: Self.base64URL(issuerPublicKey),
-                                     deviceKeys: ["mac-fixture-owner": Self.base64URL(macOwnerPublicKey)])
-        try writeFrame(setup)
-        let ready = try JSONDecoder().decode(CloudBridgeReady.self, from: readFrame(timeout: 120))
-        guard ready.ready else { throw CloudOfflineBridgeError.runtimeUnavailable }
+        var deviceKeys = ["mac-fixture-owner": Self.base64URL(macOwnerPublicKey)]
+        if let iosListenerPublicKey {
+            deviceKeys["ios-fixture-listener"] = Self.base64URL(iosListenerPublicKey)
+        }
+        let setup = CloudBridgeSetup(issuerPublicKey: Self.base64URL(issuerPublicKey), deviceKeys: deviceKeys)
+        do {
+            try writeFrame(setup)
+            let ready = try JSONDecoder().decode(CloudBridgeReady.self,
+                                                from: readFrame(timeout: cloudJourney ? 300 : 120))
+            guard ready.ready, !cloudJourney || ready.journey == "complete" else {
+                throw CloudOfflineBridgeError.runtimeUnavailable
+            }
+            self.journeyEvidence = ready
+        } catch {
+            if process.isRunning {
+                process.terminate()
+                process.waitUntilExit()
+            }
+            throw error
+        }
     }
 
     deinit { close() }
@@ -105,10 +157,23 @@ final class CloudOfflineBridge: CloudRequestTransport, @unchecked Sendable {
                                            body: Self.base64URL(request.body))
             try writeFrame(frame)
             let response = try JSONDecoder().decode(CloudBridgeResponse.self, from: readFrame(timeout: 30))
-            guard (100...599).contains(response.status), let body = Self.decodeBase64URL(response.body) else {
+            guard (100...599).contains(response.status), let body = Self.decodeBase64URL(response.body),
+                  response.headers.allSatisfy({ pair in pair.count == 2
+                      && pair[0].utf8.count <= 128 && pair[1].utf8.count <= 4096 }) else {
                 throw CloudOfflineBridgeError.invalidResponse
             }
-            return CloudHTTPResponse(status: response.status, body: body)
+            let headers = response.headers.map { CloudHeader(name: $0[0], value: $0[1]) }
+            let deviceID = request.headers.first {
+                $0.name.caseInsensitiveCompare("x-wilted-device-id") == .orderedSame
+            }?.value
+            if deviceID == "mac-fixture-owner" { macRequests += 1 }
+            if deviceID == "ios-fixture-listener" { phoneRequests += 1 }
+            if request.path == "/v1/catalog" { catalogRequests += 1 }
+            if request.path == "/v1/media" && response.status == 206 {
+                mediaRangeRequests += 1
+                mediaRangeBytes += body.count
+            }
+            return CloudHTTPResponse(status: response.status, body: body, headers: headers)
         }
     }
 
@@ -276,7 +341,31 @@ private struct CloudBridgeSetup: Encodable {
     let deviceKeys: [String: String]
 }
 
-private struct CloudBridgeReady: Decodable { let ready: Bool }
+struct CloudBridgeReady: Decodable {
+    let ready: Bool
+    let journey: String?
+    let renderCount: Int?
+    let duplicatePoll: Bool?
+    let revisionCount: Int?
+    let sourceFetchCount: Int?
+    let scope: PreparationAuthorityScope?
+    let episodeID: String?
+    let revisionID: String?
+    let manifestSHA256: String?
+    let sha256: String?
+    let byteCount: Int?
+    let durationSeconds: Double?
+    let sourceSHA256: String?
+    let sponsorVariant: String?
+}
+
+struct CloudBridgeMetrics: Equatable {
+    let mediaRangeRequests: Int
+    let mediaRangeBytes: Int
+    let catalogRequests: Int
+    let macRequests: Int
+    let phoneRequests: Int
+}
 
 private struct CloudBridgeRequest: Encodable {
     let method: String
@@ -288,5 +377,6 @@ private struct CloudBridgeRequest: Encodable {
 
 private struct CloudBridgeResponse: Decodable {
     let status: Int
+    let headers: [[String]]
     let body: String
 }

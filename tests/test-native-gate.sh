@@ -20,7 +20,100 @@ wilted_sweep_stale_temp_dirs
 # shellcheck source=../scripts/lib/test-temp-state.sh
 source "$repo_root/scripts/lib/test-temp-state.sh"
 tmp_dir="$(mktemp -d "${TMPDIR:?TMPDIR must be set}/wilted-native-gate-meta.XXXXXX")"; wilted_temp_mark_owned "$tmp_dir"
-trap 'wait 2>/dev/null || true; rm -rf "$tmp_dir"' EXIT
+cleanup_native_gate_meta() {
+  local exit_status=$? cleanup_status
+  trap - EXIT
+  wait 2>/dev/null || true
+  rm -rf "$tmp_dir" || {
+    cleanup_status=$?
+    (( exit_status != 0 )) || exit_status=$cleanup_status
+  }
+  exit "$exit_status"
+}
+trap cleanup_native_gate_meta EXIT
+
+load_xctest_count_parser() {
+  local native_self_test=0
+  source "$native_gate_validation"
+}
+load_xctest_count_parser
+assert_xctest_count() {
+  local fixture="$1" expected="$2" reported
+  reported="$(parse_xctest_output_count "$tmp_dir/$fixture.log")"
+  [[ "$reported" == "$expected" ]] || {
+    printf 'assertion failed: XCTest count fixture=%s reported=%s expected=%s\n' \
+      "$fixture" "$reported" "$expected" >&2
+    exit 1
+  }
+}
+
+# Aggregate each bundle's outer XCTest total once, plus every Swift Testing product.
+cat >"$tmp_dir/wiltedkit-count.log" <<'XCTEST'
+Test Suite 'WiltedDomainTests.xctest' passed.
+Executed 30 tests, with 0 failures.
+Test Suite 'All tests' passed.
+Executed 0 tests, with 0 failures.
+􁁛 Test run with 30 tests in 3 suites passed.
+Test Suite 'WiltedKitTests.xctest' passed.
+Executed 75 tests, with 0 failures.
+Test Suite 'All tests' passed.
+Executed 75 tests, with 0 failures.
+􁁛 Test run with 1 test in 1 suite passed.
+Test Suite 'WiltedLibraryTests.xctest' passed.
+Executed 524 tests, with 0 failures.
+Test Suite 'All tests' passed.
+Executed 524 tests, with 0 failures.
+􁁛 Test run with 37 tests in 3 suites passed.
+Test Suite 'WiltedWeatherTests.xctest' passed.
+Executed 0 tests, with 0 failures.
+Test Suite 'All tests' passed.
+Executed 0 tests, with 0 failures.
+􁁛 Test run with 0 tests in 0 suites passed.
+XCTEST
+assert_xctest_count wiltedkit-count 667
+
+cat >"$tmp_dir/cloudsync-count.log" <<'XCTEST'
+Test Suite 'WiltedCloudKitTests.xctest' passed.
+Executed 2 tests, with 0 failures.
+Test Suite 'All tests' passed.
+Executed 2 tests, with 0 failures.
+􁁛 Test run with 8 tests in 1 suite passed.
+Test Suite 'WiltedCloudKitLibraryTests.xctest' passed.
+Executed 247 tests, with 0 failures.
+Test Suite 'All tests' passed.
+Executed 247 tests, with 0 failures.
+􁁛 Test run with 0 tests in 0 suites passed.
+XCTEST
+assert_xctest_count cloudsync-count 257
+
+cat >"$tmp_dir/singular-xctest-count.log" <<'XCTEST'
+Test Suite 'All tests' passed.
+Executed 1 test, with 0 failures.
+XCTEST
+assert_xctest_count singular-xctest-count 1
+
+cat >"$tmp_dir/zero-xctest-count.log" <<'XCTEST'
+Test Suite 'All tests' passed.
+Executed 0 tests, with 0 failures.
+􁁛 Test run with 0 tests in 0 suites passed.
+XCTEST
+assert_xctest_count zero-xctest-count 0
+
+# With no All tests suite, use the final aggregate rather than summing nested totals.
+cat >"$tmp_dir/legacy-xctest-count.log" <<'XCTEST'
+Executed 20 tests, with 0 failures.
+Executed 8 tests, with 0 failures.
+Test run with 1 test in 1 suite passed.
+XCTEST
+assert_xctest_count legacy-xctest-count 9
+
+cat >"$tmp_dir/case-fallback-count.log" <<'XCTEST'
+Test Case '-[FixtureTests testPasses]' passed (0.001 seconds).
+Test Case '-[FixtureTests testFails]' failed (0.001 seconds).
+Test Case '-[FixtureTests testSkips]' skipped (0.001 seconds).
+XCTEST
+assert_xctest_count case-fallback-count 3
+printf '%s\n' 'native.xctest-count-aggregation.passed wiltedkit=667 cloudsync=257 zero=0 fallback=9,3'
 
 run_case() {
   local label="$1"

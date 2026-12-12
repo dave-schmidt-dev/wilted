@@ -19,6 +19,12 @@ extension WiltedMacModel {
     /// Remove and Mark completed both record the owner's finish, retaining media.
     func skipEpisode(_ episode: WiltedMacEpisode, requireStarted: Bool = false) {
 #if canImport(WiltedProducer)
+        if isCloudLarderEpisode(episode.id) {
+            trackSubscriptionWrite { [weak self] in
+                _ = await self?.queueCloudListenerAction(episode, kind: .completed)
+            }
+            return
+        }
         // Audiobook volumes and morning reports are not podcast episodes, so the podcast
         // completion below would pass over them without a word.
         if episode.isAudiobook {
@@ -101,6 +107,12 @@ extension WiltedMacModel {
 
     /// Awaitable pane path keeps automatic advance behind durable success.
     func finishCurrentPodcast(_ episode: WiltedMacEpisode) async -> Bool {
+#if canImport(WiltedProducer)
+        if isCloudLarderEpisode(episode.id) {
+            defer { episodeCompletionProjections[episode.id] = nil }
+            return await queueCloudListenerAction(episode, kind: .completed)
+        }
+#endif
         guard let store, !isClosingTemporaryState, !episode.isAudiobook else { return false }
         if episodeCompletionProjections[episode.id] == nil { projectEpisodeCompletions([episode]) }
         let committed = await persistEpisodeCompletions([episode], store: store, at: nil, localNow: manualCompletionNow())

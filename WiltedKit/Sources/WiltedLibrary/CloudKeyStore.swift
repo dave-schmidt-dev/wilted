@@ -12,6 +12,12 @@ public protocol CloudDeviceKeyStore: Sendable {
 /// Supplies one owner-issued identity token from protected local storage.
 public protocol CloudIdentityTokenStore: Sendable {
     func loadIdentityToken() throws -> String?
+    /// Optional synthetic or host-provided refresh; no account flow runs by default.
+    func refreshIdentityToken() async throws -> String?
+}
+
+public extension CloudIdentityTokenStore {
+    func refreshIdentityToken() async throws -> String? { nil }
 }
 
 /// Keychain operations return categories only and never include item values.

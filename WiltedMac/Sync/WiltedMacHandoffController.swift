@@ -22,10 +22,13 @@ protocol WiltedMacHandoffPlayer: AnyObject {
     /// Durable positions of started, unfinished queued episodes, each at the revision the Mac
     /// offers as audio. Empty when none or when the read failed.
     func storedPositions() async -> [HandoffCoordinator.StoredPosition]
+    /// Acknowledges cloud checkpoints only after their exact positions were resolved by handoff.
+    func acknowledgeStoredPositions(_ positions: [HandoffCoordinator.StoredPosition]) async throws
 }
 
 extension WiltedMacHandoffPlayer {
     func storedPositions() async -> [HandoffCoordinator.StoredPosition] { [] }
+    func acknowledgeStoredPositions(_ positions: [HandoffCoordinator.StoredPosition]) async throws {}
 }
 
 /// Drives `HandoffCoordinator` from the Mac player: takes over when the Mac starts playing,
@@ -296,6 +299,8 @@ final class WiltedMacHandoffController {
         }
         // A fresh read, not the poller's records: those may hold a cached copy older than a peer's save.
         let written = try await coordinator.publishStoredPositions(positions)
+        let resolvedIDs = Set(written)
+        try await player.acknowledgeStoredPositions(positions.filter { resolvedIDs.contains($0.entryID) })
         // A list held back while a device was playing is offered again on the next refresh.
         lastStoredPositions = await coordinator.deferredStoredPositions ? [] : positions
         storedPositionsDue = false

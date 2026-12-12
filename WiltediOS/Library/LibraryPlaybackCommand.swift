@@ -369,7 +369,7 @@ extension LibraryAppModel {
         let freshRecords: Task<Void, Never>? = kind == .automatic || handoffState.player?.item?.entryID == rawID
             ? nil : Task { @MainActor in await self.freshenStartRecords(for: rawID) }
         // One cache walk serves this start: the verification and a grouped episode's position lookup.
-        let walked = await mediaCache.cachedEntries()
+        let walked = await cachedMediaEntries()
         let cached = await verifiedCachedMedia(rawID, token: token, walked: walked)
         guard commandState.token == token else { return .superseded }
         guard let player = handoffState.player else { return failStart(row, .playerUnavailable, kind: kind) }
@@ -385,7 +385,7 @@ extension LibraryAppModel {
             chapters: row.chapters,
             podcastChapters: decisionContent.entries[rawID].map {
                 LibraryRowBuilder.podcastChapters($0, revisionID: cached.revisionID)
-            } ?? [],
+            } ?? row.podcastChapters,
             feedbackRevisionID: row.kind == .podcastEpisode ? cached.revisionID : nil)
         guard player.item?.entryID != rawID || player.item?.fileURL != cached.url else {
             // Loaded already: playing stays playing (a start made during the lookup is not undone).

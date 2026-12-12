@@ -385,6 +385,19 @@ class SQLiteAuthorityStore:
                 raise AuthorityRejected("activation_proof_changed")
             return result
 
+    def is_current_active_scope_reference(self, connection: sqlite3.Connection, *, owner_id: str,
+                                          project_id: str, feed_id: str,
+                                          producer_id: str, epoch: int) -> bool:
+        """Check another feed lease's active owner and epoch inside a transaction."""
+        if not connection.in_transaction:
+            raise AuthorityRejected("transaction_required")
+        row = connection.execute(
+            "SELECT phase,producer_id,epoch FROM authority WHERE owner_id=? AND project_id=? AND feed_id=?",
+            (owner_id, project_id, feed_id),
+        ).fetchone()
+        return (row is not None and row["phase"] == "activeCloud"
+                and row["producer_id"] == producer_id and row["epoch"] == epoch)
+
     def replace_active_snapshot(
         self, connection: sqlite3.Connection, scope: dict[str, Any], expected_digest: str,
         replacement: dict[str, Any]

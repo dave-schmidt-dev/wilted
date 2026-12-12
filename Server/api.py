@@ -11,9 +11,19 @@ from Server.access import AccessRejected, authenticate_request, verify_in_transa
 from Server.authority_snapshot import SnapshotError, validate_scope
 from Server.authority_store import AuthorityRejected, SQLiteAuthorityStore
 from Server.authorization import unix_time
+from Server.catalog import CatalogRejected, read_catalog_page, validate_catalog_request
 from Server.devices import DEVICE_ROLES, DeviceRejected, decode_public_key, enroll, revoke
 from Server.ingress import IngressRejected, IngressRequest
+from Server.intent_store import (
+    IntentRejected,
+    apply_intent,
+    read_receipts,
+    validate_intent_request,
+    validate_receipt_request,
+)
 from Server.issuer import IdentityTokenVerifier
+from Server.media import LocalObjectRangeReader
+from Server.media_api import MediaAPIReply, MediaReadPlan, plan_range, serve_range
 from Server.proof import DeviceProof, SYNTHETIC_ORIGIN
 from Server.routes import Route, resolve
 
@@ -28,6 +38,7 @@ class APIResponse:
 
     status: int
     body: bytes
+    headers: tuple[tuple[str, str], ...] = ()
 
 
 def _json(value: dict[str, Any]) -> bytes:
@@ -36,21 +47,26 @@ def _json(value: dict[str, Any]) -> bytes:
 
 
 def _error(status: int, code: str) -> APIResponse:
-    return APIResponse(status, _json({"accepted": False, "errorCode": code, "protocolVersion": 1}))
+    return APIResponse(status, _json({"accepted": False, "errorCode": code, "protocolVersion": 1}),
+                       (("content-type", "application/json"),))
 
 
 class APIService:
     """Dispatch only fixed routes with signed identity and a live device key."""
 
     def __init__(self, store: SQLiteAuthorityStore, verifier: IdentityTokenVerifier,
-                 *, project_id: str, clock=unix_time) -> None:
+                 *, project_id: str, clock=unix_time,
+                 object_reader: LocalObjectRangeReader | None = None,
+                 allow_fixture_provider: bool = False) -> None:
         self._store = store
         self._verifier = verifier
         self._project_id = project_id
         self._clock = clock
+        self._object_reader = object_reader
+        self._allow_fixture_provider = allow_fixture_provider
 
     def handle(self, request: IngressRequest) -> APIResponse:
-        """Authorize one request and apply it inside the same SQLite transaction."""
+        """Authorize one request, reading media only after its plan commits."""
         try:
             route = resolve(request.method, request.path)
             if request.origin != SYNTHETIC_ORIGIN:
@@ -80,36 +96,81 @@ class APIService:
         try:
             def update(connection):
                 authorize(connection, scope)
-                connection.execute("SAVEPOINT device_business")
+                connection.execute("SAVEPOINT api_business")
                 try:
-                    if route.operation == "enroll":
-                        self._store.require_current_device_scope(connection, scope)
-                        enroll(connection, owner_id=scope["ownerID"], project_id=scope["projectID"],
-                               body={key: body[key] for key in ("deviceID", "publicKey", "role")}, now=self._clock())
-                    else:
-                        self._store.require_current_device_scope(
-                            connection, scope, revocation_device_id=body["deviceID"]
+                    if route.action == "device":
+                        result = self._handle_device(connection, route, body, scope)
+                    elif route.action == "catalog":
+                        result = read_catalog_page(
+                            connection, self._store, scope, body,
+                            allow_fixture_provider=self._allow_fixture_provider,
                         )
-                        revoke(connection, owner_id=scope["ownerID"], project_id=scope["projectID"],
-                               body={"deviceID": body["deviceID"]}, now=self._clock())
+                    elif route.action == "media":
+                        headers = {name: value for name, value in request.headers}
+                        result = plan_range(
+                            connection, self._store, scope, body, headers.get("range"),
+                            allow_fixture_provider=self._allow_fixture_provider,
+                        )
+                    elif route.action == "intent":
+                        result = apply_intent(
+                            connection, self._store, scope, body, now_ms=self._clock() * 1000,
+                            allow_fixture_provider=self._allow_fixture_provider,
+                        )
+                    elif route.action == "receipts":
+                        result = read_receipts(connection, self._store, scope, body)
+                    else:
+                        raise ValueError("unknown_route_action")
                 except DeviceRejected:
-                    connection.execute("ROLLBACK TO SAVEPOINT device_business")
-                    connection.execute("RELEASE SAVEPOINT device_business")
-                    return {"accepted": False, "errorCode": "device_rejected", "protocolVersion": 1}
+                    connection.execute("ROLLBACK TO SAVEPOINT api_business")
+                    connection.execute("RELEASE SAVEPOINT api_business")
+                    if route.action == "device":
+                        return APIResponse(200, _json({
+                            "accepted": False, "errorCode": "device_rejected", "protocolVersion": 1,
+                        }), (("content-type", "application/json"),))
+                    return _error(409, "device_rejected")
+                except CatalogRejected as error:
+                    connection.execute("ROLLBACK TO SAVEPOINT api_business")
+                    connection.execute("RELEASE SAVEPOINT api_business")
+                    status = 409 if str(error) == "stale_snapshot" else 400
+                    return _error(status, str(error))
+                except IntentRejected as error:
+                    connection.execute("ROLLBACK TO SAVEPOINT api_business")
+                    connection.execute("RELEASE SAVEPOINT api_business")
+                    status = 409 if str(error) == "operation_conflict" else 400
+                    return _error(status, str(error))
                 except AuthorityRejected:
-                    connection.execute("ROLLBACK TO SAVEPOINT device_business")
-                    connection.execute("RELEASE SAVEPOINT device_business")
-                    return _DEVICE_SCOPE_REJECTED
+                    connection.execute("ROLLBACK TO SAVEPOINT api_business")
+                    connection.execute("RELEASE SAVEPOINT api_business")
+                    if route.action == "device":
+                        return _DEVICE_SCOPE_REJECTED
+                    return _error(409, "request_denied")
                 else:
-                    connection.execute("RELEASE SAVEPOINT device_business")
-                    return {"accepted": True, "protocolVersion": 1}
+                    connection.execute("RELEASE SAVEPOINT api_business")
+                    return result
 
             result = self._store.authorized_transaction(update)
         except (AccessRejected, AuthorityRejected, SnapshotError, ValueError, TypeError):
             return _error(401, "unauthorized")
         if result is _DEVICE_SCOPE_REJECTED:
             return _error(401, "unauthorized")
-        return APIResponse(200, _json(result))
+        if isinstance(result, MediaReadPlan):
+            result = serve_range(result, self._object_reader)
+        if isinstance(result, MediaAPIReply):
+            return APIResponse(result.status, result.body, result.headers)
+        if isinstance(result, APIResponse):
+            return result
+        return APIResponse(200, _json(result), (("content-type", "application/json"),))
+
+    def _handle_device(self, connection, route: Route, body: dict[str, Any], scope: dict[str, Any]) -> dict[str, Any] | APIResponse:
+        if route.operation == "enroll":
+            self._store.require_current_device_scope(connection, scope)
+            enroll(connection, owner_id=scope["ownerID"], project_id=scope["projectID"],
+                   body={key: body[key] for key in ("deviceID", "publicKey", "role")}, now=self._clock())
+        else:
+            self._store.require_current_device_scope(connection, scope, revocation_device_id=body["deviceID"])
+            revoke(connection, owner_id=scope["ownerID"], project_id=scope["projectID"],
+                   body={"deviceID": body["deviceID"]}, now=self._clock())
+        return {"accepted": True, "protocolVersion": 1}
 
     @staticmethod
     def _check_operation(route: Route, body: dict[str, Any]) -> None:
@@ -125,7 +186,7 @@ class APIService:
             }[route.operation]
             if set(body) != allowed:
                 raise AccessRejected("invalid_request")
-        else:
+        elif route.action == "device":
             allowed = {"scope", "deviceID", "publicKey", "role"} if route.operation == "enroll" else {"scope", "deviceID"}
             if set(body) != allowed:
                 raise AccessRejected("invalid_request")
@@ -139,3 +200,14 @@ class APIService:
                     decode_public_key(body.get("publicKey"))
                 except DeviceRejected as error:
                     raise AccessRejected("invalid_request") from error
+        elif route.action == "catalog":
+            validate_catalog_request(body)
+        elif route.action == "media":
+            if not isinstance(body, dict) or set(body) != {
+                "scope", "episodeID", "revisionID", "manifestSHA256", "sha256", "byteCount", "generation", "etag",
+            }:
+                raise AccessRejected("invalid_request")
+        elif route.action == "intent":
+            validate_intent_request(body)
+        elif route.action == "receipts":
+            validate_receipt_request(body)

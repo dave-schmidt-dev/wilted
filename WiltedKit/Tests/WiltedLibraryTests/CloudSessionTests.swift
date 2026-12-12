@@ -75,7 +75,7 @@ final class CloudSessionTests: XCTestCase {
             XCTAssertEqual(error, .rejectedOperation)
         }
         do {
-            _ = try await session.exchange(scope: scope, route: "/v1/catalog", body: Data("{}".utf8))
+            _ = try await session.exchange(scope: scope, route: "/v1/worker/publish", body: Data("{}".utf8))
             XCTFail("Unlisted routes must be rejected before credential reads")
         } catch let error as CloudSessionError {
             XCTAssertEqual(error, .rejectedOperation)

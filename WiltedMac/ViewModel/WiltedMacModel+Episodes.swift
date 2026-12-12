@@ -405,6 +405,7 @@ extension WiltedMacModel {
     var currentEpisode: WiltedMacEpisode? {
         guard let currentPodcastEpisodeID else { return nil }
         return episodes.first(where: { $0.id == currentPodcastEpisodeID })
+            ?? cloudLarderEpisode(currentPodcastEpisodeID)
     }
 
     /// The native URL payload for Now Playing. Articles share their canonical
@@ -483,8 +484,8 @@ extension WiltedMacModel {
     /// in flight.
     var larderDisplayEpisodeIDs: [String] {
         var seen = Set<String>()
-        return sortedLarderEpisodeIDs(podcastQueueIDs, by: larderSort).map(logicalRepresentativeID)
-            .filter { seen.insert($0).inserted }
+        let local = sortedLarderEpisodeIDs(podcastQueueIDs, by: larderSort).map(logicalRepresentativeID)
+        return (local + cloudLarderEpisodeIDs).filter { seen.insert($0).inserted }
     }
 
     /// The whole Larder's known listening time, summed from the same waiting set

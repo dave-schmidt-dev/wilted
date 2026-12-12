@@ -156,7 +156,44 @@ struct WiltedMacLarderView: View {
             // One operation message for the whole list: reorder, download,
             // preparation and completion all report where the owner is
             // looking, never once per row. Undo is the window's toast.
-            WiltedMacPodcastOperationMessage(model: model)
+            if model.podcastOperationMessage != nil {
+                WiltedMacPodcastOperationMessage(model: model)
+            } else if model.cloudCatalogMessage == WiltedMacCloudCatalogStatus.checkingSavedMedia {
+                HStack(alignment: .firstTextBaseline, spacing: WiltedTheme.Spacing.small) {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                    Text(WiltedMacCloudCatalogStatus.checkingSavedMedia)
+                        .wiltedFont(.utility)
+                        .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(WiltedMacCloudCatalogStatus.checkingSavedMedia)
+                .accessibilityValue("In progress")
+                .accessibilityIdentifier("wilted-cloud-larder-message")
+            } else if let message = model.cloudOperationMessage ?? model.cloudCatalogMessage {
+                HStack(alignment: .firstTextBaseline, spacing: WiltedTheme.Spacing.small) {
+                    Text(message)
+                        .wiltedFont(.utility)
+                        .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: WiltedTheme.Spacing.xSmall)
+                    if model.cloudAuthorityScope != nil,
+                       (model.cloudCatalogMessage != nil
+                        || model.cloudOperationMessage?.hasPrefix("Saved on this Mac.") == true
+                        || model.cloudOperationMessage?.hasPrefix("Cloud actions stay saved") == true) {
+                        Button("Retry cloud sync") {
+                            Task { await model.refreshCloudLarder() }
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("wilted-cloud-larder-retry")
+                    }
+                }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("wilted-cloud-larder-message")
+            } else {
+                WiltedMacPodcastOperationMessage(model: model)
+            }
             WiltedMacLarderArticlePreparationRow(model: model)
             WiltedMacFlowLayout {
                 Menu {

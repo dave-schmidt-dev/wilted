@@ -116,7 +116,7 @@ extension WiltedMacModel {
         // An unreadable flag list is not an answer: the note stays until preparation is settled.
         switch await automaticPreparationVerdict(for: current) {
         case .unknown: return false
-        case .suppressed: return true
+        case .suppressed, .cloudHandbackHold: return true
         case .allowed: break
         }
         if automationSettings.prepareEverythingDownloaded {

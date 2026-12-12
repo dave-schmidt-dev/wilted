@@ -491,6 +491,14 @@ extension WiltedMacModel {
 
 #if canImport(WiltedProducer)
     private func performPlaybackStart(for displayEpisode: WiltedMacEpisode, isLarderIntent: Bool) {
+        if isCloudLarderEpisode(displayEpisode.id) {
+            guard canPlayEpisode(displayEpisode) else {
+                playbackError = WiltedMacPlaybackCopy.notReady
+                return
+            }
+            startCloudPlayback(displayEpisode, isLarderIntent: isLarderIntent)
+            return
+        }
         guard let episode = backingEpisode(for: displayEpisode) else {
             playbackError = "This episode's saved audio is unavailable."
             return
@@ -595,6 +603,10 @@ extension WiltedMacModel {
 
     func removeEpisodeFromUpNext(_ episodeID: String) {
 #if canImport(WiltedProducer)
+        if isCloudLarderEpisode(episodeID) {
+            removeCloudLarderEpisode(episodeID)
+            return
+        }
         if let episode = episodes.first(where: { $0.id == episodeID }), !episode.isAudiobook {
             finishEpisodes([episode])
             return

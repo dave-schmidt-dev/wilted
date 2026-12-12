@@ -8,7 +8,7 @@ extension LibraryAppModel {
     var preparedIDs: (offered: Set<ItemID>, onPhone: Set<ItemID>) {
         let inFlight = Set(media.filter { $0.value.isInFlight }.keys)
         let onPhone = Set(media.filter { $0.value == .onPhone }.keys)
-        return (readyOffers.union(inFlight), onPhone)
+        return (readyOffers.union(cloudReadyItemIDs).union(inFlight), onPhone)
     }
 
     /// List and detail share the retained snapshot's effective media projection.
@@ -23,7 +23,7 @@ extension LibraryAppModel {
             // Preserve cancellation/progress for actual live transfers without admitting
             // newly observed offers while the last completed display is retained.
             let inFlight = Set(media.filter { $0.value.isInFlight }.keys)
-            offered = Set(retained.map(\.id)).union(inFlight)
+            offered = Set(retained.map(\.id)).union(inFlight).union(cloudReadyItemIDs)
         } else {
             offered = prepared.offered.union(cachedDisplayIDs)
         }
@@ -62,6 +62,8 @@ extension LibraryAppModel {
                     || (liveOnPhone.contains(row.id) && !row.memberIDs.contains(where: shownMembers.contains)))
             }
             onPhone.formUnion(liveOnPhone)
+            let retainedIDs = Set(rows.map(\.id))
+            rows += cloudSupplementalRows.filter { !retainedIDs.contains($0.id) }
         }
         if listOrder == .mac {
             var queueIndices: [ItemID: Int] = [:]

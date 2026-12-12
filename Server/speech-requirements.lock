@@ -1,0 +1,8 @@
+imageio-ffmpeg==0.8.2 \
+    --hash=sha256:4749aa8d7c46c0c194373e97d0dba0b8cee66cd1c4fcea84a91ac37d46f79dc1
+numpy==2.5.5 \
+    --hash=sha256:704d819265e5d1064d932968e9ee85fff2103ccc78c05b878c06943ba27b8507
+sherpa-onnx==2.0.4 \
+    --hash=sha256:7b36dccf08068325026bd5424213c531620a2439b0e3486d8846e21a024d7210
+sherpa-onnx-core==2.0.4 \
+    --hash=sha256:085a997fd0d12f1b0dcc98c72dfeed8127be31d88399fb28122c524cb4585698

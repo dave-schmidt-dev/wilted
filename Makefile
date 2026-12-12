@@ -1,4 +1,4 @@
-.PHONY: validate validate-inner native-meta native native-mac-unit native-ios-unit native-ios-appintents-27 native-ui lint deadcode file-size check-fast install-hooks worktree-setup install install-walkthrough app-icon ad-corpus ad-corpus-adopt ad-feedback-drafts ad-feedback-weekly ad-feedback-mark-handled retention-report retention-apply retention-install prepare-cloud-runtime
+.PHONY: validate validate-inner native-meta native native-mac-unit native-ios-unit native-ios-appintents-27 native-ui lint deadcode file-size check-fast install-hooks worktree-setup install install-walkthrough app-icon ad-corpus ad-corpus-adopt ad-feedback-drafts ad-feedback-weekly ad-feedback-mark-handled retention-report retention-apply retention-install prepare-cloud-runtime prepare-cloud-speech-assets
 
 # The runtime venv every target shares (Producer/Runtime/Makefile pins the same path).
 export UV_PROJECT_ENVIRONMENT := $(CURDIR)/Producer/Runtime/.venv
@@ -22,6 +22,14 @@ check-fast: file-size lint deadcode
 # offline cloud authorization tests. Nothing downloads during normal gates.
 prepare-cloud-runtime:
 	@python3 scripts/prepare-cloud-runtime.py
+
+# Explicitly fetches the locked Linux speech model/wheels and synthesizes the
+# fixed offline fixture with an already-installed macOS voice. Gates never run it.
+prepare-cloud-speech-assets:
+	@python3 -B scripts/prepare-cloud-model.py
+	@python3 -B scripts/prepare-cloud-dependencies.py
+	@python3 -B scripts/prepare-cloud-fixture.py
+	@python3 -B scripts/prepare-cloud-speech.py --verify
 
 install-hooks:
 	@$(MAKE) -C Producer/Runtime install-hooks

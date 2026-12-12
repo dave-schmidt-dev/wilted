@@ -124,6 +124,10 @@ extension WiltedMacModel {
         guard let playback, playback.itemID?.rawValue == entry.itemID,
               playback.revisionID?.rawValue == entry.revisionID else { return }
         do {
+            if let itemID = playback.itemID, let revisionID = playback.revisionID,
+               isCloudPlaybackRevision(itemID, revisionID) {
+                try await persistCloudPlaybackProgress(for: playback)
+            }
             try await playback.checkpoint()
         } catch {
             Self.playbackLog.error(

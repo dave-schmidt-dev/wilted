@@ -211,6 +211,9 @@ extension WiltedMacModel {
                 resetting: invalidatedIDs.subtracting(forcedRedownloadIDs)
             )
             startupState = .ready
+            if cloudDelivery != nil || cloudDeliveryFactory != nil {
+                trackSubscriptionWrite { [weak self] in await self?.restoreCloudLarderIfOwned() }
+            }
             // The query restored at launch could not search transcripts before the store existed.
             scheduleTranscriptSearch()
             // After `.ready`: the summary is observed state, so a slow, failed

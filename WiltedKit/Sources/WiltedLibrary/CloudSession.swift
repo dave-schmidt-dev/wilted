@@ -1,4 +1,5 @@
 import Foundation
+import WiltedDomain
 
 /// The same signed adapter used by the authority coordinator and offline tests.
 public struct CloudSession: PreparationAuthorityTransport, Sendable {
@@ -62,6 +63,38 @@ public struct CloudSession: PreparationAuthorityTransport, Sendable {
         try await sendDeviceAction(scope: scope, route: "/v1/devices/revoke", body: body)
     }
 
+    /// Reads one typed page of the owner-scoped supplemental catalog.
+    public func fetchCatalogPage(scope: PreparationAuthorityScope, afterSequence: Int64,
+                                 snapshotSequence: Int64? = nil,
+                                 afterEpisodeID: String? = nil) async throws -> CloudCatalogPage {
+        try await CloudLibraryClient(session: self).catalogPage(
+            scope: scope, afterSequence: afterSequence,
+            snapshotSequence: snapshotSequence, afterEpisodeID: afterEpisodeID
+        )
+    }
+
+    /// Reads one bounded signed byte range for a specific immutable revision.
+    public func fetchMediaRange(scope: PreparationAuthorityScope, entryID: WiltedDomain.ItemID,
+                                descriptor: CloudRevisionDescriptor, start: Int64, end: Int64,
+                                allowIdentityRefresh: Bool = true) async throws -> CloudMediaRangeResponse {
+        try await CloudLibraryClient(session: self).mediaRange(
+            scope: scope, entryID: entryID, descriptor: descriptor,
+            start: start, end: end, allowIdentityRefresh: allowIdentityRefresh
+        )
+    }
+
+    /// Submits one durable listener intent for an exact item and revision.
+    public func submitListenerIntent(_ intent: CloudListenerIntent,
+                                     scope: PreparationAuthorityScope) async throws -> CloudIntentReceipt {
+        try await CloudLibraryClient(session: self).submit(intent, using: scope)
+    }
+
+    /// Reads one bounded page of durable listener receipts.
+    public func fetchReceipts(scope: PreparationAuthorityScope,
+                              afterSequence: Int64) async throws -> CloudReceiptPage {
+        try await CloudLibraryClient(session: self).receipts(scope: scope, afterSequence: afterSequence)
+    }
+
     private func sendDeviceAction(scope: PreparationAuthorityScope, route: String, body: Data) async throws {
         let response = try await exchange(scope: scope, route: route, body: body)
         guard response.status == 200 else { throw CloudSessionError.rejectedStatus(response.status) }
@@ -77,7 +110,8 @@ public struct CloudSession: PreparationAuthorityTransport, Sendable {
         }
     }
 
-    func exchange(scope: PreparationAuthorityScope, route: String, body: Data) async throws -> CloudHTTPResponse {
+    func exchange(scope: PreparationAuthorityScope, route: String, body: Data,
+                  byteRange: String? = nil, allowIdentityRefresh: Bool = false) async throws -> CloudHTTPResponse {
         guard mode == .synthetic else { throw CloudSessionError.disabledInLocalMode }
         guard !body.isEmpty, body.count <= 2_000_000 else { throw CloudSessionError.rejectedOperation }
         guard CloudDeviceProof.validRoute(route) else { throw CloudSessionError.rejectedOperation }
@@ -92,17 +126,37 @@ public struct CloudSession: PreparationAuthorityTransport, Sendable {
         } catch {
             throw CloudSessionError.invalidIdentityToken
         }
-        let proof = try CloudDeviceProof.sign(scope: scope, route: route, body: body, keyStore: keyStore)
+        let normalizedRange = try CloudDeviceProof.canonicalRange(byteRange)
+        let request = try signedRequest(scope: scope, route: route, body: body,
+                                        byteRange: normalizedRange, token: token)
+        let response = try await transport.send(request)
+        guard allowIdentityRefresh, route == "/v1/media", response.status == 401 else { return response }
+        let refreshed: String?
+        do { refreshed = try await identityTokenStore.refreshIdentityToken() }
+        catch { throw CloudSessionError.invalidIdentityToken }
+        guard let refreshed, Self.validToken(refreshed) else { return response }
+        let retry = try signedRequest(scope: scope, route: route, body: body,
+                                      byteRange: normalizedRange, token: refreshed)
+        let retried = try await transport.send(retry)
+        return CloudHTTPResponse(status: retried.status, body: retried.body,
+                                 headers: retried.headers, identityRefreshUsed: true)
+    }
+
+    private func signedRequest(scope: PreparationAuthorityScope, route: String, body: Data,
+                               byteRange: String, token: String) throws -> CloudHTTPRequest {
+        let range = byteRange == "-" ? nil : byteRange
+        let proof = try CloudDeviceProof.sign(scope: scope, route: route, body: body,
+                                              keyStore: keyStore, byteRange: range)
         let proofHeader = try proof.headerValue()
-        let headers = [
+        var headers = [
             CloudHeader(name: "authorization", value: "Bearer \(token)"),
             CloudHeader(name: "content-type", value: "application/json"),
             CloudHeader(name: "x-wilted-device-id", value: keyStore.deviceID),
             CloudHeader(name: "x-wilted-proof", value: proofHeader),
         ]
-        let request = CloudHTTPRequest(method: "POST", origin: CloudDeviceProof.origin,
-                                       path: route, headers: headers, body: body)
-        return try await transport.send(request)
+        if let range { headers.append(CloudHeader(name: "range", value: range)) }
+        return CloudHTTPRequest(method: "POST", origin: CloudDeviceProof.origin,
+                                path: route, headers: headers, body: body)
     }
 
     private func validate(reply: PreparationAuthorityReply, request: PreparationAuthorityRequest) throws {
