@@ -135,6 +135,7 @@ extension WiltedMacSettingsView {
             WiltedMacReportsCard(model: model, location: location, policyBoard: feedPolicyBoard)
         case .devices:
             syncCard
+            WiltedMacCloudSettingsView(model: model)
         case .about:
             WiltedMacLifetimeStatisticsCard(model: model)
         case .toolsAndModels:

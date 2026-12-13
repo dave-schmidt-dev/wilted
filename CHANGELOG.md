@@ -7,9 +7,11 @@ All notable changes to this project are documented in this file.
 ### Added
 
 - Add an explicit synthetic cloud session and offline Swift-to-Python authorization path with scoped device proofs, owner-approved enrollment, rotation, revocation, and replay checks. Local mode stays offline; live sign-in and deployment remain disabled.
+- Add injected synthetic Settings controls for per-feed consent, optional fixed sponsor labels, handoff retry and acknowledged return, with cached versus verified ownership status on iPhone.
 - Add an injectable public HTTPS fetch boundary with per-feed and per-asset origins, pinned public DNS, verified TLS, redirect rechecks, bounded downloads, and streaming media output.
 - Prepare synthetic podcasts on Linux with pinned Parakeet and FFmpeg assets. Fixed test labels exercise sponsor removal without contacting a live provider.
 - In isolated test libraries, opt one public feed into cloud preparation. Download verified episodes on demand on Mac and iPhone, keep listening offline, and carry the exact playback position and saved decisions back to Local.
+- Add a fixed offline-only pilot evaluator, inert bounded template, and recovery runbook. Its simulation can never authorize live activity.
 
 ### Changed
 

@@ -33,7 +33,9 @@ struct LibrarySettingsView: View {
                             }
                         case .storage: storageCard
                         case .reports: LibrarySettingsBulletinsCard(model: model)
-                        case .devices: devicesCard
+                        case .devices:
+                            devicesCard
+                            LibraryCloudSettingsView(model: model)
                         case .about: aboutCard
                         }
                     }

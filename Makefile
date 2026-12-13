@@ -1,4 +1,4 @@
-.PHONY: validate validate-inner native-meta native native-mac-unit native-ios-unit native-ios-appintents-27 native-ui lint deadcode file-size check-fast install-hooks worktree-setup install install-walkthrough app-icon ad-corpus ad-corpus-adopt ad-feedback-drafts ad-feedback-weekly ad-feedback-mark-handled retention-report retention-apply retention-install prepare-cloud-runtime prepare-cloud-speech-assets
+.PHONY: validate validate-inner native-meta native native-mac-unit native-ios-unit native-ios-appintents-27 native-ui lint deadcode file-size check-fast install-hooks worktree-setup install install-walkthrough app-icon ad-corpus ad-corpus-adopt ad-feedback-drafts ad-feedback-weekly ad-feedback-mark-handled retention-report retention-apply retention-install prepare-cloud-runtime prepare-cloud-speech-assets pilot-dry-run
 
 # The runtime venv every target shares (Producer/Runtime/Makefile pins the same path).
 export UV_PROJECT_ENVIRONMENT := $(CURDIR)/Producer/Runtime/.venv
@@ -30,6 +30,11 @@ prepare-cloud-speech-assets:
 	@python3 -B scripts/prepare-cloud-dependencies.py
 	@python3 -B scripts/prepare-cloud-fixture.py
 	@python3 -B scripts/prepare-cloud-speech.py --verify
+
+# Evaluates Wilted's fixed built-in offline inventory only. Never provisions,
+# deploys, contacts services, or runs as part of a build or validation gate.
+pilot-dry-run:
+	@python3 -B Server/deploy.py
 
 install-hooks:
 	@$(MAKE) -C Producer/Runtime install-hooks

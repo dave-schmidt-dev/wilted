@@ -136,6 +136,80 @@ final class PreparationAuthorityTests: XCTestCase {
         }
     }
 
+    func testLegacyConsentFieldsStayAbsentAndPreserveFixtureDigest() throws {
+        let fixture = try loadFixture()
+        let value = try XCTUnwrap(fixture["emptyFeedSnapshot"])
+        let snapshot = try JSONDecoder().decode(PreparationAuthoritySnapshot.self,
+                                                from: JSONSerialization.data(withJSONObject: value))
+        XCTAssertEqual(snapshot.digest, "sha256:f716e1ce73ecd12003459793354d5b7f2ca0462daaafdfb233d5e9bafcb29d43")
+        let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: snapshot.wireData()) as? [String: Any])
+        let records = try XCTUnwrap(wire["records"] as? [[String: Any]])
+        let policy = try XCTUnwrap(records.first(where: { $0["kind"] as? String == "policy" })?["policy"] as? [String: Any])
+        for key in ["adFree", "removeSelfPromotion", "cloudLabellingApproved", "cloudLabelProvider"] {
+            XCTAssertNil(policy[key], "legacy wire unexpectedly gained \(key)")
+        }
+    }
+
+    func testFixtureConsentRoundTripsAndSurvivesSnapshotRebinding() throws {
+        let scope = try PreparationAuthorityScope(ownerID: "owner-a", projectID: "project-a",
+                                                  producerID: "mac-a", feedID: "feed-a", epoch: 0)
+        let policy = try PreparationAuthorityPolicy(
+            autoKeep: true, autoDownload: false, autoPrepare: true, keptLimit: 50, removeAds: true,
+            timezone: "UTC", offPeakStartMinute: nil, offPeakEndMinute: nil,
+            adFree: false, removeSelfPromotion: false,
+            cloudLabellingApproved: true, cloudLabelProvider: "fixture"
+        )
+        let snapshot = try PreparationAuthoritySnapshot(scope: scope, records: [
+            .cursor(try PreparationAuthorityCursor(sequence: 0, tokenDigest: nil)), .policy(policy),
+        ])
+        let decoded = try JSONDecoder().decode(PreparationAuthoritySnapshot.self, from: snapshot.wireData())
+        XCTAssertEqual(decoded, snapshot)
+        let rebound = try decoded.rebinding(to: scope.advancingEpoch())
+        let reboundPolicy = try XCTUnwrap(rebound.records.first(where: { $0.kind == .policy })?.policy)
+        XCTAssertEqual(reboundPolicy.adFree, false)
+        XCTAssertEqual(reboundPolicy.removeSelfPromotion, false)
+        XCTAssertEqual(reboundPolicy.cloudLabellingApproved, true)
+        XCTAssertEqual(reboundPolicy.cloudLabelProvider, "fixture")
+    }
+
+    func testFixtureConsentRejectsMissingContradictoryOrUnapprovedValues() throws {
+        let base: [String: Any] = [
+            "autoKeep": true, "autoDownload": false, "autoPrepare": true, "keptLimit": 50,
+            "removeAds": true, "timezone": "UTC",
+        ]
+        let invalid: [[String: Any]] = [
+            base.merging(["cloudLabelProvider": "fixture"]) { _, new in new },
+            base.merging(["cloudLabellingApproved": true, "adFree": false]) { _, new in new },
+            base.merging(["cloudLabellingApproved": true, "adFree": true,
+                          "cloudLabelProvider": "fixture"]) { _, new in new },
+            base.merging(["cloudLabellingApproved": true, "adFree": false,
+                          "cloudLabelProvider": "other"]) { _, new in new },
+            base.merging(["removeSelfPromotion": true, "removeAds": false]) { _, new in new },
+            base.merging(["removeSelfPromotion": true, "adFree": true]) { _, new in new },
+        ]
+        for value in invalid {
+            XCTAssertThrowsError(try JSONDecoder().decode(PreparationAuthorityPolicy.self,
+                                                            from: JSONSerialization.data(withJSONObject: value)))
+        }
+    }
+
+    func testFixtureConsentRejectsWrongTypesAndExplicitNulls() throws {
+        let base: [String: Any] = [
+            "autoKeep": true, "autoDownload": false, "autoPrepare": true, "keptLimit": 50,
+            "removeAds": true, "timezone": "UTC",
+        ]
+        let malformed: [[String: Any]] = [
+            base.merging(["adFree": "false"]) { _, new in new },
+            base.merging(["removeSelfPromotion": NSNull()]) { _, new in new },
+            base.merging(["cloudLabellingApproved": 1]) { _, new in new },
+            base.merging(["cloudLabelProvider": NSNull()]) { _, new in new },
+        ]
+        for value in malformed {
+            XCTAssertThrowsError(try JSONDecoder().decode(PreparationAuthorityPolicy.self,
+                                                            from: JSONSerialization.data(withJSONObject: value)))
+        }
+    }
+
     private func loadSnapshot() throws -> PreparationAuthoritySnapshot {
         let fixture = try loadFixture()
         return try JSONDecoder().decode(PreparationAuthoritySnapshot.self,

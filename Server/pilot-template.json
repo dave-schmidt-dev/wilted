@@ -1,0 +1,78 @@
+{
+  "mode": "offline-simulation-only",
+  "enabled": false,
+  "project": {
+    "scope": "one-private-us-project",
+    "region": "us-central1",
+    "owner_count": 1
+  },
+  "worker": {
+    "count": 1,
+    "platform": "linux/amd64",
+    "runtime": "Cloud Run Jobs",
+    "tasks": 1,
+    "task_concurrency": 1,
+    "build_base_image": "python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
+    "built_image_digest": "missing"
+  },
+  "service": {
+    "platform": "Cloud Run",
+    "role": "API",
+    "visibility": "private"
+  },
+  "scheduler": {
+    "schedule": "hourly-poll",
+    "enabled": false,
+    "authentication": "required",
+    "identity_scope": "single-purpose"
+  },
+  "limits": {
+    "job_lifetime_minutes": 20,
+    "max_attempts": 2
+  },
+  "storage": {
+    "provider": "Cloud Storage",
+    "visibility": "private",
+    "uniform_access": true,
+    "public_access_prevention": true,
+    "generation_checks": true
+  },
+  "media_transfer": {
+    "path": "authenticated-api-only",
+    "public_object_urls": false
+  },
+  "shutdown": {
+    "stop_admission": true,
+    "disable_scheduler": true,
+    "drain_and_fence_work": true,
+    "stop_worker": true,
+    "disable_service_ingress": true,
+    "keep_private_return_channel_until_mac_ack": true,
+    "verify_media_cache_and_receipts_before_disable_ingress": true,
+    "preserve_both_stores_until_reconciled": true,
+    "stop_admission_on_budget_fault": true,
+    "stop_admission_on_recovery_fault": true,
+    "reconcile_into_mac": true,
+    "retain_and_verify_media_and_receipts": true,
+    "owner_only_cleanup": true
+  },
+  "cost_ceiling": {
+    "aggregate_gross_usd": 10,
+    "included_categories": [
+      "storage",
+      "api-egress",
+      "builds",
+      "compute",
+      "speech",
+      "labeling",
+      "retries",
+      "overruns",
+      "aftermath"
+    ],
+    "independent_proof": "missing",
+    "per_service_limits_prove_ceiling": false,
+    "alerts_or_credits_prove_ceiling": false
+  },
+  "old_binary_copied_store_downgrade_proof": "missing",
+  "separate_owner_permission": "missing"
+}

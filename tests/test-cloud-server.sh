@@ -228,7 +228,7 @@ copy_context_file() {
   local -a components
   relative="${source#"$repo_root"/}"
   case "$relative" in
-    Server/*.py|Server/*-requirements.lock|Server/model.lock|Server/NOTICE|\
+    Server/*.py|Server/*-requirements.lock|Server/model.lock|Server/NOTICE|Server/pilot-template.json|\
     Server/tests/*.py|Server/tests/fixtures/authority.json|\
     contracts/fixtures/cloud-parity.json|Server/Dockerfile|Server/Dockerfile.dockerignore) ;;
     *) printf '%s\n' 'error: a non-allowlisted file was requested for the Docker build context.' >&2; return 4 ;;
@@ -252,7 +252,7 @@ copy_context_file() {
   cp "$source" "$destination"
 }
 for source_file in "$repo_root"/Server/*.py "$repo_root"/Server/*-requirements.lock \
-  "$repo_root"/Server/model.lock "$repo_root"/Server/NOTICE \
+  "$repo_root"/Server/model.lock "$repo_root"/Server/NOTICE "$repo_root"/Server/pilot-template.json \
   "$repo_root"/Server/tests/*.py "$repo_root"/Server/tests/fixtures/authority.json \
   "$repo_root"/contracts/fixtures/cloud-parity.json; do
   copy_context_file "$source_file" "${source_file#"$repo_root"/}"

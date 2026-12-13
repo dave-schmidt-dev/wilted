@@ -91,6 +91,9 @@ final class LibraryCloudState: ObservableObject {
     var decisionNotices: [ItemID: String] = [:]
     @Published var notice: String?
     @Published var refreshing = false
+    /// The scope whose catalog passed a live, owner-bound refresh in this process.
+    /// Disk-restored catalogs never populate this value.
+    var livePreparationSettingsScope: PreparationAuthorityScope?
     var refreshQueued = false
     var unreadableJobs = false
     private var hiddenProjection: Set<ItemID>?

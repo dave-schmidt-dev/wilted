@@ -74,83 +74,114 @@ class CloudJourney:
             raise ValueError("invalid journey model")
 
         self._patches = ExitStack()
-        self._case = None
+        self._temporary = None
+        self._pilot = None
         self.service = None
         self.object_reader = None
         self.evidence: dict[str, Any] = {}
         self.scope: dict[str, Any] = {}
+        self._prepared_counts: dict[str, int] = {}
         try:
             from Server import ffmpeg
             from Server.speech_gate import _verified_sample
-
-            pcm = _verified_sample(sample_path)
-            source = self._encode_mp3(pcm, ffmpeg)
-            self._prepare_worker(source, model_dir)
+            from Server.tests import test_jobs
             from Server.api import APIService
             from Server.media import LocalObjectRangeReader
             from Server.tokens import SyntheticTokenVerifier
+            from Server.pilot_fixture import JourneyControls, OneFeedPilot
 
-            store = self._case.harness.store
-            self.scope = self._case.scope
-            # The signed Mac client must enroll the phone through the normal API.
+            pcm = _verified_sample(sample_path)
+            source = self._encode_mp3(pcm, ffmpeg)
+            self._temporary = tempfile.TemporaryDirectory(prefix="wilted-authority-test-cloud-journey-")
+            root = Path(self._temporary.name) / "wilted-authority-test-store"
+            self._patches.enter_context(patch.object(test_jobs, "ASSET_BYTES", source))
+            self._pilot = OneFeedPilot(root, source)
+            store = self._pilot.store
+            self.scope = self._pilot.local_scope
+            # Only the Mac owner key is provisioned. The phone must use the signed enroll route.
             store.provision_synthetic_device(
                 device_id=MAC_DEVICE, owner_id=self.scope["ownerID"], project_id=self.scope["projectID"],
                 public_key=setup["deviceKeys"][MAC_DEVICE], role=_DEVICE_ROLES[MAC_DEVICE],
             )
-            object_root = self._case.root / "job-objects"
+            object_root = root / "job-objects"
             self.object_reader = LocalObjectRangeReader(object_root)
             self.service = APIService(
                 store, SyntheticTokenVerifier(setup["issuerPublicKey"]),
                 project_id=self.scope["projectID"], object_reader=self.object_reader,
                 allow_fixture_provider=True,
             )
+            self._model_dir = model_dir
+            self.controls = JourneyControls(
+                store, self.scope, prepare=self.advance_and_prepare,
+                verify_return=self.verify_returned_local_state,
+            )
+            self.evidence = {
+                "ready": True, "journey": "awaiting-activation", "scope": self.scope,
+                "catalogEmpty": True, "renderCount": 0, "duplicatePoll": False,
+                "revisionCount": 0, "sourceFetchCount": 0,
+            }
         except BaseException:
             self.close()
             raise
 
     def close(self) -> None:
         """Release the synthetic worker store when the bridge reaches EOF."""
-        if self._case is not None:
-            self._case.doCleanups()
-            self._case = None
         self._patches.close()
+        if self._temporary is not None:
+            self._temporary.cleanup()
+            self._temporary = None
 
-    def _prepare_worker(self, source: bytes, model_dir: Path) -> None:
+    def advance_and_prepare(self) -> dict[str, Any]:
+        """Advance the fake clock, poll once plus duplicate, then run the Linux worker."""
         from Server import ffmpeg, render
         from Server.authority_store import SQLiteAuthorityStore
-        from Server.jobs import WorkerService
         from Server.label_policy import LabelPolicy
-        from Server.objects import LocalSyntheticObjectStore
-        from Server.originals import OriginalManager
         from Server.providers import DeterministicFixtureProvider
         from Server.speech import OfflineSpeechEngine
-        from Server.tests import test_jobs, test_lease
-        from Server.tests.test_authority import fixture
-        from Server.tests.test_jobs import WorkerJobTests
-        from Server.tests.test_lease import LeaseTests
-        from Server.leases import LeaseManager
+        from Server.service_access import SERVICE_AUDIENCE, ServiceIdentity
+        from Server.tokens import SyntheticTokenVerifier
+        from Server.auth_fixture import SyntheticIssuer
+        from Server.service_access import ServiceAccess
+        from Server.feed_xml import parse_feed
+        from Server.poll import apply_feed
+        from Server.tests.test_lease import ASSETS
 
-        def approved_fixture() -> dict[str, Any]:
-            value = fixture()
-            records = value["snapshot"]["records"]
-            policy = next(row["policy"] for row in records if row["kind"] == "policy")
-            policy.update(removeAds=True, adFree=False, cloudLabellingApproved=True,
-                          cloudLabelProvider="fixture", removeSelfPromotion=False)
-            return value
-
-        class SingleItemFeed(LeaseTests):
-            def _activate_feed(self, url: str, suffix: str, _item_count: int):
-                return super()._activate_feed(url, suffix, 0)
-
-        self._patches.enter_context(patch.object(test_jobs, "ASSET_BYTES", source))
-        with patch.object(test_lease, "fixture", approved_fixture), \
-                patch.object(test_lease, "LeaseTests", SingleItemFeed):
-            case = WorkerJobTests()
-            case.setUp()
-        self._case = case
-        case.transport.feed_body = (
-            case.feed_body.split(b"</item>", 1)[0] + b"</item></channel></rss>"
-        ).replace(b'length="10"', f'length="{len(source)}"'.encode())
+        if self.controls.state != "preparing":
+            raise ValueError("journey control did not reserve preparation")
+        pilot = self._pilot
+        assert pilot is not None
+        scope = dict(self.scope, epoch=self.scope["epoch"] + 1)
+        _state, _baseline, snapshot_digest = pilot.initialize_active_feed(scope)
+        empty = parse_feed(b"<rss><channel/></rss>", feed_url=pilot.feed_url,
+                           allowed_enclosure_origins=frozenset(ASSETS))
+        baseline = apply_feed(
+            pilot.store, scope, parsed=empty, etag="journey-empty-local-baseline",
+            now=pilot.clock(), expected_snapshot_digest=snapshot_digest,
+        )
+        empty_catalog_count = pilot.store.with_active_scope_transaction(
+            scope, lambda connection, current, _snapshot: connection.execute(
+                "SELECT COUNT(*) AS count FROM feed_catalog WHERE owner_id=? AND project_id=? "
+                "AND feed_id=? AND epoch=?",
+                (current["ownerID"], current["projectID"], current["feedID"], current["epoch"]),
+            ).fetchone()["count"],
+        )
+        if baseline.item_count != 0 or baseline.duplicate_etag or empty_catalog_count != 0:
+            raise ValueError("empty local baseline did not initialize cleanly")
+        pilot.clock.advance_for_poll()
+        issuer = SyntheticIssuer()
+        scheduler = ServiceIdentity("scheduler-journey", "scheduler-journey-service", scope["projectID"])
+        worker = ServiceIdentity("worker-journey", "worker-journey-service", scope["projectID"])
+        access = ServiceAccess(
+            verifier=SyntheticTokenVerifier(issuer.public_key, audience=SERVICE_AUDIENCE),
+            scheduler=scheduler, worker=worker, scope=scope,
+            clock=lambda: int(pilot.clock().timestamp()),
+        )
+        worker_token = issuer.issue(
+            subject=worker.subject, project_id=worker.project_id, principal=worker.principal,
+            audience=SERVICE_AUDIENCE, expires_at=int(pilot.clock().timestamp()) + 1800,
+        )
+        capability = access.authorize_worker(worker_token)
+        case = pilot.worker_case(scope, access, capability)
         print("cloud-journey.progress duplicate-poll.begin", file=sys.stderr, flush=True)
         first_poll, duplicate_poll = case._poll_duplicate()
         if first_poll.duplicate_etag or not duplicate_poll.duplicate_etag:
@@ -181,33 +212,24 @@ class CloudJourney:
                 return result
 
         renderer = MeasuredRenderer(
-            model_dir=model_dir, provider=provider,
-            speech_engine=OfflineSpeechEngine(model_dir),
+            model_dir=self._model_dir, provider=provider,
+            speech_engine=OfflineSpeechEngine(self._model_dir),
             label_policy_for=lambda _scope: LabelPolicy(True, False, False, True, True, True, False),
-            clock=case.harness.clock,
+            clock=pilot.clock,
         )
 
-        def worker(store):
-            objects = LocalSyntheticObjectStore(case.root / "job-objects")
-            leases = LeaseManager(store=store, service_access=case.access, clock=case.harness.clock)
-            originals = OriginalManager(store=store, objects=objects, fetcher=case.fetcher,
-                                        lease_manager=leases, service_access=case.access,
-                                        clock=case.harness.clock)
-            return WorkerService(
-                store=store, object_store=objects, local_objects=objects, lease_manager=leases,
-                originals=originals, service_access=case.access, renderer=renderer,
-                clock=case.harness.clock, allow_fixture_label_provider=True,
-            )
-
         print("cloud-journey.progress worker.begin", file=sys.stderr, flush=True)
-        runner = worker(case.harness.store)
-        result = runner.run_one(case.scope, case.capability, request_id="swift-bridge-first")
-        if result.state != "complete" or not result.revision_id:
-            raise ValueError("linux worker did not publish a ready revision")
-        reopened = SQLiteAuthorityStore.for_synthetic_test_directory(case.harness.root)
-        recovered = worker(reopened)
+        runner = pilot.worker(scope, access, renderer)
+        result = runner.run_one(scope, capability, request_id="swift-bridge-first")
+        print(f"cloud-journey.progress worker.outcome state={result.state}", file=sys.stderr, flush=True)
+        if result.state != "complete":
+            raise ValueError(f"linux worker did not complete: {result.state}")
+        if not result.revision_id:
+            raise ValueError("linux worker completed without a published revision")
+        reopened = SQLiteAuthorityStore.for_synthetic_test_directory(pilot.root)
+        recovered = pilot.worker(scope, access, renderer, store=reopened)
         for request_id in ("swift-bridge-first", "swift-bridge-recovery"):
-            replay = recovered.run_one(case.scope, case.capability, request_id=request_id)
+            replay = recovered.run_one(scope, capability, request_id=request_id)
             if replay.state != "idle":
                 raise ValueError("duplicate worker replay was not idle")
         _, second_duplicate_poll = case._poll_duplicate()
@@ -233,7 +255,7 @@ class CloudJourney:
                 raise ValueError("published media rows are incomplete")
             return dict(revision), ready["prepared_revision_id"], original["object_key"]
 
-        row, ready_revision, original_key = reopened.with_active_scope_transaction(case.scope, inspect)
+        row, ready_revision, original_key = reopened.with_active_scope_transaction(scope, inspect)
         if ready_revision != row["revision_id"] or result.revision_id != row["revision_id"]:
             raise ValueError("ready catalog does not pin the worker revision")
         original_path = case.object_store.path_for(original_key)
@@ -243,9 +265,9 @@ class CloudJourney:
         manifest = json.loads(manifest_json)
         transcript = " ".join(item["text"] for item in manifest["transcript"]).casefold()
         output_digest = hashlib.sha256(output_bytes).hexdigest()
-        source_digest = hashlib.sha256(source).hexdigest()
+        source_digest = hashlib.sha256(pilot.source).hexdigest()
         program_markers = _PROGRAM_MARKERS[self.sponsor_variant]
-        if (original_bytes != source or output_bytes == original_bytes
+        if (original_bytes != pilot.source or output_bytes == original_bytes
                 or row["source_hash"] != "sha256:" + source_digest
                 or len(output_bytes) != row["byte_count"]
                 or output_digest != row["content_hash"].removeprefix("sha256:")
@@ -258,11 +280,30 @@ class CloudJourney:
         if ffmpeg.decode_duration(output_path, media_type="audio/mpeg") != manifest["audio"]["durationSeconds"]:
             raise ValueError("rendered duration does not match the manifest")
 
-        self.scope = case.scope
+        self.scope = scope
+        self._pilot.scope = scope
+        self._pilot.renderer = renderer
+        self._pilot.provider = provider
+        self._pilot.access = access
+        self._pilot.capability = capability
+        self._pilot.case = case
+        self._pilot.reopened = reopened
+        self._pilot.revision_id = row["revision_id"]
+        self._pilot.result_episode_id = result.episode_id
+        self._pilot.last_poll_counts = (pilot.transport.feed_fetch_count,
+                                        pilot.transport.asset_fetch_count)
+        self._prepared_counts = {
+            "sourceFetchCount": pilot.transport.asset_fetch_count,
+            "feedFetchCount": pilot.transport.feed_fetch_count,
+            "renderCount": renderer.calls,
+            "revisionCount": case._revision_count(reopened),
+        }
         self.evidence = {
-            "ready": True, "journey": "complete", "renderCount": renderer.calls,
+            "ready": True, "journey": "prepared", "renderCount": renderer.calls,
             "duplicatePoll": True, "revisionCount": case._revision_count(reopened),
-            "sourceFetchCount": case.transport.asset_fetch_count,
+            "sourceFetchCount": pilot.transport.asset_fetch_count,
+            "feedFetchCount": pilot.transport.feed_fetch_count,
+            "catalogEmpty": False,
             "scope": self.scope,
             "episodeID": result.episode_id, "revisionID": row["revision_id"],
             "manifestSHA256": row["manifest_sha256"], "sha256": output_digest,
@@ -271,6 +312,59 @@ class CloudJourney:
             "sponsorVariant": self.sponsor_variant,
         }
         print("cloud-journey.progress published-and-recovered", file=sys.stderr, flush=True)
+        return dict(self.evidence)
+
+    def verify_returned_local_state(self) -> dict[str, Any]:
+        """Confirm handback left one revision and did not schedule new worker work."""
+        from Server.authority_store import AuthorityRejected
+
+        if self.controls.state != "completing":
+            raise ValueError("journey control did not reserve return verification")
+        pilot = self._pilot
+        assert pilot is not None
+        before = self._prepared_counts
+        try:
+            pilot.case._poll_duplicate()
+        except AuthorityRejected:
+            poll_denied = True
+        else:
+            raise ValueError("scheduler poll was accepted after Local return")
+        try:
+            pilot.worker(pilot.scope, pilot.access, pilot.renderer).run_one(
+                pilot.scope, pilot.capability, request_id="after-local-return-probe",
+            )
+        except AuthorityRejected:
+            worker_denied = True
+        else:
+            raise ValueError("worker was accepted after Local return")
+        actual = self._worker_counts(pilot)
+        if actual != before:
+            raise ValueError("worker activity changed after authority returned local")
+        if not poll_denied or not worker_denied:
+            raise ValueError("post-return scheduler and worker probes were not both denied")
+        self.evidence = dict(self.evidence, journey="complete", returnedLocal=True,
+                             noWorkAfterReturn=True)
+        return {"ready": True, "journey": "complete", "returnedLocal": True,
+                "noWorkAfterReturn": True, **actual}
+
+    @staticmethod
+    def _worker_counts(pilot) -> dict[str, int]:
+        connection = pilot.store._connect()
+        try:
+            revisions = connection.execute(
+                "SELECT COUNT(*) AS count FROM feed_revisions WHERE owner_id=? AND project_id=? "
+                "AND feed_id=? AND epoch=?",
+                (pilot.scope["ownerID"], pilot.scope["projectID"],
+                 pilot.scope["feedID"], pilot.scope["epoch"]),
+            ).fetchone()["count"]
+        finally:
+            connection.close()
+        return {
+            "sourceFetchCount": pilot.transport.asset_fetch_count,
+            "feedFetchCount": pilot.transport.feed_fetch_count,
+            "renderCount": pilot.renderer.calls,
+            "revisionCount": revisions,
+        }
 
     @staticmethod
     def _encode_mp3(pcm: bytes, ffmpeg) -> bytes:

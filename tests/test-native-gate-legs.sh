@@ -157,8 +157,10 @@ for label, output, expected in (("pass", good, 0), ("missing", missing, 1), ("st
 marker_line = next(line.strip() for line in gate.splitlines()
                    if line.strip().startswith("grep -Fq '") and "cloud-journey.passed" in line)
 marker = marker_line.split("grep -Fq '", 1)[1].split("' ", 1)[0]
+legacy = marker.split(" localStart=", 1)[0]
 for label, output, expected in (("complete", marker, 0), ("missing-marker", "", 1),
-                                ("stale-marker", marker.replace("revisionCount=1", "revisionCount=0"), 1)):
+                                ("stale-marker", marker.replace("revisionCount=1", "revisionCount=0"), 1),
+                                ("legacy-marker", legacy, 1)):
     result = subprocess.run(["grep", "-Fq", marker], input=output, text=True, capture_output=True, check=False)
     assert result.returncode == expected, (label, result.returncode, result.stderr)
 print("native.cloud-journey.meta.passed preflight=isolated xctest=positive-negative")

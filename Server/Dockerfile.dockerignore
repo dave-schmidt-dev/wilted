@@ -4,6 +4,7 @@
 !Server/*-requirements.lock
 !Server/model.lock
 !Server/NOTICE
+!Server/pilot-template.json
 !Server/tests/
 !Server/tests/*.py
 !Server/tests/fixtures/

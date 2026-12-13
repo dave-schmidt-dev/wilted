@@ -467,7 +467,7 @@ leg_wiltedkit_tests() {
       fail 'testPublishDecodeFixture was not observed in the XCTest log'
     grep -Eq 'Test Case .*testLinuxParakeetPublishesOneRevisionToPhoneAndMacWithVerifiedRanges.* passed \(' "$tmp_root/wiltedkit-tests.xctest.log" ||
       fail 'combined Linux and Swift cloud journey did not pass in WiltedKit XCTest discovery'
-    grep -Fq 'cloud-journey.passed linuxReady=true journey=complete renderCount=1 duplicatePoll=true revisionCount=1 phoneMacRanges=verified handoff=exact-revision progress=published receipts=durable' "$tmp_root/wiltedkit-tests.xctest.log" ||
+    grep -Fq 'cloud-journey.passed linuxReady=true journey=complete renderCount=1 duplicatePoll=true revisionCount=1 phoneMacRanges=verified handoff=exact-revision progress=published receipts=durable completion=tombstoned receiptReplay=verified phoneRelaunch=verified localStart=verified localTraffic=none phoneEnrolled=owner-signed consentedSnapshot=verified activated=true schedulerAfterActivation=true phoneDownload=deliberate offlinePause=7.25 phoneRelaunchVerified=true macAfterPhone=true returnResponseLost=true returnRecovered=true returnedLocal=true noWorkAfterReturn=true' "$tmp_root/wiltedkit-tests.xctest.log" ||
       fail 'combined Linux and client journey evidence was not observed in WiltedKit XCTest discovery'
   fi
   return "$xctest_status"

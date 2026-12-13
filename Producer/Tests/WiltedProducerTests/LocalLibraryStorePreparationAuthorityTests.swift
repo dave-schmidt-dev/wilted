@@ -6,6 +6,34 @@ import WiltedLibrary
 @testable import WiltedProducer
 
 extension LocalLibraryStoreTests {
+    func testSyntheticFixtureLabelsRequireExplicitOptInAndSyntheticStore() async throws {
+        let url = URL(string: "https://feeds.example.org/authority/fixture-labels.xml")!
+        let feedID = try ItemID.derivePodcastFeed(from: url)
+        let consent = try PreparationAuthorityFeedConsent(
+            ownerConfirmedPublicFeedURL: url, feedID: feedID, episodeIDs: [],
+            globalDefaults: .standard, removeAds: true, timezone: "UTC",
+            offPeakStartMinute: nil, offPeakEndMinute: nil,
+            syntheticFixtureLabelsApproved: true
+        )
+        let root = OwnedTestTemp.root.appendingPathComponent(
+            "wilted-production-label-fence-\(UUID().uuidString.lowercased())", isDirectory: true
+        )
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try LocalLibraryStore(url: root.appendingPathComponent("library.sqlite"))
+        let scope = try PreparationAuthorityScope(
+            ownerID: "owner-test", projectID: "project-test", producerID: "mac-test",
+            feedID: feedID.rawValue, epoch: 0
+        )
+
+        do {
+            _ = try await store.capturePreparationAuthoritySnapshot(scope: scope, consent: consent)
+            XCTFail("fixture-label approval must remain behind the isolated synthetic-store fence")
+        } catch {
+            XCTAssertEqual(error as? PreparationAuthorityError, .activeStoreCannotUseSyntheticTransfer)
+        }
+    }
+
     func testPreparationConsentRejectsPrivateCredentialAndAmbiguousFeeds() throws {
         let feedID = try ItemID(rawValue: "synthetic-public-feed")
         let denied = [
@@ -97,6 +125,38 @@ extension LocalLibraryStoreTests {
             removeAds: true, timezone: "UTC", offPeakStartMinute: nil, offPeakEndMinute: nil
         )
         let snapshot = try await store.capturePreparationAuthoritySnapshot(scope: scope, consent: consent)
+        let defaultPolicy = try XCTUnwrap(snapshot.records.first(where: { $0.kind == .policy })?.policy)
+        XCTAssertNil(defaultPolicy.adFree)
+        XCTAssertNil(defaultPolicy.removeSelfPromotion)
+        XCTAssertNil(defaultPolicy.cloudLabellingApproved)
+        XCTAssertNil(defaultPolicy.cloudLabelProvider,
+                     "ordinary consent never infers synthetic labels from removeAds")
+
+        let fixtureLabelsConsent = try PreparationAuthorityFeedConsent(
+            ownerConfirmedPublicFeedURL: publicURL, feedID: feed.itemID,
+            episodeIDs: Set(episodes.map(\.itemID)), globalDefaults: .standard,
+            removeAds: true, timezone: "UTC", offPeakStartMinute: nil, offPeakEndMinute: nil,
+            syntheticFixtureLabelsApproved: true
+        )
+        let fixtureLabelsSnapshot = try await store.capturePreparationAuthoritySnapshot(
+            scope: scope, consent: fixtureLabelsConsent
+        )
+        let fixtureLabelsPolicy = try XCTUnwrap(
+            fixtureLabelsSnapshot.records.first(where: { $0.kind == .policy })?.policy
+        )
+        XCTAssertEqual(fixtureLabelsPolicy.adFree, false)
+        XCTAssertEqual(fixtureLabelsPolicy.removeSelfPromotion, false)
+        XCTAssertEqual(fixtureLabelsPolicy.cloudLabellingApproved, true)
+        XCTAssertEqual(fixtureLabelsPolicy.cloudLabelProvider, "fixture")
+        XCTAssertThrowsError(try PreparationAuthorityFeedConsent(
+            ownerConfirmedPublicFeedURL: publicURL, feedID: feed.itemID,
+            episodeIDs: Set(episodes.map(\.itemID)), globalDefaults: .standard,
+            removeAds: false, timezone: "UTC", offPeakStartMinute: nil, offPeakEndMinute: nil,
+            syntheticFixtureLabelsApproved: true
+        )) { error in
+            XCTAssertEqual(error as? PreparationAuthorityError, .invalidSnapshot)
+        }
+
         let rows = Dictionary(uniqueKeysWithValues: snapshot.records.compactMap { record in
             record.episode.map { ($0.episodeID, $0) }
         })

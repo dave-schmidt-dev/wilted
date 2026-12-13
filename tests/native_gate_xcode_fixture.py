@@ -230,7 +230,7 @@ run_package_xctest_bundles() {
  printf '%s\\n' 'testFixtureManifestPinsAllAuthoritativeCopies' 'testPublishDecodeFixture' >"$3"
  if [[ "$1" == WiltedKit ]]; then
   printf '%s\n' "Test Case '-[WiltedKitTests.CloudCatalogInteropTests testLinuxParakeetPublishesOneRevisionToPhoneAndMacWithVerifiedRanges]' passed (0.100 seconds)." >>"$3"
-  printf '%s\n' 'cloud-journey.passed linuxReady=true journey=complete renderCount=1 duplicatePoll=true revisionCount=1 phoneMacRanges=verified handoff=exact-revision progress=published receipts=durable' >>"$3"
+  printf '%s\n' 'cloud-journey.passed linuxReady=true journey=complete renderCount=1 duplicatePoll=true revisionCount=1 phoneMacRanges=verified handoff=exact-revision progress=published receipts=durable completion=tombstoned receiptReplay=verified phoneRelaunch=verified localStart=verified localTraffic=none phoneEnrolled=owner-signed consentedSnapshot=verified activated=true schedulerAfterActivation=true phoneDownload=deliberate offlinePause=7.25 phoneRelaunchVerified=true macAfterPhone=true returnResponseLost=true returnRecovered=true returnedLocal=true noWorkAfterReturn=true' >>"$3"
  fi
  cat "${FAKE_XCTEST_LOG:-$FAKE_REPO/real-audio-pass.log}" >>"$3"
  return "$FAKE_XCTEST_STATUS"

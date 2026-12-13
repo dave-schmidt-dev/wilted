@@ -21,6 +21,12 @@ struct WiltedMacCloudDownloadProgress: Equatable, Sendable {
     var totalBytes: Int64
 }
 
+struct WiltedMacCloudPreparationSettingsProof: Equatable, Sendable {
+    let scope: PreparationAuthorityScope
+    let journalID: String
+    let generation: Int64
+}
+
 struct WiltedMacCloudState {
     var delivery: CloudDelivery?
     var deliveryFactory: (@Sendable (PreparationAuthorityScope) -> CloudDelivery?)?
@@ -39,6 +45,15 @@ struct WiltedMacCloudState {
     var handbackSnapshot: CloudHandbackSnapshot?
     var handbackAuthority: PreparationAuthoritySnapshot?
     var uncachedHandbackIDs: Set<String> = []
+    var preparationSettingsSummary = CloudPreparationSettingsSummary(
+        phase: .checking
+    )
+    var preparationSettingsIsChecking = false
+    var preparationSettingsInjection: WiltedMacCloudSettingsInjection?
+    var preparationSettingsFailure: String?
+    var preparationSettingsCurrentFeedID: ItemID?
+    var preparationSettingsCurrentScope: PreparationAuthorityScope?
+    var preparationSettingsVerifiedAuthority: WiltedMacCloudPreparationSettingsProof?
 }
 
 actor WiltedMacCloudHandbackCapture {

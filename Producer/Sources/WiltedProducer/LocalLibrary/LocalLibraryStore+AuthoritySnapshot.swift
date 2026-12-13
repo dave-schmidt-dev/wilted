@@ -16,6 +16,7 @@ public struct PreparationAuthorityFeedConsent: Sendable {
     public let episodeIDs: Set<ItemID>
     public let globalDefaults: FeedAutomationGlobalDefaults
     public let removeAds: Bool
+    public let syntheticFixtureLabelsApproved: Bool
     public let timezone: String
     public let offPeakStartMinute: Int?
     public let offPeakEndMinute: Int?
@@ -23,16 +24,21 @@ public struct PreparationAuthorityFeedConsent: Sendable {
     public init(
         ownerConfirmedPublicFeedURL: URL, feedID: ItemID, episodeIDs: Set<ItemID>,
         globalDefaults: FeedAutomationGlobalDefaults, removeAds: Bool, timezone: String,
-        offPeakStartMinute: Int?, offPeakEndMinute: Int?
+        offPeakStartMinute: Int?, offPeakEndMinute: Int?,
+        syntheticFixtureLabelsApproved: Bool = false
     ) throws {
         guard Self.isPublicHTTPSFeed(ownerConfirmedPublicFeedURL) else {
             throw PreparationAuthorityError.invalidScope
+        }
+        guard !syntheticFixtureLabelsApproved || removeAds else {
+            throw PreparationAuthorityError.invalidSnapshot
         }
         self.feedID = feedID
         self.publicFeedURL = ownerConfirmedPublicFeedURL
         self.episodeIDs = episodeIDs
         self.globalDefaults = globalDefaults
         self.removeAds = removeAds
+        self.syntheticFixtureLabelsApproved = syntheticFixtureLabelsApproved
         self.timezone = timezone
         self.offPeakStartMinute = offPeakStartMinute
         self.offPeakEndMinute = offPeakEndMinute
@@ -122,6 +128,10 @@ extension LocalLibraryStore {
         let journalStore = try PreparationAuthorityJournalStore(
             libraryURL: url, feedID: consent.feedID.rawValue, environment: preparationAuthorityEnvironment
         )
+        if consent.syntheticFixtureLabelsApproved,
+           try journalStore.requireLocalAdmissionIfProductionStore() {
+            throw PreparationAuthorityError.activeStoreCannotUseSyntheticTransfer
+        }
         let priorSupplement = try journalStore.supplementalSnapshotForOptInCapture()
         if let priorSupplement {
             try priorSupplement.validate()
@@ -326,7 +336,11 @@ extension LocalLibraryStore {
             autoKeep: effective.autoKeep, autoDownload: effective.autoDownload,
             autoPrepare: effective.autoPrepare, keptLimit: effective.keptLimit,
             removeAds: consent.removeAds, timezone: consent.timezone,
-            offPeakStartMinute: consent.offPeakStartMinute, offPeakEndMinute: consent.offPeakEndMinute
+            offPeakStartMinute: consent.offPeakStartMinute, offPeakEndMinute: consent.offPeakEndMinute,
+            adFree: consent.syntheticFixtureLabelsApproved ? false : nil,
+            removeSelfPromotion: consent.syntheticFixtureLabelsApproved ? false : nil,
+            cloudLabellingApproved: consent.syntheticFixtureLabelsApproved ? true : nil,
+            cloudLabelProvider: consent.syntheticFixtureLabelsApproved ? "fixture" : nil
         ))
     }
 

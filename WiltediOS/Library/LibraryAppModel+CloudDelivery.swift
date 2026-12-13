@@ -6,6 +6,7 @@ extension LibraryAppModel {
     /// Restores the scoped cloud projection from local disk. This path never contacts the cloud
     /// service, so verified audio remains available after a relaunch without connectivity.
     func restoreCloudLarderFromDisk() async {
+        cloudState.livePreparationSettingsScope = nil
         guard let delivery = cloudState.delivery, let binding = cloudState.ownerBinding,
               let cache = cloudState.mediaCache, cloudState.isInjected else {
             clearCloudHostProjection()
@@ -59,6 +60,7 @@ extension LibraryAppModel {
         guard let delivery = cloudState.delivery, let binding = cloudState.ownerBinding,
               cloudState.isBound(to: binding.libraryOwnerToken, delivery: delivery),
               binding.scope == delivery.scope else { clearCloudHostProjection(); return }
+        cloudState.livePreparationSettingsScope = nil
         cloudState.refreshing = true
         defer {
             cloudState.refreshing = false
@@ -76,39 +78,102 @@ extension LibraryAppModel {
         guard let context = await cloudHostContext(requireVerifiedOwner: true),
               cloudState.isBound(to: context.ownerToken, delivery: delivery),
               binding.scope == delivery.scope else { return }
+        let noticeAtStart = cloudState.notice
+        var observedLiveCatalog: CloudCatalogSnapshot?
         do {
             let prior = cloudState.catalog
             let updated = try await delivery.refreshCatalog()
             guard updated.scope == binding.scope,
                   await cloudHostContextIsCurrent(context, requireVerifiedOwner: true) else { return }
+            cloudState.livePreparationSettingsScope = binding.scope
             cloudState.catalog = updated
+            observedLiveCatalog = updated
             updateCloudDurations(updated)
             await applyCloudCatalogChanges(from: prior, to: updated, context: context)
-            guard await cloudHostContextIsCurrent(context, requireVerifiedOwner: true) else { return }
+            guard await liveCloudSettingsCatalogIsCurrent(
+                updated, binding: binding, delivery: delivery, context: context
+            ) else {
+                cloudState.livePreparationSettingsScope = nil
+                return
+            }
             rebuildRows()
             await refreshCloudMediaFromCache(context: context)
-            guard await cloudHostContextIsCurrent(context, requireVerifiedOwner: true) else { return }
+            guard await liveCloudSettingsCatalogIsCurrent(
+                updated, binding: binding, delivery: delivery, context: context
+            ) else {
+                cloudState.livePreparationSettingsScope = nil
+                return
+            }
 
             let intents = try await delivery.pendingIntents()
-            guard await cloudHostContextIsCurrent(context, requireVerifiedOwner: true) else { return }
+            guard await liveCloudSettingsCatalogIsCurrent(
+                updated, binding: binding, delivery: delivery, context: context
+            ) else {
+                cloudState.livePreparationSettingsScope = nil
+                return
+            }
             cloudState.replacePendingIntents(intents)
             applyCloudReceipts(Array(cloudState.receipts.values))
             let delivered = try await delivery.deliverPendingIntents()
-            guard await cloudHostContextIsCurrent(context, requireVerifiedOwner: true) else { return }
+            guard await liveCloudSettingsCatalogIsCurrent(
+                updated, binding: binding, delivery: delivery, context: context
+            ) else {
+                cloudState.livePreparationSettingsScope = nil
+                return
+            }
             applyCloudReceipts(delivered)
             let receipts = try await delivery.refreshReceipts()
             guard receipts.scope == binding.scope,
-                  await cloudHostContextIsCurrent(context, requireVerifiedOwner: true) else { return }
+                  await liveCloudSettingsCatalogIsCurrent(
+                    updated, binding: binding, delivery: delivery, context: context
+                  ) else {
+                cloudState.livePreparationSettingsScope = nil
+                return
+            }
             applyCloudReceipts(receipts.receipts)
             rebuildRows()
             cloudState.notice = nil
             resumeCloudDownloadJobs()
         } catch is CancellationError {
+            if !(await liveCloudSettingsCatalogIsCurrent(
+                observedLiveCatalog, binding: binding, delivery: delivery, context: context
+            )) {
+                cloudState.livePreparationSettingsScope = nil
+            }
             return
         } catch {
-            cloudState.notice = "Cloud episodes could not be refreshed. Downloaded audio stays available offline."
+            let catalogStillCurrent = await liveCloudSettingsCatalogIsCurrent(
+                observedLiveCatalog, binding: binding, delivery: delivery, context: context
+            )
+            if !catalogStillCurrent {
+                cloudState.livePreparationSettingsScope = nil
+            }
+            // Keep a more specific failure raised during this refresh, such as a failed media withdrawal.
+            if cloudState.notice == nil || cloudState.notice == noticeAtStart {
+                cloudState.notice = catalogStillCurrent
+                    ? "Cloud status was refreshed, but episode action status may be out of date. Try refreshing again."
+                    : "Cloud episodes could not be refreshed. Downloaded audio stays available offline."
+            }
             rebuildRows()
         }
+    }
+
+    private func liveCloudSettingsCatalogIsCurrent(
+        _ observedCatalog: CloudCatalogSnapshot?,
+        binding: LibraryCloudOwnerBinding,
+        delivery: CloudDelivery,
+        context: LibraryMediaContext
+    ) async -> Bool {
+        guard let observedCatalog,
+              observedCatalog.scope == binding.scope,
+              binding.scope == delivery.scope,
+              cloudState.livePreparationSettingsScope == binding.scope,
+              cloudState.catalog == observedCatalog,
+              cloudState.ownerBinding == binding,
+              cloudState.isBound(to: binding.libraryOwnerToken, delivery: delivery),
+              context.ownerToken == binding.libraryOwnerToken,
+              !accountQuarantined else { return false }
+        return await cloudHostContextIsCurrent(context, requireVerifiedOwner: true)
     }
 
     /// Admission for local cloud state compares the saved owner binding at every async boundary.
@@ -148,6 +213,7 @@ extension LibraryAppModel {
             media[entryID] = nil
         }
         cloudState.catalog = nil
+        cloudState.livePreparationSettingsScope = nil
         cloudState.downloadJobs = [:]
         cloudState.replacePendingIntents([])
         cloudState.receipts = [:]

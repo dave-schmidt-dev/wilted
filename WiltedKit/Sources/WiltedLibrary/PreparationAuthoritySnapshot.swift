@@ -128,23 +128,37 @@ public struct PreparationAuthorityPolicy: Codable, Equatable, Sendable {
     public let timezone: String
     public let offPeakStartMinute: Int?
     public let offPeakEndMinute: Int?
+    public let adFree: Bool?
+    public let removeSelfPromotion: Bool?
+    public let cloudLabellingApproved: Bool?
+    public let cloudLabelProvider: String?
 
     public init(autoKeep: Bool, autoDownload: Bool, autoPrepare: Bool, keptLimit: Int?, removeAds: Bool,
-                timezone: String, offPeakStartMinute: Int?, offPeakEndMinute: Int?) throws {
+                timezone: String, offPeakStartMinute: Int?, offPeakEndMinute: Int?,
+                adFree: Bool? = nil, removeSelfPromotion: Bool? = nil,
+                cloudLabellingApproved: Bool? = nil, cloudLabelProvider: String? = nil) throws {
         guard (keptLimit.map { (1...100_000).contains($0) } ?? true),
               timezone.utf8.count <= 128, !timezone.isEmpty,
               !timezone.unicodeScalars.contains(where: Self.isControl),
               [offPeakStartMinute, offPeakEndMinute].allSatisfy({ $0.map { (0..<1_440).contains($0) } ?? true }),
-              (offPeakStartMinute == nil) == (offPeakEndMinute == nil) else {
+              (offPeakStartMinute == nil) == (offPeakEndMinute == nil),
+              (removeSelfPromotion != true || (removeAds && adFree != true)),
+              (cloudLabelProvider == nil || cloudLabelProvider == "fixture"),
+              (cloudLabelProvider == nil || cloudLabellingApproved == true),
+              (cloudLabellingApproved != true || (removeAds && adFree == false
+                                                   && cloudLabelProvider == "fixture")) else {
             throw PreparationAuthorityError.invalidSnapshot
         }
         self.autoKeep = autoKeep; self.autoDownload = autoDownload; self.autoPrepare = autoPrepare
         self.keptLimit = keptLimit; self.removeAds = removeAds; self.timezone = timezone
         self.offPeakStartMinute = offPeakStartMinute; self.offPeakEndMinute = offPeakEndMinute
+        self.adFree = adFree; self.removeSelfPromotion = removeSelfPromotion
+        self.cloudLabellingApproved = cloudLabellingApproved; self.cloudLabelProvider = cloudLabelProvider
     }
 
     private enum CodingKeys: String, CodingKey {
         case autoKeep, autoDownload, autoPrepare, keptLimit, removeAds, timezone, offPeakStartMinute, offPeakEndMinute
+        case adFree, removeSelfPromotion, cloudLabellingApproved, cloudLabelProvider
     }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -156,10 +170,26 @@ public struct PreparationAuthorityPolicy: Codable, Equatable, Sendable {
                           removeAds: values.decode(Bool.self, forKey: .removeAds),
                           timezone: values.decode(String.self, forKey: .timezone),
                           offPeakStartMinute: values.decodeIfPresent(Int.self, forKey: .offPeakStartMinute),
-                          offPeakEndMinute: values.decodeIfPresent(Int.self, forKey: .offPeakEndMinute))
+                          offPeakEndMinute: values.decodeIfPresent(Int.self, forKey: .offPeakEndMinute),
+                          adFree: Self.decodeOptional(Bool.self, from: values, forKey: .adFree),
+                          removeSelfPromotion: Self.decodeOptional(Bool.self, from: values,
+                                                                   forKey: .removeSelfPromotion),
+                          cloudLabellingApproved: Self.decodeOptional(Bool.self, from: values,
+                                                                      forKey: .cloudLabellingApproved),
+                          cloudLabelProvider: Self.decodeOptional(String.self, from: values,
+                                                                  forKey: .cloudLabelProvider))
         } catch let error as PreparationAuthorityError {
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: String(describing: error)))
         }
+    }
+
+    private static func decodeOptional<Value: Decodable>(
+        _ type: Value.Type,
+        from values: KeyedDecodingContainer<CodingKeys>,
+        forKey key: CodingKeys
+    ) throws -> Value? {
+        guard values.contains(key) else { return nil }
+        return try values.decode(Value.self, forKey: key)
     }
 
     private static func isControl(_ scalar: Unicode.Scalar) -> Bool {

@@ -110,7 +110,7 @@ final class CloudOfflineBridge: CloudRequestTransport, @unchecked Sendable {
             try writeFrame(setup)
             let ready = try JSONDecoder().decode(CloudBridgeReady.self,
                                                 from: readFrame(timeout: cloudJourney ? 300 : 120))
-            guard ready.ready, !cloudJourney || ready.journey == "complete" else {
+            guard ready.ready, !cloudJourney || ready.journey == "awaiting-activation" else {
                 throw CloudOfflineBridgeError.runtimeUnavailable
             }
             self.journeyEvidence = ready
@@ -127,6 +127,14 @@ final class CloudOfflineBridge: CloudRequestTransport, @unchecked Sendable {
 
     func send(_ request: CloudHTTPRequest) async throws -> CloudHTTPResponse {
         try await Task.detached(priority: .utility) { try self.sendSynchronously(request) }.value
+    }
+
+    func prepareAfterActivation() throws -> CloudBridgeReady {
+        try sendJourneyControl("advance_and_prepare", expectedJourney: "prepared")
+    }
+
+    func completeAfterReturn() throws -> CloudBridgeReady {
+        try sendJourneyControl("complete_after_return", expectedJourney: "complete")
     }
 
     func close() {
@@ -174,6 +182,20 @@ final class CloudOfflineBridge: CloudRequestTransport, @unchecked Sendable {
                 mediaRangeBytes += body.count
             }
             return CloudHTTPResponse(status: response.status, body: body, headers: headers)
+        }
+    }
+
+    private func sendJourneyControl(_ name: String, expectedJourney: String) throws -> CloudBridgeReady {
+        try lock.withLock {
+            guard !closed else { throw CloudOfflineBridgeError.closed }
+            try writeFrame(CloudBridgeControl(control: name))
+            let reply = try JSONDecoder().decode(CloudBridgeControlReply.self, from: readFrame(timeout: 300))
+            guard reply.accepted, reply.control == name, let evidence = reply.evidence,
+                  evidence.ready, evidence.journey == expectedJourney else {
+                throw CloudOfflineBridgeError.controlRejected(reply.errorCode ?? "invalid control response")
+            }
+            journeyEvidence = evidence
+            return evidence
         }
     }
 
@@ -309,6 +331,7 @@ private enum CloudOfflineBridgeError: Error, LocalizedError {
     case invalidResponse
     case transportFailure
     case timeout
+    case controlRejected(String)
 
     var errorDescription: String? {
         if case let .preflightFailed(message) = self { return message }
@@ -348,6 +371,8 @@ struct CloudBridgeReady: Decodable {
     let duplicatePoll: Bool?
     let revisionCount: Int?
     let sourceFetchCount: Int?
+    let feedFetchCount: Int?
+    let catalogEmpty: Bool?
     let scope: PreparationAuthorityScope?
     let episodeID: String?
     let revisionID: String?
@@ -357,6 +382,20 @@ struct CloudBridgeReady: Decodable {
     let durationSeconds: Double?
     let sourceSHA256: String?
     let sponsorVariant: String?
+    let returnedLocal: Bool?
+    let noWorkAfterReturn: Bool?
+    let lostReturnAcknowledgementRecovered: Bool?
+}
+
+private struct CloudBridgeControl: Encodable {
+    let control: String
+}
+
+private struct CloudBridgeControlReply: Decodable {
+    let accepted: Bool
+    let control: String?
+    let errorCode: String?
+    let evidence: CloudBridgeReady?
 }
 
 struct CloudBridgeMetrics: Equatable {

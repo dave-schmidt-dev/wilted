@@ -16,6 +16,7 @@ from Server.authority_store import SQLiteAuthorityStore
 from Server.bridge_journey import CloudJourney, IOS_DEVICE, MAC_DEVICE
 from Server.devices import MAC_OWNER
 from Server.ingress import IngressRejected, decode_bridge_request
+from Server.pilot_fixture import JourneyControlRejected
 from Server.tokens import SyntheticTokenVerifier
 
 
@@ -105,6 +106,16 @@ def main() -> int:
                 raise ValueError("invalid stdin frame")
             try:
                 value = json.loads(raw, object_pairs_hook=_unique_pairs)
+                if args.cloud_journey and isinstance(value, dict) and "control" in value:
+                    try:
+                        _json_line(journey.controls.apply(value))
+                    except JourneyControlRejected as error:
+                        _json_line({"accepted": False, "control": value.get("control"),
+                                    "errorCode": str(error)})
+                    except Exception:
+                        _json_line({"accepted": False, "control": value.get("control"),
+                                    "errorCode": "journey_control_failed"})
+                    continue
                 request = decode_bridge_request(value)
                 response = service.handle(request)
                 _json_line({

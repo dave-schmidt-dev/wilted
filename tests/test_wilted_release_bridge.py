@@ -28,6 +28,8 @@ SPEC.loader.exec_module(BRIDGE)
 class IdentityAllocationTests(unittest.TestCase):
     def test_cloud_parity_sources_rekey_the_shared_swift_test_gate(self) -> None:
         adapter = json.loads((ROOT / ".release" / "release-adapter.json").read_text(encoding="utf-8"))
+        template = json.loads((ROOT / "Server" / "pilot-template.json").read_text(encoding="utf-8"))
+        self.assertIn(template["worker"]["build_base_image"], (ROOT / "Server" / "Dockerfile").read_text())
         inputs = adapter["gateLegs"]["legs"]["wiltedkit-tests"]["inputs"]
         common_inputs = adapter["gateLegs"]["commonInputs"]
         self.assertIn("Server/**/*.py", inputs)
@@ -36,6 +38,7 @@ class IdentityAllocationTests(unittest.TestCase):
         self.assertIn("Server/model.lock", inputs)
         self.assertIn("Server/Dockerfile", inputs)
         self.assertIn("Server/Dockerfile.dockerignore", inputs)
+        self.assertIn("Server/pilot-template.json", inputs)
         self.assertIn("Server/NOTICE", inputs)
         self.assertIn("Server/tests/fixtures/*.json", inputs)
         self.assertIn("WiltedKit/Tests/**/*", inputs)
@@ -54,6 +57,7 @@ class IdentityAllocationTests(unittest.TestCase):
         producer_inputs = adapter["gateLegs"]["legs"]["wiltedproducer-tests"]["inputs"]
         for required in ("Server/**/*.py", "Server/speech-requirements.lock", "Server/model.lock",
                          "Server/Dockerfile", "contracts/fixtures/cloud-parity.json",
+                         "Server/pilot-template.json",
                          "scripts/prepare-cloud-speech.py", "scripts/prepare-cloud-model.py",
                          "scripts/prepare-cloud-dependencies.py", "scripts/prepare-cloud-fixture.py",
                          "tests/test-cloud-server.sh", "tests/test_wilted_release_bridge.py"):
@@ -105,6 +109,7 @@ class IdentityAllocationTests(unittest.TestCase):
         source = script.read_text(encoding="utf-8")
         self.assertIn("--preflight-only", source)
         self.assertIn("--preflight-endpoint", source)
+        self.assertIn("Server/pilot-template.json", source)
         self.assertIn("--pull=never", source)
         self.assertIn("--network none", source)
         self.assertIn("--preflight-endpoint", bridge)
@@ -193,6 +198,7 @@ class IdentityAllocationTests(unittest.TestCase):
             (repo / "Server/speech-requirements.lock").write_text("# fixture\n", encoding="utf-8")
             (repo / "Server/model.lock").write_text("{}\n", encoding="utf-8")
             (repo / "Server/NOTICE").write_text("fixture\n", encoding="utf-8")
+            shutil.copy2(ROOT / "Server/pilot-template.json", repo / "Server/pilot-template.json")
             server_tests = repo / "Server/tests"
             server_tests.mkdir()
             (server_tests / "test_fixture.py").write_text("# fixture\n", encoding="utf-8")

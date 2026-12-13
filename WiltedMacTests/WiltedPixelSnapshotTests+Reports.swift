@@ -78,6 +78,9 @@ extension WiltedPixelSnapshotTests {
         model.selectedNavigation = .settings
         model.settingsSection = .devices
         await model.waitForLifetimeStatisticsForTesting()
+        await model.refreshCloudPreparationSettings()
+        XCTAssertEqual(model.cloudPreparationSettingsSummary.phase, .unavailable)
+        XCTAssertEqual(model.cloudPreparationSettingsSummary.statusLine, "Your Mac prepares episodes locally.")
         model.librarySyncActivity.devices = [
             WiltedMacLinkedDevice(deviceID: "snapshot-phone", kind: "iPhone", isLinked: true, inFlight: [],
                 displayName: "Kitchen iPhone", lastAnnouncedAt: snapshotDeviceAnnouncementDate()),
@@ -190,6 +193,12 @@ extension WiltedPixelSnapshotTests {
         model.selectedNavigation = .settings
         select(model)
         await model.waitForLifetimeStatisticsForTesting()
+        if model.settingsSection == .devices {
+            await model.refreshCloudPreparationSettings()
+            XCTAssertEqual(model.cloudPreparationSettingsSummary.phase, .unavailable, testName)
+            XCTAssertEqual(model.cloudPreparationSettingsSummary.statusLine,
+                           "Your Mac prepares episodes locally.", testName)
+        }
         // A 1% pixel tolerance would not notice the date line drifting back to today.
         XCTAssertEqual(model.statisticsState.summary?.trackingStartedAt, trackingStart, testName)
         let image = render(WiltedMacRootView(model: model),
