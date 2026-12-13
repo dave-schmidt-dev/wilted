@@ -162,7 +162,9 @@ final class LibraryVoiceTarget: VoiceCommandTarget {
     /// is some other action, is a failure: Siri never promises what a relaunch could lose.
     private func markCompleted(_ entryID: ItemID) async -> VoiceOutcome {
         if model.pendingDecision(for: entryID) == nil {
-            await IntentDonor.shared.withoutDonatingMark(of: entryID) { await model.decide(.markDone, entryID: entryID) }
+            await IntentDonor.shared.withoutDonatingMark(of: entryID) {
+                await model.decide(.markDone, entryID: entryID, origin: .voiceTarget)
+            }
         }
         guard let pending = model.pendingDecision(for: entryID), pending.intent.action == .markDone(entryID: entryID) else {
             return .failed

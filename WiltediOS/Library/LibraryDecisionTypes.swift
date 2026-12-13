@@ -2,6 +2,19 @@ import Foundation
 import WiltedDomain
 import WiltedLibrary
 
+/// How an episode decision entered the phone model, recorded as `method=<rawValue>` in the playback journal.
+enum LibraryDecisionOrigin: String, Sendable {
+    case markPlayedOut
+    case voiceTarget
+    case episodeRow
+    case swipeConfirmation
+    case playerControls
+    case episodeDetail
+    case restoreCompletion
+    case chooseNewEpisode
+    case unknown
+}
+
 /// A decision a person can make about an episode from the phone. Each one becomes an intent
 /// for the Mac; the phone itself never changes a slot or a removal.
 enum LibraryDecisionAction: Equatable, Sendable {
@@ -129,6 +142,9 @@ struct PendingDecision: Identifiable, Equatable, Sendable {
     var retiresEpisode = true
     /// A newer group Restore replaces the local overlay, never the already-sent intent.
     var supersededByRestore = false
+    /// In-memory diagnostic origin for this launch; never persisted to the outbox, so a relaunched
+    /// unsent decision truthfully logs `unknown`.
+    var origin: LibraryDecisionOrigin = .unknown
 
     var id: String { intent.id }
     var entryID: ItemID { intent.action.entryID }

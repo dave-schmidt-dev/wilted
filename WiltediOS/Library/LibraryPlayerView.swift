@@ -336,24 +336,28 @@ struct LibraryPlayerCompletion: View {
             }
             LibraryStatusLine(
                 entryID: entryID, media: nil, decision: model.decisionStatus(for: entryID),
-                cancelDecision: { model.cancelDecision(entryID: entryID) })
+                cancelDecision: { model.cancelDecision(entryID: entryID, origin: .playerControls) })
         }
         .confirmationDialog(
             confirming?.title ?? "", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
             titleVisibility: .visible, presenting: confirming
         ) { question in
-            Button(question.confirmLabel, role: question.isDestructive ? .destructive : nil) { question.confirmed(on: model) }
-            Button("Cancel", role: .cancel) { model.journal?.note("confirmation-cancelled question=\"\(question.title)\"") }
+            Button(question.confirmLabel, role: question.isDestructive ? .destructive : nil) { confirm(question) }
+            Button("Cancel", role: .cancel) { model.journal?.note("confirmation-cancelled \(question.journalFields) method=playerControls") }
         } message: { question in
             Text(question.message)
         }
+    }
+
+    func confirm(_ question: LibrarySwipe.Confirmation) {
+        question.confirmed(on: model, origin: .playerControls)
     }
 
     private func button(_ question: LibrarySwipe.Confirmation, _ identifier: String) -> some View {
         let action: LibraryDecisionAction = question.isDestructive ? .removeFromLarder : .markDone
         return Button(role: question.isDestructive ? .destructive : nil) {
             confirming = question
-            model.journal?.note("confirmation-asked question=\"\(question.title)\" entry=\(entryID.rawValue)")
+            model.journal?.note("confirmation-asked \(question.journalFields) method=playerControls")
         } label: {
             Label(action.title, systemImage: action.systemImage)
         }

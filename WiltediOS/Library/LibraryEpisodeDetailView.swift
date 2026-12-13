@@ -147,8 +147,8 @@ struct LibraryEpisodeDetailView: View {
                 onPlay: onPlay.map { play in { play(row) } },
                 decisionActions: model.decisionActions(for: row),
                 decisionStatus: model.decisionStatus(for: row.id),
-                onDecision: { model.performDecision($0, entryID: row.id) },
-                onCancelDecision: { model.cancelDecision(entryID: row.id) })
+                onDecision: { performDetailDecision($0, entryID: row.id) },
+                onCancelDecision: { model.cancelDecision(entryID: row.id, origin: .episodeDetail) })
         case .play:
             EmptyView()
         case .share:
@@ -233,6 +233,10 @@ struct LibraryEpisodeDetailView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("wilted-library-detail-notes")
+    }
+
+    func performDetailDecision(_ action: LibraryDecisionAction, entryID: ItemID) {
+        model.performDecision(action, entryID: entryID, origin: .episodeDetail)
     }
 
     private func meta(_ row: LibraryRow) -> String {

@@ -115,6 +115,8 @@ enum LocalLibrarySchemaV12: VersionedSchema {
 }
 
 enum LocalLibrarySchemaV13Models {
+    static let dismissalPlaceholderURL = "https://wilted.invalid/removed-episode"
+
     /// The episode entity as of store version 13: version ten's columns
     /// verbatim, plus `removalKind`. Retirement and dismissal used to be two
     /// mechanisms -- a nullable `retiredAt` column on this same row, and a
@@ -177,9 +179,9 @@ enum LocalLibrarySchemaV13Models {
         ) {
             self.id = id
             self.feedID = feedID ?? "removed-episode-unknown-feed"
-            self.feedURL = "https://wilted.invalid/removed-episode"
+            self.feedURL = LocalLibrarySchemaV13Models.dismissalPlaceholderURL
             self.title = title ?? "Removed podcast episode"
-            self.enclosureURL = "https://wilted.invalid/removed-episode"
+            self.enclosureURL = LocalLibrarySchemaV13Models.dismissalPlaceholderURL
             self.enclosureMediaType = "application/octet-stream"
             self.createdAt = dismissedAt
             self.retiredAt = dismissedAt

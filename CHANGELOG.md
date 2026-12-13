@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.11.7] - 2026-12-13
+
+### Added
+
+- The private iPhone playback log records how an episode was marked complete, which system command arrived and whether the player accepted a reported end.
+
+### Fixed
+
+- The iPhone keeps your listening position if the audio player reports an end before the episode could have finished.
+- A feed refresh now preserves the information Restore needs to return a completed episode to its place in the Larder. This protects future refreshes only.
+
 ## [0.11.6] - 2026-12-12
 
 ### Fixed

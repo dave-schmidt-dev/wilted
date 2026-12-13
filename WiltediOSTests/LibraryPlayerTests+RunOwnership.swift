@@ -174,4 +174,36 @@ extension LibraryPlayerTests {
         }
     }
 
+    func testUnannouncedEngineStopWithCursorResetPreservesPlayheadAcrossPauseHoldAndReplacement() {
+        for boundary in ["pause", "speech-hold", "replace"] {
+            let rig = makeRig()
+            var replacedPosition: TimeInterval?
+            rig.player.onWillReplaceItem = { _, position in replacedPosition = position }
+            XCTAssertTrue(rig.player.start(item, at: 230))
+            rig.engine.isPlaying = false
+            rig.engine.currentTime = 0
+
+            switch boundary {
+            case "pause":
+                rig.player.pause()
+                XCTAssertEqual(rig.player.status, .paused)
+                XCTAssertEqual(rig.player.position, 230)
+            case "speech-hold":
+                XCTAssertTrue(rig.player.holdForSpeech(title: "Bulletin"))
+                XCTAssertEqual(rig.player.position, 230)
+                rig.player.releaseSpeechHold(resume: true)
+                XCTAssertEqual(rig.player.status, .playing)
+                XCTAssertEqual(rig.player.position, 230)
+                XCTAssertEqual(rig.engine.currentTime, 230)
+            default:
+                let next = LibraryPlayer.Item(
+                    entryID: try! ItemID(rawValue: "second-item"), title: "Second",
+                    showTitle: "Show", fileURL: item.fileURL)
+                XCTAssertTrue(rig.player.start(next, at: 15))
+                XCTAssertEqual(replacedPosition, 230)
+            }
+            rig.player.stop()
+        }
+    }
+
 }

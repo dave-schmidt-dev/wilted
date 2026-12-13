@@ -46,12 +46,19 @@ enum LibrarySwipe: Equatable {
 
         var isDestructive: Bool { if case .removeFromLarder = self { true } else { false } }
 
-        /// Sends the decision down the same path as the Larder's other controls, so the Mac applies it.
-        @MainActor func confirmed(on model: LibraryAppModel) {
-            model.journal?.note("confirmation-confirmed question=\"\(title)\"")
+        var journalFields: String {
             switch self {
-            case let .removeFromLarder(id): model.performDecision(.removeFromLarder, entryID: id)
-            case let .markCompleted(id): model.performDecision(.markDone, entryID: id)
+            case let .removeFromLarder(id): "action=removeFromLarder entry=\(id.rawValue)"
+            case let .markCompleted(id): "action=markDone entry=\(id.rawValue)"
+            }
+        }
+
+        /// Sends the decision down the same path as the Larder's other controls, so the Mac applies it.
+        @MainActor func confirmed(on model: LibraryAppModel, origin: LibraryDecisionOrigin = .swipeConfirmation) {
+            model.journal?.note("confirmation-confirmed \(journalFields) method=\(origin.rawValue)")
+            switch self {
+            case let .removeFromLarder(id): model.performDecision(.removeFromLarder, entryID: id, origin: origin)
+            case let .markCompleted(id): model.performDecision(.markDone, entryID: id, origin: origin)
             }
         }
     }
