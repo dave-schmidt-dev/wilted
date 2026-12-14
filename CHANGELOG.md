@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.12.3] - 2026-12-14
+
 ### Fixed
 
 - Ad breaks now skip a second headline when a video and its companion article describe the same event using matching phrases in a different order. Both links remain in Recent stories.
