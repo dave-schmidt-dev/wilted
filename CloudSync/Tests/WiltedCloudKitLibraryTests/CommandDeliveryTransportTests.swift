@@ -18,10 +18,11 @@ final class CommandDeliveryTransportTests: XCTestCase {
 
     private func name(_ intent: LibraryIntent) throws -> String { try mapper.recordID(intent: intent).recordName }
 
-    private func devices() async throws -> (server: InMemoryCloudKitServer, phone: CountedDevice, mac: CountedDevice) {
+    private func devices() async throws -> (server: InMemoryCloudKitServer, phone: CommandRoundDevice, mac: CommandRoundDevice) {
         let server = InMemoryCloudKitServer()
-        let phone = try CountedDevice(deviceID: "phone", writer: false, server: server)
-        let mac = try CountedDevice(deviceID: "mac", writer: true, server: server)
+        let clock = CommandRoundClock(Date(timeIntervalSince1970: 2_000))
+        let phone = try CommandRoundDevice(deviceID: "phone", writer: false, server: server, clock: clock)
+        let mac = try CommandRoundDevice(deviceID: "mac", writer: true, server: server, clock: clock)
         try await phone.start()
         try await mac.start()
         return (server, phone, mac)
@@ -93,7 +94,9 @@ final class CommandDeliveryTransportTests: XCTestCase {
         let intent = try intents(1)[0]
         let first = try IntentOutcome.applied(for: intent, at: created)
         let second = try IntentOutcome.rejected(for: intent, reason: IntentOutcome.reasonExpired, at: created)
-        let other = try CountedDevice(deviceID: "mac", writer: true, server: server)
+        let other = try CommandRoundDevice(
+            deviceID: "mac", writer: true, server: server,
+            clock: CommandRoundClock(Date(timeIntervalSince1970: 2_000)))
         try await other.start()
         _ = try await other.throttled.publishIntentOutcomes([first])
 
@@ -117,7 +120,9 @@ final class CommandDeliveryTransportTests: XCTestCase {
         let mine = try LibraryIntent.keep(entryID: item("ep-1"), deviceID: "phone", createdAt: created, id: "d-1")
         let theirs = try LibraryIntent.skip(entryID: item("ep-1"), deviceID: "phone", createdAt: created, id: "d-1")
         // The other writer's copy lands after this writer's save was prepared and before the server saw it.
-        let other = try CountedDevice(deviceID: "phone", writer: false, server: server)
+        let other = try CommandRoundDevice(
+            deviceID: "phone", writer: false, server: server,
+            clock: CommandRoundClock(Date(timeIntervalSince1970: 2_000)))
         try await other.start()
         await server.scriptRecordFailure(recordName: try name(mine), code: .serverRecordChanged) {
             _ = try? await other.throttled.send(intents: [theirs])

@@ -297,7 +297,11 @@ struct WiltedMacShareComposerPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let progress {
-                ProgressView(progress).controlSize(.small).accessibilityIdentifier("wilted-share-summary-progress")
+                HStack(spacing: WiltedTheme.Spacing.small) {
+                    WiltedLoadingMotif(size: .compact)
+                    Text(progress).fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityIdentifier("wilted-share-summary-progress")
                 Text("You can close this panel while this runs.")
                     .font(.caption)
                     .foregroundStyle(.secondary)

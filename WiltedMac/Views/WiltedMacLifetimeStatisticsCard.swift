@@ -107,7 +107,7 @@ struct WiltedMacLifetimeStatisticsCard: View {
     private func statisticsStatus(_ text: String, progress: Double?, showsSpinner: Bool) -> some View {
         VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
             HStack(spacing: WiltedTheme.Spacing.small) {
-                if showsSpinner && progress == nil { ProgressView().controlSize(.small) }
+                if showsSpinner && progress == nil { WiltedLoadingMotif(size: .compact) }
                 Text(text)
                     .wiltedFont(.body)
                     .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))

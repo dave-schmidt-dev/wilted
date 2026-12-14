@@ -314,9 +314,7 @@ struct WiltedMacFeedsView: View {
                     .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
                 WiltedMacHelpButton(content: refreshHelp, identifier: "wilted-podcast-feeds-policy")
                 if isLoadingFeedSettings {
-                    ProgressView()
-                        .controlSize(.small)
-                        .accessibilityLabel("Loading feed settings")
+                    WiltedLoadingMotif(size: .compact, label: "Loading feed settings")
                         .accessibilityIdentifier("wilted-feed-settings-loading")
                 }
                 Spacer()

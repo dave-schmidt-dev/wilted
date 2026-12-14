@@ -163,7 +163,7 @@ struct WiltedMacShowSettingsView: View {
             .accessibilityIdentifier("wilted-show-settings-load-error")
         } else if !board.isLoaded(feedID) {
             HStack(spacing: WiltedTheme.Spacing.small) {
-                ProgressView().controlSize(.small)
+                WiltedLoadingMotif(size: .compact)
                 Text("Loading saved settings…").wiltedFont(.utility)
             }
             .accessibilityIdentifier("wilted-show-settings-loading")

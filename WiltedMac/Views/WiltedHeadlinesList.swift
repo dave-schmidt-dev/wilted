@@ -90,7 +90,7 @@ struct WiltedHeadlineStoryCard: View {
             switch request.status {
             case .pending, .sent, .preparing:
                 HStack(spacing: WiltedTheme.Spacing.small) {
-                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                    WiltedLoadingMotif(size: .compact)
                     Text(listenNextActionMessage ?? "Preparing story audio…")
                         .wiltedFont(.utility)
                         .fixedSize(horizontal: false, vertical: true)

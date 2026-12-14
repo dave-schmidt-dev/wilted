@@ -106,6 +106,293 @@ final class WiltedLoadingMotifTests: XCTestCase {
         XCTAssertFalse(compactPlayer.contains(".scaleEffect(0.24)"))
     }
 
+    func testTraceMovesOnlyWithoutReduceMotionAndOutsideAutomation() {
+        XCTAssertTrue(WiltedLoadingMotif.animates(reduceMotion: false, frozen: false))
+        XCTAssertFalse(WiltedLoadingMotif.animates(reduceMotion: true, frozen: false), "Reduce Motion settles the trace")
+        XCTAssertFalse(WiltedLoadingMotif.animates(reduceMotion: false, frozen: true), "captures never depend on timing")
+        XCTAssertFalse(WiltedLoadingMotif.animates(reduceMotion: true, frozen: true))
+        XCTAssertTrue(WiltedLoadingMotif.isAutomation(
+            arguments: [], environment: ["XCTestConfigurationFilePath": "host.xctestconfiguration"]))
+        XCTAssertTrue(WiltedLoadingMotif.isAutomation(arguments: ["--wilted-ui-fixture-ready"], environment: [:]))
+        XCTAssertTrue(WiltedLoadingMotif.isAutomation(arguments: ["--wilted-library-root-fixture"], environment: [:]))
+        XCTAssertFalse(WiltedLoadingMotif.isAutomation(
+            arguments: ["/Applications/Wilted.app/Contents/MacOS/Wilted", "-ApplePersistenceIgnoreState", "YES"],
+            environment: ["HOME": "/Users/listener"]))
+        XCTAssertTrue(WiltedLoadingMotif.frozenForAutomation, "this unit-test host renders the pixel baselines")
+    }
+
+    func testLiveIndicatorHoldsTheSettledFrameInATestHost() async throws {
+        for scheme in [ColorScheme.light, .dark] {
+            let settled = try render(size: .compact, scheme: scheme, elapsed: 0, reduced: true)
+            let settledPixels = rgba(settled)
+            XCTAssertFalse(settledPixels.isEmpty)
+            let first = try renderLive(scheme: scheme)
+            let firstPixels = rgba(first)
+            XCTAssertFalse(firstPixels.isEmpty)
+            try await Task.sleep(nanoseconds: 300_000_000)
+            // ImageRenderer can round a few edge channels by 1 between identical renders; 300ms of real motion
+            // moves the dash and changes channels far past this tolerance, as the guard below shows.
+            assertChannels(try renderLive(scheme: scheme), equalTo: first,
+                           expectedPixels: firstPixels, tolerance: 2)
+            assertChannels(first, equalTo: settled, expectedPixels: settledPixels, tolerance: 2)
+            let moved = try render(size: .compact, scheme: scheme, elapsed: 0.3, reduced: false)
+            let movedPixels = rgba(moved)
+            XCTAssertEqual(movedPixels.count, settledPixels.count)
+            XCTAssertGreaterThan(maximumDelta(movedPixels, settledPixels), 2,
+                                 "300ms of motion would exceed the tolerance")
+        }
+    }
+
+    func testEveryIndeterminateSpinnerIsTheMotifExceptTheListedNativeOnes() throws {
+        XCTAssertEqual(indeterminateProgressViewCount(in: "ProgressView()"), 1)
+        XCTAssertEqual(indeterminateProgressViewCount(in: #"ProgressView("Loading article feeds…")"#), 1)
+        XCTAssertEqual(indeterminateProgressViewCount(in: "ProgressView(progress)"), 1)
+        XCTAssertEqual(indeterminateProgressViewCount(in: "ProgressView { Text(\"Loading\") }"), 1)
+        XCTAssertEqual(indeterminateProgressViewCount(in: "ProgressView(value: fraction)"), 0)
+
+        let root = WiltedMacHeadless.sourceRoot()
+        let native: [String: Int] = [
+            // Owner-documented: an active Feeds refresh keeps native progress beside Cancel (README).
+            "WiltedMac/Views/WiltedMacFeedsView.swift": 1,
+            // Under the Cancel glyph in the iPhone download ring, where the larder art would collide with it.
+            "WiltediOS/Library/LibraryRowControls.swift": 1,
+            // The UI-test fixture's own loading marker, not app UI.
+            "WiltediOS/Library/LibraryUITestFixture.swift": 1
+        ]
+        var found: [String: Int] = [:]
+        for directory in ["Shared", "WiltedMac", "WiltediOS"] {
+            let files = FileManager.default.enumerator(at: root.appendingPathComponent(directory),
+                                                       includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []
+            for file in files where file.pathExtension == "swift" {
+                let count = indeterminateProgressViewCount(in: try String(contentsOf: file, encoding: .utf8))
+                if count > 0 { found["\(directory)/" + file.path.components(separatedBy: "/\(directory)/").last!] = count }
+            }
+        }
+        XCTAssertEqual(found, native)
+    }
+
+    func testLabelledHeadlineAndDynamicShareWaitsRetainVisibleTextAndIdentifiers() throws {
+        let headlineSheet = try WiltedMacHeadless.viewSource("WiltedMacHeadlineSourceSheet.swift")
+        XCTAssertEqual(indeterminateProgressViewCount(in: headlineSheet), 0)
+        XCTAssertEqual(WiltedMacHeadless.occurrences(of: "WiltedLoadingMotif(size: .compact)", in: headlineSheet), 2)
+        XCTAssertTrue(headlineSheet.contains(#"Text("Loading article feeds…")"#))
+        XCTAssertTrue(headlineSheet.contains(#".accessibilityIdentifier("wilted-reports-headline-sources-loading")"#))
+        XCTAssertTrue(headlineSheet.contains(#"Text("Adding headline feed…")"#))
+        XCTAssertTrue(headlineSheet.contains(#".accessibilityIdentifier("wilted-reports-headline-feed-progress")"#))
+
+        let shareComposer = try WiltedMacHeadless.viewSource("WiltedMacShareComposer.swift")
+        XCTAssertEqual(indeterminateProgressViewCount(in: shareComposer), 0)
+        XCTAssertTrue(shareComposer.contains("WiltedLoadingMotif(size: .compact)"))
+        XCTAssertTrue(shareComposer.contains("Text(progress).fixedSize(horizontal: false, vertical: true)"))
+        XCTAssertTrue(shareComposer.contains(#".accessibilityIdentifier("wilted-share-summary-progress")"#))
+        XCTAssertTrue(shareComposer.contains(#".accessibilityIdentifier("wilted-share-summary-cancel")"#))
+
+        let feeds = try WiltedMacHeadless.viewSource("WiltedMacFeedsView.swift")
+        let headerStart = try XCTUnwrap(feeds.range(of: "private var refreshHeader"))
+        let settingsStart = try XCTUnwrap(feeds.range(
+            of: "private var feedManagement", range: headerStart.upperBound..<feeds.endIndex))
+        let header = String(feeds[headerStart.lowerBound..<settingsStart.lowerBound])
+        XCTAssertEqual(indeterminateProgressViewCount(in: header), 1)
+        XCTAssertTrue(header.contains(#".accessibilityIdentifier("wilted-podcast-refresh-progress")"#))
+        XCTAssertTrue(feeds.contains(#"WiltedLoadingMotif(size: .compact, label: "Loading feed settings")"#))
+        XCTAssertTrue(feeds.contains(#".accessibilityIdentifier("wilted-feed-settings-loading")"#))
+    }
+
+    func testRunningFractionlessPrepareAgainRowRendersCompactMotifAndKeepsPlayStopVisible() throws {
+        let model = WiltedMacModel(
+            arguments: [], stateDirectoryOverride: wiltedTemporaryDirectory("prepare-again-motif-row"),
+            preferences: WiltedMacTestPreferences.ephemeral())
+        model.setTextScale(.standard)
+        let published = Date(timeIntervalSince1970: 1_700_000_000)
+        let episode = WiltedMacEpisode(
+            id: "prepare-again-ready", title: "Evening garden report with a long title",
+            feedTitle: "Garden Radio", summary: "", artworkURL: nil, releasedAt: published,
+            durationSeconds: 3_723, playbackSeconds: 0,
+            downloadState: .completed, preparationState: .prepared(summary: "Ready"))
+        model.installEpisodeForTesting(episode)
+
+        let width = WiltedMacShellLayout.windowMinimumWidth(scale: .standard) - WiltedMacShellLayout.railWidth
+        let size = CGSize(width: width, height: 220)
+        let larder = WiltedMacLarderView(model: model, paneMode: .side)
+        func row() -> some View {
+            larder.larderRow(episode, position: 1, count: 1, showsGroupName: false)
+                .environment(\.wiltedTextScale, .standard)
+        }
+
+        let running = WiltedMacPrepareAgainRow(phase: .preparing)
+        let idleBitmap = try WiltedMacHeadless.render(row(), size: size, scale: 2)
+        model.prepareAgainRows = [episode.id: running]
+        let bitmap = try WiltedMacHeadless.render(row(), size: size, scale: 2)
+
+        let attachment = XCTAttachment(
+            data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])),
+            uniformTypeIdentifier: "public.png")
+        attachment.name = "prepare-again-fractionless-running-\(Int(width))"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+
+        XCTAssertEqual(WiltedMacModel.larderGroup(for: episode), .playable)
+        XCTAssertTrue(running.isRunning)
+        XCTAssertNil(running.fraction)
+        XCTAssertEqual(bitmap.pixelsWide, Int(width * 2))
+        XCTAssertEqual(bitmap.pixelsHigh, Int(size.height * 2))
+
+        let lines = try WiltedMacHeadless.recognizedLines(in: bitmap, readEnglish: true)
+        let text = lines.map(\.text).joined(separator: " ")
+        XCTAssertTrue(text.contains("Evening"), text)
+        XCTAssertTrue(text.contains("Garden Radio") && text.contains("1h 02m"), text)
+        XCTAssertTrue(text.contains(published.formatted(date: .numeric, time: .omitted)), text)
+        XCTAssertTrue(text.contains("Removing ads") && text.contains("current engine"), text)
+
+        let source = try WiltedMacHeadless.viewSource("WiltedMacLarderView+Rows.swift")
+        let start = try XCTUnwrap(source.range(of: "private func prepareAgainStatus"))
+        let end = try XCTUnwrap(source.range(
+            of: "private func preparationFailureCause", range: start.upperBound..<source.endIndex))
+        let statusSource = String(source[start.lowerBound..<end.lowerBound])
+        XCTAssertTrue(statusSource.contains("WiltedLoadingMotif(size: .compact)"))
+        XCTAssertTrue(statusSource.contains("Button { model.cancelEpisodePreparation(episode) } label:"))
+        XCTAssertTrue(statusSource.contains(#".accessibilityLabel("Stop preparing \(episode.title) again")"#))
+        XCTAssertTrue(statusSource.contains(#".accessibilityIdentifier("wilted-larder-stop-\(episode.id)")"#))
+
+        let nextStepStart = try XCTUnwrap(source.range(of: "@ViewBuilder func nextStepContents("))
+        let nextStepEnd = try XCTUnwrap(source.range(
+            of: "private struct WiltedMacLarderNextStepControl",
+            range: nextStepStart.upperBound..<source.endIndex))
+        let nextStepSource = String(source[nextStepStart.lowerBound..<nextStepEnd.lowerBound])
+        XCTAssertTrue(nextStepSource.contains("Button { model.playLarderEpisode(episode) } label:"))
+        XCTAssertTrue(nextStepSource.contains(
+            #".accessibilityLabel(opening ? "Opening \(episode.title)" : "Play \(episode.title) now")"#))
+        XCTAssertTrue(nextStepSource.contains(#".accessibilityIdentifier("wilted-larder-play-\(episode.id)")"#))
+
+        let runningPixels = rgba(bitmap), idlePixels = rgba(idleBitmap)
+        XCTAssertEqual(runningPixels.count, bitmap.pixelsWide * bitmap.pixelsHigh * 4)
+        XCTAssertEqual(idlePixels.count, idleBitmap.pixelsWide * idleBitmap.pixelsHigh * 4)
+
+        // This standard-size fixture renders at 2x. The mark follows the artwork, while
+        // Play and Stop move with the action slots at the trailing edge of the row.
+        let middle = bitmap.pixelsHigh / 2
+        let playCenter = bitmap.pixelsWide - 256
+        let stopCenter = playCenter - 228
+        let motifX = 136..<188, motifY = (middle + 22)..<(middle + 86)
+        let motifPixels = matchingPixels(in: runningPixels, width: bitmap.pixelsWide, height: bitmap.pixelsHigh,
+                                         columns: motifX, yTop: motifY, matching: isLeafPixel)
+        let motifBounds = try XCTUnwrap(pixelBounds(motifPixels), "compact motif is absent beside the running status")
+        XCTAssertGreaterThanOrEqual(motifPixels.count, 20, "compact motif has meaningful green ink")
+        XCTAssertTrue(isMeasuredInk(motifPixels, center: CGPoint(x: 162, y: middle + 54),
+                                    width: 8...54, height: 8...54, tolerance: 22),
+                      "compact motif bounds \(motifBounds) are outside its measured slot")
+        let idleMotif = matchingPixels(in: idlePixels, width: idleBitmap.pixelsWide, height: idleBitmap.pixelsHigh,
+                                       columns: motifX, yTop: motifY, matching: isLeafPixel)
+        XCTAssertGreaterThan(motifPixels.count, idleMotif.count + 20,
+                             "running state adds compact green ink; idle count=\(idleMotif.count)")
+
+        let stopX = (stopCenter - 20)..<(stopCenter + 20), stopY = (middle + 34)..<(middle + 78)
+        let stopPixels = matchingPixels(in: runningPixels, width: bitmap.pixelsWide, height: bitmap.pixelsHigh,
+                                        columns: stopX, yTop: stopY, matching: isDarkPixel)
+        let stopBounds = try XCTUnwrap(pixelBounds(stopPixels), "Stop glyph is absent beside the running status")
+        XCTAssertGreaterThanOrEqual(stopPixels.count, 12, "Stop slot contains meaningful dark glyph ink")
+        XCTAssertTrue(isMeasuredInk(stopPixels, center: CGPoint(x: stopCenter, y: middle + 55),
+                                    width: 7...38, height: 7...38, tolerance: 20),
+                      "Stop glyph bounds \(stopBounds) are outside its measured slot")
+        let idleStop = matchingPixels(in: idlePixels, width: idleBitmap.pixelsWide, height: idleBitmap.pixelsHigh,
+                                      columns: stopX, yTop: stopY, matching: isDarkPixel)
+        XCTAssertLessThan(idleStop.count, 8, "idle row retains no visible Stop glyph; count=\(idleStop.count)")
+
+        let playX = (playCenter - 24)..<(playCenter + 24), playY = (middle - 60)..<(middle + 80)
+        let playPixels = matchingPixels(in: runningPixels, width: bitmap.pixelsWide, height: bitmap.pixelsHigh,
+                                        columns: playX, yTop: playY, matching: isDarkPixel)
+        let playBounds = try XCTUnwrap(pixelBounds(playPixels), "Play glyph is absent from its action slot")
+        XCTAssertGreaterThanOrEqual(playPixels.count, 12, "Play slot contains meaningful dark glyph ink")
+        XCTAssertTrue(isMeasuredInk(playPixels, center: CGPoint(x: playCenter, y: middle + 2),
+                                    width: 5...38, height: 7...38, tolerance: 35),
+                      "Play glyph bounds \(playBounds) are outside its measured slot")
+        let idlePlayPixels = matchingPixels(in: idlePixels, width: idleBitmap.pixelsWide, height: idleBitmap.pixelsHigh,
+                                            columns: playX, yTop: playY, matching: isDarkPixel)
+        let idlePlayBounds = try XCTUnwrap(pixelBounds(idlePlayPixels), "idle row lost its visible Play glyph")
+        XCTAssertGreaterThanOrEqual(idlePlayPixels.count, 12, "idle Play remains visible")
+        XCTAssertLessThanOrEqual(abs(playPixels.count - idlePlayPixels.count), max(8, playPixels.count / 4),
+                                 "Play glyph ink count agrees with idle")
+        XCTAssertLessThanOrEqual(abs(playBounds.width - idlePlayBounds.width), 3,
+                                 "Play glyph width agrees with idle")
+        XCTAssertLessThanOrEqual(abs(playBounds.height - idlePlayBounds.height), 3,
+                                 "Play glyph height agrees with idle")
+        XCTAssertLessThanOrEqual(abs(playBounds.midX - idlePlayBounds.midX), 3,
+                                 "Play glyph stays in the same horizontal slot")
+        XCTAssertLessThan(motifBounds.maxX, stopBounds.minX,
+                          "compact motif and Stop ink remain in separate row regions")
+        XCTAssertLessThan(stopBounds.maxX, playBounds.minX,
+                          "Stop and Play ink remain in separate row regions")
+        for (bounds, columns, rows) in [(motifBounds, motifX, motifY), (stopBounds, stopX, stopY),
+                                        (playBounds, playX, playY), (idlePlayBounds, playX, playY)] {
+            let slot = CGRect(x: columns.lowerBound, y: rows.lowerBound, width: columns.count, height: rows.count)
+            XCTAssertTrue(slot.insetBy(dx: 1, dy: 1).contains(bounds), "Clipped glyph \(bounds) in \(slot)")
+        }
+    }
+
+    private static let indeterminateProgressPattern = try! NSRegularExpression(
+        pattern: #"\bProgressView\s*(?:\((?!\s*(?:value|timerInterval)\s*:)|\{)"#
+    )
+
+    private func indeterminateProgressViewCount(in source: String) -> Int {
+        let range = NSRange(source.startIndex..<source.endIndex, in: source)
+        return Self.indeterminateProgressPattern.numberOfMatches(in: source, range: range)
+    }
+
+    private func renderLive(scheme: ColorScheme) throws -> NSBitmapImageRep {
+        let renderer = ImageRenderer(content: WiltedLoadingMotif(size: .compact)
+            .environment(\.colorScheme, scheme)
+            .background(WiltedLoadingMotifGeometry.surface(scheme)))
+        renderer.scale = 8
+        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+        XCTAssertEqual(bitmap.pixelsWide, Int(WiltedLoadingMotifSize.compact.rawValue * renderer.scale))
+        XCTAssertEqual(bitmap.pixelsHigh, Int(WiltedLoadingMotifSize.compact.rawValue * renderer.scale))
+        return bitmap
+    }
+
+    private func matchingPixels(
+        in pixels: [UInt8], width: Int, height: Int, columns: Range<Int>, yTop: Range<Int>,
+        matching predicate: (UInt8, UInt8, UInt8, UInt8) -> Bool
+    ) -> [CGPoint] {
+        guard pixels.count == width * height * 4 else { return [] }
+        var matches: [CGPoint] = []
+        for y in yTop where (0..<height).contains(y) {
+            for column in columns where (0..<width).contains(column) {
+                let offset = (y * width + column) * 4
+                if predicate(pixels[offset], pixels[offset + 1], pixels[offset + 2], pixels[offset + 3]) {
+                    matches.append(CGPoint(x: column, y: y))
+                }
+            }
+        }
+        return matches
+    }
+
+    private func pixelBounds(_ pixels: [CGPoint]) -> CGRect? {
+        guard let first = pixels.first else { return nil }
+        var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+        for point in pixels.dropFirst() {
+            minX = min(minX, point.x); maxX = max(maxX, point.x)
+            minY = min(minY, point.y); maxY = max(maxY, point.y)
+        }
+        return CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
+    }
+
+    private func isMeasuredInk(
+        _ pixels: [CGPoint], center: CGPoint, width: ClosedRange<CGFloat>, height: ClosedRange<CGFloat>,
+        tolerance: CGFloat
+    ) -> Bool {
+        guard let bounds = pixelBounds(pixels) else { return false }
+        return width.contains(bounds.width) && height.contains(bounds.height)
+            && abs(bounds.midX - center.x) <= tolerance && abs(bounds.midY - center.y) <= tolerance
+    }
+
+    private func isLeafPixel(_ red: UInt8, _ green: UInt8, _ blue: UInt8, _ alpha: UInt8) -> Bool {
+        alpha > 32 && Int(green) - Int(blue) > 20 && Int(green) - Int(red) > 8
+    }
+
+    private func isDarkPixel(_ red: UInt8, _ green: UInt8, _ blue: UInt8, _ alpha: UInt8) -> Bool {
+        alpha > 80 && max(red, max(green, blue)) < 180
+    }
+
     private func elements(_ path: Path, dividedBy scale: CGFloat = 1) -> [[CGFloat]] {
         var result: [[CGFloat]] = []
         path.forEach { element in
@@ -177,12 +464,19 @@ final class WiltedLoadingMotifTests: XCTestCase {
     private func assertChannels(_ actual: NSBitmapImageRep, equalTo expected: NSBitmapImageRep,
                                 expectedPixels second: [UInt8], tolerance: Int,
                                 file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertGreaterThan(actual.pixelsWide, 0, file: file, line: line)
+        XCTAssertGreaterThan(actual.pixelsHigh, 0, file: file, line: line)
         XCTAssertEqual(actual.pixelsWide, expected.pixelsWide, file: file, line: line)
         XCTAssertEqual(actual.pixelsHigh, expected.pixelsHigh, file: file, line: line)
         let first = rgba(actual)
+        XCTAssertFalse(first.isEmpty, file: file, line: line)
         XCTAssertEqual(first.count, actual.pixelsWide * actual.pixelsHigh * 4, file: file, line: line)
         XCTAssertEqual(first.count, second.count, file: file, line: line)
-        let maximum = zip(first, second).map { abs(Int($0) - Int($1)) }.max() ?? 0
-        XCTAssertLessThanOrEqual(maximum, tolerance, "native settled/frame0 RGBA maximum channel delta", file: file, line: line)
+        XCTAssertLessThanOrEqual(maximumDelta(first, second), tolerance, "native settled/frame0 RGBA maximum channel delta",
+                                 file: file, line: line)
+    }
+
+    private func maximumDelta(_ first: [UInt8], _ second: [UInt8]) -> Int {
+        zip(first, second).map { abs(Int($0) - Int($1)) }.max() ?? 0
     }
 }

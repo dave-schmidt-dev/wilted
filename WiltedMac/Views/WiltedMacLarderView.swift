@@ -159,8 +159,8 @@ struct WiltedMacLarderView: View {
             if model.podcastOperationMessage != nil {
                 WiltedMacPodcastOperationMessage(model: model)
             } else if model.cloudCatalogMessage == WiltedMacCloudCatalogStatus.checkingSavedMedia {
-                HStack(alignment: .firstTextBaseline, spacing: WiltedTheme.Spacing.small) {
-                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                HStack(spacing: WiltedTheme.Spacing.small) {
+                    WiltedLoadingMotif(size: .compact)
                     Text(WiltedMacCloudCatalogStatus.checkingSavedMedia)
                         .wiltedFont(.utility)
                         .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))

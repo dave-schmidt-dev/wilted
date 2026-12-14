@@ -26,46 +26,6 @@ struct RoundObservation: Equatable, CustomStringConvertible {
     var description: String { "\n  phone: \(phone)\n  mac:   \(mac)" }
 }
 
-/// One device wired the way the app wires it: counting(throttled(cloudKit)). A real
-/// `CloudKitLibraryTransport` over an in-memory driver, wrapped in the `ThrottledLibraryTransport`
-/// the app puts around it, with the counter outside so it counts what the app asked for. The gate
-/// uses a fixed clock and no jitter, so it never waits and the run is deterministic.
-struct CountedDevice {
-    let transport: CloudKitLibraryTransport
-    let throttled: ThrottledLibraryTransport
-    let counted: CountingLibraryTransport
-    let driverLog: CloudKitDriverCallLog
-
-    init(deviceID: String, writer: Bool, server: InMemoryCloudKitServer) throws {
-        let outbox = CloudKitLibraryOutbox()
-        let log = CloudKitDriverCallLog()
-        let zone = LibraryRecordMapper().zoneID
-        let factory: CloudKitEngineDriverFactory = { state in
-            CountingCloudKitDriver(
-                inner: InMemoryCloudKitDriver(server: server, zoneID: zone, stateData: state,
-                                              recordProvider: { outbox.record(for: $0) }),
-                log: log)
-        }
-        transport = try CloudKitLibraryTransport(
-            deviceID: deviceID, isLibraryWriter: writer, driver: try factory(nil), driverFactory: factory, outbox: outbox,
-            knownOwnerToken: InMemoryCloudKitServer.defaultOwnerToken)
-        throttled = ThrottledLibraryTransport(
-            wrapping: transport, gate: TransportGate(clock: { Date(timeIntervalSince1970: 2_000) }, jitter: { _ in 0 }))
-        counted = CountingLibraryTransport(throttled)
-        driverLog = log
-    }
-
-    /// The launch check the app makes before any write: it learns the signed-in owner. Not part of a round.
-    /// It also waits for the transport's event subscription, which starts in its own task, so that call
-    /// lands before a round is counted rather than inside it.
-    func start() async throws {
-        try await counted.verifyOwner()
-        guard await driverLog.waitForCalls(.events) else { throw CloudKitDriverStartupTimeout(method: .events) }
-    }
-
-    var observation: DeviceObservation { DeviceObservation(driver: driverLog.snapshot, app: counted.snapshot) }
-}
-
 /// The canonical command round, counted where the driver sees it: a phone and a Mac, each a real
 /// `CloudKitLibraryTransport`, share one owner and one in-memory server. The phone sends three
 /// decision intents, the Mac polls and publishes three outcomes, the phone reads them, then the
@@ -152,10 +112,16 @@ final class CommandRoundCharacterizationTests: XCTestCase {
     }
 
     /// Runs `body` and returns what each device's driver and app calls did during it.
-    private func phase(_ phone: CountedDevice, _ mac: CountedDevice, _ body: () async throws -> Void) async throws -> RoundObservation {
-        let before = (phone: phone.observation, mac: mac.observation)
+    private func observation(_ device: CommandRoundDevice) -> DeviceObservation {
+        DeviceObservation(driver: device.driverLog.snapshot, app: device.counted.snapshot)
+    }
+
+    private func phase(
+        _ phone: CommandRoundDevice, _ mac: CommandRoundDevice, _ body: () async throws -> Void
+    ) async throws -> RoundObservation {
+        let before = (phone: observation(phone), mac: observation(mac))
         try await body()
-        let after = (phone: phone.observation, mac: mac.observation)
+        let after = (phone: observation(phone), mac: observation(mac))
         func delta(_ before: DeviceObservation, _ after: DeviceObservation) -> DeviceObservation {
             let driver = after.driver.since(before.driver)
             return DeviceObservation(driver: driver, app: after.app.since(before.app),
@@ -164,14 +130,22 @@ final class CommandRoundCharacterizationTests: XCTestCase {
         return RoundObservation(phone: delta(before.phone, after.phone), mac: delta(before.mac, after.mac))
     }
 
-    private func devices() async throws -> (phone: CountedDevice, mac: CountedDevice) {
+    private func devices() async throws -> (phone: CommandRoundDevice, mac: CommandRoundDevice) {
         let server = InMemoryCloudKitServer()
-        let phone = try CountedDevice(deviceID: "phone", writer: false, server: server)
-        let mac = try CountedDevice(deviceID: "mac", writer: true, server: server)
+        let clock = CommandRoundClock(Date(timeIntervalSince1970: 2_000))
+        let phone = try CommandRoundDevice(deviceID: "phone", writer: false, server: server, clock: clock)
+        let mac = try CommandRoundDevice(deviceID: "mac", writer: true, server: server, clock: clock)
         try await phone.start()
         try await mac.start()
         await mac.counted.track(devices: ["phone"], entries: [])
         return (phone, mac)
+    }
+
+    func testWaitForCallsReturnsFalseAtAnExpiredNoEventDeadline() async {
+        let driverLog = CloudKitDriverCallLog()
+        let receivedExpectedCall = await driverLog.waitForCalls(.events, timeoutNanoseconds: 0)
+        XCTAssertFalse(receivedExpectedCall)
+        XCTAssertEqual(driverLog.snapshot[.events], 0)
     }
 
     func testPhoneDecisionsMacOutcomesAndTheReplayKeepTheirMeasuredCosts() async throws {

@@ -40,6 +40,74 @@ final class LibraryLoadingMotifTests: XCTestCase {
         XCTAssertFalse(motif.contains(".accessibilityValue("), "indeterminate art never announces a percentage")
     }
 
+    func testReduceMotionAndFixtureLaunchesSettleTheTrace() {
+        XCTAssertTrue(WiltedLoadingMotif.animates(reduceMotion: false, frozen: false))
+        XCTAssertFalse(WiltedLoadingMotif.animates(reduceMotion: true, frozen: false), "Reduce Motion settles the trace")
+        XCTAssertFalse(WiltedLoadingMotif.animates(reduceMotion: false, frozen: true), "captures never depend on timing")
+        XCTAssertTrue(WiltedLoadingMotif.isAutomation(
+            arguments: ["--wilted-library-root-fixture", "--wilted-library-root-scenario=pixel"], environment: [:]))
+        XCTAssertFalse(WiltedLoadingMotif.isAutomation(arguments: ["-ApplePersistenceIgnoreState", "YES"], environment: [:]))
+        XCTAssertTrue(WiltedLoadingMotif.frozenForAutomation, "this unit-test host renders the pixel baselines")
+    }
+
+    func testALabelledIndicatorIsOneSpokenElementAndAnUnlabelledOneIsSilent() async throws {
+        await HostedAccessibility.prepare()
+        let hosted = HostedView(VStack {
+            WiltedLoadingMotif(size: .compact, label: "Verifying download").accessibilityIdentifier("motif-labelled")
+            WiltedLoadingMotif(size: .compact).accessibilityIdentifier("motif-decorative")
+        })
+        let labelled = try XCTUnwrap(hosted.element("motif-labelled"), "the label makes the indicator an element")
+        XCTAssertEqual(labelled.label, "Verifying download")
+        let frame = labelled.frame.size // VoiceOver rings the drawn larder, which sits inside the 20pt box
+        XCTAssertTrue(frame.width > 0 && frame.height > 0 && frame.width <= 20 && frame.height <= 20, "\(frame)")
+        XCTAssertNil(hosted.element("motif-decorative"), "adjacent words carry the wait; the art stays silent")
+        XCTAssertEqual(hosted.elements().count, 1, "\(hosted.elements().map(\.label))")
+    }
+
+    func testSyncingThrottleBannerAndSettingsKeepProgressIdentifiersWithoutSecondSpeech() async throws {
+        await HostedAccessibility.prepare()
+        let retryingText = "iCloud is rate limiting sync. Retrying now…"
+        let retryingHost = HostedView(
+            LibrarySyncBannerView(banner: .throttle(text: retryingText, retrying: true), onRecover: {}))
+        let retryingBanner = try XCTUnwrap(retryingHost.element("wilted-library-throttle"))
+        XCTAssertEqual(retryingBanner.label, retryingText)
+        XCTAssertNil(retryingBanner.value, "decorative motif never adds a second value or percentage")
+        XCTAssertNil(retryingHost.element("wilted-library-throttle-progress"),
+                     "visible decorative motif carries its progress identifier without becoming a spoken element")
+        XCTAssertEqual(retryingHost.elements().count, 1, "\(retryingHost.elements().map(\.label))")
+
+        let waitingText = "iCloud is rate limiting sync. Retrying at 9:41 AM."
+        let waitingHost = HostedView(
+            LibrarySyncBannerView(banner: .throttle(text: waitingText, retrying: false), onRecover: {}))
+        XCTAssertEqual(try XCTUnwrap(waitingHost.element("wilted-library-throttle")).label, waitingText)
+        XCTAssertEqual(waitingHost.elements().count, 1, "\(waitingHost.elements().map(\.label))")
+
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let bannerSource = try String(
+            contentsOf: root.appendingPathComponent("WiltediOS/Library/LibrarySyncBanner.swift"), encoding: .utf8)
+        XCTAssertFalse(bannerSource.contains("ProgressView"))
+        XCTAssertFalse(bannerSource.contains("Color.clear"))
+        XCTAssertTrue(bannerSource.contains("WiltedLoadingMotif(size: .compact)"))
+        XCTAssertEqual(bannerSource.components(separatedBy: "\"wilted-library-throttle-progress\"").count - 1, 1)
+        XCTAssertEqual(bannerSource.components(separatedBy: "\"wilted-library-throttle\"").count - 1, 1)
+
+        let settingsSource = try String(
+            contentsOf: root.appendingPathComponent("WiltediOS/Library/LibrarySettingsView.swift"), encoding: .utf8)
+        XCTAssertFalse(settingsSource.contains("ProgressView"))
+        XCTAssertFalse(settingsSource.contains("Color.clear"))
+        let devicesStart = try XCTUnwrap(settingsSource.range(of: "private var devicesCard:"))
+        let aboutStart = try XCTUnwrap(
+            settingsSource.range(of: "private var aboutCard:", range: devicesStart.upperBound..<settingsSource.endIndex))
+        let devicesCard = String(settingsSource[devicesStart.lowerBound..<aboutStart.lowerBound])
+        XCTAssertTrue(devicesCard.contains("if sync.tone == .active"))
+        XCTAssertTrue(devicesCard.contains("WiltedLoadingMotif(size: .compact)"))
+        XCTAssertFalse(devicesCard.contains("WiltedLoadingMotif(size: .compact, label:"),
+                       "adjacent status text carries the spoken wait in Settings")
+        XCTAssertEqual(devicesCard.components(separatedBy: "\"wilted-library-settings-sync-progress\"").count - 1, 1)
+        XCTAssertTrue(devicesCard.contains("Text(LibrarySettingsFormat.syncLine(sync, lastRefresh: model.lastSynchronizedAt))"))
+        XCTAssertEqual(devicesCard.components(separatedBy: "\"wilted-library-settings-sync-status\"").count - 1, 1)
+    }
+
     func testBothNativeSizesHonorLightDarkSampledMotionAndSettledReducedMotion() throws {
         // Independently transcribed motion samples from the dated approved package.
         // Exact same-renderer PNG equality is stronger than its two-channel limit;

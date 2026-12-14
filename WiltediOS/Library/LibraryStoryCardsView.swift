@@ -250,7 +250,7 @@ struct LibraryHeadlineStoryCard: View {
     private func commandStatus(_ command: LibraryStoryCommandOutboxV1.Command) -> some View {
         HStack(spacing: WiltedTheme.Spacing.small) {
             if command.delivery == .sent || (command.delivery == .pending && command.detail?.hasPrefix("Update Wilted") != true) {
-                ProgressView().controlSize(.small)
+                WiltedLoadingMotif(size: .compact)
             }
             Text(command.detail ?? Self.defaultStatus(command))
                 .wiltedFont(.utility)

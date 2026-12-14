@@ -86,7 +86,7 @@ struct LibraryDirectDownloadOnboarding: View {
                         HStack {
                             Spacer()
                             if state.isBrowsing {
-                                ProgressView()
+                                WiltedLoadingMotif(size: .compact)
                                     .padding(.trailing, WiltedTheme.Spacing.small)
                             }
                             Text("Continue")

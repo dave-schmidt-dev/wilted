@@ -116,22 +116,53 @@ struct WiltedLoadingMotifMark: View {
                 dashPhase: -WiltedLoadingMotifGeometry.phase(at: reduceMotion ? 0 : elapsed) * geometry.length))
         }
         .frame(width: size.rawValue, height: size.rawValue)
-        .accessibilityHidden(true)
     }
 }
 
-/// Decorative indeterminate art; adjacent status text supplies the accessible wait.
+/// The app's one indeterminate activity indicator, in place of the system spinner: the 64pt form in the
+/// startup well, the 20pt form inline in rows, banners and buttons. Decorative by default, because the
+/// adjacent status text supplies the accessible wait; pass `label` where no words sit beside it and the
+/// indicator itself has to say what is happening.
 struct WiltedLoadingMotif: View {
     var size: WiltedLoadingMotifSize = .regular
+    var label: String?
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var started = Date()
 
     var body: some View {
-        TimelineView(.animation(paused: reduceMotion)) { context in
-            WiltedLoadingMotifMark(size: size, elapsed: context.date.timeIntervalSince(started),
-                                   reduceMotion: reduceMotion, scheme: scheme)
+        let art = Group {
+            if Self.animates(reduceMotion: reduceMotion) {
+                TimelineView(.animation) { context in
+                    WiltedLoadingMotifMark(size: size, elapsed: context.date.timeIntervalSince(started),
+                                           reduceMotion: false, scheme: scheme)
+                }
+            } else {
+                WiltedLoadingMotifMark(size: size, elapsed: 0, reduceMotion: true, scheme: scheme)
+            }
         }
-        .accessibilityHidden(true)
+        if let label {
+            art.accessibilityElement().accessibilityLabel(label)
+        } else {
+            art.accessibilityHidden(true)
+        }
+    }
+
+    /// Whether the trace moves. Reduce Motion shows the settled phase-zero frame; so does a test or
+    /// UI-fixture process, where a moving frame would make every capture depend on when it was taken.
+    static func animates(reduceMotion: Bool, frozen: Bool = frozenForAutomation) -> Bool {
+        !reduceMotion && !frozen
+    }
+
+    /// Read once: launch arguments and XCTest's environment do not change while the process runs.
+    static let frozenForAutomation = isAutomation(
+        arguments: ProcessInfo.processInfo.arguments, environment: ProcessInfo.processInfo.environment)
+
+    /// A unit-test host (which renders the pixel baselines) carries XCTest's configuration variable; a
+    /// UI-test launch carries one of the apps' fixture arguments: `--wilted-ui-...` on the Mac,
+    /// `--wilted-library-root-...` on iPhone and iPad.
+    static func isAutomation(arguments: [String], environment: [String: String]) -> Bool {
+        environment["XCTestConfigurationFilePath"] != nil
+            || arguments.contains { $0.hasPrefix("--wilted-ui-") || $0.hasPrefix("--wilted-library-root-") }
     }
 }

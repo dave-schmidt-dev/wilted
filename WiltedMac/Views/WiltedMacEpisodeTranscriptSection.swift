@@ -43,7 +43,7 @@ struct WiltedMacEpisodeTranscriptSection: View {
 
     private var loading: some View {
         HStack(spacing: WiltedTheme.Spacing.small) {
-            ProgressView().controlSize(.small)
+            WiltedLoadingMotif(size: .compact)
             Text("Loading transcript…")
                 .wiltedFont(.body)
                 .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))

@@ -54,7 +54,7 @@ struct WiltedBackgroundSettingsView: View {
 
             if controller.isChanging {
                 HStack(spacing: WiltedTheme.Spacing.xSmall) {
-                    ProgressView().controlSize(.small)
+                    WiltedLoadingMotif(size: .compact)
                     Text("Updating Login Item…").wiltedFont(.utility)
                 }
                 .accessibilityIdentifier("wilted-background-progress")

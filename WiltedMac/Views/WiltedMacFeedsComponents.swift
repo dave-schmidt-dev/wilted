@@ -87,7 +87,7 @@ struct WiltedMacFeedsEpisodeRow: View {
                 }
                 if model.pendingFeedDecisionIDs.contains(episode.id) {
                     HStack(spacing: WiltedTheme.Spacing.xSmall) {
-                        ProgressView().controlSize(.small)
+                        WiltedLoadingMotif(size: .compact)
                         Text("Saving decision…")
                     }
                         .wiltedFont(.utility)
@@ -405,9 +405,8 @@ struct WiltedMacLarderArticleAction: View {
                 .accessibilityLabel("Play \(article.title)")
                 .accessibilityIdentifier("wilted-open-now-playing")
             } else {
-                ProgressView().controlSize(.small)
+                WiltedLoadingMotif(size: .compact, label: "Preparing \(article.title)")
                     .help("Preparing article")
-                    .accessibilityLabel("Preparing \(article.title)")
             }
         }
         .controlSize(.small)

@@ -455,7 +455,7 @@ struct LibraryListView: View {
     @ViewBuilder private var emptyState: some View {
         if model.isRefreshing && model.queued.isEmpty {
             HStack(spacing: WiltedTheme.Spacing.medium) {
-                ProgressView()
+                WiltedLoadingMotif(size: .compact)
                 Text("Fetching the Larder").wiltedFont(.body)
             }
             .accessibilityIdentifier("wilted-library-loading")
@@ -489,7 +489,7 @@ struct LibraryCloudStatusSection: View {
             Section {
                 HStack(spacing: WiltedTheme.Spacing.small) {
                     if state.refreshing {
-                        ProgressView()
+                        WiltedLoadingMotif(size: .compact)
                     } else {
                         Image(systemName: "icloud.slash").accessibilityHidden(true)
                     }
@@ -562,7 +562,7 @@ private struct LibraryPreviewHost: View {
 
     var body: some View {
         Group {
-            if let model { LibraryRoot(model: model) } else { ProgressView() }
+            if let model { LibraryRoot(model: model) } else { WiltedLoadingMotif() }
         }
         .task { model = await LibraryPreviewData.model() }
     }

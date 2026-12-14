@@ -37,9 +37,7 @@ extension WiltedMacSidebar {
         .padding(.trailing, statusSlotWidth)
         .overlay(alignment: .trailing) {
             if isPending {
-                ProgressView()
-                    .controlSize(.mini)
-                    .accessibilityLabel("Saving \(playlist.name)")
+                WiltedLoadingMotif(size: .compact, label: "Saving \(playlist.name)")
                     .accessibilityIdentifier("wilted-sidebar-playlist-saving-\(playlist.id)")
             } else if hasFailed {
                 Image(systemName: "exclamationmark.triangle.fill")
@@ -69,10 +67,8 @@ extension WiltedMacSidebar {
     @ViewBuilder
     func playlistCreateFeedback(scheme: ColorScheme) -> some View {
         if model.playlists.creatingCount > 0 {
-            ProgressView()
-                .controlSize(.small)
+            WiltedLoadingMotif(size: .compact, label: "Creating playlist")
                 .help("Creating playlist\u{2026}")
-                .accessibilityLabel("Creating playlist")
                 .accessibilityIdentifier("wilted-sidebar-playlist-creating")
         } else if let failure = model.playlists.createFailure {
             Image(systemName: "exclamationmark.triangle.fill")

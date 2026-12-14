@@ -73,8 +73,7 @@ struct WiltedMacPlaylistView: View {
                 if model.playlists.ruleReadErrors[playlist.id] != nil {
                     HStack(spacing: WiltedTheme.Spacing.small) {
                         if model.playlists.retryingRuleIDs.contains(playlist.id) {
-                            ProgressView().controlSize(.small)
-                                .accessibilityLabel("Retrying playlist rules")
+                            WiltedLoadingMotif(size: .compact, label: "Retrying playlist rules")
                         }
                         Button("Retry") { Task { await model.retryPlaylistRules(playlist.id) } }
                             .disabled(model.playlists.retryingRuleIDs.contains(playlist.id))
@@ -116,7 +115,7 @@ struct WiltedMacPlaylistView: View {
             WiltedMacPlaylistKindTag(kind: playlist.kind)
             if let operation = model.playlistOperation(playlist.id) {
                 HStack(spacing: WiltedTheme.Spacing.xSmall) {
-                    ProgressView().controlSize(.small)
+                    WiltedLoadingMotif(size: .compact)
                     Text(operation.progressCopy)
                 }
                 .wiltedFont(.utility)

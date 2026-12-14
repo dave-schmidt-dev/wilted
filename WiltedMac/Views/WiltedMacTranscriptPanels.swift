@@ -173,7 +173,7 @@ struct WiltedMacTranscriptPanel: View {
                             }
                         } else if transcript.availability == .loading {
                             HStack(spacing: WiltedTheme.Spacing.small) {
-                                ProgressView().controlSize(.small)
+                                WiltedLoadingMotif(size: .compact)
                                 Text("Loading transcript…")
                                     .wiltedFont(.utility)
                                     .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))

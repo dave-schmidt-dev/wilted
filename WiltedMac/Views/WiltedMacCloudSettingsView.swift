@@ -63,8 +63,8 @@ struct WiltedMacCloudSettingsView: View {
     private var settingsCard: some View {
         WiltedSettingsCard(title: "Podcast preparation") {
             VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
-                HStack(alignment: .firstTextBaseline, spacing: WiltedTheme.Spacing.small) {
-                    if model.cloudPreparationSettingsIsChecking { ProgressView().controlSize(.small) }
+                HStack(spacing: WiltedTheme.Spacing.small) {
+                    if model.cloudPreparationSettingsIsChecking { WiltedLoadingMotif(size: .compact) }
                     Text(summary.statusLine)
                         .wiltedFont(.utility)
                         .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))

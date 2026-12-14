@@ -15,8 +15,8 @@ struct LibraryCloudSettingsView: View {
     var body: some View {
         WiltedSettingsCard(title: "Podcast preparation") {
             VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
-                HStack(alignment: .firstTextBaseline, spacing: WiltedTheme.Spacing.small) {
-                    if cloudState.refreshing { ProgressView().controlSize(.small) }
+                HStack(spacing: WiltedTheme.Spacing.small) {
+                    if cloudState.refreshing { WiltedLoadingMotif(size: .compact) }
                     Text(summary.statusLine)
                         .wiltedFont(.utility)
                         .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))

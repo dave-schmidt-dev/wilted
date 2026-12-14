@@ -77,12 +77,12 @@ extension LANTLSProfileTests {
 
     func testAPlainIdentityConnectsAcrossVersionsInBothDirections() async throws {
         let psk = peer(1).psk
-        let peer = LANTLSPeer(identity: Self.plain, psk: psk)
+        let lanPeer = LANTLSPeer(identity: Self.plain, psk: psk)
         let legacyPhone = try await settle(
-            server: LANTLSProfile.serverParameters(peers: [peer]),
+            server: LANTLSProfile.serverParameters(peers: [lanPeer]),
             client: LegacyTLSProfile.clientParameters(psk: psk, identity: Self.plain))
         let legacyMac = try await settle(
-            server: LegacyTLSProfile.serverParameters(peers: [peer]),
+            server: LegacyTLSProfile.serverParameters(peers: [lanPeer]),
             client: LANTLSProfile.clientParameters(psk: psk, identity: Self.plain))
         XCTAssertEqual(legacyPhone, Self.ready, "earlier phone, current Mac")
         XCTAssertEqual(legacyMac, Self.ready, "current phone, earlier Mac")
@@ -90,12 +90,12 @@ extension LANTLSProfileTests {
 
     func testALeadingZeroIdentityConnectsAcrossVersionsInBothDirections() async throws {
         let psk = peer(2).psk
-        let peer = LANTLSPeer(identity: Self.leadingZero, psk: psk)
+        let lanPeer = LANTLSPeer(identity: Self.leadingZero, psk: psk)
         let legacyPhone = try await settle(
-            server: LANTLSProfile.serverParameters(peers: [peer]),
+            server: LANTLSProfile.serverParameters(peers: [lanPeer]),
             client: LegacyTLSProfile.clientParameters(psk: psk, identity: Self.leadingZero))
         let legacyMac = try await settle(
-            server: LegacyTLSProfile.serverParameters(peers: [peer]),
+            server: LegacyTLSProfile.serverParameters(peers: [lanPeer]),
             client: LANTLSProfile.clientParameters(psk: psk, identity: Self.leadingZero))
         XCTAssertEqual(legacyPhone, Self.ready, "earlier phone, current Mac")
         XCTAssertEqual(legacyMac, Self.ready, "current phone, earlier Mac")
@@ -105,15 +105,15 @@ extension LANTLSProfileTests {
     /// mixed pair fails the handshake, so the phone falls back to iCloud as it always did.
     func testABrokenIdentityConnectsOnlyWhenBothSidesAreCurrent() async throws {
         let psk = peer(3).psk
-        let peer = LANTLSPeer(identity: Self.broken, psk: psk)
+        let lanPeer = LANTLSPeer(identity: Self.broken, psk: psk)
         let current = try await settle(
-            server: LANTLSProfile.serverParameters(peers: [peer]),
+            server: LANTLSProfile.serverParameters(peers: [lanPeer]),
             client: LANTLSProfile.clientParameters(psk: psk, identity: Self.broken))
         let legacyPhone = try await settle(
-            server: LANTLSProfile.serverParameters(peers: [peer]),
+            server: LANTLSProfile.serverParameters(peers: [lanPeer]),
             client: LegacyTLSProfile.clientParameters(psk: psk, identity: Self.broken))
         let legacyMac = try await settle(
-            server: LegacyTLSProfile.serverParameters(peers: [peer]),
+            server: LegacyTLSProfile.serverParameters(peers: [lanPeer]),
             client: LANTLSProfile.clientParameters(psk: psk, identity: Self.broken))
         XCTAssertEqual(current, Self.ready, "current phone, current Mac")
         XCTAssertTrue(legacyPhone == .waiting || legacyPhone == .failed, "earlier phone, current Mac: \(legacyPhone)")

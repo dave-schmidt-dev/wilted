@@ -29,9 +29,11 @@ struct WiltedMacHeadlineSourceSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             if policyBoard.isLoading {
-                ProgressView("Loading article feeds…")
-                    .controlSize(.small)
-                    .accessibilityIdentifier("wilted-reports-headline-sources-loading")
+                HStack(spacing: WiltedTheme.Spacing.small) {
+                    WiltedLoadingMotif(size: .compact)
+                    Text("Loading article feeds…").wiltedFont(.utility)
+                }
+                .accessibilityIdentifier("wilted-reports-headline-sources-loading")
             } else if let failure = policyBoard.loadFailureMessage {
                 Label(failure, systemImage: "exclamationmark.triangle")
                     .wiltedFont(.utility)
@@ -91,9 +93,11 @@ struct WiltedMacHeadlineSourceSheet: View {
                 .accessibilityIdentifier("wilted-reports-headline-feed-add")
 
             if isWorking {
-                ProgressView("Adding headline feed…")
-                    .controlSize(.small)
-                    .accessibilityIdentifier("wilted-reports-headline-feed-progress")
+                HStack(spacing: WiltedTheme.Spacing.small) {
+                    WiltedLoadingMotif(size: .compact)
+                    Text("Adding headline feed…").wiltedFont(.utility)
+                }
+                .accessibilityIdentifier("wilted-reports-headline-feed-progress")
             }
             if let errorMessage {
                 Text(errorMessage)

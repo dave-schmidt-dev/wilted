@@ -81,9 +81,7 @@ struct WiltedMacManagedAssetRow: View {
 
             HStack(spacing: WiltedTheme.Spacing.small) {
                 if row.status == "Checking…" || isRemoving {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .accessibilityHidden(true)
+                    WiltedLoadingMotif(size: .compact)
                 }
                 Text(row.status)
                     .wiltedFont(.utility)

@@ -89,8 +89,7 @@ struct LibraryAddSheet: View {
                 }
                 .accessibilityIdentifier("wilted-add-field")
             if session.isWorking {
-                ProgressView()
-                    .accessibilityLabel("Working")
+                WiltedLoadingMotif(size: .compact, label: "Working")
                     .accessibilityIdentifier("wilted-add-progress")
                 Button { session.cancel() } label: { Text("Stop").wiltedFont(.utility) }
                     .frame(minHeight: WiltedTheme.Spacing.minimumTouchTarget)

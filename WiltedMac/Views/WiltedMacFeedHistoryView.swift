@@ -222,9 +222,7 @@ struct WiltedMacFeedHistoryView: View {
                 )
                 Spacer()
                 if loader.isLoading {
-                    ProgressView()
-                        .controlSize(.small)
-                        .accessibilityLabel("Loading history")
+                    WiltedLoadingMotif(size: .compact, label: "Loading history")
                         .accessibilityIdentifier("wilted-feed-history-loading")
                 }
             }

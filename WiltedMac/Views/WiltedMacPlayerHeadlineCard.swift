@@ -97,7 +97,7 @@ struct WiltedMacPlayerHeadlineCard: View {
             }
         case .preparing:
             HStack(spacing: WiltedTheme.Spacing.small) {
-                ProgressView().controlSize(.small).accessibilityHidden(true)
+                WiltedLoadingMotif(size: .compact)
                 Text("Preparing headline audio…")
                     .wiltedFont(.utility)
             }

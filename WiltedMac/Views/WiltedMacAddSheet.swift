@@ -50,7 +50,7 @@ struct WiltedMacAddSheetContent: View {
                 )
                 .onSubmit { session.submit() }
                 if session.isWorking {
-                    ProgressView().controlSize(.small)
+                    WiltedLoadingMotif(size: .compact, label: "Working")
                         .accessibilityIdentifier("wilted-add-progress")
                     Button("Stop") { session.cancel() }
                         .accessibilityIdentifier("wilted-add-cancel")

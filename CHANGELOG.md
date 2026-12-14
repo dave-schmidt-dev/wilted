@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-14
+
 ### Added
 
 - Add opt-in after-Quit podcast preparation and Daily reports. Preparation requires saved Off-peak hours and only admits first-time work for downloaded episodes. The Processing card shows recent local outcomes. Reopening Wilted during helper work shows Stop for that run. The history points to the existing episode Retry action when needed. The low-priority setting controls CPU scheduling for the app and helper. The helper cannot wake a sleeping Mac.
@@ -16,6 +18,7 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 
+- Mac and iPhone show the Larder shelf while loading transcripts, saving playlists and verifying downloads. With Reduce Motion enabled the shelf stays still. Measured transfers keep their progress bars.
 - Wilted checks once a day at the Off-peak start set on this Mac. Episodes that finish downloading later wait for the next day, even if Wilted stays open. The Daily report keeps its own schedule.
 - During a feed handoff, the Mac reports when work pauses or a library change could not be saved. Playback progress is preserved.
 - The WiltedKit test suite checks for a local Docker endpoint, the pinned Linux image and verified wheels before building. Tests never pull images automatically.

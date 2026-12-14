@@ -56,7 +56,7 @@ extension WiltedMacLarderView {
     ) -> some View {
         if !inFlight.isEmpty {
             HStack(spacing: WiltedTheme.Spacing.xSmall) {
-                ProgressView().controlSize(.small)
+                WiltedLoadingMotif(size: .compact)
                 Text("\(inFlightVerb) \(inFlight.count)…")
                     .wiltedFont(.utility)
                     .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
