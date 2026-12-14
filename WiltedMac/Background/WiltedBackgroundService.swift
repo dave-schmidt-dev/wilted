@@ -37,17 +37,27 @@ enum WiltedBackgroundService {
         preferences.bool(forKey: consentPreferenceKey) && status.isApproved
     }
 
+    /// A bundled agent can report notFound before its first registration.
+    /// Only the explicit Settings action may ask macOS to create that record.
+    @MainActor
+    static func requestRegistration(from current: Status, register: () throws -> Status) throws -> Status {
+        switch current {
+        case .notRegistered, .notFound: return try register()
+        case .enabled, .requiresApproval: return current
+        case .unsupported, .unknown: throw ChangeError.unavailable
+        }
+    }
+
     /// Called only from the visible Settings switch after a direct user action.
     @MainActor
     static func setEnabled(_ enabled: Bool, preferences: UserDefaults) async throws -> Status {
         guard #available(macOS 13.0, *) else { throw ChangeError.unavailable }
         let service = SMAppService.agent(plistName: plistName)
         if enabled {
-            guard service.status != .notFound else { throw ChangeError.unavailable }
-            if service.status != .enabled && service.status != .requiresApproval {
+            let current = try requestRegistration(from: status()) {
                 try service.register()
+                return status()
             }
-            let current = status()
             switch current {
             case .enabled, .requiresApproval:
                 preferences.set(true, forKey: consentPreferenceKey)
@@ -203,7 +213,7 @@ final class WiltedBackgroundSettingsController {
         case .notRegistered:
             return "Wilted is not registered. Turn this switch off and on to retry, or check System Settings → General → Login Items."
         case .notFound:
-            return "This copy of Wilted does not include its background item. Update Wilted, then try again."
+            return "macOS can’t find Wilted’s Login Item. Turn this switch off and on to retry."
         case .unsupported:
             return "After Quit needs macOS 13 or later. Automatic work runs while Wilted is open."
         case .unknown:

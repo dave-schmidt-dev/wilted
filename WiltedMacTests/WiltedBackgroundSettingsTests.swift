@@ -20,6 +20,45 @@ final class WiltedBackgroundSettingsTests: XCTestCase {
         }
     }
 
+    func testFirstEnableRegistersOnceWhenMacOSHasNoRecord() throws {
+        for initial in [WiltedBackgroundService.Status.notFound, .notRegistered] {
+            var calls = 0
+            let result = try WiltedBackgroundService.requestRegistration(from: initial) {
+                calls += 1
+                return .enabled
+            }
+            XCTAssertEqual(calls, 1)
+            XCTAssertEqual(result, .enabled)
+        }
+    }
+
+    func testFirstEnablePreservesApprovalAndRegistrationFailures() throws {
+        let pending = try WiltedBackgroundService.requestRegistration(from: .notFound) { .requiresApproval }
+        XCTAssertEqual(pending, .requiresApproval)
+        XCTAssertFalse(pending.isApproved)
+        let missing = try WiltedBackgroundService.requestRegistration(from: .notFound) { .notFound }
+        XCTAssertFalse(missing.isApproved)
+        XCTAssertThrowsError(try WiltedBackgroundService.requestRegistration(from: .notFound) {
+            throw WiltedBackgroundServiceFakeFailure.rawDiagnostic
+        })
+    }
+
+    func testExplicitEnableDoesNotRegisterAgainOrGuessAnUnknownStatus() throws {
+        for status in [WiltedBackgroundService.Status.enabled, .requiresApproval] {
+            let result = try WiltedBackgroundService.requestRegistration(from: status) {
+                XCTFail("Do not register an existing Login Item again")
+                return .enabled
+            }
+            XCTAssertEqual(result, status)
+        }
+        for status in [WiltedBackgroundService.Status.unknown, .unsupported] {
+            XCTAssertThrowsError(try WiltedBackgroundService.requestRegistration(from: status) {
+                XCTFail("Do not register when the service state is unavailable")
+                return .enabled
+            })
+        }
+    }
+
     func testActivationAndRepeatedStatusChecksNeverRegisterOrChangeConsent() throws {
         let preferences = WiltedMacTestPreferences.ephemeral()
         let service = WiltedBackgroundServiceFake(status: .enabled)
