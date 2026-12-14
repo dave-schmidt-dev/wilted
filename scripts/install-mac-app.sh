@@ -31,6 +31,10 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$repo_root/scripts/lib/app-identity.sh"
 # shellcheck source=lib/source-stamp.sh
 source "$repo_root/scripts/lib/source-stamp.sh"
+wilted_acquire_background_install_lock "$0" "$@" || exit $?
+# The first pass reexecs this script after taking the lock. Its shell must not
+# resume after that locked pass returns, or one install request would run twice.
+[[ -n "${WILTED_BACKGROUND_INSTALL_LOCK_FD:-}" ]] || exit 0
 destination_dir="${1:-/Applications}"
 bundle_id='com.zerodelta.wilted.mac'
 # The shipped bundle and executable. The Xcode target and scheme stay named
@@ -46,6 +50,38 @@ container='iCloud.com.zerodelta.wilted'
 source_commit=''
 
 status() { printf '%s\n' "$*" >&2; }
+
+wilted_refresh_running_pids() {
+  local query_status
+  if running_pids="$(wilted_running_bundle_pids "$bundle_id")"; then
+    return 0
+  else
+    query_status=$?
+  fi
+  if (( query_status == 3 )); then
+    status 'install.error a background helper tick is still visible after retries; wait for it to finish, then retry'
+  else
+    status 'install.error cannot safely identify a running Wilted process; wait for it to exit, then retry'
+  fi
+  return 1
+}
+
+wilted_require_gui_signal_target() {
+  local pid="$1" phase="$2" verify_status
+  if wilted_verify_gui_process_retry "$pid" "$bundle_id"; then
+    return 0
+  else
+    verify_status=$?
+  fi
+  if (( verify_status == 3 )); then
+    status 'install.error a background helper tick is still visible after retries; no signal was sent, wait for it to finish and retry'
+  elif (( verify_status == 2 )); then
+    status "install.error a Wilted process changed before $phase; no signal was sent, retry after it exits"
+  else
+    status "install.error a Wilted process exited before $phase; no signal was sent, retry the install"
+  fi
+  return 1
+}
 
 # Installation quits every running app copy before replacing its bundle. A
 # preparation belongs to that process, so interrupting it wastes the run and
@@ -71,8 +107,9 @@ wilted_podcast_preparation_is_journalled() {
 wilted_refuse_active_preparation() {
   # A journal row alone may be the residue of a crash. Treat it as current only
   # while a process running from this app's bundle still owns the preparation.
-  local app_is_running=false
-  [[ -n "$(wilted_running_bundle_pids "$bundle_id")" ]] && app_is_running=true
+  local app_is_running=false running_pids
+  wilted_refresh_running_pids || return 1
+  [[ -n "$running_pids" ]] && app_is_running=true
   if wilted_pipeline_is_running || { "$app_is_running" && wilted_podcast_preparation_is_journalled; }; then
     status 'install.error preparation is active; wait for it to finish or stop it in Wilted, then retry'
     return 1
@@ -173,6 +210,10 @@ if [[ -e "$target" ]]; then
   existing_id="$(wilted_bundle_identifier "$target")"
   [[ "$existing_id" == "$bundle_id" ]] ||
     { status "install.error $target exists and is not $bundle_id; refusing to replace it"; exit 1; }
+  if wilted_has_background_agent "$target" && ! wilted_background_agent_contract_valid "$app"; then
+    status 'install.error built app is missing the installed background worker contract; the current app was left in place'
+    exit 1
+  fi
 fi
 
 # The former product name is this app's known predecessor: the identifier never
@@ -210,31 +251,67 @@ fi
 wilted_refuse_active_preparation || exit 1
 wilted_refuse_live_test_host || exit 1
 running=()
+wilted_refresh_running_pids || exit 1
+initial_running="$running_pids"
 while IFS= read -r pid; do
   [[ -n "$pid" ]] && running+=("$pid")
-done < <(wilted_running_bundle_pids "$bundle_id")
+done <<<"$running_pids"
 if (( ${#running[@]} > 0 )); then
   for pid in "${running[@]}"; do
-    status "install.quit pid=$pid path=$(ps -o comm= -p "$pid" 2>/dev/null || echo unknown)"
+    wilted_require_gui_signal_target "$pid" quit || exit 1
   done
+  wilted_refresh_running_pids || exit 1
+  [[ "$initial_running" == "$running_pids" ]] || {
+    status 'install.error the Wilted process set changed before quit; no signal was sent, retry after it exits'
+    exit 1
+  }
+  status 'install.quit requests=verified foreground app copies'
   osascript -e "tell application id \"$bundle_id\" to quit" >/dev/null 2>&1 || true
   # A copy the Apple Event did not reach (a second bundle under the same
   # identifier only sometimes answers) gets a plain terminate, then a kill.
   # Each is a request; the install proceeds only once the process list is
   # empty, otherwise the old binary outlives the bundle it was loaded from and
   # keeps running while believing itself current.
-  if ! wilted_wait_for_bundle_exit "$bundle_id" 5; then
+  wait_status=0
+  wilted_wait_for_bundle_exit "$bundle_id" 5 || wait_status=$?
+  if (( wait_status == 3 )); then
+    status 'install.error a background helper tick is still visible after retries; no signal was sent, wait for it to finish and retry'
+    exit 1
+  elif (( wait_status == 2 )); then
+    status 'install.error a changing or unknown Wilted process appeared; no signal was sent, retry after it exits'
+    exit 1
+  elif (( wait_status == 1 )); then
+    wilted_refresh_running_pids || exit 1
     while IFS= read -r pid; do
-      [[ -n "$pid" ]] && kill -TERM "$pid" 2>/dev/null || true
-    done < <(wilted_running_bundle_pids "$bundle_id")
-    if ! wilted_wait_for_bundle_exit "$bundle_id" 5; then
+      [[ -n "$pid" ]] || continue
+      wilted_require_gui_signal_target "$pid" terminate || exit 1
+      kill -TERM "$pid" 2>/dev/null || true
+    done <<<"$running_pids"
+
+    wait_status=0
+    wilted_wait_for_bundle_exit "$bundle_id" 5 || wait_status=$?
+    if (( wait_status == 3 )); then
+      status 'install.error a background helper tick is still visible after retries; no further signal was sent, wait for it to finish and retry'
+      exit 1
+    elif (( wait_status == 2 )); then
+      status 'install.error a changing or unknown Wilted process appeared; no further signal was sent, retry after it exits'
+      exit 1
+    elif (( wait_status == 1 )); then
+      wilted_refresh_running_pids || exit 1
       while IFS= read -r pid; do
-        [[ -n "$pid" ]] && kill -KILL "$pid" 2>/dev/null || true
-      done < <(wilted_running_bundle_pids "$bundle_id")
-      wilted_wait_for_bundle_exit "$bundle_id" 3 || {
-        status "install.error a running copy would not exit: $(wilted_running_bundle_pids "$bundle_id" | tr '\n' ' ')"
+        [[ -n "$pid" ]] || continue
+        wilted_require_gui_signal_target "$pid" kill || exit 1
+        kill -KILL "$pid" 2>/dev/null || true
+      done <<<"$running_pids"
+      wait_status=0
+      wilted_wait_for_bundle_exit "$bundle_id" 3 || wait_status=$?
+      if (( wait_status == 3 )); then
+        status 'install.error a background helper tick is still visible after retries; no further signal was sent, wait for it to finish and retry'
         exit 1
-      }
+      elif (( wait_status != 0 )); then
+        status 'install.error a verified foreground app process would not exit; the installed app was left in place'
+        exit 1
+      fi
     fi
   fi
 fi

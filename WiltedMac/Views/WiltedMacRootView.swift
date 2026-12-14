@@ -389,6 +389,7 @@ struct WiltedMacRootView: View {
             Text("Your saved library stays in place while Wilted checks its format.")
                 .wiltedFont(.body)
                 .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+            WiltedBackgroundWaitingView(directory: model.libraryURL.deletingLastPathComponent())
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(WiltedLoadingMotifGeometry.surface(colorScheme))

@@ -62,7 +62,7 @@ struct RemoteLabellingPolicyTests {
     @Test func eachNotSentReasonMapsToItsNotSentKindAndSentence() {
         let expected: [RemoteLabellingNotSentReason: (kind: String, sentence: String)?] = [
             .switchOff: ("not-sent-switch-off", "Online ad finding is off."),
-            .noKey: ("not-sent-no-key", "The chosen provider is not ready: it needs a saved key or a model."),
+            .noKey: ("not-sent-no-key", "Wilted can’t use the selected key or model. Check Providers in Settings."),
             .notConfirmed: ("not-sent-not-confirmed",
                             "This show is not sent for ad finding. Turn it on in the show's settings."),
             .adRemovalOff: nil,

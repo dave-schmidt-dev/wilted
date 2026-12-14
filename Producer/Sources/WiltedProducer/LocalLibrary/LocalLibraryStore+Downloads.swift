@@ -244,6 +244,7 @@ extension LocalLibraryStore {
         }
         try upsertPreparationOutcome(outcome, in: context)
         try appendLifetimeStatistics(lifetimeStatistics, in: context)
+        try checkBackgroundPreparation(for: revision.itemID)
         try context.save()
     }
 

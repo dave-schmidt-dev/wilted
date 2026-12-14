@@ -66,7 +66,7 @@ class SettingsInventory(unittest.TestCase):
         declarations["WiltedMacLibrarySyncCard"] = source("WiltedMacLibrarySyncCard").split("struct WiltedMacLibrarySyncCard: View {", 1)[1]
         for name in ("WiltedMacAdFindingSettingsView", "WiltedMacReportsCard", "WiltedMacHeadlineHistoryDisclosure",
                      "WiltedMacHeadlineSourceSheet", "WiltedMacAdFeedbackCard",
-                     "WiltedMacLifetimeStatisticsCard"):
+                     "WiltedMacLifetimeStatisticsCard", "WiltedBackgroundSettingsView"):
             declarations[name] = source(name)
         # The Reports card is split across extension files; read them as one declaration.
         declarations["WiltedMacReportsCard"] = "".join(
@@ -242,6 +242,20 @@ INVENTORY = {
         'wilted-automation-off-peak-end',
         'wilted-automation-off-peak-explanation',
         'wilted-processing-low-priority',
+        'wilted-background-after-quit',
+        'wilted-background-status',
+        'wilted-background-progress',
+        'wilted-background-change-error',
+        'wilted-background-login-items',
+        'wilted-background-schedules',
+        'wilted-background-history-refresh',
+        'wilted-background-history-error',
+        'wilted-background-history-empty',
+        'wilted-background-history-rows',
+        'wilted-background-history-\\(event.id.uuidString.lowercased())',
+        'wilted-background-history-expand',
+        'wilted-background-history',
+        'wilted-background-settings',
         'wilted-automation-transcript-policy',
         'wilted-automation-transcript-explanation',
         'wilted-automation-transcription-precision',

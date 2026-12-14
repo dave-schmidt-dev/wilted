@@ -11,6 +11,8 @@ import WiltedProducer
 /// cloud success, and running out of time there does not cancel the quit.
 @MainActor
 protocol WiltedMacTerminationDraining: AnyObject {
+    /// Distinguishes work still running from a slow playback save.
+    var isProcessingForTermination: Bool { get }
     /// Pause now, stop admitting new work, then write the playhead,
     /// lifetime totals and in-flight download bytes. Throws when a write fails.
     func drainLocalWorkForTermination() async throws
@@ -21,14 +23,20 @@ protocol WiltedMacTerminationDraining: AnyObject {
     func resumeAfterCancelledTermination()
 }
 
+extension WiltedMacTerminationDraining {
+    var isProcessingForTermination: Bool { false }
+}
+
 /// Why a quit was cancelled.
 enum WiltedMacTerminationFailure: Error, Equatable {
     case timedOut
+    case processing
     case saveFailed(String)
 
     var message: String {
         switch self {
         case .timedOut: "Saving took longer than 10 seconds."
+        case .processing: "An episode or daily report is still being prepared. Let it finish, then quit again."
         case let .saveFailed(detail): "Saving failed: \(detail)"
         }
     }
@@ -112,7 +120,8 @@ final class WiltedMacTerminationCoordinator {
             try await owner?.drainLocalWorkForTermination()
         }
         guard current == attempt, state == .draining else { return }
-        if case let .failure(failure) = local {
+        if case let .failure(cause) = local {
+            let failure = cause == .timedOut && owner?.isProcessingForTermination == true ? .processing : cause
             owner?.resumeAfterCancelledTermination()
             state = .failed(failure)
             send(false)
@@ -190,8 +199,13 @@ enum WiltedMacTerminationAlert {
         DispatchQueue.main.async {
             let alert = NSAlert()
             alert.alertStyle = .warning
-            alert.messageText = "Wilted didn't quit because it couldn't finish saving."
-            alert.informativeText = "\(failure.message) Wilted stays open so your place and statistics are kept."
+            if failure == .processing {
+                alert.messageText = "Wilted stayed open to finish processing."
+                alert.informativeText = failure.message
+            } else {
+                alert.messageText = "Wilted didn't quit because it couldn't finish saving."
+                alert.informativeText = "\(failure.message) Wilted stays open so your place and statistics are kept."
+            }
             alert.addButton(withTitle: "Try Quitting Again")
             alert.addButton(withTitle: "Keep Wilted Open")
             let respond: (NSApplication.ModalResponse) -> Void = { response in
@@ -352,6 +366,7 @@ final class WiltedMacAppDelegate: NSObject, NSApplicationDelegate {
 extension WiltedMacModel: WiltedMacTerminationDraining {
     func drainLocalWorkForTermination() async throws {
         stopAdmittingWorkForTermination()
+        try await waitForAutomaticEffectsForTermination()
         try await flushPlaybackForTermination()
 #if canImport(WiltedProducer)
         // A natural end retires its episode after the successor starts; a
@@ -359,6 +374,26 @@ extension WiltedMacModel: WiltedMacTerminationDraining {
         await drainLibraryFollowUpsForTermination()
 #endif
         try await cancelAndAwaitDownloadsForTermination()
+    }
+
+    var isProcessingForTermination: Bool {
+        if case .active? = backgroundSession?.activeRunState() { return true }
+        return morningReport.state.isBuilding || !podcastPreparationTasks.isEmpty
+    }
+
+    /// A normal quit gives active preparations and reports up to ten seconds
+    /// to finish, even when after-Quit scheduling is off. Parked jobs can wait.
+    /// If the budget expires, the coordinator restores the app and admission.
+    func waitForAutomaticEffectsForTermination() async throws {
+        while true {
+            try Task.checkCancellation()
+            let runState = backgroundSession?.activeRunState()
+            if case .uncertain? = runState {
+                throw WiltedBackgroundOwnerError.workerStateUncertain
+            }
+            guard isProcessingForTermination else { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
     }
 
     func closeNetworkWorkForTermination() async {

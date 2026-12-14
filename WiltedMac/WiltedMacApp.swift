@@ -1,9 +1,10 @@
 import AppKit
+import CoreFoundation
+import Darwin
 import Foundation
 import SwiftUI
 import WiltedProducer
 
-@main
 struct WiltedMacApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @State private var host: WiltedMacModelHost
@@ -15,6 +16,9 @@ struct WiltedMacApp: App {
     @NSApplicationDelegateAdaptor(WiltedMacAppDelegate.self) private var appDelegate
 
     init() {
+#if WILTED_BACKGROUND_FIXTURE && !WILTED_CLOUDKIT_LIVE
+        WiltedBackgroundFixture.recordForegroundAppInitialization(arguments: ProcessInfo.processInfo.arguments)
+#endif
         // App-local, process-scoped: the pinned face lives inside this bundle
         // and is never installed into the user's font library.
         WiltedReadingFontRegistry.registerBundledFont()
@@ -236,5 +240,59 @@ struct WiltedMacApp: App {
         WiltedMacAppDelegate.windowLifecycleTrace?.recordWindowLifecycle(
             "fixture-placement-succeeded", application: NSApplication.shared
         )
+    }
+}
+
+/// Routes the reserved helper argument before SwiftUI constructs an App,
+/// delegate, font registration, log archive or window.
+@main
+enum WiltedMacApplicationEntry {
+    enum Route: Equatable {
+        case foreground
+        case background
+        case fixture
+        case rejected
+    }
+
+    static func route(arguments: [String]) -> Route {
+        if arguments.contains(WiltedBackgroundRuntime.argument) {
+            return arguments.count == 2 && arguments.last == WiltedBackgroundRuntime.argument
+                ? .background : .rejected
+        }
+        guard arguments.contains(WiltedBackgroundFixture.argument) else { return .foreground }
+#if WILTED_BACKGROUND_FIXTURE && !WILTED_CLOUDKIT_LIVE
+        return arguments.count == 4 && arguments[1] == WiltedBackgroundFixture.argument ? .fixture : .rejected
+#else
+        return .rejected
+#endif
+    }
+
+    @MainActor
+    static func main() {
+        let arguments = ProcessInfo.processInfo.arguments
+        switch route(arguments: arguments) {
+        case .background:
+            Task { @MainActor in
+                Darwin.exit(await WiltedBackgroundRuntime.run(arguments: arguments))
+            }
+            CFRunLoopRun()
+            Darwin.exit(0)
+        case .fixture:
+#if WILTED_BACKGROUND_FIXTURE && !WILTED_CLOUDKIT_LIVE
+            Task { @MainActor in
+                Darwin.exit(await WiltedBackgroundFixture.run(arguments: arguments))
+            }
+            CFRunLoopRun()
+            Darwin.exit(0)
+#else
+            // Reject a test directory or switch before entering normal app
+            // initialization in every shipping and live-CloudKit product.
+            Darwin.exit(64)
+#endif
+        case .rejected:
+            Darwin.exit(64)
+        case .foreground:
+            WiltedMacApp.main()
+        }
     }
 }

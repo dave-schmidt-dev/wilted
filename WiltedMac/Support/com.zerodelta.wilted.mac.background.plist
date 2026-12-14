@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.zerodelta.wilted.mac.background</string>
+	<key>BundleProgram</key>
+	<string>Contents/MacOS/Wilted</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>Wilted</string>
+		<string>--wilted-background-work</string>
+	</array>
+	<key>StartInterval</key>
+	<integer>60</integer>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>LowPriorityIO</key>
+	<true/>
+</dict>
+</plist>

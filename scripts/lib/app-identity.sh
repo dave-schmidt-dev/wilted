@@ -19,6 +19,182 @@
 # and deletes the root, and the record stays. So the sweep belongs at install
 # time, where one known-good path exists to keep, rather than in each build.
 
+# Reexecutes the installer with an exclusive lock on the same private state
+# file used by the after-Quit worker. The inherited descriptor keeps the lock
+# owned across every installer check and replacement operation. A caller-set
+# descriptor cannot bypass the lock: the reentered process verifies its inode
+# and takes the lock again nonblockingly before it proceeds.
+wilted_acquire_background_install_lock() {
+    local mode='acquire'
+    if [[ -n "${WILTED_BACKGROUND_INSTALL_LOCK_FD:-}" ]]; then
+        mode='verify'
+    fi
+
+    /usr/bin/python3 - "$mode" "$1" "${@:2}" <<'PY'
+import fcntl
+import os
+import stat
+import sys
+
+
+class LockError(Exception):
+    pass
+
+
+def open_directory(parent_fd, name, create=False):
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        return os.open(name, flags, dir_fd=parent_fd)
+    except FileNotFoundError:
+        if not create:
+            raise LockError("a required user state directory is missing")
+        try:
+            os.mkdir(name, 0o700, dir_fd=parent_fd)
+        except FileExistsError:
+            pass
+        return os.open(name, flags, dir_fd=parent_fd)
+
+
+def open_state_directory():
+    home = os.environ.get("HOME", "")
+    if not home or not os.path.isabs(home):
+        raise LockError("HOME must name the current user's home directory")
+    home = os.path.abspath(home)
+    directory_fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for component in home.split("/"):
+            if not component:
+                continue
+            next_fd = open_directory(directory_fd, component)
+            os.close(directory_fd)
+            directory_fd = next_fd
+        home_stat = os.fstat(directory_fd)
+        if not stat.S_ISDIR(home_stat.st_mode) or home_stat.st_uid != os.geteuid():
+            raise LockError("HOME is not a directory owned by the current user")
+        for component in ("Library", "Application Support", "Wilted"):
+            next_fd = open_directory(directory_fd, component, create=True)
+            os.close(directory_fd)
+            directory_fd = next_fd
+            directory_stat = os.fstat(directory_fd)
+            if (not stat.S_ISDIR(directory_stat.st_mode)
+                    or directory_stat.st_uid != os.geteuid()
+                    or directory_stat.st_mode & 0o022):
+                raise LockError("the Wilted state path is not a safe user-owned directory")
+        return directory_fd
+    except BaseException:
+        os.close(directory_fd)
+        raise
+
+
+def validate_lock_file(directory_fd, lock_fd):
+    try:
+        path_stat = os.stat(
+            "background-install.lock", dir_fd=directory_fd, follow_symlinks=False
+        )
+    except OSError as error:
+        raise LockError("the installer lock path cannot be verified") from error
+    file_stat = os.fstat(lock_fd)
+    if (not stat.S_ISREG(file_stat.st_mode)
+            or file_stat.st_uid != os.geteuid()
+            or file_stat.st_nlink != 1
+            or stat.S_ISLNK(path_stat.st_mode)
+            or (path_stat.st_dev, path_stat.st_ino) != (file_stat.st_dev, file_stat.st_ino)):
+        raise LockError("the installer lock must be a singly linked user-owned regular file")
+    if stat.S_IMODE(file_stat.st_mode) != 0o600:
+        os.fchmod(lock_fd, 0o600)
+
+
+def main():
+    mode, installer = sys.argv[1:3]
+    state_fd = open_state_directory()
+    lock_fd = None
+    try:
+        if mode == "verify":
+            try:
+                lock_fd = int(os.environ["WILTED_BACKGROUND_INSTALL_LOCK_FD"])
+                os.fstat(lock_fd)
+            except (KeyError, ValueError, OSError) as error:
+                raise LockError("the inherited installer lock descriptor is invalid") from error
+        elif mode == "acquire":
+            lock_fd = os.open(
+                "background-install.lock",
+                os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW,
+                0o600,
+                dir_fd=state_fd,
+            )
+        else:
+            raise LockError("unknown installer lock mode")
+
+        validate_lock_file(state_fd, lock_fd)
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise LockError(
+                "background work or another install is active; wait for it to finish or stop it in Wilted, then retry"
+            ) from error
+
+        if mode == "verify":
+            return 0
+
+        inherited_fd = fcntl.fcntl(lock_fd, fcntl.F_DUPFD, 9)
+        os.set_inheritable(inherited_fd, True)
+        os.environ["WILTED_BACKGROUND_INSTALL_LOCK_FD"] = str(inherited_fd)
+        os.execv("/bin/bash", ["/bin/bash", os.path.abspath(installer), *sys.argv[3:]])
+    finally:
+        os.close(state_fd)
+        if lock_fd is not None and mode == "verify":
+            os.close(lock_fd)
+
+
+try:
+    status = main()
+except LockError as error:
+    print(f"install.error {error}", file=sys.stderr)
+    status = 1
+except OSError as error:
+    detail = error.strerror or "file system operation failed"
+    print(f"install.error cannot establish the background work lock: {detail}", file=sys.stderr)
+    status = 1
+sys.exit(status)
+PY
+}
+
+# A running background-enabled install may only be replaced by a bundle whose
+# signed launch agent still names this app, its executable, and its worker mode.
+wilted_background_agent_contract_valid() {
+    local app="$1"
+    local plist="$app/Contents/Library/LaunchAgents/com.zerodelta.wilted.mac.background.plist"
+    local bundle_executable label bundle_program
+    [[ -d "$app" && ! -L "$app" && -f "$plist" && ! -L "$plist" ]] || return 1
+    bundle_executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist" 2>/dev/null)" || return 1
+    label="$(/usr/libexec/PlistBuddy -c 'Print :Label' "$plist" 2>/dev/null)" || return 1
+    bundle_program="$(/usr/libexec/PlistBuddy -c 'Print :BundleProgram' "$plist" 2>/dev/null)" || return 1
+    [[ "$bundle_executable" == 'Wilted' && -x "$app/Contents/MacOS/Wilted" ]] || return 1
+    [[ "$label" == 'com.zerodelta.wilted.mac.background' ]] || return 1
+    [[ "$bundle_program" == 'Contents/MacOS/Wilted' ]] || return 1
+    /usr/bin/python3 - "$plist" <<'PY'
+import plistlib
+import sys
+
+try:
+    with open(sys.argv[1], "rb") as agent_file:
+        agent = plistlib.load(agent_file)
+except Exception:
+    sys.exit(1)
+
+arguments = agent.get("ProgramArguments") if isinstance(agent, dict) else None
+if (arguments != ["Wilted", "--wilted-background-work"]
+        or type(agent.get("StartInterval")) is not int
+        or agent["StartInterval"] != 60):
+    sys.exit(1)
+PY
+}
+
+wilted_has_background_agent() {
+    local plist="$1/Contents/Library/LaunchAgents/com.zerodelta.wilted.mac.background.plist"
+    [[ -e "$plist" || -L "$plist" ]]
+}
+
 # Prints the CFBundleIdentifier of an app bundle, or nothing.
 wilted_bundle_identifier() {
     local app="$1"
@@ -99,17 +275,76 @@ wilted_prune_build_products() {
     return 0
 }
 
-# Prints the pid of every running process whose executable lives inside a
-# bundle claiming <identifier>, whatever path that bundle has. The installer
-# used to look only at the install path, which is how a stale build kept
-# running through an install that was meant to replace it.
+# Verifies one fresh process snapshot before it can enter an installer signal
+# set. Return 0 for this app's foreground process, 1 if it exited, 2 if identity
+# is unknown or changed, and 3 for the reserved after-Quit worker mode.
+wilted_verify_gui_process() {
+    local pid="$1" identifier="$2" expected_path="${3:-}"
+    local path app actual_identifier arguments
+    path="$(ps -p "$pid" -o comm= 2>/dev/null)" || return 2
+    [[ -n "$path" ]] || return 1
+    [[ "$path" == *.app/Contents/MacOS/* ]] || return 2
+    [[ -z "$expected_path" || "$path" == "$expected_path" ]] || return 2
+    app="${path%%.app/Contents/MacOS/*}.app"
+    actual_identifier="$(wilted_bundle_identifier "$app")"
+    [[ "$actual_identifier" == "$identifier" ]] || return 2
+    arguments="$(ps -p "$pid" -o args= 2>/dev/null)" || return 2
+    [[ -n "$arguments" ]] || return 2
+    [[ ! "$arguments" =~ (^|[[:space:]])--wilted-background-work([[:space:]]|$) ]] || return 3
+    [[ "$arguments" == "$path" || "$arguments" == "$path "* ]] || return 2
+    return 0
+}
+
+# A launchd tick denied by the installer lock should exit promptly. Retry only
+# the verified helper classification; churn and unknown identities stay errors.
+wilted_verify_gui_process_retry() {
+    local attempt verify_status
+    for ((attempt = 1; attempt <= 3; attempt++)); do
+        if wilted_verify_gui_process "$@"; then
+            # An observed helper cannot turn into the GUI. A changed
+            # classification indicates a reused PID or changing snapshot.
+            (( attempt == 1 )) || return 2
+            return 0
+        else
+            verify_status=$?
+        fi
+        (( verify_status == 3 )) || return "$verify_status"
+        if (( attempt < 3 )); then
+            sleep 0.1
+        fi
+    done
+    return 3
+}
+
+# Prints every matching foreground process. A helper, unknown command line, or
+# reused PID fails the whole query so no partial list can reach a signal call.
 wilted_running_bundle_pids() {
-    local identifier="$1" pid path app
+    local identifier="$1" pid path app actual_identifier verify_status
+    local processes verified_pids=()
+    processes="$(ps -axo pid=,comm= 2>/dev/null)" || return 2
     while read -r pid path; do
         [[ -n "$pid" && "$path" == *.app/Contents/MacOS/* ]] || continue
         app="${path%%.app/Contents/MacOS/*}.app"
-        [[ "$(wilted_bundle_identifier "$app")" == "$identifier" ]] && printf '%s\n' "$pid"
-    done < <(ps -axo pid=,comm= 2>/dev/null || true)
+        actual_identifier="$(wilted_bundle_identifier "$app")"
+        if [[ "$actual_identifier" == "$identifier" ]]; then
+            if wilted_verify_gui_process_retry "$pid" "$identifier" "$path"; then
+                verify_status=0
+            else
+                verify_status=$?
+            fi
+            case "$verify_status" in
+                0) verified_pids+=("$pid") ;;
+                1) continue ;;
+                2|3) return "$verify_status" ;;
+                *) return 2 ;;
+            esac
+        elif [[ -z "$actual_identifier" && "${app##*/}" == 'Wilted.app' ]]; then
+            return 2
+        fi
+    done <<<"$processes"
+    if (( ${#verified_pids[@]} > 0 )); then
+        printf '%s\n' "${verified_pids[@]}" | sort -n
+    fi
     return 0
 }
 
@@ -117,15 +352,17 @@ wilted_running_bundle_pids() {
 # polling twice a second. Returns 0 when none is left, 1 on timeout. A signal
 # is a request; only an empty process list says the request was honoured.
 wilted_wait_for_bundle_exit() {
-    local identifier="$1" seconds="${2:-5}" polls
+    local identifier="$1" seconds="${2:-5}" polls pids
     polls=$(( seconds * 2 ))
     (( polls > 0 )) || polls=1
     while (( polls > 0 )); do
-        [[ -n "$(wilted_running_bundle_pids "$identifier")" ]] || return 0
+        pids="$(wilted_running_bundle_pids "$identifier")" || return "$?"
+        [[ -n "$pids" ]] || return 0
         sleep 0.5
         polls=$(( polls - 1 ))
     done
-    [[ -z "$(wilted_running_bundle_pids "$identifier")" ]]
+    pids="$(wilted_running_bundle_pids "$identifier")" || return "$?"
+    [[ -z "$pids" ]]
 }
 
 # Unregisters every bundle claiming <identifier> except <keep>, then registers

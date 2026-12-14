@@ -7,8 +7,7 @@ import OSLog
 import WiltedProducer
 import WiltedWeather
 
-/// When a report is due. Wilted only runs while open, so a run missed because the Mac slept or
-/// the app was closed is made up if it is still within two hours of its time.
+/// When a report is due. A missed run is made up within two hours of its scheduled time.
 enum MorningReportSchedule {
     static let missedRunWindow: TimeInterval = 2 * 3600
 
@@ -72,6 +71,8 @@ enum WiltedMorningReportState: Equatable, Sendable {
 @MainActor
 @Observable
 final class WiltedMorningReportController {
+    typealias SyntheticBuilder = @MainActor (_ now: Date, _ coordinates: WiltedCoordinates?) async -> MorningReportOutcome
+
     static let lastRunPreferenceKey = "wilted.morningReport.lastRunDay"
     static let tickSeconds: UInt64 = 60
 
@@ -79,12 +80,21 @@ final class WiltedMorningReportController {
     @ObservationIgnored private weak var model: WiltedMacModel?
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var running = false
+    @ObservationIgnored var syntheticBuilder: SyntheticBuilder?
+    @ObservationIgnored private let locationOverride: WiltedLocationProvider?
+    @ObservationIgnored private let now: @MainActor () -> Date
     @ObservationIgnored private let logger = Logger(subsystem: "com.zerodelta.wilted.mac", category: "MorningReport")
 
-    init(model: WiltedMacModel) { self.model = model }
+    init(model: WiltedMacModel, location: WiltedLocationProvider? = nil,
+         now: @escaping @MainActor () -> Date = { Date() }) {
+        self.model = model
+        locationOverride = location
+        self.now = now
+    }
 
     func start() {
         guard loop == nil else { return }
+        try? refreshClaimOnTakeover()
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.tick()
@@ -96,36 +106,186 @@ final class WiltedMorningReportController {
     func stop() { loop?.cancel(); loop = nil }
 
     private func tick() async {
-        guard let model, !running, model.automationSettings.reportEnabled else { return }
-        let calendar = Calendar.current
-        let now = Date()
-        guard MorningReportSchedule.isDue(
-            now: now, time: model.automationSettings.reportTime,
-            lastRunDay: model.preferences.string(forKey: Self.lastRunPreferenceKey), calendar: calendar) else { return }
-        await buildNow(now: now)
+        await runScheduledReport(session: nil, now: now())
     }
 
-    /// Builds one report now. The day is marked first, so a skipped run is not retried all window.
+    /// Applies the same durable daily claim in the GUI and helper processes.
+    func runScheduledReport(session: WiltedBackgroundSession?, now scheduledNow: Date) async {
+        guard let model, !model.isClosingTemporaryState, !running,
+              model.automationSettings.reportEnabled else { return }
+        guard model.store != nil else {
+            state = .notPublished(reason: "No report built: the library is not open.")
+            return
+        }
+        let directory = model.libraryURL.deletingLastPathComponent()
+        let claims = WiltedBackgroundReportClaims(directory: directory)
+        let lastRunDay: String?
+        do {
+            try refreshClaimOnTakeover()
+            lastRunDay = Self.laterDay(
+                model.preferences.string(forKey: Self.lastRunPreferenceKey), try claims.claimedDay())
+        } catch {
+            state = .notPublished(reason: "No report built: the daily schedule could not be read.")
+            logger.error("daily report schedule could not be read")
+            return
+        }
+        let calendar = Calendar.current
+        guard MorningReportSchedule.isDue(
+            now: scheduledNow, time: model.automationSettings.reportTime,
+            lastRunDay: lastRunDay, calendar: calendar) else { return }
+
+        let start = WiltedBackgroundHistory.Event(
+            kind: .report, title: "Morning report", startedAt: scheduledNow,
+            outcome: .running, afterQuit: session != nil)
+        if let session {
+            guard session.isEnabled() else {
+                do {
+                    try session.history.record(Self.terminal(
+                        start, at: now(), outcome: .skipped, reason: .serviceUnavailable))
+                    state = .notPublished(reason: "No report built: after-quit reporting is unavailable.")
+                } catch {
+                    state = .notPublished(reason: "No report built: the daily result could not be recorded.")
+                    logger.error("disabled background report result could not be recorded")
+                }
+                return
+            }
+            do {
+                try session.begin(start)
+            } catch {
+                try? session.finish(Self.terminal(
+                    start, at: now(), outcome: .skipped, reason: .serviceUnavailable))
+                state = .notPublished(reason: "No report built: background work is unavailable.")
+                return
+            }
+        } else {
+            do {
+                try WiltedBackgroundHistory(directory: directory).record(start)
+            } catch {
+                state = .notPublished(reason: "No report built: the daily result could not be recorded.")
+                logger.error("foreground daily report start could not be recorded")
+                return
+            }
+        }
+
+        let day = MorningReportSchedule.dayKey(scheduledNow, calendar: calendar)
+        let claimed: Bool
+        do {
+            claimed = try claims.claim(dayKey: day, claimedAt: scheduledNow,
+                                       legacyDay: model.preferences.string(forKey: Self.lastRunPreferenceKey))
+        } catch {
+            try? finish(start, outcome: .failed, reason: .storage, session: session)
+            state = .notPublished(reason: "No report built: the daily schedule could not be saved.")
+            logger.error("daily report claim could not be saved")
+            return
+        }
+        guard claimed else {
+            do {
+                try finish(start, outcome: .skipped, reason: .previousRun, session: session)
+            } catch {
+                state = .notPublished(reason: "No report built: the daily result could not be recorded.")
+                logger.error("duplicate daily report result could not be recorded")
+            }
+            return
+        }
+        model.preferences.set(day, forKey: Self.lastRunPreferenceKey)
+        await performBuild(start: start, scheduledDay: day, session: session)
+    }
+
+    /// Build now remains immediate and independent of automatic consent or due time.
     func buildNow(now: Date = Date()) async {
-        guard let model, !running else { return }
-        guard let store = model.store else {
+        guard let model, !model.isClosingTemporaryState, !running else { return }
+        guard model.store != nil else {
             state = .notPublished(reason: "No report built: the library is not open.")
             return
         }
         running = true
         defer { running = false }
         let calendar = Calendar.current
-        model.preferences.set(MorningReportSchedule.dayKey(now, calendar: calendar), forKey: Self.lastRunPreferenceKey)
+        let day = MorningReportSchedule.dayKey(now, calendar: calendar)
+        do {
+            try WiltedBackgroundReportClaims(directory: model.libraryURL.deletingLastPathComponent())
+                .forceClaim(dayKey: day, claimedAt: now)
+            model.preferences.set(day, forKey: Self.lastRunPreferenceKey)
+        } catch {
+            state = .notPublished(reason: "No report built: the daily schedule could not be saved.")
+            logger.error("manual report claim could not be saved")
+            return
+        }
         state = .building(fraction: 0, detail: "Starting the morning report")
+        let coordinates = await reportLocation(for: model).reportCoordinates()
+        let outcome = await buildOutcome(now: now, coordinates: coordinates, session: nil, id: nil)
+        await apply(outcome, at: now, model: model, reload: true)
+    }
+
+    private func performBuild(start: WiltedBackgroundHistory.Event, scheduledDay: String,
+                              session: WiltedBackgroundSession?) async {
+        guard let model, model.store != nil else {
+            try? finish(start, outcome: .skipped, reason: .unavailable, session: session)
+            state = .notPublished(reason: "No report built: the library is not open.")
+            return
+        }
+        running = true
+        defer { running = false }
+        state = .building(fraction: 0, detail: "Waiting for an authorized location fix")
+        session?.progress("Building report", for: start.id)
+        if stopIfRequested(start, session: session) { return }
+        let coordinates = await reportLocation(for: model).reportCoordinates()
+
+        let checkedAt = now()
+        let calendar = Calendar.current
+        guard MorningReportSchedule.dayKey(checkedAt, calendar: calendar) == scheduledDay,
+              let scheduled = MorningReportSchedule.scheduledDate(
+                on: checkedAt, at: model.automationSettings.reportTime, calendar: calendar),
+              (0...MorningReportSchedule.missedRunWindow).contains(checkedAt.timeIntervalSince(scheduled)) else {
+            try? finish(start, outcome: .skipped, reason: .expired, session: session)
+            state = .notPublished(reason: "No report built: the two-hour report window has passed.")
+            return
+        }
+        guard model.automationSettings.reportEnabled else {
+            try? finish(start, outcome: .skipped, reason: .disabled, session: session)
+            state = .notPublished(reason: "No report built: the daily report is turned off.")
+            return
+        }
+        if let session {
+            guard session.isEnabled() else {
+                try? finish(start, outcome: .skipped, reason: .serviceUnavailable, session: session)
+                state = .notPublished(reason: "No report built: after-quit reporting is unavailable.")
+                return
+            }
+            if stopIfRequested(start, session: session) { return }
+        }
+        guard model.store != nil else {
+            try? finish(start, outcome: .skipped, reason: .unavailable, session: session)
+            state = .notPublished(reason: "No report built: the library is not open.")
+            return
+        }
+        let outcome = await buildOutcome(now: start.startedAt, coordinates: coordinates,
+                                         session: session, id: start.id)
+        var (terminalOutcome, reason) = Self.historyResult(for: outcome)
+        if reason == .cancelled, let session, !session.isEnabled() {
+            terminalOutcome = .skipped
+            reason = .serviceUnavailable
+        }
+        try? finish(start, outcome: terminalOutcome, reason: reason, session: session)
+        await apply(outcome, at: start.startedAt, model: model, reload: session == nil)
+    }
+
+    private func buildOutcome(now: Date, coordinates: WiltedCoordinates?,
+                              session: WiltedBackgroundSession?, id: UUID?) async -> MorningReportOutcome {
+        guard let model, let store = model.store else {
+            return .skipped(reason: "No report built: the library is not open.")
+        }
+        if let syntheticBuilder {
+            return await buildWithStopMonitoring(session: session, id: id) {
+                await syntheticBuilder(now, coordinates)
+            }
+        }
         let settings = model.automationSettings
         let contact = settings.nwsContact
-        let location = model.bulletinHub.location
         let builder = MorningReportBuilder(
             store: store,
             voiceID: model.morningReportVoiceID,
-            coordinates: { await MainActor.run {
-                location.coordinates.map { ($0.latitude, $0.longitude) }
-            } },
+            coordinates: { coordinates.map { ($0.latitude, $0.longitude) } },
             forecast: { latitude, longitude in
                 let client = NWSClient(
                     appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
@@ -134,25 +294,149 @@ final class WiltedMorningReportController {
             },
             feedClient: model.podcastFeedClient,
             topics: HeadlineTopicFilter(skipSports: settings.skipSportsHeadlines, words: settings.skippedHeadlineWords),
-            calendar: calendar)
-        let outcome = await builder.build(now: now) { [weak self] step in
-            Task { @MainActor in
-                if case .building = self?.state { self?.state = .building(fraction: step.fraction, detail: step.detail) }
+            calendar: .current)
+        return await buildWithStopMonitoring(session: session, id: id) { [weak self] in
+            await builder.build(now: now) { [weak self] step in
+                Task { @MainActor in
+                    if case .building = self?.state {
+                        self?.state = .building(fraction: step.fraction, detail: step.detail)
+                    }
+                }
             }
         }
+    }
+
+    private func buildWithStopMonitoring(
+        session: WiltedBackgroundSession?, id: UUID?,
+        build: @escaping @MainActor () async -> MorningReportOutcome
+    ) async -> MorningReportOutcome {
+        let task = Task { await build() }
+        guard let session, let id else { return await task.value }
+        let monitor = Task { @MainActor in
+            while !Task.isCancelled {
+                if session.stopRequested(for: id) { task.cancel(); return }
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+        }
+        let result = await task.value
+        monitor.cancel()
+        return result
+    }
+
+    private func apply(_ outcome: MorningReportOutcome, at date: Date,
+                       model: WiltedMacModel, reload: Bool) async {
         switch outcome {
         case let .published(_, title, seconds, headlines, _):
             logger.info("report published: \(Int(seconds)) s, \(headlines) headlines")
-            state = .published(title: title, at: now)
-            await model.reloadLibraryRows()
-            // The report lands at the head of the store's queue; the in-memory
-            // order re-sorts that queue, so it must be read again or the report
-            // would not appear until the next refresh.
-            await model.refreshPodcastQueueState()
+            state = .published(title: title, at: date)
+            if reload {
+                await model.reloadLibraryRows()
+                await model.refreshPodcastQueueState()
+            }
         case let .skipped(reason):
-            logger.notice("report not published: \(reason, privacy: .public)")
-            state = .notPublished(reason: reason)
+            logger.notice("report was not published")
+            state = .notPublished(reason: Self.safeBuilderReason(reason))
         }
+    }
+
+    private func finish(_ start: WiltedBackgroundHistory.Event,
+                        outcome: WiltedBackgroundHistory.Outcome,
+                        reason: WiltedBackgroundHistory.Reason?,
+                        session: WiltedBackgroundSession?) throws {
+        let event = Self.terminal(start, at: now(), outcome: outcome, reason: reason)
+        if let session {
+            try session.finish(event)
+        } else if let model {
+            try WiltedBackgroundHistory(directory: model.libraryURL.deletingLastPathComponent()).record(event)
+        }
+    }
+
+    private func stopIfRequested(_ event: WiltedBackgroundHistory.Event,
+                                 session: WiltedBackgroundSession?) -> Bool {
+        guard let session, session.stopRequested(for: event.id) else { return false }
+        let enabled = session.isEnabled()
+        try? finish(event, outcome: enabled ? .stopped : .skipped,
+                    reason: enabled ? .stoppedByUser : .serviceUnavailable, session: session)
+        state = .notPublished(reason: enabled
+            ? "No report built: the background run was stopped."
+            : "No report built: after-quit reporting is unavailable.")
+        return true
+    }
+
+    private func refreshClaimOnTakeover() throws {
+        guard let model,
+              let day = try WiltedBackgroundReportClaims(
+                directory: model.libraryURL.deletingLastPathComponent()).claimedDay() else { return }
+        let legacy = model.preferences.string(forKey: Self.lastRunPreferenceKey)
+        if legacy == nil || legacy! < day {
+            model.preferences.set(day, forKey: Self.lastRunPreferenceKey)
+        }
+    }
+
+    private static func laterDay(_ left: String?, _ right: String?) -> String? {
+        switch (left, right) {
+        case let (left?, right?): max(left, right)
+        case let (left?, nil): left
+        case let (nil, right?): right
+        case (nil, nil): nil
+        }
+    }
+
+    private static func terminal(_ event: WiltedBackgroundHistory.Event, at date: Date,
+                                 outcome: WiltedBackgroundHistory.Outcome,
+                                 reason: WiltedBackgroundHistory.Reason? = nil) -> WiltedBackgroundHistory.Event {
+        WiltedBackgroundHistory.Event(
+            id: event.id, kind: .report, title: event.title, startedAt: event.startedAt,
+            finishedAt: date, outcome: outcome, reason: reason, afterQuit: event.afterQuit)
+    }
+
+    private static func historyResult(
+        for outcome: MorningReportOutcome
+    ) -> (WiltedBackgroundHistory.Outcome, WiltedBackgroundHistory.Reason?) {
+        switch outcome {
+        case .published:
+            (.completed, nil)
+        case let .skipped(message) where message.localizedCaseInsensitiveContains("cancel"):
+            (.stopped, .cancelled)
+        case let .skipped(message) where message.localizedCaseInsensitiveContains("already built"):
+            (.skipped, .previousRun)
+        case let .skipped(message) where message.contains("no location is set")
+            || message.contains("forecast") && message.contains("headline feeds are not set up"):
+            (.skipped, .noReport)
+        case .skipped:
+            (.failed, .processingFailed)
+        }
+    }
+
+    private static func safeBuilderReason(_ reason: String) -> String {
+        switch reason {
+        case "No report built: no location is set, and no headline feeds are set up.",
+             "No report built: the forecast could not be fetched, and no headline feeds are set up.",
+             "No report built: the forecast is not available, and no headline feeds are set up.",
+             "No report built: no forecast, and no headline feeds are set up.",
+             "No report built: the report text exceeds the local voice limit.",
+             "No report built: the speech engine returned invalid audio.",
+             "No report published: this Mac is offline.",
+             "No report published: the connection timed out.",
+             "No report published: the speech engine is not available.",
+             "No report published: something went wrong while building it. Try Build now.",
+             "The report was cancelled.",
+             "Today's report was already built; it stays.":
+            return reason
+        default:
+            if reason.hasPrefix("No report published: the audio ran "), reason.contains("over the 300 s limit.") {
+                return "No report published: the generated audio exceeded the five-minute limit. The previous report stays."
+            }
+            return "No report was published; the previous report was kept."
+        }
+    }
+
+    private func reportLocation(for model: WiltedMacModel) -> WiltedLocationProvider {
+        let provider = locationOverride ?? model.bulletinHub.location
+        // A cold helper does not start the bulletin producer, which normally
+        // supplies the saved fallback when the foreground library opens.
+        provider.typedCoordinates = model.automationSettings.typedCoordinates
+        return provider
     }
 
     /// Today's periods: through the first night period (all of them when there is none).
@@ -178,5 +462,10 @@ extension WiltedMacModel {
 
     /// Starts the morning report schedule; called once the library store is open.
     func startMorningReportSchedule() { morningReport.start() }
+
+    /// Runs only the due automatic report in the after-quit helper.
+    func runBackgroundReportIfDue(session: WiltedBackgroundSession, now: Date) async {
+        await morningReport.runScheduledReport(session: session, now: now)
+    }
 }
 #endif

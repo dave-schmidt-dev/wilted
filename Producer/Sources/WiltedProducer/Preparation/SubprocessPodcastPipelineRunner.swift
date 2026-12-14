@@ -228,6 +228,17 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
         do { try process.run() } catch {
             throw PodcastPreparationError.workerUnavailable(String(describing: error))
         }
+        let lease: BackgroundWorkerLease.Token?
+        do {
+            lease = try BackgroundWorkerLease.publish(for: process)
+        } catch {
+            try await terminateAndReap(process, exitObservation: exitObservation)
+            throw PodcastPreparationError.workerFailed(
+                code: "worker-lease",
+                message: "could not confirm a private worker lifetime lease before sending the request"
+            )
+        }
+        defer { BackgroundWorkerLease.finish(lease) }
         // Before the worker has started its own tools: speech-to-text, ffmpeg and the labeller all
         // inherit this, while playback and the app itself stay at normal priority.
         if lowPriority { configuration.lowerPriority(process.processIdentifier, WorkerPriority.lowNiceValue) }

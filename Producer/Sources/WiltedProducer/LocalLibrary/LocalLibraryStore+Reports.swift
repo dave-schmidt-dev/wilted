@@ -111,6 +111,8 @@ extension LocalLibraryStore {
             }
             try upsert(transcript, in: context)
         }
+        // The report transaction must not publish after its caller has stopped.
+        try Task.checkCancellation()
         try context.save()
         return .saved(retired: retired.compactMap { try? ItemID(rawValue: $0) }.sorted { $0.rawValue < $1.rawValue })
     }

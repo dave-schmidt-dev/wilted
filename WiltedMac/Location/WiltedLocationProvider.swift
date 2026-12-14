@@ -85,6 +85,9 @@ final class WiltedLocationProvider {
     @ObservationIgnored private let logger = Logger(subsystem: "com.zerodelta.wilted.mac", category: "Location")
     @ObservationIgnored private var lastAttempt: Date?
     @ObservationIgnored private var awaitingFix = false
+    @ObservationIgnored private var reportLocationWaiters: [UUID: CheckedContinuation<WiltedCoordinates?, Never>] = [:]
+    @ObservationIgnored private var reportLocationTimeouts: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var reportLocationRequestInFlight = false
     @ObservationIgnored private var wakeObserver: (token: NSObjectProtocol, center: NotificationCenter)?
 
     init(manager: WiltedLocationManaging, wifi: WiltedWiFiPowerReading,
@@ -140,6 +143,32 @@ final class WiltedLocationProvider {
         refresh()
     }
 
+    /// Returns typed coordinates or waits briefly for a single already-authorized fix.
+    /// This never requests permission and ignores a fix that arrives after the timeout.
+    func reportCoordinates(timeout: Duration = .seconds(5)) async -> WiltedCoordinates? {
+        if manager.authorization == .authorized, status == .located, let coordinates { return coordinates }
+        if let typedCoordinates { return typedCoordinates }
+        guard manager.authorization == .authorized else { return nil }
+        let waiterID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                reportLocationWaiters[waiterID] = continuation
+                reportLocationTimeouts[waiterID] = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(for: timeout) } catch { return }
+                    self?.timeoutReportLocationWaiter(waiterID)
+                }
+                guard !reportLocationRequestInFlight else { return }
+                reportLocationRequestInFlight = true
+                if !awaitingFix { refresh() }
+                if !awaitingFix {
+                    completeReportLocationWaiters(status == .located ? coordinates : typedCoordinates)
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.cancelReportLocationWaiter(waiterID) }
+        }
+    }
+
     // MARK: - Manager callbacks
 
     private func receive(latitude: Double, longitude: Double) {
@@ -157,6 +186,7 @@ final class WiltedLocationProvider {
         status = .located
         detail = .fixAccepted
         coordinates = fix
+        completeReportLocationWaiters(fix)
     }
 
     private func fixFailed() {
@@ -176,6 +206,7 @@ final class WiltedLocationProvider {
             status = .typed
             detail = .usingTyped
             coordinates = typedCoordinates
+            completeReportLocationWaiters(typedCoordinates)
             return
         }
         coordinates = nil
@@ -189,6 +220,38 @@ final class WiltedLocationProvider {
         case .authorized:
             status = .noFix
             detail = failure ?? (wifi.isPoweredOn ? .fixFailed : .wifiOff)
+        }
+        completeReportLocationWaiters(nil)
+    }
+
+    private func completeReportLocationWaiters(_ result: WiltedCoordinates?) {
+        reportLocationRequestInFlight = false
+        let waiters = Array(reportLocationWaiters.values)
+        reportLocationWaiters.removeAll()
+        let timeouts = Array(reportLocationTimeouts.values)
+        reportLocationTimeouts.removeAll()
+        for timeout in timeouts { timeout.cancel() }
+        for waiter in waiters { waiter.resume(returning: result) }
+    }
+
+    private func timeoutReportLocationWaiter(_ id: UUID) {
+        guard let waiter = reportLocationWaiters.removeValue(forKey: id) else { return }
+        reportLocationTimeouts.removeValue(forKey: id)
+        waiter.resume(returning: nil)
+        if reportLocationWaiters.isEmpty {
+            reportLocationRequestInFlight = false
+            awaitingFix = false
+            settle(failure: .fixFailed)
+        }
+    }
+
+    private func cancelReportLocationWaiter(_ id: UUID) {
+        guard let waiter = reportLocationWaiters.removeValue(forKey: id) else { return }
+        reportLocationTimeouts.removeValue(forKey: id)?.cancel()
+        waiter.resume(returning: nil)
+        if reportLocationWaiters.isEmpty {
+            reportLocationRequestInFlight = false
+            awaitingFix = false
         }
     }
 }

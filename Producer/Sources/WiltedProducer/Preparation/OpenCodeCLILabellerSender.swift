@@ -293,6 +293,14 @@ final class OpenCodeChild: @unchecked Sendable {
             settle(.launchFailed)
             return await waitForOutcome()
         }
+        let lease: BackgroundWorkerLease.Token?
+        do {
+            lease = try BackgroundWorkerLease.publish(for: process)
+        } catch {
+            settle(.launchFailed)
+            await waitUntilProcessStops()
+            return await waitForOutcome()
+        }
         // A cancel that settled before the launch found nothing to kill; stop the child now.
         if let settled = lock.withLock({ outcome }) {
             if case .exited = settled {} else { kill() }
@@ -309,7 +317,9 @@ final class OpenCodeChild: @unchecked Sendable {
         let item = DispatchWorkItem { [self] in settle(.timedOut) }
         lock.withLock { deadline = item }
         DispatchQueue.global().asyncAfter(deadline: .now() + seconds, execute: item)
-        return await waitForOutcome()
+        let result = await waitForOutcome()
+        BackgroundWorkerLease.finish(lease)
+        return result
     }
 
     private func waitForOutcome() async -> OpenCodeChildOutcome {
@@ -321,6 +331,13 @@ final class OpenCodeChild: @unchecked Sendable {
             }
             if let ready { next.resume(returning: ready) }
         }
+    }
+
+    private func waitUntilProcessStops() async {
+        await Task.detached { [process] in
+            let deadline = Date().addingTimeInterval(5)
+            while process.isRunning, Date() < deadline { usleep(20_000) }
+        }.value
     }
 
     /// Records the first outcome, stops the reader, kills the child unless it exited itself,

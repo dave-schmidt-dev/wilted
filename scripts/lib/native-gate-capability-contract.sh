@@ -50,7 +50,7 @@ assert_capability_source_contract() {
     }
   }
   assert_target_config WiltedMac "$mac_block" Debug 'CODE_SIGN_ENTITLEMENTS: ""'
-  assert_target_config WiltedMac "$mac_block" Debug 'SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited)"'
+  assert_target_config WiltedMac "$mac_block" Debug 'SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) WILTED_BACKGROUND_FIXTURE"'
   assert_target_config WiltedMac "$mac_block" Development 'CODE_SIGN_ENTITLEMENTS: WiltedMac/WiltedMac.entitlements'
   assert_target_config WiltedMac "$mac_block" Development 'CODE_SIGN_STYLE: Automatic'
   assert_target_config WiltedMac "$mac_block" Development 'CODE_SIGN_IDENTITY: "Apple Development"'
@@ -71,6 +71,14 @@ assert_capability_source_contract() {
   assert_target_config WiltediOS "$ios_block" Release 'SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) WILTED_CLOUDKIT_LIVE"'
   forbid_condition() { local b; b="$(config_block "$1" "$2")"; [[ "$b" != *"$3"* ]] || { printf 'assertion failed: %s defines %s\n' "$2" "$3" >&2; exit 1; }; }
   forbid_condition "$mac_block" Debug WILTED_CLOUDKIT_LIVE; forbid_condition "$ios_block" Debug WILTED_CLOUDKIT_LIVE
+  # The disposable after-quit subprocess belongs only to the Mac test host.
+  local config
+  for config in Development Release; do
+    forbid_condition "$mac_block" "$config" WILTED_BACKGROUND_FIXTURE
+  done
+  for config in Debug Development Release; do
+    forbid_condition "$ios_block" "$config" WILTED_BACKGROUND_FIXTURE
+  done
   # Only the Development profile carries the Siri entitlement.
   forbid_condition "$ios_block" Debug WILTED_SIRI; forbid_condition "$ios_block" Release WILTED_SIRI
   for wiring in \

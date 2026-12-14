@@ -296,6 +296,7 @@ struct MorningReportBuilder: Sendable {
             return .skipped(reason: "Today's report was already built; it stays.")
         }
         await afterPrecheck()
+        try Task.checkCancellation()
         let destination = renderedVoice.audioURL
         var saved = false
         defer { if !saved { try? FileManager.default.removeItem(at: destination) } }

@@ -1,4 +1,5 @@
 import Foundation
+import LocalAuthentication
 import Security
 
 /// Why a key-store operation failed. Carries only the `OSStatus`; never the key.
@@ -93,14 +94,18 @@ public struct KeychainLabellerKeyStore: LabellerKeyStoring {
     public let provider: AdLabellerProvider
     public let account: String
     private let service: String
+    private let allowsUserInteraction: Bool
 
+    /// Disable interactive authentication when reading from a scheduled task.
     public init(
         provider: AdLabellerProvider = .opencodeGoKey,
-        service: String = KeychainLabellerKeyStore.defaultService
+        service: String = KeychainLabellerKeyStore.defaultService,
+        allowsUserInteraction: Bool = true
     ) {
         self.provider = provider
         self.service = service
         self.account = Self.account(for: provider)
+        self.allowsUserInteraction = allowsUserInteraction
     }
 
     /// Identifies the Keychain account name for a provider.
@@ -145,6 +150,19 @@ public struct KeychainLabellerKeyStore: LabellerKeyStoring {
         return query
     }
 
+    /// A background lookup must fail if it would require a prompt. A fresh
+    /// context keeps the policy local to this lookup, including presence checks.
+    func lookupQuery(returnData: Bool) -> [String: Any] {
+        var query = returnData ? Self.readQuery(service: service, account: account)
+            : Self.baseQuery(service: service, account: account)
+        if !allowsUserInteraction {
+            let context = LAContext()
+            context.interactionNotAllowed = true
+            query[kSecUseAuthenticationContext as String] = context
+        }
+        return query
+    }
+
     // MARK: LabellerKeyStoring
 
     public func save(_ key: String) throws {
@@ -174,7 +192,7 @@ public struct KeychainLabellerKeyStore: LabellerKeyStoring {
 
     public func read() throws -> String? {
         var result: CFTypeRef?
-        let status = SecItemCopyMatching(Self.readQuery(service: service, account: account) as CFDictionary, &result)
+        let status = SecItemCopyMatching(lookupQuery(returnData: true) as CFDictionary, &result)
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let data = result as? Data else {
             throw LabellerKeyStoreError.keychain(status)
@@ -190,7 +208,7 @@ public struct KeychainLabellerKeyStore: LabellerKeyStoring {
     }
 
     public func hasKey() -> Bool {
-        SecItemCopyMatching(Self.baseQuery(service: service, account: account) as CFDictionary, nil) == errSecSuccess
+        SecItemCopyMatching(lookupQuery(returnData: false) as CFDictionary, nil) == errSecSuccess
     }
 
     /// Whether a saved key is present for `provider`. Pure style query without reading the key.

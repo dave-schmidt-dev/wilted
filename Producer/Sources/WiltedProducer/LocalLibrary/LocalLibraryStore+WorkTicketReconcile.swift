@@ -84,13 +84,14 @@ extension LocalLibraryStore {
         resolvedItemID: String? = nil,
         policySnapshot: Data? = nil,
         processingPolicy: Data? = nil,
+        failureKind: String? = nil,
         to state: WorkTicketState,
         at now: Timestamp
     ) throws -> WorkTicket {
         try transitionWorkTicket(
             kind: kind, subjectID: subjectID, requestSequence: requestSequence,
             resolvedItemID: resolvedItemID, policySnapshot: policySnapshot,
-            processingPolicy: processingPolicy, to: state, failureKind: nil,
+            processingPolicy: processingPolicy, to: state, failureKind: failureKind,
             lastFailureMessage: nil, at: now, reAdmitting: true
         )
     }
@@ -241,6 +242,8 @@ extension LocalLibraryStore {
                 let quitInterruptedDownload = record.kind == WorkTicketKind.podcastDownload.rawValue
                     && record.failureKind == WorkTicketFailure.interrupted.rawValue
                 let isPreparation = record.kind != WorkTicketKind.podcastDownload.rawValue
+                let uncertainForegroundPreparation = record.kind == WorkTicketKind.podcastPreparation.rawValue
+                    && record.failureKind == WorkTicketForegroundAttemptMarker.automaticOffPeak.rawValue
                 // An admitted preparation run already spent its one attempt
                 // when it entered `.running`, so closing it adds none. A
                 // download still counts the interrupted start it never
@@ -258,9 +261,26 @@ extension LocalLibraryStore {
                 } else {
                     exhausted = failedAttempts > 3
                 }
-                if isTerminalClassification || exhausted {
+                var committedForegroundSuccess = false
+                if uncertainForegroundPreparation {
+                    do {
+                        committedForegroundSuccess = try hasCommittedForegroundPreparationSuccess(record)
+                    } catch {
+                        // The saved outcome cannot be proved. Close this one
+                        // attempt as interrupted and keep reconciling the rest.
+                        recordFailure(error, step: .closingInterruptedRuns, subjectID: record.subjectID)
+                    }
+                }
+                if committedForegroundSuccess {
+                    record.state = WorkTicketState.succeeded.rawValue
+                    record.failureKind = nil
+                    record.lastFailureMessage = nil
+                } else if isTerminalClassification || uncertainForegroundPreparation || exhausted {
                     record.state = WorkTicketState.failed.rawValue
                     record.failureKind = WorkTicketFailure.interrupted.rawValue
+                    if uncertainForegroundPreparation {
+                        record.lastFailureMessage = "Automatic preparation was interrupted after Wilted quit."
+                    }
                 } else {
                     record.state = WorkTicketState.pending.rawValue
                 }
@@ -365,6 +385,26 @@ extension LocalLibraryStore {
             closedRunCount: closedCount, collapsedDuplicateCount: collapsedCount, prunedCount: prunedCount,
             errors: errors
         )
+    }
+
+    /// A current result produced after the recorded run start proves the
+    /// foreground attempt committed before the process exited.
+    private func hasCommittedForegroundPreparationSuccess(
+        _ record: LocalLibrarySchemaV22Models.WorkTicketRecord
+    ) throws -> Bool {
+        guard let itemID = try? ItemID(rawValue: record.subjectID),
+              let attempt = try? PreparationAttemptIdentity(
+                  requestSequence: record.requestSequence, attemptCount: record.attemptCount
+              ) else { return false }
+        let journal = try preparationJournal(
+            for: PodcastPreparationPipeline.requestID(for: itemID), attempt: attempt
+        )
+        let startedAt = journal.first?.status.emittedAt ?? Timestamp(record.updatedAt)
+        guard let ready = try readyRevision(for: itemID),
+              let outcome = try preparationOutcome(for: itemID, revisionID: ready.revision.revisionID),
+              outcome.eligibility == .current,
+              outcome.producedAt >= startedAt else { return false }
+        return true
     }
 
 }

@@ -46,4 +46,25 @@ final class WiltedMacJourneyUITests: XCTestCase {
         attachment.lifetime = .keepAlways
         add(attachment)
     }
+
+    /// The After Quit controls are visible and accessible in the Processing card; this fixture
+    /// journey reads the state but never changes Login Item registration.
+    func testBackgroundSettingsExposeAccessibleConsentAndHistory() throws {
+        let app = try openFixture(["--wilted-ui-fixture-ready"], prefix: "background-settings")
+        let settings = element(app, "wilted-navigation-settings")
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        settings.click()
+        XCTAssertTrue(element(app, "wilted-mac-settings").waitForExistence(timeout: 10))
+        element(app, "wilted-settings-tab-listening").click()
+
+        let content = app.scrollViews.firstMatch
+        XCTAssertTrue(content.waitForExistence(timeout: 5))
+        let control = element(app, "wilted-background-after-quit")
+        for _ in 0..<4 where !control.exists { content.swipeUp() }
+
+        XCTAssertTrue(control.waitForExistence(timeout: 5))
+        XCTAssertTrue(words(control).localizedCaseInsensitiveContains("Run after quitting Wilted"))
+        XCTAssertTrue(element(app, "wilted-background-status").exists)
+        XCTAssertTrue(element(app, "wilted-background-history").exists)
+    }
 }

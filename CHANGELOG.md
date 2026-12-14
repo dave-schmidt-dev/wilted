@@ -6,6 +6,7 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- Add opt-in after-Quit podcast preparation and Daily reports. Preparation requires saved Off-peak hours and only admits first-time work for downloaded episodes. The Processing card shows recent local outcomes. Reopening Wilted during helper work shows Stop for that run. The history points to the existing episode Retry action when needed. The low-priority setting controls CPU scheduling for the app and helper. The helper cannot wake a sleeping Mac.
 - Add an explicit synthetic cloud session and offline Swift-to-Python authorization path with scoped device proofs, owner-approved enrollment, rotation, revocation, and replay checks. Local mode stays offline; live sign-in and deployment remain disabled.
 - Add injected synthetic Settings controls for per-feed consent, optional fixed sponsor labels, handoff retry and acknowledged return, with cached versus verified ownership status on iPhone.
 - Add an injectable public HTTPS fetch boundary with per-feed and per-asset origins, pinned public DNS, verified TLS, redirect rechecks, bounded downloads, and streaming media output.

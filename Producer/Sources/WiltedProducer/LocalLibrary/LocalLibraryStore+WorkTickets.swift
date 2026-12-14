@@ -3,6 +3,12 @@ import Foundation
 import SwiftData
 import WiltedDomain
 
+/// A running Off-peak foreground attempt is terminal after an uncertain quit.
+/// This marker is stored atomically with the running ticket before effects.
+public enum WorkTicketForegroundAttemptMarker: String, Codable, Sendable {
+    case automaticOffPeak = "foreground-automatic-off-peak-running"
+}
+
 extension LocalLibraryStore {
     /// Decodes a persisted work-ticket row, dropping it if its `kind` or
     /// `state` raw value is not one this store recognizes.
@@ -386,6 +392,11 @@ extension LocalLibraryStore {
         if ticket.policySnapshot == nil, let policySnapshot { ticket.policySnapshot = policySnapshot }
         if ticket.processingPolicy == nil, let processingPolicy { ticket.processingPolicy = processingPolicy }
         if ticket.resolvedItemID == nil, let resolvedItemID { ticket.resolvedItemID = resolvedItemID }
+        if ticket.state == .running, state != .running,
+           ticket.failureKind == WorkTicketForegroundAttemptMarker.automaticOffPeak.rawValue {
+            ticket.failureKind = nil
+            ticket.lastFailureMessage = nil
+        }
         if state == .running, ticket.state != .running { ticket.attemptCount += 1 }
         ticket.state = state
         if let failureKind { ticket.failureKind = failureKind }

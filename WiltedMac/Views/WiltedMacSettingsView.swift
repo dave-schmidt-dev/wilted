@@ -301,7 +301,8 @@ struct WiltedMacSettingsView: View {
     var processingHelp: WiltedMacHelpContent {
         WiltedMacHelpContent(title: "Processing", text:
             "Prepare episodes: Immediately starts downloaded episodes as they arrive. Manual waits for Prepare; Off-peak waits for the local-time window. "
-            + "Prepare in the background gives preparation a low priority so it doesn't slow down the rest of your Mac; playback is unaffected and applies from the next preparation. "
+            + "Low-priority processing gives other apps more CPU time starting with the next preparation. It leaves playback unchanged. "
+            + "Run after quitting Wilted lets downloaded episodes and Daily reports follow their saved schedules while you’re logged in and this Mac is awake. Approve Wilted in Login Items if prompted. Recent activity stays here even when you turn the switch off. "
             + "Level voices brings quiet and loud voices closer together, adds preparation time for new episodes, and lets you choose a different setting for each show. "
             + "Transcript source: Best available prefers a feed transcript and uses local speech-to-text if needed or for ad checks. "
             + "Always transcribe makes a local transcript timed to each episode's audio. "
@@ -337,7 +338,8 @@ struct WiltedMacSettingsView: View {
                     .accessibilityIdentifier("wilted-automation-off-peak-explanation")
             }
 
-            Toggle("Prepare in the background", isOn: $processesInBackground)
+            Toggle("Use low-priority processing", isOn: $processesInBackground)
+                .help("Give automatic preparation a lower priority so it has less effect on other work.")
                 .accessibilityIdentifier("wilted-processing-low-priority")
 
             Toggle("Level voices", isOn: levelVoicesBinding)
@@ -382,6 +384,8 @@ struct WiltedMacSettingsView: View {
             .help("Open Tools & Models to download or remove Wilted's transcription model.")
             .accessibilityHint("Opens Tools & Models in Library & Sync")
             .accessibilityIdentifier("wilted-automation-manage-transcription-model")
+
+            WiltedBackgroundSettingsView(model: model)
         }
         .overlay(alignment: .topTrailing) {
             WiltedMacHelpButton(content: processingHelp, identifier: "wilted-processing-help")

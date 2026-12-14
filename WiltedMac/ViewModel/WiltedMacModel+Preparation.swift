@@ -125,7 +125,7 @@ extension WiltedMacModel {
                 ticket = try await store.readmitWorkTicket(
                     kind: kind, subjectID: subjectID, requestSequence: requestSequence,
                     resolvedItemID: resolvedItemID, policySnapshot: policySnapshot,
-                    processingPolicy: processingPolicy, to: state, at: now
+                    processingPolicy: processingPolicy, failureKind: failureKind, to: state, at: now
                 )
             } else {
                 ticket = try await store.applyWorkTicketTransition(
@@ -161,6 +161,7 @@ extension WiltedMacModel {
     /// button; such work leaves a possible-duplicate flag alone.
     func prepareEpisode(_ episode: WiltedMacEpisode, automatic: Bool = false) {
 #if canImport(WiltedProducer)
+        guard !isClosingTemporaryState else { return }
         if automatic, automaticWorkIsHeld(episode.id) {
             abandonAutomaticPreparation(for: episode.id)
             return
@@ -181,7 +182,7 @@ extension WiltedMacModel {
         at scheduledAt: Date? = nil
     ) -> Bool {
 #if canImport(WiltedProducer)
-        guard podcastPreparationTasks[episode.id] == nil else { return false }
+        guard !isClosingTemporaryState, podcastPreparationTasks[episode.id] == nil else { return false }
         // Every automatic start passes this one check; the owner's own Prepare never does.
         if automatic, automaticWorkIsHeld(episode.id) || episode.preparationState.isPrepared { return false }
         if fixtureMode {
@@ -272,6 +273,10 @@ extension WiltedMacModel {
                 self?.finishPrepareAgainRow(episode.id)
             }
             guard let gate = self?.preparationGate else { return }
+            guard self?.isClosingTemporaryState == false else {
+                gate.discard(admission.reservation)
+                return
+            }
             guard await self?.recordQueuedPreparation(
                 kind: .podcastPreparation, subjectID: episode.id, sequence: requestSequence,
                 policySnapshot: admittedPolicyData, processingPolicy: admittedProcessingData
@@ -300,6 +305,7 @@ extension WiltedMacModel {
                 return
             }
             defer { gate.release() }
+            guard self?.isClosingTemporaryState == false else { return }
             if self?.isWithdrawnDeferredPreparation(episode.id, sequence: requestSequence) == true { return }
             var dispatchDate = Date()
             if let self, let processingPolicy, processingPolicy.isOffPeak,
@@ -338,7 +344,10 @@ extension WiltedMacModel {
             // The one write that spends an attempt: this run owns the slot now.
             let runningTicket = await self?.recordRunningPreparation(
                 kind: .podcastPreparation, subjectID: episode.id, sequence: requestSequence,
-                policySnapshot: admittedPolicyData, admitting: true, at: dispatchDate
+                policySnapshot: admittedPolicyData,
+                failureKind: automatic && processingPolicy?.isOffPeak == true && again == nil
+                    ? WorkTicketForegroundAttemptMarker.automaticOffPeak.rawValue : nil,
+                admitting: true, at: dispatchDate
             )
             if self?.isWithdrawnDeferredPreparation(episode.id, sequence: requestSequence) == true { return }
             // Capture only the actual returned persisted running generation;
@@ -369,11 +378,29 @@ extension WiltedMacModel {
                 self?.markPreparationNotStarted(episode, again: again != nil)
                 return
             }
+            let foregroundHistory: (WiltedBackgroundSession, WiltedBackgroundHistory.Event)?
+            if let self, automatic, processingPolicy?.isOffPeak == true, again == nil {
+                let session = WiltedBackgroundSession.foreground(
+                    directory: self.libraryURL.deletingLastPathComponent()
+                )
+                let event = WiltedBackgroundHistory.Event(
+                    kind: .episode, title: episode.title, startedAt: Date(), outcome: .running, afterQuit: false
+                )
+                // Foreground automatic work shares the history but never owns
+                // the helper's active-run marker or handoff status.
+                try? session.history.record(event)
+                foregroundHistory = (session, event)
+            } else {
+                foregroundHistory = nil
+            }
             let runPolicySnapshot = runningTicket?.policySnapshot.flatMap {
                 try? JSONDecoder().decode(PodcastPreparationPolicySnapshot.self, from: $0)
             } ?? policySnapshot
             do {
-                guard let self else { return }
+                guard let self else {
+                    Self.recordForegroundAutomaticOutcome(foregroundHistory, .interrupted, reason: .interrupted)
+                    return
+                }
                 try Task.checkCancellation()
                 let summary = try await self.runPreparation(
                     pipeline: pipeline, itemID: itemID, episode: episode,
@@ -384,18 +411,22 @@ extension WiltedMacModel {
                 await self.finishSuccessfulPreparation(
                     episode: episode, itemID: itemID, summary: summary,
                     requestSequence: requestSequence, attempt: attempt)
+                Self.recordForegroundAutomaticOutcome(foregroundHistory, .completed, reason: nil)
             } catch is CancellationError {
                 self?.finishCancelledPreparationAttempt(episode.id, attempt: attempt, again: again != nil)
                 await self?.recordWorkTicketTransition(
                     kind: .podcastPreparation, subjectID: episode.id,
                     requestSequence: requestSequence, state: .cancelled, expectedAttempt: attempt, requiresAttempt: true
                 )
+                Self.recordForegroundAutomaticOutcome(foregroundHistory, .stopped, reason: .cancelled)
             } catch let waiting as PodcastPreparationError where waiting.isLabellerWaiting {
                 // The store already holds the deferred ticket; writing a transition here
                 // would end the wait. The ticket-drain tick parks and resumes it.
                 await self?.showLabellerWaitingAttempt(episode.id, attempt: attempt)
+                Self.recordForegroundAutomaticOutcome(foregroundHistory, .waiting, reason: .waitingForRetry)
             } catch PodcastPreparationError.workerStartupWaiting {
                 // The pipeline has drained its journal and the store has parked this generation.
+                Self.recordForegroundAutomaticOutcome(foregroundHistory, .waiting, reason: .waitingForRetry)
             } catch {
                 // The row shows a short cause beside Retry; the log that led
                 // to it stays with the run.
@@ -419,9 +450,19 @@ extension WiltedMacModel {
                     if failed == nil, let store = self.store,
                        let current = try? await store.workTicket(kind: .podcastPreparation, subjectID: episode.id),
                        (current.requestSequence != requestSequence || current.attemptCount != attempt.attemptCount
-                            || current.state == .cancelled || current.state == .deferred) { return }
+                            || current.state == .cancelled || current.state == .deferred) {
+                        Self.recordForegroundAutomaticOutcome(
+                            foregroundHistory, .interrupted, reason: .interrupted
+                        )
+                        return
+                    }
                     self.finishFailedPreparationAttempt(episode, attempt: attempt, error: error, again: again != nil)
                 }
+                Self.recordForegroundAutomaticOutcome(
+                    foregroundHistory,
+                    startupFailure ? .interrupted : .failed,
+                    reason: startupFailure ? .interrupted : .processingFailed
+                )
             }
         }
         return true
@@ -431,6 +472,18 @@ extension WiltedMacModel {
     }
 
 #if canImport(WiltedProducer)
+    private static func recordForegroundAutomaticOutcome(
+        _ context: (WiltedBackgroundSession, WiltedBackgroundHistory.Event)?,
+        _ outcome: WiltedBackgroundHistory.Outcome,
+        reason: WiltedBackgroundHistory.Reason?
+    ) {
+        guard let (session, event) = context else { return }
+        try? session.history.record(WiltedBackgroundHistory.Event(
+            id: event.id, kind: event.kind, title: event.title, startedAt: event.startedAt,
+            finishedAt: Date(), outcome: outcome, reason: reason, afterQuit: false
+        ))
+    }
+
     /// Publishes the active run before the preparation actor has written its
     /// first journal entry. Queued work remains in preparationQueue until it
     /// owns the gate, so the two Processor sections cannot show duplicate rows.

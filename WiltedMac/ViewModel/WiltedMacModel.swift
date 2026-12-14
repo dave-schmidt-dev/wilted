@@ -346,22 +346,7 @@ final class WiltedMacModel {
     var manualCompletionExpiryDeadline: Date?
     var manualCompletionExpiryGeneration = UUID()
     var manualCompletionRecoveryTask: Task<Void, Never>?
-    var store: LocalLibraryStore? {
-        didSet {
-#if canImport(WiltedProducer)
-            if oldValue !== store { invalidateShareComposerStates() }
-#endif
-            bulletinLifecycleChanged()
-            manualCompletionRecoveryTask?.cancel()
-            guard store != nil, !isClosingTemporaryState else { return }
-            manualCompletionRecoveryTask = Task { [weak self] in
-                // Bootstrap first establishes the queue and current library rows.
-                await self?.startupTask?.value
-                guard let self, !Task.isCancelled, !self.isClosingTemporaryState else { return }
-                await self.recoverManualCompletionWindows()
-            }
-        }
-    }
+    var store: LocalLibraryStore? { didSet { storeDidSet(oldValue) } }
     var coordinator: PreparationCoordinator?
     var playback: PlaybackController?
     /// One readout clock shared by whichever player surfaces are mounted.
@@ -630,7 +615,8 @@ final class WiltedMacModel {
          remoteCommandSource: (any WiltedRemoteCommandSource)? = nil,
          cloudDelivery: CloudDelivery? = nil,
          cloudDeliveryFactory: (@Sendable (PreparationAuthorityScope) -> CloudDelivery?)? = nil,
-         preferences: UserDefaults) {
+         preferences: UserDefaults,
+         backgroundExecution: Bool = false) {
         let usesFixtureMode = Self.isFixtureLaunch(arguments: arguments)
         fixtureMode = usesFixtureMode
         launchArguments = arguments
@@ -725,6 +711,7 @@ final class WiltedMacModel {
         playback?.defaultRate = Float(playbackRate)
 #endif
         installRemoteCommands()
+        isBackgroundExecution = backgroundExecution
 #if canImport(WiltedProducer)
         if let registeredTestRoot {
             WiltedMacTemporaryState.register(self, forTestRoot: registeredTestRoot)

@@ -1,10 +1,27 @@
 import Foundation
+import LocalAuthentication
 import Security
 import Testing
 @testable import WiltedProducer
 
 @Suite("Labeller key store and per-provider slots")
 struct LabellerKeyStoreTests {
+    @Test func unattendedLookupsCannotPromptAndKeepTheSelectedSlot() throws {
+        let regular = KeychainLabellerKeyStore(provider: .openRouterKey, service: "test-svc")
+        let scheduled = KeychainLabellerKeyStore(
+            provider: .openRouterKey, service: "test-svc", allowsUserInteraction: false
+        )
+        for read in [false, true] {
+            let lookup = scheduled.lookupQuery(returnData: read)
+            let context = try #require(lookup[kSecUseAuthenticationContext as String] as? LAContext)
+            #expect(context.interactionNotAllowed)
+            #expect(lookup[kSecUseDataProtectionKeychain as String] as? Bool == true)
+            #expect(lookup[kSecAttrAccount as String] as? String == regular.account)
+            #expect((lookup[kSecReturnData as String] as? Bool ?? false) == read)
+            #expect(regular.lookupQuery(returnData: read)[kSecUseAuthenticationContext as String] == nil)
+        }
+    }
+
     @Test func keychainAccountsIncludeProviderRawValueExceptOpenCodeGo() {
         #expect(KeychainLabellerKeyStore.account(for: .opencodeGoKey) == "ad-labeller-api-key")
         #expect(KeychainLabellerKeyStore.account(for: .openRouterKey) == "ad-labeller-api-key-openRouterKey")

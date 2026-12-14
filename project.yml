@@ -45,6 +45,8 @@ targets:
     productName: Wilted
     sources:
       - path: WiltedMac
+        excludes:
+          - Support/com.zerodelta.wilted.mac.background.plist
       - path: Producer/Runtime/src/wilted/article_voice.py
         buildPhase: resources
       - path: Shared
@@ -55,6 +57,11 @@ targets:
       # The pinned reading face and its licence ship inside the app bundle.
       - path: Shared/Fonts
         buildPhase: resources
+      - path: WiltedMac/Support/com.zerodelta.wilted.mac.background.plist
+        buildPhase:
+          copyFiles:
+            destination: productsDirectory
+            subpath: '$(CONTENTS_FOLDER_PATH)/Library/LaunchAgents'
     preBuildScripts:
       - name: Stage bundled worker sources
         basedOnDependencyAnalysis: false
@@ -117,7 +124,8 @@ targets:
           CODE_SIGN_IDENTITY: "Apple Development"
           DEVELOPMENT_TEAM: 4CJ49V6QHW
           CODE_SIGN_ENTITLEMENTS: ""
-          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited)"
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) WILTED_BACKGROUND_FIXTURE"
+          INFOPLIST_KEY_WILTED_BACKGROUND_FIXTURE: YES
         Development:
           CODE_SIGN_ENTITLEMENTS: WiltedMac/WiltedMac.entitlements
           CODE_SIGN_STYLE: Automatic

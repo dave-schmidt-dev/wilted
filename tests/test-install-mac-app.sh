@@ -48,15 +48,21 @@ trap cleanup EXIT
 
 guard_bin="$tmp_root/bin"
 guard_destination="$tmp_root/guard-destination"
+test_home="$tmp_root/home"
+mkdir -p "$test_home"
+test_home="$(cd "$test_home" && pwd -P)"
+background_state="$test_home/Library/Application Support/Wilted"
+background_lock="$background_state/background-install.lock"
 journal="$tmp_root/library.sqlite"
-mkdir -p "$guard_bin" "$guard_destination"
+mkdir -p "$guard_bin" "$guard_destination" "$background_state"
+chmod 700 "$background_state"
 
 # By default an inactive guard invocation reaches generation, whose deliberate
 # status keeps the rest of the installer outside the test. The complete-build
 # mode plants a valid synthetic product and can activate the process signal
 # during that build to exercise the last-safe-point recheck.
 printf '%s\n' '#!/usr/bin/env bash' \
-    ': >"$WILTED_TEST_GENERATE_MARKER"' \
+    'printf x >>"$WILTED_TEST_GENERATE_MARKER"' \
     '[[ "${WILTED_TEST_COMPLETE_BUILD:-0}" == 1 ]] || exit 42' \
     >"$guard_bin/xcodegen"
 printf '%s\n' '#!/usr/bin/env bash' \
@@ -77,6 +83,13 @@ printf '%s\n' '#!/usr/bin/env bash' \
     '/usr/libexec/PlistBuddy -c "Add :CFBundleName string Wilted" "$app/Contents/Info.plist" >/dev/null' \
     '/usr/libexec/PlistBuddy -c "Add :WiltedSourceCommit string $source_commit" "$app/Contents/Info.plist" >/dev/null' \
     '[[ "${WILTED_TEST_ACTIVATE_DURING_BUILD:-0}" == 1 ]] && : >"$WILTED_TEST_ACTIVE_MARKER"' \
+    'if [[ "${WILTED_TEST_TRY_BACKGROUND_TICK:-0}" == 1 ]]; then' \
+    '  if /usr/bin/python3 -c "import fcntl, os, sys; fd=os.open(sys.argv[1], os.O_RDWR); fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)" "$WILTED_TEST_BACKGROUND_LOCK" 2>/dev/null; then' \
+    '    : >"$WILTED_TEST_BACKGROUND_OPENED_MARKER"' \
+    '  else' \
+    '    : >"$WILTED_TEST_BACKGROUND_REFUSED_MARKER"' \
+    '  fi' \
+    'fi' \
     'exit 0' \
     >"$guard_bin/xcodebuild"
 printf '%s\n' '#!/usr/bin/env bash' \
@@ -98,7 +111,23 @@ printf '%s\n' '#!/usr/bin/env bash' \
 printf '%s\n' '#!/usr/bin/env bash' ': >"$WILTED_TEST_REPLACE_MARKER"' 'exit 1' >"$guard_bin/ditto"
 printf '%s\n' '#!/usr/bin/env bash' ': >"$WILTED_TEST_QUIT_MARKER"' 'exit 0' >"$guard_bin/osascript"
 printf '%s\n' '#!/usr/bin/env bash' \
-    '[[ "${WILTED_TEST_APP_RUNNING:-0}" == 1 ]] && printf "%s %s\\n" "$WILTED_TEST_OWNER_PID" "$WILTED_TEST_OWNER_EXECUTABLE"' \
+    'if [[ "${WILTED_TEST_APP_RUNNING:-0}" != 1 ]]; then exit 0; fi' \
+    'case "$*" in' \
+    '  *" -o comm="*)' \
+    '    if [[ "${WILTED_TEST_PROCESS_KIND:-gui}" == churn ]]; then printf "%s\\n" "$WILTED_TEST_OTHER_EXECUTABLE"; elif [[ "${WILTED_TEST_PROCESS_KIND:-gui}" == churn-late ]]; then' \
+    '      checks=0; [[ -f "$WILTED_TEST_PROCESS_CHECKS" ]] && read -r checks <"$WILTED_TEST_PROCESS_CHECKS"; checks=$((checks + 1)); printf "%s\\n" "$checks" >"$WILTED_TEST_PROCESS_CHECKS"' \
+    '      if (( checks >= 4 )); then printf "%s\\n" "$WILTED_TEST_OTHER_EXECUTABLE"; else printf "%s\\n" "$WILTED_TEST_OWNER_EXECUTABLE"; fi' \
+    '    elif [[ "${WILTED_TEST_PROCESS_KIND:-gui}" == helper-once ]]; then state=; [[ -f "$WILTED_TEST_PROCESS_CHECKS" ]] && read -r state <"$WILTED_TEST_PROCESS_CHECKS"; if [[ "$state" == helper-seen ]]; then printf "gone\\n" >"$WILTED_TEST_PROCESS_CHECKS"; else printf "%s\\n" "$WILTED_TEST_OWNER_EXECUTABLE"; fi' \
+    '    else printf "%s\\n" "$WILTED_TEST_OWNER_EXECUTABLE"; fi ;;' \
+    '  *" -o args="*)' \
+    '    case "${WILTED_TEST_PROCESS_KIND:-gui}" in' \
+    '      helper) checks=0; [[ -f "$WILTED_TEST_PROCESS_CHECKS" ]] && read -r checks <"$WILTED_TEST_PROCESS_CHECKS"; checks=$((checks + 1)); printf "%s\\n" "$checks" >"$WILTED_TEST_PROCESS_CHECKS"; printf "%s --wilted-background-work\\n" "$WILTED_TEST_OWNER_EXECUTABLE" ;;' \
+    '      helper-once|helper-reused) state=; [[ -f "$WILTED_TEST_PROCESS_CHECKS" ]] && read -r state <"$WILTED_TEST_PROCESS_CHECKS"; if [[ "$state" != gone && "$state" != helper-seen ]]; then printf "helper-seen\\n" >"$WILTED_TEST_PROCESS_CHECKS"; printf "%s --wilted-background-work\\n" "$WILTED_TEST_OWNER_EXECUTABLE"; else printf "%s\\n" "$WILTED_TEST_OWNER_EXECUTABLE"; fi ;;' \
+    '      unknown) exit 0 ;;' \
+    '      *) printf "%s\\n" "$WILTED_TEST_OWNER_EXECUTABLE" ;;' \
+    '    esac ;;' \
+    '  *) if [[ "${WILTED_TEST_PROCESS_KIND:-gui}" == helper-once && -f "$WILTED_TEST_PROCESS_CHECKS" ]]; then state=; read -r state <"$WILTED_TEST_PROCESS_CHECKS"; [[ "$state" == gone ]] && exit 0; fi; printf "%s %s\\n" "$WILTED_TEST_OWNER_PID" "$WILTED_TEST_OWNER_EXECUTABLE" ;;' \
+    'esac' \
     >"$guard_bin/ps"
 chmod +x "$guard_bin/xcodegen" "$guard_bin/xcodebuild" "$guard_bin/python3" "$guard_bin/pgrep" \
     "$guard_bin/codesign" "$guard_bin/ditto" "$guard_bin/osascript" "$guard_bin/ps"
@@ -114,7 +143,9 @@ owner_pid=$!
 run_guard() {
     local output_file="$1" pipeline_running="${2:-0}" app_running="${3:-0}"
     local complete_build="${4:-0}" activate_during_build="${5:-0}" xcodebuild_test="${6:-0}"
+    local try_background_tick="${7:-0}" process_kind="${8:-gui}"
     PATH="$guard_bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+        HOME="$test_home" \
         WILTED_INSTALL_LIBRARY_URL="$journal" \
         WILTED_TEST_PIPELINE_RUNNING="$pipeline_running" \
         WILTED_TEST_APP_RUNNING="$app_running" \
@@ -123,6 +154,13 @@ run_guard() {
         WILTED_TEST_COMPLETE_BUILD="$complete_build" \
         WILTED_TEST_ACTIVATE_DURING_BUILD="$activate_during_build" \
         WILTED_TEST_XCODEBUILD_TEST="$xcodebuild_test" \
+        WILTED_TEST_TRY_BACKGROUND_TICK="$try_background_tick" \
+        WILTED_TEST_BACKGROUND_LOCK="$background_lock" \
+        WILTED_TEST_BACKGROUND_OPENED_MARKER="$tmp_root/background-opened" \
+        WILTED_TEST_BACKGROUND_REFUSED_MARKER="$tmp_root/background-refused" \
+        WILTED_TEST_PROCESS_KIND="$process_kind" \
+        WILTED_TEST_OTHER_EXECUTABLE="$tmp_root/Other.app/Contents/MacOS/Other" \
+        WILTED_TEST_PROCESS_CHECKS="$tmp_root/process-checks" \
         WILTED_TEST_GENERATE_MARKER="$tmp_root/generated" \
         WILTED_TEST_ACTIVE_MARKER="$tmp_root/active" \
         WILTED_TEST_DERIVED="$tmp_root/derived" \
@@ -130,6 +168,43 @@ run_guard() {
         WILTED_TEST_REPLACE_MARKER="$tmp_root/replaced" \
         bash "$installer" "$guard_destination" >"$output_file" 2>&1
 }
+
+background_lock_available() {
+    /usr/bin/python3 - "$background_lock" <<'PY'
+import fcntl
+import os
+import sys
+
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_NOFOLLOW)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(1)
+PY
+}
+
+# A scheduled tick arriving during the installer build cannot open the library;
+# the same lock remains held through the staged replacement attempt and releases
+# on that ordinary failure path.
+rm -f "$tmp_root/generated" "$tmp_root/active" "$tmp_root/quit" "$tmp_root/replaced" \
+    "$tmp_root/background-opened" "$tmp_root/background-refused"
+if run_guard "$tmp_root/background-lock-race.out" 0 0 1 0 0 1; then
+    fail 'stubbed replacement failure unexpectedly completed the installer'
+elif ! grep -Fq 'copy to ' "$tmp_root/background-lock-race.out"; then
+    fail 'installer did not reach the staged replacement after denying the scheduled tick'
+elif [[ "$(cat "$tmp_root/generated")" != x ]]; then
+    fail 'one installer request ran the build more than once'
+elif [[ ! -e "$tmp_root/background-refused" || -e "$tmp_root/background-opened" ]]; then
+    fail 'the scheduled tick was not refused before opening background work'
+elif [[ ! -e "$tmp_root/replaced" ]]; then
+    fail 'the replacement interleaving fixture did not reach the staged copy'
+elif ! background_lock_available; then
+    fail 'installer did not release its lock after the replacement failure'
+elif [[ "$(stat -f '%Lp' "$background_lock")" != 600 ]]; then
+    fail 'installer lock is not owner-only'
+else
+    pass 'scheduled tick is refused through replacement and lock releases on failure'
+fi
 
 assert_guard_refuses() {
     local output_file="$1" signal="$2" pipeline_running="${3:-0}" app_running="${4:-0}"
@@ -145,6 +220,51 @@ assert_guard_refuses() {
     fi
 }
 
+assert_guard_fails_closed() {
+    local output_file="$1" label="$2" process_kind="$3"
+    rm -f "$tmp_root/generated" "$tmp_root/active" "$tmp_root/quit" "$tmp_root/replaced"
+    rm -f "$tmp_root/process-checks"
+    local expected_message='cannot safely identify a running Wilted process'
+    [[ "$process_kind" == helper ]] && expected_message='background helper tick is still visible after retries'
+    if run_guard "$output_file" 0 1 0 0 0 0 "$process_kind"; then
+        fail "$label did not stop installation"
+    elif ! grep -Fq "$expected_message" "$output_file"; then
+        fail "$label did not produce the fail-closed process message"
+    elif [[ -e "$tmp_root/generated" || -e "$tmp_root/quit" || -e "$tmp_root/replaced" ]]; then
+        fail "$label was detected after installation work began"
+    elif [[ "$process_kind" == helper && "$(cat "$tmp_root/process-checks")" != 3 ]]; then
+        fail 'persistent helper detection did not stop after three verified snapshots'
+    elif ! kill -0 "$owner_pid" 2>/dev/null; then
+        fail "$label signaled the isolated fixture process"
+    else
+        pass "$label is refused without signaling a process"
+    fi
+}
+
+assert_guard_fails_closed "$tmp_root/helper-process.out" 'a reserved background helper candidate' helper
+assert_guard_fails_closed "$tmp_root/helper-reused.out" 'a helper PID now reporting a foreground process' helper-reused
+rm -f "$tmp_root/process-checks"
+if run_guard "$tmp_root/helper-exited.out" 0 1 0 0 0 0 helper-once; then
+    fail 'the helper-exit fixture unexpectedly completed the stubbed installer'
+elif [[ ! -e "$tmp_root/generated" ]] || grep -Fq 'background helper tick is still visible' "$tmp_root/helper-exited.out" || grep -Fq 'cannot safely identify a running Wilted process' "$tmp_root/helper-exited.out" || [[ -e "$tmp_root/quit" || -e "$tmp_root/replaced" ]] || ! kill -0 "$owner_pid" 2>/dev/null; then
+    fail 'transient helper retry did not resume safely at generation'
+else
+    pass 'a helper tick that exits during bounded retry does not abort installation'
+fi
+assert_guard_fails_closed "$tmp_root/unknown-process.out" 'a process with an unreadable command line' unknown
+assert_guard_fails_closed "$tmp_root/churn-process.out" 'a PID whose executable changed during inspection' churn
+rm -f "$tmp_root/process-checks" "$tmp_root/generated" "$tmp_root/quit" "$tmp_root/replaced"
+if run_guard "$tmp_root/late-churn.out" 0 1 1 0 0 0 churn-late; then
+    fail 'the installer continued after a PID changed before quit'
+elif ! grep -Fq 'process changed before quit; no signal was sent' "$tmp_root/late-churn.out"; then
+    fail 'late process churn did not fail closed before the quit request'
+elif [[ -e "$tmp_root/quit" || -e "$tmp_root/replaced" ]]; then
+    fail 'late process churn reached a quit request or replacement'
+elif ! kill -0 "$owner_pid" 2>/dev/null; then
+    fail 'late process churn signaled the isolated fixture process'
+else
+    pass 'a PID changing before quit is rechecked and never signaled'
+fi
 # A live worker is sufficient positive evidence even with no journal store.
 # The PATH-scoped pgrep stub avoids reading the host process list.
 assert_guard_refuses "$tmp_root/process-guard.out" 'live wilted_pipeline process' 1
@@ -154,7 +274,6 @@ assert_guard_refuses "$tmp_root/process-guard.out" 'live wilted_pipeline process
 sqlite3 "$journal" \
     "CREATE TABLE ZPREPARATIONRECORD (ZREQUESTID TEXT, ZSTATUSDATA BLOB); INSERT INTO ZPREPARATIONRECORD VALUES ('podcast-prepare|fixture', '{\"detail\":\"working\"}');"
 assert_guard_refuses "$tmp_root/journal-owner-guard.out" 'non-terminal podcast journal with live owner' 0 1
-
 # The same unfinished row without a live owner may be crash residue. It must
 # not strand installation behind advice that cannot clear it.
 rm -f "$tmp_root/generated"
@@ -268,6 +387,17 @@ assert_installer_contains() {
     fi
 }
 
+assert_installer_contains 'wilted_acquire_background_install_lock "$0" "$@"' \
+    'takes the after-Quit worker interlock before installation work'
+if grep -Fq 'background work or another install is active; wait for it to finish or stop it in Wilted, then retry' "$library"; then
+    pass 'lock contention explains how to clear it'
+else
+    fail 'lock contention has no recovery instruction'
+fi
+assert_installer_contains 'wilted_has_background_agent "$target"' \
+    'recognizes an installed background-enabled app before replacement'
+assert_installer_contains 'wilted_background_agent_contract_valid "$app"' \
+    'requires the candidate launch contract before replacing a background-enabled app'
 assert_installer_contains 'source "$repo_root/scripts/lib/app-identity.sh"' 'sources the identity library'
 assert_installer_contains 'wilted_conflicting_bundles "$destination_dir" "$bundle_id" "$target" "$legacy_ignore"' \
     'scans the destination for other bundles claiming the identifier while ignoring the verified predecessor'

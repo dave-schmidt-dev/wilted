@@ -11,6 +11,21 @@ import WiltedProducer
 
 extension WiltedMacModel {
 #if canImport(WiltedProducer)
+    func storeDidSet(_ oldValue: LocalLibraryStore?) {
+        if oldValue !== store, !isBackgroundExecution { invalidateShareComposerStates() }
+        guard !isBackgroundExecution else { return }
+        bulletinLifecycleChanged()
+        manualCompletionRecoveryTask?.cancel()
+        guard store != nil, !isClosingTemporaryState else { return }
+        manualCompletionRecoveryTask = Task { [weak self] in
+            // Bootstrap first establishes the queue and current library rows.
+            await self?.startupTask?.value
+            guard let self, !Task.isCancelled, !self.isClosingTemporaryState else { return }
+            await self.recoverManualCompletionWindows()
+        }
+    }
+#endif
+
 #if canImport(WiltedProducer)
     /// A running podcast run is narrated from its latest worker stage; a
     /// finished one, and every article run, from what the journal recorded.
@@ -22,20 +37,53 @@ extension WiltedMacModel {
         }
         return preparationLabel(for: PodcastPreparationProgress(stage: latest.stage, detail: latest.detail))
     }
-#endif
-
-#if canImport(WiltedProducer)
     /// The launch storage-sweep log. A sweep that throws is not silent: it
     /// lands here at `.warning`, retrievable with
     /// `log show --predicate 'subsystem BEGINSWITH "com.zerodelta.wilted" AND processImagePath BEGINSWITH "/Applications/"'`.
     private static let reclaimLog = Logger(subsystem: "com.zerodelta.wilted.mac", category: "Reclaim")
 
     func performStoreBootstrap() async {
+        let productionDirectory = libraryURL.deletingLastPathComponent()
+        let backgroundSession: WiltedBackgroundSession?
+        if !fixtureMode && !Self.hostsTests {
+            do {
+                let expectedDirectory = try WiltedBackgroundOwner.productionDirectory()
+                guard productionDirectory.standardizedFileURL == expectedDirectory.standardizedFileURL else {
+                    throw WiltedBackgroundOwnerError.unavailableStateDirectory
+                }
+                let owner = backgroundOwner ?? WiltedBackgroundOwner(directory: productionDirectory)
+                backgroundOwner = owner
+                try await owner.waitForForegroundOwnership()
+                try WiltedBackgroundReadiness.revoke(in: productionDirectory)
+                backgroundSession = WiltedBackgroundSession.foreground(directory: productionDirectory)
+            } catch {
+                startupState = .failed(WiltedMacStartupFailure(
+                    message: "Wilted could not take ownership of its library.",
+                    detail: LogSafeError.describe(error),
+                    recoveryCopyURL: nil,
+                    canRetry: startupAttemptCount < Self.maximumStartupAttempts
+                ))
+                startupTask = nil
+                return
+            }
+        } else {
+            backgroundSession = nil
+        }
+        self.backgroundSession = backgroundSession
+
+        // A prior foreground run may have been killed with the app. Its
+        // history is reconciled only after both the library and worker owners
+        // are clear, before the normal store recovery path admits new work.
+        try? backgroundSession?.history.reconcileForegroundRuns(at: Date())
+
         let retainedPathsBeforeAttempt = await Task.detached { [libraryURL] in
             Set(Self.recoveryCopyURLs(for: libraryURL).map(\.path))
         }.value
         do {
             let configuredStore = try await storeBootstrap(libraryURL)
+            // The durable background run is resolved under the process lock,
+            // before migration, ticket reconciliation or ordinary recovery.
+            try await backgroundSession?.reconcileInterruptedRun(in: configuredStore)
             configureStoreDependencies(configuredStore)
             // Must run before any V10-aware read path below, and specifically
             // before `invalidateStalePodcastPreparations`: reconcile's own
@@ -228,6 +276,17 @@ extension WiltedMacModel {
             startPlaybackCheckpointTicker()
             startTicketDrainTicker()
             startLibrarySyncIfEnabled()
+            if backgroundSession != nil {
+                do {
+                    try WiltedBackgroundReadiness.writeSuccessfulStartup(
+                        in: productionDirectory, libraryURL: libraryURL
+                    )
+                } catch {
+                    // Foreground startup remains usable; the helper stays
+                    // disabled until a later successful readiness write.
+                    WiltedBackgroundWarning.write(.readinessMismatch, in: productionDirectory)
+                }
+            }
         } catch let invalidationFailure as WiltedMacStaleInvalidationFailure {
             configureStoreDependencies(nil)
             startupState = .failed(WiltedMacStartupFailure(
@@ -632,38 +691,7 @@ extension WiltedMacModel {
                 PodcastDownloadCoordinator(store: store, libraryDirectory: mediaDirectory)
             }
         }
-        let labellerPreferences = AdLabellerPreferences(preferences: preferences)
-        let labellerCounter = LabellerRequestCounter(preferences: preferences, onRequestRecorded: { [weak self] in
-            Task { @MainActor [weak self] in self?.adFinding.refreshRequestCount() }
-        })
-        let labellerSender: any LabellerSending = ConfiguredLabellerSender(
-            preferences: labellerPreferences,
-            keyStore: adLabellerKeyStore
-        )
-        let appLabellingServices: PodcastLabellingServices? = (fixtureMode || Self.hostsTests) ? nil : PodcastLabellingServices(
-            preferences: labellerPreferences,
-            counter: labellerCounter,
-            keyStore: adLabellerKeyStore,
-            sender: labellerSender
-        )
-        let labellingServices = podcastLabellingServicesFactory?() ?? appLabellingServices
-        podcastPreparationPipeline = fixtureMode ? nil : configuredStore.map { store in
-            if let podcastPipelineRunnerFactory {
-                return PodcastPreparationPipeline(
-                    store: store,
-                    workDirectory: mediaDirectory.appendingPathComponent("preparation", isDirectory: true),
-                    runner: podcastPipelineRunnerFactory(),
-                    removeAds: removesAdvertisements,
-                    labelling: labellingServices
-                )
-            }
-            return PodcastPreparationPipeline(
-                store: store,
-                workDirectory: mediaDirectory.appendingPathComponent("preparation", isDirectory: true),
-                removeAds: removesAdvertisements,
-                labelling: labellingServices
-            )
-        }
+        configurePreparationPipeline(configuredStore, background: false)
         if configuredStore != nil, !fixtureMode { startMorningReportSchedule() }
     }
 
@@ -708,6 +736,5 @@ extension WiltedMacModel {
         playbackOperationStatus = nil
     }
 
-#endif
 #endif
 }

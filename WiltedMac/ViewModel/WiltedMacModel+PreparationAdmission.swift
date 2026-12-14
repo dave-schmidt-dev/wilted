@@ -69,7 +69,8 @@ extension WiltedMacModel {
     /// ticket, or nil when the write was not acknowledged for this sequence.
     func recordRunningPreparation(
         kind: WorkTicketKind, subjectID: String, sequence: Int,
-        policySnapshot: Data? = nil, admitting: Bool = false, at date: Date = Date()
+        policySnapshot: Data? = nil, failureKind: String? = nil,
+        admitting: Bool = false, at date: Date = Date()
     ) async -> WorkTicket? {
 #if DEBUG
         await Self.runningPreparationWriteDelayForTesting?(subjectID, sequence)
@@ -77,7 +78,7 @@ extension WiltedMacModel {
 #endif
         let ticket = await recordWorkTicketTransition(
             kind: kind, subjectID: subjectID, requestSequence: sequence, state: .running,
-            policySnapshot: policySnapshot, admitting: admitting, at: date
+            policySnapshot: policySnapshot, failureKind: failureKind, admitting: admitting, at: date
         )
         guard let ticket, ticket.state == .running, ticket.requestSequence == sequence else { return nil }
         return ticket

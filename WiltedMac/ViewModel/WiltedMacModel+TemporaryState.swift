@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import ObjectiveC
 
 #if canImport(WiltedProducer)
 import WiltedProducer
@@ -438,3 +439,27 @@ private final class WiltedMacTerminationAdmission {
 private nonisolated(unsafe) var terminationAdmissionKey: UInt8 = 0
 
 private nonisolated(unsafe) var terminationDownloadInterruptionKey: UInt8 = 0
+
+private nonisolated(unsafe) var backgroundOwnerKey: UInt8 = 0
+private nonisolated(unsafe) var backgroundSessionKey: UInt8 = 0
+private nonisolated(unsafe) var backgroundExecutionKey: UInt8 = 0
+
+extension WiltedMacModel {
+    /// Retains the process lock without adding stored state to the model.
+    @MainActor var backgroundOwner: WiltedBackgroundOwner? {
+        get { objc_getAssociatedObject(self, &backgroundOwnerKey) as? WiltedBackgroundOwner }
+        set { objc_setAssociatedObject(self, &backgroundOwnerKey, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
+    }
+
+    @MainActor var backgroundSession: WiltedBackgroundSession? {
+        get { objc_getAssociatedObject(self, &backgroundSessionKey) as? WiltedBackgroundSession }
+        set { objc_setAssociatedObject(self, &backgroundSessionKey, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
+    }
+
+    /// Headless helper mode is injected at initialization without adding a
+    /// stored property to the already large model.
+    @MainActor var isBackgroundExecution: Bool {
+        get { (objc_getAssociatedObject(self, &backgroundExecutionKey) as? NSNumber)?.boolValue ?? false }
+        set { objc_setAssociatedObject(self, &backgroundExecutionKey, NSNumber(value: newValue), .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
+    }
+}

@@ -295,18 +295,62 @@ final class MorningReportBuilderTests: XCTestCase {
         XCTAssertEqual(snapshot.readyRevisions.count, 1)
     }
 
+    func testCancellationAfterPrecheckDoesNotCommitReportOrLeaveMedia() async throws {
+        let (store, _) = try makeStore()
+        let barrier = Barrier(parties: 2)
+        let periods = self.periods
+        let news = headlines(2)
+        let builder = MorningReportBuilder(
+            store: store, voiceID: .heart, renderVoice: voiceRenderer(Calls()),
+            coordinates: { (35.0, -80.0) }, forecast: { _, _ in periods },
+            headlines: { _, _ in news }, calendar: Calendar(identifier: .gregorian),
+            afterPrecheck: { await barrier.arrive() })
+        let task = Task { await builder.build(now: Date(timeIntervalSince1970: 1_800_000_000)) }
+
+        let reachedPrecheck = await barrier.waitUntilArrived(timeout: .seconds(10))
+        task.cancel()
+        await barrier.release()
+
+        let outcome = await task.value
+        guard reachedPrecheck, case .skipped = outcome else {
+            return XCTFail("expected the builder to reach the precheck and then stop, got \(outcome)")
+        }
+        let files = try FileManager.default.contentsOfDirectory(atPath: store.mediaDirectory.path)
+            .filter { $0.hasSuffix(".m4a") }
+        let snapshot = try await store.podcastLibrarySnapshot()
+        XCTAssertTrue(files.isEmpty, "cancelled audio is removed")
+        XCTAssertTrue(snapshot.readyRevisions.isEmpty, "a cancelled report is not committed")
+    }
+
     /// Releases every caller once `parties` have arrived.
     private actor Barrier {
         private let parties: Int
         private var waiting: [CheckedContinuation<Void, Never>] = []
+        private var arrivals = 0
+        private var released = false
         init(parties: Int) { self.parties = parties }
         func arrive() async {
-            if waiting.count + 1 >= parties {
-                waiting.forEach { $0.resume() }
-                waiting = []
-            } else {
-                await withCheckedContinuation { waiting.append($0) }
+            arrivals += 1
+            if arrivals >= parties { release() }
+            guard !released else { return }
+            await withCheckedContinuation { waiting.append($0) }
+        }
+
+        func waitUntilArrived(timeout: Duration) async -> Bool {
+            let clock = ContinuousClock()
+            let deadline = clock.now.advanced(by: timeout)
+            while arrivals == 0, clock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(10))
             }
+            return arrivals > 0
+        }
+
+        func release() {
+            guard !released else { return }
+            released = true
+            let pending = waiting
+            waiting.removeAll()
+            for waiter in pending { waiter.resume() }
         }
     }
 

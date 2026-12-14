@@ -36,7 +36,18 @@ pass() { printf 'install-contract.ok %s\n' "$*" >&2; }
 
 source "$repo_root/scripts/lib/test-temp-state.sh"
 tmp_root="$(mktemp -d "${TMPDIR:?TMPDIR must be set}/wilted-install-contract.XXXXXX")"; wilted_temp_mark_owned "$tmp_root"
-cleanup() { [[ -d "$tmp_root" ]] && rm -rf "$tmp_root"; }
+test_home="$tmp_root/home"
+mkdir -p "$test_home"
+test_home="$(cd "$test_home" && pwd -P)"
+lock_holder_pid=''
+lock_release=''
+cleanup() {
+    if [[ -n "$lock_holder_pid" ]]; then
+        : >"$lock_release"
+        wait "$lock_holder_pid" 2>/dev/null || true
+    fi
+    [[ -d "$tmp_root" ]] && rm -rf "$tmp_root"
+}
 trap cleanup EXIT
 
 for required in "$project" "$entitlements_file" "$installer" "$attended" \
@@ -175,6 +186,10 @@ assert_installer 'built_name" == "$product"' 'installer checks CFBundleName matc
 assert_installer 'codesign --display --entitlements' 'installer audits the built entitlements'
 assert_installer 'aps-environment</key><string>development</string>' 'installer requires the development push entitlement'
 assert_installer 'embedded.provisionprofile' 'installer requires an embedded cached profile'
+assert_installer 'wilted_acquire_background_install_lock "$0" "$@"' \
+    'installer takes the shared background-work lock before replacement'
+assert_installer 'wilted_background_agent_contract_valid "$app"' \
+    'installer preserves an installed background service unless the candidate contract is valid'
 refute_installer '-configuration Debug' 'installer no longer builds Debug'
 refute_installer 'allowProvisioningUpdates' 'installer never asks the developer portal for a profile'
 refute_installer 'WILTED_LIBRARY_SYNC' 'installer sets no library-sync launch flag'
@@ -210,6 +225,12 @@ printf '%s\n' '#!/usr/bin/env bash' \
     '/usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string $executable" "$app/Contents/Info.plist" >/dev/null' \
     '/usr/libexec/PlistBuddy -c "Add :CFBundleName string Wilted" "$app/Contents/Info.plist" >/dev/null' \
     '/usr/libexec/PlistBuddy -c "Add :WiltedSourceCommit string $source_commit" "$app/Contents/Info.plist" >/dev/null' \
+    'if [[ "${WILTED_TEST_AGENT_CONTRACT:-0}" == 1 ]]; then' \
+    '  agent="$app/Contents/Library/LaunchAgents/com.zerodelta.wilted.mac.background.plist"' \
+    '  mkdir -p "$(dirname "$agent")"' \
+    '  /usr/libexec/PlistBuddy -c "Add :Label string ${WILTED_TEST_AGENT_LABEL:-com.zerodelta.wilted.mac.background}" -c "Add :BundleProgram string ${WILTED_TEST_AGENT_PROGRAM:-Contents/MacOS/Wilted}" -c "Add :ProgramArguments array" -c "Add :ProgramArguments:0 string Wilted" -c "Add :ProgramArguments:1 string ${WILTED_TEST_AGENT_ARGUMENT:---wilted-background-work}" -c "Add :StartInterval integer 60" "$agent" >/dev/null' \
+    '  if [[ -n "${WILTED_TEST_AGENT_EXTRA_ARGUMENT:-}" ]]; then /usr/libexec/PlistBuddy -c "Add :ProgramArguments:2 string $WILTED_TEST_AGENT_EXTRA_ARGUMENT" "$agent" >/dev/null; fi' \
+    'fi' \
     >"$fake_bin/xcodebuild"
 printf '%s\n' '#!/usr/bin/env bash' \
     'shift' \
@@ -231,9 +252,13 @@ chmod +x "$fake_bin"/*
 
 run_installer() {
     local output="$1" entitlements="$2" no_profile="${3:-0}" legacy_executable="${4:-0}"
+    local agent_contract="${5:-0}" agent_label="${6:-com.zerodelta.wilted.mac.background}"
+    local agent_program="${7:-Contents/MacOS/Wilted}" agent_argument="${8:---wilted-background-work}"
+    local agent_extra="${9:-}"
     rm -rf "$tmp_root/derived" "$tmp_root/markers"
     mkdir -p "$tmp_root/markers"
     PATH="$fake_bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+        HOME="$test_home" \
         WILTED_INSTALL_LIBRARY_URL="$tmp_root/absent.sqlite" \
         WILTED_INSTALL_TRASH_DIR="$tmp_root/trash" \
         WILTED_TEST_ARGV="$tmp_root/argv" \
@@ -241,6 +266,11 @@ run_installer() {
         WILTED_TEST_ENTITLEMENTS="$entitlements" \
         WILTED_TEST_NO_PROFILE="$no_profile" \
         WILTED_TEST_LEGACY_EXECUTABLE="$legacy_executable" \
+        WILTED_TEST_AGENT_CONTRACT="$agent_contract" \
+        WILTED_TEST_AGENT_LABEL="$agent_label" \
+        WILTED_TEST_AGENT_PROGRAM="$agent_program" \
+        WILTED_TEST_AGENT_ARGUMENT="$agent_argument" \
+        WILTED_TEST_AGENT_EXTRA_ARGUMENT="$agent_extra" \
         WILTED_TEST_MARKERS="$tmp_root/markers" \
         bash "$installer" "$destination" >"$output" 2>&1
 }
@@ -257,6 +287,65 @@ assert_refused() {
         pass "$label"
     fi
 }
+
+# Hold the actual HOME-scoped flock from a separate fixture process. Contention
+# must fail before the build, quit marker, or replacement marker is reached.
+background_state="$test_home/Library/Application Support/Wilted"
+background_lock="$background_state/background-install.lock"
+mkdir -p "$background_state"
+chmod 700 "$background_state"
+lock_ready="$tmp_root/lock-ready"
+lock_release="$tmp_root/lock-release"
+lock_holder_log="$tmp_root/lock-holder.log"
+rm -f "$tmp_root/argv" "$lock_ready" "$lock_release"
+/usr/bin/python3 - "$background_lock" "$lock_ready" "$lock_release" <<'PY' >"$lock_holder_log" 2>&1 &
+import fcntl
+import os
+import sys
+import time
+
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+open(sys.argv[2], "w", encoding="utf-8").close()
+deadline = time.monotonic() + 15
+while not os.path.exists(sys.argv[3]) and time.monotonic() < deadline:
+    time.sleep(0.01)
+os.close(fd)
+PY
+lock_holder_pid=$!
+for ((attempt = 0; attempt < 500; attempt++)); do
+    [[ -e "$lock_ready" ]] && break
+    sleep 0.01
+done
+if [[ ! -e "$lock_ready" ]]; then
+    fail 'background lock fixture did not acquire the advisory lock'
+elif run_installer "$tmp_root/lock-busy.out" '<dict/>'; then
+    fail 'installer proceeded while the background lock was held'
+elif ! grep -Fq 'background work or another install is active' "$tmp_root/lock-busy.out"; then
+    fail 'installer did not report lock contention clearly'
+elif [[ -e "$tmp_root/argv" || -n "$(ls -A "$tmp_root/markers")" ]]; then
+    fail 'lock contention was detected after building, quitting, or replacing'
+else
+    pass 'lock contention stops installation before build or quit'
+fi
+: >"$lock_release"
+wait "$lock_holder_pid" 2>/dev/null || true
+lock_holder_pid=''
+
+lock_saved="$tmp_root/background-lock-regular"
+mv "$background_lock" "$lock_saved"
+ln -s "$lock_saved" "$background_lock"
+if run_installer "$tmp_root/lock-symlink.out" '<dict/>'; then
+    fail 'installer accepted a symlink as the background lock'
+elif [[ -e "$tmp_root/argv" || -n "$(ls -A "$tmp_root/markers")" ]]; then
+    fail 'symlink lock rejection happened after installation work began'
+elif ! grep -Fq 'cannot establish the background work lock' "$tmp_root/lock-symlink.out"; then
+    fail 'symlink lock rejection did not explain the lock failure'
+else
+    pass 'installer rejects a symlink lock before build'
+fi
+rm -f "$background_lock"
+mv "$lock_saved" "$background_lock"
 
 if run_installer "$tmp_root/no-container.out" '<dict/>'; then
     fail 'installer accepted a product without the container entitlement'
@@ -296,6 +385,48 @@ else
         "install.error built bundle executable is 'WiltedMac', expected 'Wilted'" \
         'a product whose CFBundleExecutable does not match the shipped executable is refused'
 fi
+
+# An installed agent makes the launch contract part of the upgrade boundary.
+# Missing or malformed candidates leave that installed bundle untouched.
+background_bundle="$destination/Wilted.app"
+background_agent="$background_bundle/Contents/Library/LaunchAgents/com.zerodelta.wilted.mac.background.plist"
+mkdir -p "$(dirname "$background_agent")" "$background_bundle/Contents/Resources"
+/usr/libexec/PlistBuddy -c 'Add :CFBundleIdentifier string com.zerodelta.wilted.mac' \
+    -c 'Add :CFBundleExecutable string Wilted' "$background_bundle/Contents/Info.plist" >/dev/null
+printf '%s\n' current >"$background_bundle/Contents/Resources/marker"
+: >"$background_agent"
+assert_background_refused() {
+    local output="$1" label="$2" contract="${3:-0}" agent_label="${4:-com.zerodelta.wilted.mac.background}"
+    local agent_program="${5:-Contents/MacOS/Wilted}" agent_argument="${6:---wilted-background-work}"
+    local agent_extra="${7:-}"
+    if run_installer "$output" "$entitled" 0 0 "$contract" "$agent_label" "$agent_program" "$agent_argument" "$agent_extra"; then
+        fail "$label unexpectedly completed the installer"
+    elif ! grep -Fq 'built app is missing the installed background worker contract' "$output"; then
+        fail "$label did not fail on the missing background contract"
+    elif [[ -n "$(ls -A "$tmp_root/markers")" ]]; then
+        fail "$label quit or replaced the installed app"
+    elif [[ "$(cat "$background_bundle/Contents/Resources/marker")" != current ]]; then
+        fail "$label changed the installed app"
+    else
+        pass "$label preserves the installed background-enabled app"
+    fi
+}
+assert_background_refused "$tmp_root/background-missing.out" 'a missing candidate launch agent' 0
+assert_background_refused "$tmp_root/background-label.out" 'a candidate with the wrong launch-agent label' 1 'com.example.wilted.background'
+assert_background_refused "$tmp_root/background-path.out" 'a candidate with the wrong BundleProgram path' 1 'com.zerodelta.wilted.mac.background' 'Contents/MacOS/Other'
+assert_background_refused "$tmp_root/background-argument.out" 'a candidate without the worker argument' 1 'com.zerodelta.wilted.mac.background' 'Contents/MacOS/Wilted' '--unexpected-mode'
+assert_background_refused "$tmp_root/background-extra-argument.out" 'a candidate with an extra ProgramArguments entry' 1 'com.zerodelta.wilted.mac.background' 'Contents/MacOS/Wilted' '--wilted-background-work' '--unexpected-extra'
+
+if run_installer "$tmp_root/background-valid.out" "$entitled" 0 0 1; then
+    fail 'valid background candidate unexpectedly bypassed the deliberate copy failure'
+elif ! grep -Fq 'copy to ' "$tmp_root/background-valid.out"; then
+    fail 'valid background candidate was refused before the staged replacement'
+elif [[ ! -e "$tmp_root/markers/ditto" || "$(cat "$background_bundle/Contents/Resources/marker")" != current ]]; then
+    fail 'valid background candidate did not reach replacement while preserving the old app'
+else
+    pass 'a valid candidate launch contract reaches replacement and preserves old app on copy failure'
+fi
+rm -rf "$background_bundle"
 
 # 4b. The previous WiltedMac.app is retired to the Trash only after every audit
 #     passes, and a failed replacement puts it back. The shared bundle

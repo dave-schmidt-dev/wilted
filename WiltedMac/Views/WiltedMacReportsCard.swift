@@ -213,7 +213,7 @@ struct WiltedMacReportsCard: View {
         + "Typed coordinates override Mac location; press Return to save, or clear both to use Mac location. "
         + "The weather contact is optional and sent to the National Weather Service; blank does not disable weather alerts. "
         + "Morning report: today's local National Weather Service forecast and up to five stories from the last 12 hours, ranked by how many followed feeds carry each, that pass your headline filters. "
-        + "It is saved in Larder > All, runs at the chosen time while Wilted is open (up to two hours' catch-up), and needs a forecast or a working headline feed. Build now runs it immediately.")
+        + "It is saved in Larder > All and runs at the chosen time while Wilted is open, or after quitting when enabled in Listening > Processing (up to two hours' catch-up). It needs a forecast or a working headline feed. Build now runs it immediately.")
 
     /// Why weather alerts and speech controls are inactive while interruptions are off.
     static func interruptionsOffNote(interruptionsEnabled: Bool) -> String? {

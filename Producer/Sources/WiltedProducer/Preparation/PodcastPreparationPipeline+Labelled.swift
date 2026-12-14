@@ -315,6 +315,17 @@ extension PodcastPreparationPipeline {
                 policy: policy, onStatus: onStatus)
             transcript = try Self.readLabelledTranscript(stage)
         }
+        // An eligible retry can wake a day later, after its provider wait
+        // budget expired. Do not spend another request in that case.
+        if let ticket = try await store.checkBackgroundPreparation(for: episode.itemID),
+           let first = ticket.firstDeferredAt,
+           now() > first.date.addingTimeInterval(services.preferences.waitLimit) {
+            return try await wholeOriginal(
+                reason: stopLabelledPath(.waitLimit, onStatus: onStatus), outcome: "uncertain",
+                episode: episode, audioURL: audioURL, preparedURL: preparedURL,
+                sourceHash: sourceHash, policy: policy, onStatus: onStatus
+            )
+        }
         let cues = transcript.cues
         let episodeProvider = AdLabellerProvider(rawValue: provenance.provider) ?? services.preferences.provider
         onStatus(PodcastPreparationProgress(
