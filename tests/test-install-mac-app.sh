@@ -396,6 +396,37 @@ else
     pass 'inactive process and terminal journal preserve install flow'
 fi
 
+# A retry and a fresh ticket both reuse the episode's request ID. A terminal
+# result closes only its own attempt. An unreadable row cannot hide valid work.
+legacy_journal="$journal"
+journal="$tmp_root/attempts.sqlite"
+sqlite3 "$journal" <<'SQL'
+CREATE TABLE ZPREPARATIONRECORD (ZREQUESTID TEXT, ZSTATUSDATA BLOB);
+INSERT INTO ZPREPARATIONRECORD VALUES
+  ('podcast-prepare|fixture', CAST('{"terminalResult":{"outcome":"succeeded"}}' AS BLOB)),
+  ('podcast-prepare|fixture', CAST('{"attempt":{"requestSequence":7,"attemptCount":1},"terminalResult":{"outcome":"succeeded"}}' AS BLOB)),
+  ('podcast-prepare|fixture', CAST('{"attempt":{"requestSequence":7,"attemptCount":2},"detail":"working"}' AS BLOB));
+SQL
+assert_guard_refuses "$tmp_root/retry-guard.out" 'retry after a terminal attempt' 0 1
+sqlite3 "$journal" <<'SQL'
+INSERT INTO ZPREPARATIONRECORD VALUES
+  ('podcast-prepare|invalid', CAST('invalid' AS BLOB)),
+  ('podcast-prepare|fixture', CAST('{"attempt":{"requestSequence":7,"attemptCount":2},"terminalResult":{"outcome":"failed"}}' AS BLOB)),
+  ('podcast-prepare|fixture', CAST('{"attempt":{"requestSequence":8,"attemptCount":1},"detail":"working"}' AS BLOB));
+SQL
+assert_guard_refuses "$tmp_root/new-ticket-guard.out" 'new ticket after a terminal attempt' 0 1
+sqlite3 "$journal" <<'SQL'
+INSERT INTO ZPREPARATIONRECORD VALUES
+  ('podcast-prepare|fixture', CAST('{"attempt":{"requestSequence":8,"attemptCount":1},"terminalResult":{"outcome":"succeeded"}}' AS BLOB));
+SQL
+rm -f "$tmp_root/generated"
+if run_guard "$tmp_root/complete-attempts.out" 0 1 || [[ ! -e "$tmp_root/generated" ]]; then
+    fail 'completed attempts with a live app did not reach the stubbed build'
+else
+    pass 'completed attempts with a live app preserve install flow'
+fi
+journal="$legacy_journal"
+
 # A preparation can start after the first check while xcodebuild runs. The
 # second check must observe it before any app quit or bundle replacement.
 rm -rf "$tmp_root/derived"

@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.12.2] - 2026-12-14
+
+### Fixed
+
+- The Mac installer now recognizes a podcast preparation that is still running even if an earlier attempt for the same episode finished. It checks the journal by attempt without rescanning it for each entry.
+
 ## [0.12.1] - 2026-12-14
 
 ### Fixed

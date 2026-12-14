@@ -99,8 +99,16 @@ wilted_podcast_preparation_is_journalled() {
   local found
   [[ -f "$library_url" ]] || return 1
   command -v sqlite3 >/dev/null 2>&1 || return 1
+  # Retries share the episode's request ID. Match the journal's attempt
+  # identity in one pass. Legacy entries have two NULLs and group by request.
   found="$(sqlite3 -readonly "$library_url" \
-    "SELECT 1 FROM ZPREPARATIONRECORD AS run WHERE run.ZREQUESTID LIKE 'podcast-prepare|%' AND NOT EXISTS (SELECT 1 FROM ZPREPARATIONRECORD AS terminal WHERE terminal.ZREQUESTID = run.ZREQUESTID AND json_type(CAST(terminal.ZSTATUSDATA AS TEXT), '\$.terminalResult') IS NOT NULL) LIMIT 1;" \
+    "SELECT 1 FROM ZPREPARATIONRECORD
+     WHERE ZREQUESTID LIKE 'podcast-prepare|%' AND json_valid(CAST(ZSTATUSDATA AS TEXT))
+     GROUP BY ZREQUESTID,
+              json_extract(CAST(ZSTATUSDATA AS TEXT), '\$.attempt.requestSequence'),
+              json_extract(CAST(ZSTATUSDATA AS TEXT), '\$.attempt.attemptCount')
+     HAVING count(json_extract(CAST(ZSTATUSDATA AS TEXT), '\$.terminalResult')) = 0
+     LIMIT 1;" \
     2>/dev/null)" || return 1
   [[ "$found" == '1' ]]
 }
