@@ -210,6 +210,44 @@ extension WiltedPixelSnapshotTests {
 
     // MARK: Reports settings
 
+    private func assertVisibleReportVoices(
+        in bitmap: NSBitmapImageRep, state: String, appearance: WiltedAppearance
+    ) throws {
+        let lines = try WiltedMacHeadless.recognizedLines(in: bitmap, readEnglish: true)
+        let sections = ["Weather", "Headlines", "Morning report"]
+        // 0.02 is 24 points on this 1,200-point canvas, below the 32-point gap between the closest voice rows.
+        let voiceRowTolerance: CGFloat = 0.02
+        func words(_ text: String) -> [String] { text.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init) }
+        func startsWith(_ phrase: String, in text: String) -> Bool { words(text).starts(with: words(phrase)) }
+        for (section, picker) in [
+            ("Weather", "Voice"),
+            ("Headlines", "Headline voice"),
+            ("Headlines", "Story voice"),
+            ("Morning report", "Voice"),
+        ] {
+            guard let header = lines.firstIndex(where: { words($0.text) == words(section) }) else {
+                XCTFail("The rendered \(state) \(appearance) Reports screen has no \(section) heading")
+                continue
+            }
+            let end = lines.indices.first { index in
+                index > header && sections.contains(where: { sectionName in
+                    words(lines[index].text) == words(sectionName)
+                })
+            } ?? lines.count
+            let sectionLines = Array(lines[(header + 1)..<end])
+            let labels = sectionLines.filter { startsWith(picker, in: $0.text) }
+            guard labels.count == 1, let row = labels.first else {
+                XCTFail("The rendered \(state) \(appearance) \(section) screen should show one \(picker) row")
+                continue
+            }
+            let heartIsVisibleInRow = sectionLines.contains {
+                abs($0.top - row.top) <= voiceRowTolerance && words($0.text).contains("heart")
+            }
+            XCTAssertTrue(heartIsVisibleInRow,
+                "The rendered \(state) \(appearance) \(section) \(picker) row should visibly select Heart")
+        }
+    }
+
     /// The Reports section with interruptions on, the daily report on and typed coordinates in use.
     func testReportsSettingsPixelBaselines() async throws {
         // One model and one readiness settle serve both appearances; each appearance still renders and compares its own baseline.
@@ -241,6 +279,7 @@ extension WiltedPixelSnapshotTests {
                 size: CGSize(width: 760, height: 1_200))
             let bitmap = try XCTUnwrap(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
             XCTAssertGreaterThan(distinctColorCount(in: bitmap), 8, "the Reports section drew")
+            try assertVisibleReportVoices(in: bitmap, state: "default", appearance: appearance)
             assertSnapshot(
                 image, named: WiltedSnapshotContract.shellName(kind: "settings-reports", appearance: appearance),
                 testName: "testReportsSettingsPixelBaselines")
@@ -296,6 +335,7 @@ extension WiltedPixelSnapshotTests {
                     size: CGSize(width: 760, height: 1_200))
                 let bitmap = try XCTUnwrap(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
                 XCTAssertGreaterThan(distinctColorCount(in: bitmap), 8, "the Reports readiness state drew")
+                try assertVisibleReportVoices(in: bitmap, state: state, appearance: appearance)
                 assertSnapshot(
                     image,
                     named: WiltedSnapshotContract.shellName(kind: "settings-reports-\(state)", appearance: appearance),

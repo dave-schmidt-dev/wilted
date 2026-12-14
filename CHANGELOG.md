@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-14
+
+### Fixed
+
+- On iPhone, the next episode of the same show keeps your listening speed even if the Mac removes the finished episode while the phone checks its downloads. A saved show speed still takes precedence.
+
 ## [0.12.0] - 2026-12-14
 
 ### Added

@@ -19,6 +19,16 @@ extension LibraryVoiceTargetTests {
         try await checkRuntimeAutoContinuation(removingCompleted: true, pausing: false, removingB: true)
     }
 
+    func testRuntimeLookupReleasedBeforeMacRemovalBaselineKeepsFinalPositionAndSpeed() async throws {
+        try await checkRuntimeAutoContinuation(
+            removingCompleted: true, pausing: false, releaseBeforeMacRemoval: true)
+    }
+
+    func testRuntimeRemovalBeforeInitialAutoReadUsesSavedSameShowSpeed() async throws {
+        try await checkRuntimeAutoContinuation(
+            removingCompleted: true, pausing: false, beforeInitialRead: true, savedShowSpeed: 1.75)
+    }
+
     func testRuntimeRemovalBeforeInitialReadSkipsMissingNextCache() async throws {
         try await checkRuntimeAutoContinuation(removingCompleted: true, pausing: false, beforeInitialRead: true, missingB: true)
     }
@@ -114,7 +124,12 @@ extension LibraryVoiceTargetTests {
 
     /// Exercises the real finish callback, persisted final position, silent completion decision,
     /// runtime subscriptions and automatic command. Only cache suspension is controlled here.
-    private func checkRuntimeAutoContinuation(removingCompleted: Bool, pausing: Bool, beforeInitialRead: Bool = false, cancellation: LibraryRemoteCommand? = nil, stopping: Bool = false, selectingC: Bool = false, removingB: Bool = false, missingB: Bool = false) async throws {
+    private func checkRuntimeAutoContinuation(
+        removingCompleted: Bool, pausing: Bool, beforeInitialRead: Bool = false,
+        cancellation: LibraryRemoteCommand? = nil, stopping: Bool = false, selectingC: Bool = false,
+        removingB: Bool = false, missingB: Bool = false, releaseBeforeMacRemoval: Bool = false,
+        savedShowSpeed: Double? = nil
+    ) async throws {
         try await seed(shows: [ShowSpec(raw: "show", title: "Garden Radio")], episodes: [
             EpisodeSpec(raw: "a", title: "Episode A", show: "show", sortKey: 0),
             EpisodeSpec(raw: "b", title: "Episode B", show: "show", sortKey: 1),
@@ -123,7 +138,11 @@ extension LibraryVoiceTargetTests {
         let seeded = try await makeRig(cached: ["a", "b", "c"])
         let files = FileMediaCache(rootURL: scratch.appendingPathComponent("cache"))
         let gate = LookupGate()
-        let cache = AutoContinueGatedMediaCache(base: files, gate: gate)
+        // Publishing a pending command precedes its cache read. A concurrent inventory walk
+        // can already be suspended then. Hold the candidate's own file verification instead.
+        let heldIDs = beforeInitialRead ? [] : (selectingC ? ["b", "c"] : ["b"])
+        let heldURLs = try heldIDs.map { try XCTUnwrap(seeded.cachedURLs[id($0)]) }
+        let cache = AutoContinueGatedMediaCache(base: files, gate: gate, heldVerifications: Set(heldURLs))
         let engine = VoiceFakeEngine()
         let player = LibraryPlayer(
             engine: engine, session: VoiceFakeSession(), nowPlaying: VoiceFakeNowPlaying(),
@@ -132,6 +151,14 @@ extension LibraryVoiceTargetTests {
         let phoneTransport = InMemoryLibraryTransport(deviceID: "phone", server: server, verifiedOwnerToken: "fixture-owner")
         let mirror = FileLibraryStore(url: scratch.appendingPathComponent("mirror-" + UUID().uuidString + ".json"))
         try await PreparedMediaFixture.bootstrap(mirror, transport: phoneTransport)
+        if let savedShowSpeed {
+            let showSpeeds = ["show": savedShowSpeed]
+            let projection = try Dictionary(uniqueKeysWithValues: showSpeeds.map { raw, speed in
+                (raw, try LibraryShowPlaybackSpeed(feedID: id(raw), speed: speed, revision: 1))
+            })
+            try await mac.publishStats(LibraryStats(
+                supportedIntentActions: ["setShowPlaybackSpeed"], showPlaybackSpeeds: projection))
+        }
         let model = LibraryAppModel(
             transport: phoneTransport, store: mirror, deviceID: "phone", mediaCache: cache,
             handoffTiming: LibraryHandoffTiming(
@@ -142,6 +169,10 @@ extension LibraryVoiceTargetTests {
             settings: LibrarySettingsStore(defaults: UserDefaults(suiteName: suite)!))
         await runtime.prepare()
         await model.refresh()
+        if let savedShowSpeed {
+            XCTAssertEqual(model.showPlaybackSpeed(for: id("show")), savedShowSpeed,
+                "the synthetic same-show speed is effective in the phone model")
+        }
         // Capture the real grants while every seeded row is still eligible, before any withdrawal.
         let admittedBeforeRemoval = await files.cachedEntries()
         let generation = await phoneTransport.operationGeneration()
@@ -161,112 +192,135 @@ extension LibraryVoiceTargetTests {
         await settleOnClock()
         player.setRate(1.5)
         await gate.arm()
-        engine.finishNaturally()
-        // Release earlier final-position and snapshot lookups; hold the actual B start lookup.
-        for _ in 0..<20 {
-            try await gate.waitForHold()
-            if beforeInitialRead || model.playbackCommand?.entryID == id("b") { break }
-            await gate.releaseNext()
-            for _ in 0..<20 { await Task.yield() }
-        }
-        try await eventually("the actual natural completion was accepted") { model.playedOut[self.id("a")] != nil }
-        if beforeInitialRead {
-            XCTAssertNil(model.playbackCommand)
-            XCTAssertNotEqual(model.handoffState.ownPositions[id("a")]?.record.positionSeconds, 600,
-                "final position is still awaiting cache, before the initial auto lookup can begin")
-        } else {
-            XCTAssertEqual(model.playbackCommand?.entryID, id("b"), "the automatic B command reached its own cache wait")
-            XCTAssertEqual(model.handoffState.ownPositions[id("a")]?.record.positionSeconds, 600)
-        }
-        XCTAssertEqual(player.status, .ended)
-        XCTAssertNotNil(model.playedOut[id("a")], "natural completion was accepted before any removal")
-        if pausing { player.pause() }
-        if stopping { player.stop() }
-        if let cancellation { _ = player.handle(cancellation) }
         var selection: Task<VoiceOutcome, Never>?
-        if selectingC {
-            selection = Task { await target.perform(.play(self.id("c"))) }
-            try await eventually("new C selection owns the command") { model.playbackCommand?.entryID == self.id("c") }
-        }
-        if removingCompleted {
-            if !beforeInitialRead {
-                try await eventually("silent natural completion intent") {
-                    let intents = try? await self.mac.listIntents()
-                    return intents?.contains { $0.action == .markDone(entryID: self.id("a")) } == true
+        do {
+            engine.finishNaturally()
+            let retainedLookup = try await gate.waitForHold()
+            let completion = try XCTUnwrap(player.naturalCompletion(after: id("a")))
+            if releaseBeforeMacRemoval {
+                await gate.disarm()
+                try await eventually("B starts before the Mac removal at the listener's speed") {
+                    player.item?.entryID == self.id("b") && player.isPlaying && player.rate == 1.5
                 }
-                let intents = try await mac.listIntents()
-                let intent = try XCTUnwrap(intents.first { $0.action == .markDone(entryID: id("a")) })
-                try await mac.publishIntentOutcome(IntentOutcome.applied(for: intent, at: Date(timeIntervalSince1970: 1_000)))
-            }
-            var changes = [LibraryChange.slotRemoved(entryID: id("a"))]
-            if removingB { changes.append(.slotRemoved(entryID: id("b"))) }
-            try await macPush(changes)
-            if missingB { try await files.remove(entryID: id("b")) }
-            let refresh = Task { await model.refresh() }
-            // The gate's 4 s timer used to release the held lookups, oldest first, before the removal
-            // could show; release them in that same order as soon as they exist instead.
-            let removalDeadline = ContinuousClock.now.advanced(by: .seconds(5))
-            while model.queued.contains(where: { $0.id == id("a") }) || !model.queued.contains(where: { $0.id == id("c") }) {
-                await gate.releaseNext()
-                if ContinuousClock.now >= removalDeadline {
-                    XCTFail("timed out waiting for Mac completion removed A while B remained queued")
-                    break
+                XCTAssertEqual(model.handoffState.ownPositions[id("a")]?.record.positionSeconds, 600)
+            } else if removingCompleted {
+                let retained = await gate.retainOnly(retainedLookup)
+                if !retained {
+                    XCTFail("the exact natural-continuation lookup was no longer held")
+                    await gate.disarm()
                 }
-                try await Task.sleep(for: .milliseconds(5))
             }
-            XCTAssertNotEqual(player.item?.entryID, id("a"), "library invalidation immediately unloads completed A; an eligible successor may already be loaded")
-            await gate.disarm()
-            await refresh.value
-        } else {
-            await gate.disarm()
-        }
-        let cancelled = pausing || cancellation != nil || stopping
-        let next = selectingC || removingB || missingB ? "c" : "b"
-        if !cancelled {
-            try await eventually("the actual eligible successor is playing") {
-                player.item?.entryID == self.id(next) && player.isPlaying
-            }
-        }
-        try await eventually("automatic command settled") { model.playbackCommand == nil }
-        await model.waitForHandoff()
-        if let selection { let outcome = await selection.value; XCTAssertEqual(outcome, .done) }
-        if stopping { XCTAssertNil(player.item) }
-        else { XCTAssertEqual(player.item?.entryID, id(cancelled ? "a" : next)) }
-        XCTAssertEqual(engine.isPlaying, !cancelled)
-        XCTAssertEqual(engine.loadedURLs.count, cancelled ? 1 : 2)
-        if !cancelled { XCTAssertEqual(model.handoffState.ownPositions[id("a")]?.record.positionSeconds, 600) }
-        if !cancelled && !selectingC { XCTAssertEqual(player.rate, 1.5, "natural continuation preserves captured speed") }
-        let cached = await files.cachedEntries()
-        for raw in ["a", "b", "c"] where !(raw == "b" && missingB) {
-            let entry = id(raw)
-            let retainedURL = try XCTUnwrap(seeded.cachedURLs[entry])
-            let prior = try XCTUnwrap(admittedBeforeRemoval[entry])
-            let proof = try XCTUnwrap(prior.preparation)
-            let grant = try XCTUnwrap(grantsBeforeRemoval[entry])
-            let removed = removingCompleted && (raw == "a" || (raw == "b" && removingB))
-            if removed {
-                XCTAssertEqual(cached[entry]?.preparation, prior.preparation, "Queue removal retains exact proof for Restore")
-                XCTAssertNotEqual(model.mediaState(for: entry), .onPhone)
-                let permitted = await files.permits(grant, for: proof.offer)
-                XCTAssertTrue(permitted, "Queue-only withdrawal does not revoke a prepared certificate")
-                let retained = await files.cachedFile(for: proof.offer, admission: grant)
-                XCTAssertEqual(retained, retainedURL)
-                let verified = await files.verifies(prior)
-                XCTAssertTrue(verified, "Retained bytes still satisfy preparation identity")
-                let admitted = await model.verifiedCachedMedia(entry, token: model.beginExternalStart())
-                XCTAssertNil(admitted, "Current Larder membership separately denies removed playback")
-                XCTAssertNotEqual(player.item?.entryID, entry)
+            try await eventually("the actual natural completion was accepted") { model.playedOut[self.id("a")] != nil }
+            if beforeInitialRead {
+                XCTAssertNil(model.playbackCommand)
+                XCTAssertNotEqual(model.handoffState.ownPositions[id("a")]?.record.positionSeconds, 600,
+                    "final position is still awaiting cache, before the initial auto lookup can begin")
+            } else if releaseBeforeMacRemoval {
+                XCTAssertEqual(player.item?.entryID, id("b"), "B already started before the Mac removal")
+                XCTAssertEqual(model.handoffState.ownPositions[id("a")]?.record.positionSeconds, 600)
             } else {
-                XCTAssertEqual(cached[entry]?.url, retainedURL)
-                XCTAssertEqual(cached[entry]?.preparation, prior.preparation)
-                let permitted = await files.permits(grant, for: proof.offer)
-                XCTAssertTrue(permitted, "unchanged eligible successor keeps its exact preparation grant")
+                XCTAssertEqual(model.playbackCommand?.entryID, id("b"), "the automatic B command reached its own cache wait")
+                XCTAssertEqual(model.handoffState.ownPositions[id("a")]?.record.positionSeconds, 600)
             }
-            XCTAssertTrue(FileManager.default.fileExists(atPath: retainedURL.path))
-            XCTAssertEqual(try Data(contentsOf: retainedURL), payload, "permission withdrawal preserves inert bytes")
+            XCTAssertEqual(player.status, releaseBeforeMacRemoval ? .playing : .ended)
+            XCTAssertNotNil(model.playedOut[id("a")], "natural completion was accepted before any removal")
+            if pausing { player.pause() }
+            if stopping { player.stop() }
+            if let cancellation { _ = player.handle(cancellation) }
+            if selectingC {
+                selection = Task { await target.perform(.play(self.id("c"))) }
+                try await eventually("new C selection owns the command") { model.playbackCommand?.entryID == self.id("c") }
+            }
+            if removingCompleted {
+                if !beforeInitialRead {
+                    try await eventually("silent natural completion intent") {
+                        let intents = try? await self.mac.listIntents()
+                        return intents?.contains { $0.action == .markDone(entryID: self.id("a")) } == true
+                    }
+                    let intents = try await mac.listIntents()
+                    let intent = try XCTUnwrap(intents.first { $0.action == .markDone(entryID: id("a")) })
+                    try await mac.publishIntentOutcome(IntentOutcome.applied(for: intent, at: Date(timeIntervalSince1970: 1_000)))
+                }
+                var changes = [LibraryChange.slotRemoved(entryID: id("a"))]
+                if removingB { changes.append(.slotRemoved(entryID: id("b"))) }
+                try await macPush(changes)
+                if missingB { try await files.remove(entryID: id("b")) }
+                await model.refresh()
+                XCTAssertFalse(model.queued.contains { $0.id == id("a") }, "Mac removal reaches the phone")
+                XCTAssertTrue(model.queued.contains { $0.id == id("c") },
+                    "the later eligible C episode remains queued")
+                if removingB {
+                    XCTAssertFalse(model.automaticContinuationIsEligible(id("b")))
+                    XCTAssertTrue(model.automaticContinuationIsEligible(id("c")))
+                }
+                if !releaseBeforeMacRemoval {
+                    let sameLookupIsHeld = await gate.isHeld(retainedLookup)
+                    XCTAssertTrue(sameLookupIsHeld,
+                        "the same suspended lookup survives A leaving the queue and remains held until disarm")
+                    XCTAssertTrue(player.owns(completion), "Mac withdrawal is not a listener command")
+                    XCTAssertEqual(engine.loadedURLs.count, 1, "no successor can load before the held read returns")
+                }
+                XCTAssertNotEqual(player.item?.entryID, id("a"), "library invalidation immediately unloads completed A; an eligible successor may already be loaded")
+            }
+            await gate.disarm()
+            let cancelled = pausing || cancellation != nil || stopping
+            let next = selectingC || removingB || missingB ? "c" : "b"
+            if !cancelled {
+                try await eventually("the actual eligible successor is playing") {
+                    player.item?.entryID == self.id(next) && player.isPlaying
+                }
+            }
+            try await eventually("automatic command settled") { model.playbackCommand == nil }
+            await model.waitForHandoff()
+            if let selection { let outcome = await selection.value; XCTAssertEqual(outcome, .done) }
+            if stopping { XCTAssertNil(player.item) }
+            else { XCTAssertEqual(player.item?.entryID, id(cancelled ? "a" : next)) }
+            XCTAssertEqual(engine.isPlaying, !cancelled)
+            XCTAssertEqual(engine.loadedURLs.count, cancelled ? 1 : 2)
+            if !cancelled { XCTAssertEqual(model.handoffState.ownPositions[id("a")]?.record.positionSeconds, 600) }
+            if !cancelled && !selectingC {
+                if let savedShowSpeed {
+                    XCTAssertEqual(player.rate, savedShowSpeed, "the saved same-show speed wins for B")
+                } else {
+                    XCTAssertEqual(player.rate, 1.5, "natural continuation preserves captured speed")
+                }
+            }
+            let cached = await files.cachedEntries()
+            for raw in ["a", "b", "c"] where !(raw == "b" && missingB) {
+                let entry = id(raw)
+                let retainedURL = try XCTUnwrap(seeded.cachedURLs[entry])
+                let prior = try XCTUnwrap(admittedBeforeRemoval[entry])
+                let proof = try XCTUnwrap(prior.preparation)
+                let grant = try XCTUnwrap(grantsBeforeRemoval[entry])
+                let removed = removingCompleted && (raw == "a" || (raw == "b" && removingB))
+                if removed {
+                    XCTAssertEqual(cached[entry]?.preparation, prior.preparation, "Queue removal retains exact proof for Restore")
+                    XCTAssertNotEqual(model.mediaState(for: entry), .onPhone)
+                    let permitted = await files.permits(grant, for: proof.offer)
+                    XCTAssertTrue(permitted, "Queue-only withdrawal does not revoke a prepared certificate")
+                    let retained = await files.cachedFile(for: proof.offer, admission: grant)
+                    XCTAssertEqual(retained, retainedURL)
+                    let verified = await files.verifies(prior)
+                    XCTAssertTrue(verified, "Retained bytes still satisfy preparation identity")
+                    let admitted = await model.verifiedCachedMedia(entry, token: model.beginExternalStart())
+                    XCTAssertNil(admitted, "Current Larder membership separately denies removed playback")
+                    XCTAssertNotEqual(player.item?.entryID, entry)
+                } else {
+                    XCTAssertEqual(cached[entry]?.url, retainedURL)
+                    XCTAssertEqual(cached[entry]?.preparation, prior.preparation)
+                    let permitted = await files.permits(grant, for: proof.offer)
+                    XCTAssertTrue(permitted, "unchanged eligible successor keeps its exact preparation grant")
+                }
+                XCTAssertTrue(FileManager.default.fileExists(atPath: retainedURL.path))
+                XCTAssertEqual(try Data(contentsOf: retainedURL), payload, "permission withdrawal preserves inert bytes")
+            }
+            player.stop()
+            withExtendedLifetime(runtime) {}
+        } catch {
+            await gate.disarm()
+            if let selection { _ = await selection.value }
+            throw error
         }
-        player.stop()
-        withExtendedLifetime(runtime) {}
     }
 
 }

@@ -62,35 +62,35 @@ final class AutoNowPlaying: ListenerNowPlaying, @unchecked Sendable {
 actor LookupGate {
     private enum WaitError: Error { case timedOut }
     private var armed = false
-    private var heldCount = 0
     private var heldLookups: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var heldOrder: [UUID] = []
-    private var observers: [UUID: CheckedContinuation<Void, Error>] = [:]
+    private var retainedLookup: UUID?
+    private var observers: [UUID: CheckedContinuation<UUID, Error>] = [:]
 
     func arm() { armed = true }
 
     /// Called by the cache wrapper after it captured the entries: wakes the test, then waits.
     func hold() async {
         guard armed else { return }
-        heldCount += 1
-        observers.values.forEach { $0.resume() }
-        observers.removeAll()
         let id = UUID()
         await withCheckedContinuation { continuation in
             heldLookups[id] = continuation
             heldOrder.append(id)
+            observers.values.forEach { $0.resume(returning: id) }
+            observers.removeAll()
             Task {
                 try? await Task.sleep(nanoseconds: 4_000_000_000)
-                self.releaseHeld(id)
+                if self.retainedLookup != id { self.releaseHeld(id) }
             }
         }
     }
 
     /// Waits until a lookup is held right now.
-    func waitForHold() async throws {
-        if heldCount > 0 { return }
+    @discardableResult
+    func waitForHold() async throws -> UUID {
+        if let id = heldOrder.first { return id }
         let id = UUID()
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<UUID, Error>) in
             observers[id] = continuation
             Task {
                 try? await Task.sleep(nanoseconds: 4_000_000_000)
@@ -106,7 +106,7 @@ actor LookupGate {
     private func releaseHeld(_ id: UUID) {
         guard let continuation = heldLookups.removeValue(forKey: id) else { return }
         heldOrder.removeAll { $0 == id }
-        heldCount -= 1
+        if retainedLookup == id { retainedLookup = nil }
         continuation.resume()
     }
 
@@ -116,13 +116,25 @@ actor LookupGate {
         releaseHeld(id)
     }
 
+    /// Keeps this exact lookup suspended while later cache lookups pass through immediately.
+    /// Callers must `disarm()` on every path, including thrown errors; the retained lookup skips its timeout.
+    func retainOnly(_ id: UUID) -> Bool {
+        guard heldLookups[id] != nil else { return false }
+        retainedLookup = id
+        armed = false
+        for otherID in heldOrder where otherID != id { releaseHeld(otherID) }
+        return true
+    }
+
+    func isHeld(_ id: UUID) -> Bool { heldLookups[id] != nil }
+
     /// Lets every held lookup return and stops holding new ones.
     func disarm() {
         armed = false
-        heldOrder.forEach { heldLookups.removeValue(forKey: $0)?.resume() }
+        for id in heldOrder { heldLookups.removeValue(forKey: id)?.resume() }
         heldLookups.removeAll()
         heldOrder.removeAll()
-        heldCount = 0
+        retainedLookup = nil
     }
 }
 
@@ -130,16 +142,18 @@ actor LookupGate {
 actor AutoContinueGatedMediaCache: LibraryMediaCache {
     let base: FileMediaCache
     let gate: LookupGate
+    private let heldVerifications: Set<URL>
 
-    init(base: FileMediaCache, gate: LookupGate) {
+    init(base: FileMediaCache, gate: LookupGate, heldVerifications: Set<URL> = []) {
         self.base = base
         self.gate = gate
+        self.heldVerifications = heldVerifications
     }
 
     func storedAudioByteCounts() async -> [ItemID: Int64] { await base.storedAudioByteCounts() }
     func cachedEntries() async -> [ItemID: CachedMedia] {
         let entries = await base.cachedEntries()
-        await gate.hold()
+        if heldVerifications.isEmpty { await gate.hold() }
         return entries
     }
 
@@ -150,7 +164,10 @@ actor AutoContinueGatedMediaCache: LibraryMediaCache {
         await base.admission(entryID: entryID, ownerToken: ownerToken, libraryScope: libraryScope, transportGeneration: transportGeneration)
     }
     func revokePreparation(entryID: ItemID) async throws { try await base.revokePreparation(entryID: entryID) }
-    func verifies(_ cached: CachedMedia) async -> Bool { await base.verifies(cached) }
+    func verifies(_ cached: CachedMedia) async -> Bool {
+        if heldVerifications.contains(cached.url) { await gate.hold() }
+        return await base.verifies(cached)
+    }
     func permits(_ admission: MediaCacheAdmission, for offer: LibraryMediaOffer) async -> Bool {
         await base.permits(admission, for: offer)
     }

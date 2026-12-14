@@ -14,6 +14,9 @@ extension LibraryAppModel {
     /// so the next sync publishes it even when the player has moved on), then continue if asked to.
     func episodeFinished(_ endedID: ItemID, autoPlayNext: Bool) async {
         guard let player = handoffState.player, let completion = player.naturalCompletion(after: endedID) else { return }
+        // The Mac can withdraw the finished row during the cache read. Keep its show for
+        // speed selection only. The destination still needs fresh queue and media checks.
+        let rowAtFinish = autoPlayNext ? logicalRow(for: endedID) : nil
         playedOut[endedID] = now().addingTimeInterval(handoffState.clockOffset)
         rememberFinishedHere(endedID)
         let localSaveToken = (handoffState.localSaveTokens[endedID] ?? 0) &+ 1
@@ -38,7 +41,9 @@ extension LibraryAppModel {
         Task { await markPlayedOut(endedID) }
         if await startStoryAtNaturalBoundary(
             after: endedID, completion: completion, autoPlayNext: autoPlayNext) { return }
-        if autoPlayNext { await autoContinue(after: endedID, completion: completion, walked: walked) }
+        if autoPlayNext {
+            await autoContinue(after: endedID, completion: completion, walked: walked, rowAtFinish: rowAtFinish)
+        }
     }
 
     /// Tells the Mac an episode played to its end, so it records the completion (W-INV-011). The saved
@@ -70,7 +75,8 @@ extension LibraryAppModel {
     }
 
     private func autoContinue(
-        after endedID: ItemID, completion: LibraryPlayer.NaturalCompletion, walked: [ItemID: CachedMedia]? = nil
+        after endedID: ItemID, completion: LibraryPlayer.NaturalCompletion, walked: [ItemID: CachedMedia]? = nil,
+        rowAtFinish: LibraryRow? = nil
     ) async {
         guard let player = handoffState.player, player.owns(completion) else { return }
         refreshProgress()
@@ -122,8 +128,9 @@ extension LibraryAppModel {
                 // that show has an explicit policy. A new show's start already resolved its
                 // own speed (or the phone default) in `startCached`; never copy the finished
                 // show's rate over that destination decision.
-                if endedRow?.kind == .podcastEpisode, candidate.kind == .podcastEpisode,
-                   let endedShowID = endedRow?.showID, candidate.showID == endedShowID,
+                let source = rowAtFinish ?? endedRow
+                if source?.kind == .podcastEpisode, candidate.kind == .podcastEpisode,
+                   let endedShowID = source?.showID, candidate.showID == endedShowID,
                    showPlaybackSpeed(for: endedShowID) == nil {
                     player.setRate(completion.rate)
                 }

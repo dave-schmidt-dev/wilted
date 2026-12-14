@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -97,6 +98,42 @@ class TempLeakChecks(unittest.TestCase):
         root = self.root / name
         root.mkdir()
         (root / module.OWNER_MARKER).write_text(f"pid={pid}\nstarted={started}\npath={root}\n")
+
+    def xcode_case(self):
+        """Use the same unittest cleanup lifecycle as the two fake Xcode suites."""
+        spec = importlib.util.spec_from_file_location("fixture", ROOT / "tests/native_gate_xcode_fixture.py")
+        assert spec and spec.loader
+        fixture = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fixture)
+
+        class Case(fixture.XcodeFixture, unittest.TestCase):
+            repository_root = ROOT
+
+        case = Case()
+        self.addCleanup(case.doCleanups)
+        return case
+
+    def test_xcode_fixture_releases_its_root_if_setup_fails(self) -> None:
+        case = self.xcode_case()
+        case.repository_root = self.root / "absent"
+        with patch.dict(os.environ, TMPDIR=str(self.root)), self.assertRaises(FileNotFoundError):
+            case.setUp()
+        self.assertTrue(case.doCleanups())
+        self.assertFalse(Path(case.temp.name).exists())
+
+    def test_xcode_fixture_is_foreign_only_to_a_neighbouring_gate(self) -> None:
+        case = self.xcode_case()
+        before = self.save("before.json")
+        with patch.dict(os.environ, TMPDIR=str(self.root)):
+            case.setUp()
+        owner = Path(case.temp.name).resolve()
+        self.assertTrue((owner / module.OWNER_MARKER).is_file())
+        self.assertEqual(module.owner(str(owner))["pid"], str(os.getpid()))
+        # Some scheme tests deliberately replace or remove their own marker.
+        (case.root / module.OWNER_MARKER).write_text("malformed")
+        after = self.save("after.json")
+        self.assertEqual(module.compare(before, after, "neighbour", str(os.getppid())), 0)
+        self.assertEqual(module.compare(before, after, "own", str(os.getpid())), 1)
 
     def test_live_neighbour_root_is_exempt_but_not_unmarked_dead_or_own(self) -> None:
         neighbour = subprocess.Popen(["sleep", "60"])

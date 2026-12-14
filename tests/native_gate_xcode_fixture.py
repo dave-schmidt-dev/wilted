@@ -88,8 +88,15 @@ def project_metadata(project_yml):
 class XcodeFixture:
     """Copy canonical helpers and provision fake tools inside an owned temp root."""
     def setUp(self):
+        pid = os.getpid()
+        started = subprocess.check_output(['/bin/ps', '-o', 'lstart=', '-p', str(pid)], text=True).strip()
         self.temp = tempfile.TemporaryDirectory(prefix='wilted-xcode-meta-', dir=os.environ['TMPDIR'])
-        self.root = Path(self.temp.name).resolve()
+        self.addCleanup(self.temp.cleanup)
+        owner = Path(self.temp.name).resolve()
+        (owner / '.wilted-temp-owned').write_text(f'pid={pid}\nstarted={started}\npath={owner}\n')
+        # Scheme tests modify their own markers. Keep the runner's proof outside their workspace.
+        self.root = owner / 'case'
+        self.root.mkdir()
         self.project_name = project_metadata(self.repository_root / 'project.yml')
         (self.root / 'project.yml').write_bytes((self.repository_root / 'project.yml').read_bytes())
         stubs = self.root / 'tests/lib'; stubs.mkdir(parents=True)
@@ -253,7 +260,6 @@ run_package_xctest_bundles() {
         self.assertEqual(result.returncode, preflight or build or cached, result.stderr + repr(events))
         self.assertEqual(events, expected, 'no build or cached tests may follow a failed step')
 
-    def tearDown(self): self.temp.cleanup()
     def wait_for(self, predicate, what, deadline):
         """Poll until an observed event holds; fail at the safety deadline instead of falling through."""
         while not predicate():
