@@ -10,6 +10,42 @@ final class HeardHeadlineHistoryTests: XCTestCase {
     private let reworded = "Tsunami warning issued after earthquake kills 3 on Japan Pacific coast"
     private let update = "Update: Japan earthquake kills 40 after tsunami warning, evacuation declared on Pacific coast"
 
+    func testAdBreakSkipsAnAlreadyQueuedCompanionAndReadsTheNextStory() async throws {
+        let library = try await AccountingLibrary.make(in: wiltedTemporaryDirectory("headline-companion"))
+        let clock = BulletinProducerHarness()
+        let speakers = HeadlineSpeakerFactory(startResults: [true])
+        let hub = installHub(on: library.model, clock: clock, speakers: speakers)
+        _ = library.installScriptedPlayback(on: library.model)
+        library.model.playEpisode(library.episodes[0])
+        await library.model.waitForPlaybackOperationForTesting()
+        configure(library.model)
+
+        // Exercise playback independently of the producer, as with a channel from an older Mac.
+        let video = try bulletin("headline:a", "News. \(MeetingCoverage.video)", at: clock.now)
+        let article = try bulletin("headline:b", "News. \(MeetingCoverage.article)", at: clock.now)
+        let other = try bulletin("headline:c", "News. \(MeetingCoverage.other)", at: clock.now)
+        let batch = [video, article, other]
+        try publishCatalog(batch, on: library.model, at: clock.now)
+        hub.channelUpdated(try channel([], at: clock.now))
+        hub.channelUpdated(try channel(batch, at: clock.now))
+        await WiltedMacHeadless.eventually("all three headlines are ready before the break") {
+            ["a", "b", "c"].allSatisfy { self.isReady(hub.headlineNarrationState(for: $0)) }
+        }
+        let playback = try XCTUnwrap(library.model.playback)
+        XCTAssertTrue(playback.adBreakReached())
+        let speaker = try XCTUnwrap(speakers.all.first)
+        XCTAssertEqual(speaker.texts, [video.text])
+        speaker.finish()
+        await WiltedMacHeadless.eventually("a second story starts") { speaker.texts.count == 2 }
+        XCTAssertEqual(speaker.texts, [video.text, other.text])
+        speaker.finish()
+        await WiltedMacHeadless.eventually("the episode resumes") {
+            library.model.isPlaying && library.model.speakingBulletin == nil
+        }
+        XCTAssertFalse(playback.adBreakReached(), "the duplicate must not roll over to the next break")
+        await library.model.close()
+    }
+
     func testFailedStartRetriesAndHeardChannelHeadlineSurvivesReenableAndRelaunch() async throws {
         let library = try await AccountingLibrary.make(in: wiltedTemporaryDirectory("heard-headline"))
         let clock = BulletinProducerHarness()

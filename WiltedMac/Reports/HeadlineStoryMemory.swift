@@ -6,7 +6,8 @@ import Foundation
 /// Spoken bulletins match stories when they share at least three key words and those shared
 /// words make up at least 60% of the shorter headline's key words. Key words are the headline's
 /// words in lower case, without accents or punctuation, minus common filler words, update markers
-/// and words shorter than three letters (numbers always count).
+/// and words shorter than three letters (numbers always count). For otherwise unmatched
+/// headlines, two shared phrases can identify a companion video during one bulletin lifetime.
 ///
 /// A headline about a story already read is read again only as a major update, which is kept
 /// conservative: either it is marked as breaking news or an update ("Breaking", "Update",
@@ -46,6 +47,7 @@ struct HeadlineStoryMemory: Equatable, Sendable {
 
     private struct Story: Equatable, Sendable {
         var words: Set<String>
+        var lastTitle: String
         var lastReadAt: Date
     }
 
@@ -54,9 +56,15 @@ struct HeadlineStoryMemory: Equatable, Sendable {
     /// Decides what to do with `title` at `time`, without remembering it.
     func verdict(for title: String, at time: Date) -> Verdict {
         let words = Self.keyWords(in: title)
-        guard let story = match(words, at: time) else { return .newStory }
-        let added = words.subtracting(story.words)
         let marked = Self.hasUpdateMarker(title)
+        guard let story = match(words, at: time) else {
+            let companion = !marked && stories.contains {
+                abs(time.timeIntervalSince($0.lastReadAt)) < BulletinProducer.headlineLifetime
+                    && Self.isCompanionClip(title, $0.lastTitle, shared: words.intersection($0.words))
+            }
+            return companion ? .duplicate : .newStory
+        }
+        let added = words.subtracting(story.words)
         if marked && added.count >= Self.markedUpdateNewWords { return .majorUpdate }
         if added.count >= Self.unmarkedUpdateNewWords && Double(added.count) >= Double(words.count) / 2 {
             return .majorUpdate
@@ -71,9 +79,10 @@ struct HeadlineStoryMemory: Equatable, Sendable {
         forget(before: time)
         if let index = matchIndex(words, at: time) {
             stories[index].words.formUnion(words)
+            stories[index].lastTitle = title
             stories[index].lastReadAt = time
         } else {
-            stories.append(Story(words: words, lastReadAt: time))
+            stories.append(Story(words: words, lastTitle: title, lastReadAt: time))
         }
         if stories.count > Self.capacity {
             stories.sort { $0.lastReadAt < $1.lastReadAt }
@@ -82,6 +91,21 @@ struct HeadlineStoryMemory: Equatable, Sendable {
     }
 
     // MARK: - Matching
+
+    /// A video caption and a quote can reverse two names and share little other wording.
+    /// Require two intact phrases from a single title, never a union of earlier updates.
+    private static func isCompanionClip(_ a: String, _ b: String, shared: Set<String>) -> Bool {
+        guard shared.count >= 4 else { return false }
+        let left = tokens(in: a), right = tokens(in: b)
+        let clipWords: Set<String> = ["watch", "video", "footage"]
+        guard !clipWords.isDisjoint(with: left) || !clipWords.isDisjoint(with: right) else { return false }
+        func phrases(_ tokens: [String]) -> Set<ArraySlice<String>> {
+            Set(tokens.split { !shared.contains($0) || clipWords.contains($0) || $0.allSatisfy(\.isNumber) }
+                .filter { $0.count >= 2 })
+        }
+        let common = phrases(left).intersection(phrases(right))
+        return common.count >= 2 && Set(common.joined()).count >= 4
+    }
 
     private func match(_ words: Set<String>, at time: Date) -> Story? {
         matchIndex(words, at: time).map { stories[$0] }
@@ -121,7 +145,7 @@ struct HeadlineStoryMemory: Equatable, Sendable {
         })
     }
 
-    /// Compare two headlines within one morning report. Spoken bulletins use matchIndex instead.
+    /// Compare two headlines within one morning report. Spoken bulletins use verdict(for:at:).
     static func isSameStory(_ a: String, _ b: String) -> Bool {
         if a == b { return true }
         let aWords = keyWords(in: a)
