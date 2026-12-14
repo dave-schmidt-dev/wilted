@@ -11,6 +11,7 @@ supervises a coordinator whose executable work has separate budgets.
 
 from __future__ import annotations
 
+import errno
 import math
 import os
 import select
@@ -183,7 +184,7 @@ class OwnedTree:
         try:
             table = slow.retry(self.scan)
             for pgid in self.owned_groups(table):
-                self.signal_group(pgid, signal.SIGTERM)
+                table = self.signal_group(pgid, signal.SIGTERM, table, slow)
             for pid in self.live(table):
                 try:
                     os.kill(pid, signal.SIGTERM)
@@ -200,7 +201,7 @@ class OwnedTree:
                 time.sleep(POLL_SECONDS)
             table = slow.retry(self.scan)
             for pgid in self.owned_groups(table):
-                self.signal_group(pgid, signal.SIGKILL)
+                table = self.signal_group(pgid, signal.SIGKILL, table, slow)
             for pid in self.live(table):
                 try:
                     os.kill(pid, signal.SIGKILL)
@@ -263,12 +264,27 @@ class OwnedTree:
             groups.add(self.leader_pid)
         return sorted(groups)
 
-    @staticmethod
-    def signal_group(pgid: int, signum: int) -> None:
+    def signal_group(
+        self, pgid: int, signum: int, table: dict[int, Process], slow: SlowScans
+    ) -> dict[int, Process]:
+        """On macOS an exited group can report EPERM between the scan and signal."""
         try:
             os.killpg(pgid, signum)
         except ProcessLookupError:
             pass
+        except PermissionError as error:
+            if error.errno != errno.EPERM:
+                raise
+            current = slow.retry(self.scan)
+            leader = current.get(pgid)
+            if leader and leader.start != self.known.get(pgid):
+                self.groups.discard(pgid)  # Never retry a replacement in fallback cleanup.
+                raise
+            if any(p.pgid == pgid and not p.state.startswith("Z") for p in current.values()):
+                raise
+            # Do not send individual signals using the exited group's stale PIDs.
+            return {pid: p for pid, p in table.items() if p.pgid != pgid}
+        return table
 
 
 def leader_start(pid: int, retry_slow: bool = True) -> str | None:

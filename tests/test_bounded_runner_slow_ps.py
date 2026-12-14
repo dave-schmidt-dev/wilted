@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import shlex
 import signal
@@ -55,6 +56,53 @@ class SlowProcessScanTests(unittest.TestCase):
             mock.patch.object(module.time, "sleep"),
         ):
             stack.enter_context(patch)
+
+    def test_group_exits_between_inspection_and_signal(self) -> None:
+        module = self.module
+        zombie = module.Process(4242, 1, "leader-start", "Z", 4242)
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            for final in ({}, {4242: zombie}):
+                with self.subTest(sig=sig, final=final), ExitStack() as stack:
+                    alive = {4242: self.leader}
+                    scans = [alive, alive] if sig == signal.SIGKILL else [alive]
+                    scan = self._sequence([], *scans, final)
+                    stack.enter_context(mock.patch.object(module, "process_table", side_effect=scan))
+                    kill = stack.enter_context(mock.patch.object(module.os, "kill"))
+
+                    def exited(pgid, signum):
+                        if signum == sig:
+                            raise PermissionError(errno.EPERM, "exited group")
+
+                    group = stack.enter_context(mock.patch.object(module.os, "killpg", side_effect=exited))
+                    tree = module.OwnedTree(4242, "leader-start")
+                    self.assertTrue(tree.cleanup(grace_seconds=0))
+                    group.assert_any_call(4242, sig)
+                    self.assertNotIn(mock.call(4242, sig), kill.call_args_list)
+
+    def test_group_denial_requires_a_verified_exit(self) -> None:
+        module = self.module
+        zombie = module.Process(4242, 1, "leader-start", "Z", 4242)
+        child = module.Process(4243, 1, "child-start", "S", 4242)
+        replacement = module.Process(4242, 1, "different-start", "S", 4242)
+        for code, current in (
+            (errno.EPERM, {4242: self.leader}),
+            (errno.EPERM, {4242: zombie, 4243: child}),
+            (errno.EPERM, {4242: replacement}),
+            (errno.EPERM, OSError("rescan failed")),
+            (errno.EACCES, {}),
+        ):
+            with self.subTest(code=code, current=current), ExitStack() as stack:
+                scan = self._sequence([], {4242: self.leader}, current)
+                stack.enter_context(mock.patch.object(module, "process_table", side_effect=scan))
+                kill = stack.enter_context(mock.patch.object(module.os, "kill"))
+                error = PermissionError(code, "controlled denial")
+                group = stack.enter_context(mock.patch.object(module.os, "killpg", side_effect=error))
+                stack.enter_context(mock.patch.object(module, "emit"))
+                tree = module.OwnedTree(4242, "leader-start")
+                self.assertFalse(tree.cleanup(grace_seconds=0))
+                kill.assert_not_called()
+                if isinstance(current, dict) and current.get(4242) == replacement:
+                    group.assert_called_once_with(4242, signal.SIGTERM)
 
     def test_cleanup_retries_slow_scans_before_signalling(self) -> None:
         module = self.module

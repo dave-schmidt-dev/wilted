@@ -9,6 +9,7 @@ All notable changes to this project are documented in this file.
 ### Fixed
 
 - The Mac installer now recognizes a podcast preparation that is still running even if an earlier attempt for the same episode finished. It checks the journal by attempt without rescanning it for each entry.
+- Test cleanup now rechecks an exited process group before reporting a permission failure. The simulator lock test reports when the first worktree exits before its test starts.
 
 ## [0.12.1] - 2026-12-14
 

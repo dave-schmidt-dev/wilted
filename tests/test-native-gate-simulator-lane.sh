@@ -79,13 +79,20 @@ class SimulatorLaneTests(fixture.XcodeFixture, unittest.TestCase):
                               sys.executable, str(root / 'scripts/build-with-cache.py'), 'run', 'xcode', 'native-ios-unit-tests',
                               '--', 'xcodebuild', 'test-without-building']
         gate=self.root / 'release-first-test'
+        first_err=self.root / 'first.stderr'
         second_err=self.root / 'second.stderr'
-        first=subprocess.Popen(command(self.root), env=dict(env, FAKE_TEST_GATE=str(gate)), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        with open(first_err, 'w') as err_handle:
+            first=subprocess.Popen(command(self.root), env=dict(env, FAKE_TEST_GATE=str(gate)),
+                                   stdout=subprocess.DEVNULL, stderr=err_handle, text=True)
         second=None
         try:
-            deadline=time.monotonic()+20
-            while 'test start' not in self.events.read_text() and time.monotonic()<deadline: time.sleep(.02)
-            self.assertIn('test start', self.events.read_text())
+            # The first worktree must finish simulator setup before contention starts.
+            deadline=time.monotonic()+60
+            while 'test start' not in self.events.read_text():
+                if first.poll() is not None or time.monotonic() >= deadline:
+                    self.fail(f'first test never started (exit={first.returncode}): {first_err.read_text()}')
+                time.sleep(.05)
+            self.assertIsNone(first.poll(), first_err.read_text())
             with open(second_err, 'w') as err_handle:
                 second=subprocess.Popen(command(self.root / 'wt'), env=env, stdout=subprocess.DEVNULL, stderr=err_handle, text=True)
             # The second worktree must queue on the shared lane while the first test is still held mid-run.
@@ -95,7 +102,8 @@ class SimulatorLaneTests(fixture.XcodeFixture, unittest.TestCase):
             gate.touch()
             second.wait(timeout=60)
             self.assertEqual(second.returncode, 0, second_err.read_text())
-            first.communicate(timeout=60); self.assertEqual(first.returncode, 0)
+            first.wait(timeout=60)
+            self.assertEqual(first.returncode, 0, first_err.read_text())
             events=[e for e in self.events.read_text().splitlines() if e.startswith('test ')]
             self.assertEqual(events, ['test start', 'test end', 'test start', 'test end'])
             self.assertTrue(list((self.root / '.git/wilted-simulator-locks').glob('*.lock')))
