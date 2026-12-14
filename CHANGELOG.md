@@ -23,6 +23,7 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Wilted no longer adds a second episode title when Siri starts playback through the iOS 27 audio intent. Older play shortcuts say “Playing” when iOS identifies the output as car audio. Other outputs keep the full title.
 - On iPhone, switching episodes no longer briefly shows the previous episode’s playhead or marks the next episode finished.
 
 ## [0.11.7] - 2026-12-13

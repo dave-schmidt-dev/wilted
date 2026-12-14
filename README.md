@@ -237,7 +237,7 @@ Explicitly excluded from the active Mac milestone: automatic classification, rad
 | `scripts/` | Contract validators, phase gates, snapshot and walkthrough tooling. |
 | `tests/` | Probe and aggregate gate runners. |
 | `docs/` | Capability inventory and phase/task verification records. |
-| `docs/siri-voice-commands.md` | Siri voice control: the App Intents decision and the planner's command and dialog table. Code lives in `WiltedKit/Sources/WiltedLibrary/Voice/` and `WiltediOS/Siri/`. |
+| `docs/siri-voice-commands.md` | Siri commands, playback replies and a parked CarPlay check. The planner lives in `WiltedKit/Sources/WiltedLibrary/Voice/` and the intent handlers in `WiltediOS/Siri/`. |
 | `docs/mockups/` | Historical HTML UX proposals; no longer part of the workflow. |
 | `WiltedKit/` | CloudKit-free shared Swift domain package and tests. |
 | `CloudSync/` | CloudKit engine driver, zone bootstrap, account ownership, the library transport, and deterministic tests. |

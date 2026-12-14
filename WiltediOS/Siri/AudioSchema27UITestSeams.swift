@@ -47,7 +47,8 @@ struct WiltedSiriFixtureProbeIntent: AppIntent {
     }
 }
 
-/// Exercises the production typed value-query path that AppIntentsTesting cannot encode directly.
+/// Exercises the production typed value-query path that AppIntentsTesting cannot encode directly,
+/// and reports the play result type and the episode suggested for an unspecified search.
 @available(iOS 27.0, *)
 struct WiltedSiriFixtureAudioSearchProbeIntent: AppIntent {
     static let title: LocalizedStringResource = "Inspect Siri Audio Search"
@@ -81,10 +82,18 @@ struct WiltedSiriFixtureAudioSearchProbeIntent: AppIntent {
             "episodeURLIDs": episodeByURL.map(\.id).sorted(),
             "unspecifiedEpisodeCount": defaultEpisodes.count,
             "unspecifiedShowCount": defaultShows.count,
+            "playIntentSpeaksNoOwnDialog": performsNoOwnDialog(WiltedPlayAudioIntent.self),
+            "unspecifiedEpisodeID": defaultEpisodes.first?.id ?? NSNull(),
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]),
               let text = String(data: data, encoding: .utf8) else { return .result(value: "{}") }
         return .result(value: text)
     }
+}
+
+/// Whether an intent's performed result carries no dialog of its own.
+@available(iOS 27.0, *)
+private func performsNoOwnDialog<I: AppIntent>(_ type: I.Type) -> Bool {
+    type.PerformResult.Dialog.self == Never.self
 }
 #endif

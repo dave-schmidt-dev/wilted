@@ -1,3 +1,4 @@
+import AVFAudio
 import Foundation
 import WiltedLibrary
 
@@ -40,18 +41,20 @@ enum VoiceCommandRunner {
     static let queuedDialog = "Queued. It will go to your Mac when it's reachable."
     static let failedDialog = "That didn't work."
 
-    /// Returns the line to speak: the planner's when the action was done, and never a success that
-    /// did not happen.
-    static func run(_ command: VoiceCommand, on target: (any VoiceCommandTarget)?) async -> String {
+    /// Returns the line to speak, shortening only a completed play through car audio.
+    static func run(
+        _ command: VoiceCommand,
+        on target: (any VoiceCommandTarget)?,
+        isCarAudioRoute: () -> Bool = {
+            AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .carAudio }
+        }
+    ) async -> String {
         guard let target else { return unavailableDialog }
         let plan = VoiceCommandPlanner.plan(command, snapshot: await target.voiceSnapshot())
-        return await run(plan, on: target)
-    }
-
-    /// Performs a plan that was resolved against a narrower, already captured snapshot.
-    static func run(_ plan: VoicePlan, on target: any VoiceCommandTarget) async -> String {
         switch await target.perform(plan.action) {
-        case .done: return plan.dialog
+        case .done:
+            if case .play = plan.action, isCarAudioRoute() { return "Playing." }
+            return plan.dialog
         case .queued: return queuedDialog
         case .failed: return failedDialog
         }
