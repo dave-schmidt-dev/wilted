@@ -52,6 +52,8 @@ final class WiltedMacSettingsJourneyTests: XCTestCase {
         let preparing = try WiltedMacHeadless.recognizedText(
             view.preparingCard, size: CGSize(width: 1_000, height: 1_000)).joined(separator: " ")
         XCTAssertFalse(preparing.contains("Immediately starts downloaded episodes"), preparing)
+        XCTAssertFalse(preparing.contains("waits for these hours"), preparing)
+        XCTAssertFalse(preparing.contains("waits for the local-time window"), preparing)
         let statistics = WiltedMacLifetimeStatisticsCard(model: model)
         let syncCard = WiltedMacLibrarySyncCard(model: model)
         let stats = try await visibleSettingsText(
@@ -68,6 +70,13 @@ final class WiltedMacSettingsJourneyTests: XCTestCase {
             let size = CGSize(width: 400, height: 420)
             let text = try WiltedMacHeadless.recognizedText(help, size: size).joined(separator: " ")
             XCTAssertTrue(text.localizedCaseInsensitiveContains(marker), "\(name) help: \(text)")
+            if name == "processing" {
+                // Vision separates the two halves of a hyphenated line break.
+                let joined = text.replacingOccurrences(of: "Off- peak", with: "Off-peak")
+                XCTAssertTrue(joined.contains("Off-peak checks once a day at Start for ready episodes"), text)
+                XCTAssertTrue(text.contains("Later downloads wait until the next day"), text)
+                XCTAssertFalse(text.contains("waits for the local-time window"), text)
+            }
         }
     }
 
@@ -174,12 +183,22 @@ final class WiltedMacSettingsJourneyTests: XCTestCase {
         ] {
             XCTAssertTrue(settings.contains(identifier), identifier)
         }
-        XCTAssertTrue(settings.contains("Uses local time. The window may continue overnight."))
+        let offPeakExplanation = "This Mac checks once a day at Start for ready episodes. Later downloads wait until the next day. At End, the current episode can finish."
+        XCTAssertTrue(settings.contains(offPeakExplanation))
         let offPeakText = try await visibleSettingsText(
             .preparing, model: model, view: mounted.view, window: mounted.window)
+        XCTAssertTrue(offPeakText.contains("checks once a day at Start for ready episodes"), offPeakText)
+        XCTAssertTrue(offPeakText.contains("Later downloads wait until the next day"), offPeakText)
+        XCTAssertTrue(offPeakText.contains("At End, the current episode can finish"), offPeakText)
         XCTAssertTrue(offPeakText.contains("Uses local time"), offPeakText)
         XCTAssertTrue(offPeakText.contains("The window may continue overnight"), offPeakText)
         XCTAssertTrue(offPeakText.contains("Level voices"), offPeakText)
+
+        let backgroundSettings = WiltedBackgroundSettingsView(model: model)
+        let backgroundText = try WiltedMacHeadless.recognizedText(
+            backgroundSettings, size: CGSize(width: 760, height: 900)).joined(separator: " ")
+        XCTAssertTrue(backgroundText.contains("Daily report"), backgroundText)
+        XCTAssertTrue(backgroundText.contains("Set the report time in Feeds & Reports"), backgroundText)
 
         // Collapse the off-peak-only rows before checking the precision text;
         // the default Processing layout is the existing scrolled snapshot.

@@ -70,7 +70,8 @@ extension WiltedMacModel {
     func recordRunningPreparation(
         kind: WorkTicketKind, subjectID: String, sequence: Int,
         policySnapshot: Data? = nil, failureKind: String? = nil,
-        admitting: Bool = false, at date: Date = Date()
+        admitting: Bool = false, at date: Date = Date(),
+        offPeakDispatch: WiltedOffPeakDispatchContext? = nil
     ) async -> WorkTicket? {
 #if DEBUG
         await Self.runningPreparationWriteDelayForTesting?(subjectID, sequence)
@@ -78,9 +79,11 @@ extension WiltedMacModel {
 #endif
         let ticket = await recordWorkTicketTransition(
             kind: kind, subjectID: subjectID, requestSequence: sequence, state: .running,
-            policySnapshot: policySnapshot, failureKind: failureKind, admitting: admitting, at: date
+            policySnapshot: policySnapshot, failureKind: failureKind, admitting: admitting, at: date,
+            offPeakDispatch: offPeakDispatch
         )
         guard let ticket, ticket.state == .running, ticket.requestSequence == sequence else { return nil }
+        if let offPeakDispatch, ticket.attemptCount != offPeakDispatch.member.attemptCount + 1 { return nil }
         return ticket
     }
 

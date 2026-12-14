@@ -117,6 +117,9 @@ final class WiltedMacModel {
     }
     /// Automation reads this one validated value, never individual preference keys.
     var automationSettings = WiltedAutomationSettings.defaults { didSet { bulletinLifecycleChanged() } }
+#if canImport(WiltedProducer)
+    @ObservationIgnored var dailyScheduleControllerStorage: WiltedMacScheduleController?
+#endif
     /// Kept observable for Feeds: a successful refresh must redraw its actual
     /// completion time instead of waiting for another unrelated model change.
     var observedLastAutomationRefreshAt: Date?
@@ -457,7 +460,8 @@ final class WiltedMacModel {
     var automationWakeObserver: (center: NotificationCenter, token: NSObjectProtocol)?
     var automationTicker: Task<Void, Never>?
     var playbackCheckpointTicker: Task<Void, Never>?
-    var ticketDrainTicker: Task<Void, Never>?
+    var arrivalPreparationRetryTicker: Task<Void, Never>?
+    @ObservationIgnored var preparationRetryTimers: [String: Task<Void, Never>] = [:]
 #endif
     var podcastDownloadTasks: [String: Task<PodcastDownloadResult, Error>] = [:]
     var podcastDownloadCoordinator: PodcastDownloadCoordinator?
@@ -748,9 +752,10 @@ final class WiltedMacModel {
             larderAdditionTask,
             automationTask,
             automationTicker,
-            ticketDrainTicker,
+            arrivalPreparationRetryTicker,
             playbackCheckpointTicker
         ].compactMap { $0 }
+            + Array(preparationRetryTimers.values)
             + Array(podcastPreparationTasks.values)
             + Array(podcastRestoreTasks.values)
             + Array(subscriptionWriteTasks.values)

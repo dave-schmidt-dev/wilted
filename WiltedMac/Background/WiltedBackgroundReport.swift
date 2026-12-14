@@ -28,6 +28,18 @@ struct WiltedBackgroundReportClaims {
         }
     }
 
+    /// An alarm delayed by earlier work must not look like a missing run.
+    /// A foreground owner may already have built it while the helper waited.
+    func recordMissedIfUnclaimed(scheduled: Date, now: Date, legacyDay: String?) throws {
+        guard now.timeIntervalSince(scheduled) > MorningReportSchedule.missedRunWindow else { return }
+        let day = MorningReportSchedule.dayKey(scheduled, calendar: .current)
+        guard legacyDay != day, try claimedDay() != day else { return }
+        try WiltedBackgroundHistory(directory: directory).record(.init(
+            kind: .report, title: "Daily report", startedAt: scheduled, finishedAt: now,
+            outcome: .skipped, reason: .missedWindow, afterQuit: true
+        ))
+    }
+
     /// Atomically claims a day unless either the durable claim or legacy
     /// preference already records that day.
     func claim(dayKey: String, claimedAt: Date, legacyDay: String?) throws -> Bool {

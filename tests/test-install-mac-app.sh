@@ -37,11 +37,20 @@ source "$library"
 source "$repo_root/scripts/lib/test-temp-state.sh"
 tmp_root="$(mktemp -d "${TMPDIR:?TMPDIR must be set}/wilted-install-identity.XXXXXX")"; wilted_temp_mark_owned "$tmp_root"
 owner_pid=''
+clock_pid=''
+active_lock_pid=''
+active_lock_release=''
 cleanup() {
-    if [[ -n "$owner_pid" ]]; then
-        kill "$owner_pid" 2>/dev/null || true
-        wait "$owner_pid" 2>/dev/null || true
+    if [[ -n "$active_lock_pid" ]]; then
+        : >"$active_lock_release"
+        wait "$active_lock_pid" 2>/dev/null || true
     fi
+    for pid in "$owner_pid" "$clock_pid"; do
+        if [[ -n "$pid" ]]; then
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+        fi
+    done
     [[ -d "$tmp_root" ]] && rm -rf "$tmp_root"
 }
 trap cleanup EXIT
@@ -82,6 +91,10 @@ printf '%s\n' '#!/usr/bin/env bash' \
     '/usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string Wilted" "$app/Contents/Info.plist" >/dev/null' \
     '/usr/libexec/PlistBuddy -c "Add :CFBundleName string Wilted" "$app/Contents/Info.plist" >/dev/null' \
     '/usr/libexec/PlistBuddy -c "Add :WiltedSourceCommit string $source_commit" "$app/Contents/Info.plist" >/dev/null' \
+    'agent="$app/Contents/Library/LaunchAgents/com.zerodelta.wilted.mac.background.plist"' \
+    'mkdir -p "$(dirname "$agent")"' \
+    'rm -f "$agent"' \
+    '/usr/libexec/PlistBuddy -c "Add :Label string com.zerodelta.wilted.mac.background" -c "Add :BundleProgram string Contents/MacOS/Wilted" -c "Add :ProgramArguments array" -c "Add :ProgramArguments:0 string Wilted" -c "Add :ProgramArguments:1 string --wilted-background-clock" -c "Add :RunAtLoad bool true" -c "Add :KeepAlive bool true" -c "Add :ProcessType string Interactive" -c "Add :LowPriorityIO bool true" "$agent" >/dev/null' \
     '[[ "${WILTED_TEST_ACTIVATE_DURING_BUILD:-0}" == 1 ]] && : >"$WILTED_TEST_ACTIVE_MARKER"' \
     'if [[ "${WILTED_TEST_TRY_BACKGROUND_TICK:-0}" == 1 ]]; then' \
     '  if /usr/bin/python3 -c "import fcntl, os, sys; fd=os.open(sys.argv[1], os.O_RDWR); fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)" "$WILTED_TEST_BACKGROUND_LOCK" 2>/dev/null; then' \
@@ -112,21 +125,65 @@ printf '%s\n' '#!/usr/bin/env bash' ': >"$WILTED_TEST_REPLACE_MARKER"' 'exit 1' 
 printf '%s\n' '#!/usr/bin/env bash' ': >"$WILTED_TEST_QUIT_MARKER"' 'exit 0' >"$guard_bin/osascript"
 printf '%s\n' '#!/usr/bin/env bash' \
     'if [[ "${WILTED_TEST_APP_RUNNING:-0}" != 1 ]]; then exit 0; fi' \
+    'kind="${WILTED_TEST_PROCESS_KIND:-gui}"' \
     'case "$*" in' \
     '  *" -o comm="*)' \
-    '    if [[ "${WILTED_TEST_PROCESS_KIND:-gui}" == churn ]]; then printf "%s\\n" "$WILTED_TEST_OTHER_EXECUTABLE"; elif [[ "${WILTED_TEST_PROCESS_KIND:-gui}" == churn-late ]]; then' \
-    '      checks=0; [[ -f "$WILTED_TEST_PROCESS_CHECKS" ]] && read -r checks <"$WILTED_TEST_PROCESS_CHECKS"; checks=$((checks + 1)); printf "%s\\n" "$checks" >"$WILTED_TEST_PROCESS_CHECKS"' \
-    '      if (( checks >= 4 )); then printf "%s\\n" "$WILTED_TEST_OTHER_EXECUTABLE"; else printf "%s\\n" "$WILTED_TEST_OWNER_EXECUTABLE"; fi' \
-    '    elif [[ "${WILTED_TEST_PROCESS_KIND:-gui}" == helper-once ]]; then state=; [[ -f "$WILTED_TEST_PROCESS_CHECKS" ]] && read -r state <"$WILTED_TEST_PROCESS_CHECKS"; if [[ "$state" == helper-seen ]]; then printf "gone\\n" >"$WILTED_TEST_PROCESS_CHECKS"; else printf "%s\\n" "$WILTED_TEST_OWNER_EXECUTABLE"; fi' \
-    '    else printf "%s\\n" "$WILTED_TEST_OWNER_EXECUTABLE"; fi ;;' \
-    '  *" -o args="*)' \
-    '    case "${WILTED_TEST_PROCESS_KIND:-gui}" in' \
-    '      helper) checks=0; [[ -f "$WILTED_TEST_PROCESS_CHECKS" ]] && read -r checks <"$WILTED_TEST_PROCESS_CHECKS"; checks=$((checks + 1)); printf "%s\\n" "$checks" >"$WILTED_TEST_PROCESS_CHECKS"; printf "%s --wilted-background-work\\n" "$WILTED_TEST_OWNER_EXECUTABLE" ;;' \
-    '      helper-once|helper-reused) state=; [[ -f "$WILTED_TEST_PROCESS_CHECKS" ]] && read -r state <"$WILTED_TEST_PROCESS_CHECKS"; if [[ "$state" != gone && "$state" != helper-seen ]]; then printf "helper-seen\\n" >"$WILTED_TEST_PROCESS_CHECKS"; printf "%s --wilted-background-work\\n" "$WILTED_TEST_OWNER_EXECUTABLE"; else printf "%s\\n" "$WILTED_TEST_OWNER_EXECUTABLE"; fi ;;' \
-    '      unknown) exit 0 ;;' \
-    '      *) printf "%s\\n" "$WILTED_TEST_OWNER_EXECUTABLE" ;;' \
+    '    case "$kind" in' \
+    '      churn) printf "%s\n" "$WILTED_TEST_OTHER_EXECUTABLE" ;;' \
+    '      churn-late)' \
+    '        checks=0; [[ -f "$WILTED_TEST_PROCESS_CHECKS" ]] && read -r checks <"$WILTED_TEST_PROCESS_CHECKS"; checks=$((checks + 1)); printf "%s\n" "$checks" >"$WILTED_TEST_PROCESS_CHECKS"' \
+    '        if (( checks >= 4 )); then printf "%s\n" "$WILTED_TEST_OTHER_EXECUTABLE"; else printf "%s\n" "$WILTED_TEST_OWNER_EXECUTABLE"; fi ;;' \
+    '      helper-once)' \
+    '        state=; [[ -f "$WILTED_TEST_PROCESS_CHECKS" ]] && read -r state <"$WILTED_TEST_PROCESS_CHECKS"' \
+    '        if [[ "$state" == helper-seen ]]; then printf "gone\n" >"$WILTED_TEST_PROCESS_CHECKS"; else printf "%s\n" "$WILTED_TEST_OWNER_EXECUTABLE"; fi ;;' \
+    '      clock-short|clock-full-path|clock-extra|clock-short-extra|clock-bad-argv0|clock-mismatched-path|helper-to-clock)' \
+    '        printf "%s\n" "$WILTED_TEST_CLOCK_EXECUTABLE" ;;' \
+    '      clock-churn)' \
+    '        checks=0; [[ -f "$WILTED_TEST_PROCESS_CHECKS" ]] && read -r checks <"$WILTED_TEST_PROCESS_CHECKS"; checks=$((checks + 1)); printf "%s\n" "$checks" >"$WILTED_TEST_PROCESS_CHECKS"' \
+    '        if (( checks >= 2 )); then printf "%s\n" "$WILTED_TEST_OTHER_EXECUTABLE"; else printf "%s\n" "$WILTED_TEST_CLOCK_EXECUTABLE"; fi ;;' \
+    '      gui-to-clock-late)' \
+    '        checks=0; [[ -f "$WILTED_TEST_PROCESS_CHECKS" ]] && read -r checks <"$WILTED_TEST_PROCESS_CHECKS"; checks=$((checks + 1)); printf "%s\n" "$checks" >"$WILTED_TEST_PROCESS_CHECKS"' \
+    '        printf "%s\n" "$WILTED_TEST_CLOCK_EXECUTABLE" ;;' \
+    '      clock-and-gui)' \
+    '        if [[ " $* " == *" -p $WILTED_TEST_CLOCK_PID "* ]]; then printf "%s\n" "$WILTED_TEST_CLOCK_EXECUTABLE"' \
+    '        elif [[ ! -e "$WILTED_TEST_QUIT_MARKER" ]]; then printf "%s\n" "$WILTED_TEST_OWNER_EXECUTABLE"; fi ;;' \
+    '      *) printf "%s\n" "$WILTED_TEST_OWNER_EXECUTABLE" ;;' \
     '    esac ;;' \
-    '  *) if [[ "${WILTED_TEST_PROCESS_KIND:-gui}" == helper-once && -f "$WILTED_TEST_PROCESS_CHECKS" ]]; then state=; read -r state <"$WILTED_TEST_PROCESS_CHECKS"; [[ "$state" == gone ]] && exit 0; fi; printf "%s %s\\n" "$WILTED_TEST_OWNER_PID" "$WILTED_TEST_OWNER_EXECUTABLE" ;;' \
+    '  *" -o args="*)' \
+    '    case "$kind" in' \
+    '      helper) checks=0; [[ -f "$WILTED_TEST_PROCESS_CHECKS" ]] && read -r checks <"$WILTED_TEST_PROCESS_CHECKS"; checks=$((checks + 1)); printf "%s\n" "$checks" >"$WILTED_TEST_PROCESS_CHECKS"; printf "%s --wilted-background-work\n" "$WILTED_TEST_OWNER_EXECUTABLE" ;;' \
+    '      legacy-short) checks=0; [[ -f "$WILTED_TEST_PROCESS_CHECKS" ]] && read -r checks <"$WILTED_TEST_PROCESS_CHECKS"; checks=$((checks + 1)); printf "%s\n" "$checks" >"$WILTED_TEST_PROCESS_CHECKS"; printf "Wilted --wilted-background-work\n" ;;' \
+    '      legacy-extra) printf "%s --wilted-background-work --extra\n" "$WILTED_TEST_OWNER_EXECUTABLE" ;;' \
+    '      helper-once|helper-reused) state=; [[ -f "$WILTED_TEST_PROCESS_CHECKS" ]] && read -r state <"$WILTED_TEST_PROCESS_CHECKS"; if [[ "$state" != gone && "$state" != helper-seen ]]; then printf "helper-seen\n" >"$WILTED_TEST_PROCESS_CHECKS"; printf "%s --wilted-background-work\n" "$WILTED_TEST_OWNER_EXECUTABLE"; else printf "%s\n" "$WILTED_TEST_OWNER_EXECUTABLE"; fi ;;' \
+    '      helper-to-clock) state=; [[ -f "$WILTED_TEST_PROCESS_CHECKS" ]] && read -r state <"$WILTED_TEST_PROCESS_CHECKS"; if [[ "$state" != helper-seen ]]; then printf "helper-seen\n" >"$WILTED_TEST_PROCESS_CHECKS"; printf "Wilted --wilted-background-work\n"; else printf "Wilted --wilted-background-clock\n"; fi ;;' \
+    '      clock-short|clock-uninstalled-bundle|clock-churn) printf "Wilted --wilted-background-clock\n" ;;' \
+    '      clock-full-path) printf "%s --wilted-background-clock\n" "$WILTED_TEST_CLOCK_EXECUTABLE" ;;' \
+    '      clock-extra) printf "%s --wilted-background-clock --extra\n" "$WILTED_TEST_CLOCK_EXECUTABLE" ;;' \
+    '      clock-short-extra) printf "Wilted --wilted-background-clock --extra\n" ;;' \
+    '      clock-bad-argv0) printf "Other --wilted-background-clock\n" ;;' \
+    '      clock-mismatched-path) printf "%s --wilted-background-clock\n" "$WILTED_TEST_OWNER_EXECUTABLE" ;;' \
+    '      gui-to-clock-late)' \
+    '        checks=0; [[ -f "$WILTED_TEST_PROCESS_CHECKS" ]] && read -r checks <"$WILTED_TEST_PROCESS_CHECKS"' \
+    '        if (( checks >= 4 )); then printf "Wilted --wilted-background-clock\n"; else printf "%s\n" "$WILTED_TEST_CLOCK_EXECUTABLE"; fi ;;' \
+    '      clock-and-gui)' \
+    '        if [[ " $* " == *" -p $WILTED_TEST_CLOCK_PID "* ]]; then printf "Wilted --wilted-background-clock\n"' \
+    '        elif [[ ! -e "$WILTED_TEST_QUIT_MARKER" ]]; then printf "%s\n" "$WILTED_TEST_OWNER_EXECUTABLE"; fi ;;' \
+    '      unknown) exit 0 ;;' \
+    '      *) printf "%s\n" "$WILTED_TEST_OWNER_EXECUTABLE" ;;' \
+    '    esac ;;' \
+    '  *)' \
+    '    if [[ "$kind" == helper-once && -f "$WILTED_TEST_PROCESS_CHECKS" ]]; then state=; read -r state <"$WILTED_TEST_PROCESS_CHECKS"; [[ "$state" == gone ]] && exit 0; fi' \
+    '    case "$kind" in' \
+    '      clock-short|clock-full-path|clock-extra|clock-short-extra|clock-bad-argv0|clock-mismatched-path|clock-churn|helper-to-clock|gui-to-clock-late)' \
+    '        printf "%s %s\n" "$WILTED_TEST_CLOCK_PID" "$WILTED_TEST_CLOCK_EXECUTABLE" ;;' \
+    '      clock-uninstalled-bundle)' \
+    '        printf "%s %s\n" "$WILTED_TEST_CLOCK_PID" "$WILTED_TEST_OWNER_EXECUTABLE" ;;' \
+    '      clock-and-gui)' \
+    '        printf "%s %s\n" "$WILTED_TEST_CLOCK_PID" "$WILTED_TEST_CLOCK_EXECUTABLE"' \
+    '        [[ ! -e "$WILTED_TEST_QUIT_MARKER" ]] && printf "%s %s\n" "$WILTED_TEST_OWNER_PID" "$WILTED_TEST_OWNER_EXECUTABLE"' \
+    '        exit 0 ;;' \
+    '      *) printf "%s %s\n" "$WILTED_TEST_OWNER_PID" "$WILTED_TEST_OWNER_EXECUTABLE" ;;' \
+    '    esac ;;' \
     'esac' \
     >"$guard_bin/ps"
 chmod +x "$guard_bin/xcodegen" "$guard_bin/xcodebuild" "$guard_bin/python3" "$guard_bin/pgrep" \
@@ -137,8 +194,40 @@ mkdir -p "$owner_app/Contents/MacOS"
 /usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string $bundle_id" \
     "$owner_app/Contents/Info.plist" >/dev/null
 owner_executable="$owner_app/Contents/MacOS/Wilted"
-/bin/sleep 60 &
+installed_clock_app="$guard_destination/Wilted.app"
+clock_executable="$installed_clock_app/Contents/MacOS/Wilted"
+/bin/sleep 180 &
 owner_pid=$!
+/bin/sleep 180 &
+clock_pid=$!
+
+plant_clock_bundle() {
+    local app_path="$1" label="${2:-com.zerodelta.wilted.mac.background}" add_interval="${3:-0}"
+    local agent_plist="$app_path/Contents/Library/LaunchAgents/com.zerodelta.wilted.mac.background.plist"
+    rm -rf "$app_path"
+    mkdir -p "$app_path/Contents/MacOS" "$(dirname "$agent_plist")"
+    printf '#!/bin/sh\nexit 0\n' >"$app_path/Contents/MacOS/Wilted"
+    chmod +x "$app_path/Contents/MacOS/Wilted"
+    /usr/libexec/PlistBuddy \
+        -c "Add :CFBundleIdentifier string $bundle_id" \
+        -c 'Add :CFBundleExecutable string Wilted' \
+        -c 'Add :CFBundleName string Wilted' \
+        "$app_path/Contents/Info.plist" >/dev/null
+    /usr/libexec/PlistBuddy \
+        -c "Add :Label string $label" \
+        -c 'Add :BundleProgram string Contents/MacOS/Wilted' \
+        -c 'Add :ProgramArguments array' \
+        -c 'Add :ProgramArguments:0 string Wilted' \
+        -c 'Add :ProgramArguments:1 string --wilted-background-clock' \
+        -c 'Add :RunAtLoad bool true' \
+        -c 'Add :KeepAlive bool true' \
+        -c 'Add :ProcessType string Interactive' \
+        -c 'Add :LowPriorityIO bool true' \
+        "$agent_plist" >/dev/null
+    if [[ "$add_interval" == 1 ]]; then
+        /usr/libexec/PlistBuddy -c 'Add :StartInterval integer 60' "$agent_plist" >/dev/null
+    fi
+}
 
 run_guard() {
     local output_file="$1" pipeline_running="${2:-0}" app_running="${3:-0}"
@@ -151,6 +240,8 @@ run_guard() {
         WILTED_TEST_APP_RUNNING="$app_running" \
         WILTED_TEST_OWNER_PID="$owner_pid" \
         WILTED_TEST_OWNER_EXECUTABLE="$owner_executable" \
+        WILTED_TEST_CLOCK_PID="$clock_pid" \
+        WILTED_TEST_CLOCK_EXECUTABLE="$clock_executable" \
         WILTED_TEST_COMPLETE_BUILD="$complete_build" \
         WILTED_TEST_ACTIVATE_DURING_BUILD="$activate_during_build" \
         WILTED_TEST_XCODEBUILD_TEST="$xcodebuild_test" \
@@ -207,9 +298,9 @@ else
 fi
 
 assert_guard_refuses() {
-    local output_file="$1" signal="$2" pipeline_running="${3:-0}" app_running="${4:-0}"
-    rm -f "$tmp_root/generated" "$tmp_root/active" "$tmp_root/replaced"
-    if run_guard "$output_file" "$pipeline_running" "$app_running"; then
+    local output_file="$1" signal="$2" pipeline_running="${3:-0}" app_running="${4:-0}" process_kind="${5:-gui}"
+    rm -f "$tmp_root/generated" "$tmp_root/active" "$tmp_root/quit" "$tmp_root/replaced"
+    if run_guard "$output_file" "$pipeline_running" "$app_running" 0 0 0 0 "$process_kind"; then
         fail "$signal did not stop installation"
     elif ! grep -Fqx 'install.error preparation is active; wait for it to finish or stop it in Wilted, then retry' "$output_file"; then
         fail "$signal did not produce the concise active-preparation message"
@@ -225,23 +316,25 @@ assert_guard_fails_closed() {
     rm -f "$tmp_root/generated" "$tmp_root/active" "$tmp_root/quit" "$tmp_root/replaced"
     rm -f "$tmp_root/process-checks"
     local expected_message='cannot safely identify a running Wilted process'
-    [[ "$process_kind" == helper ]] && expected_message='background helper tick is still visible after retries'
+    [[ "$process_kind" == helper || "$process_kind" == legacy-short ]] && expected_message='background helper tick is still visible after retries'
     if run_guard "$output_file" 0 1 0 0 0 0 "$process_kind"; then
         fail "$label did not stop installation"
     elif ! grep -Fq "$expected_message" "$output_file"; then
         fail "$label did not produce the fail-closed process message"
     elif [[ -e "$tmp_root/generated" || -e "$tmp_root/quit" || -e "$tmp_root/replaced" ]]; then
         fail "$label was detected after installation work began"
-    elif [[ "$process_kind" == helper && "$(cat "$tmp_root/process-checks")" != 3 ]]; then
+    elif [[ ( "$process_kind" == helper || "$process_kind" == legacy-short ) && "$(cat "$tmp_root/process-checks")" != 3 ]]; then
         fail 'persistent helper detection did not stop after three verified snapshots'
-    elif ! kill -0 "$owner_pid" 2>/dev/null; then
-        fail "$label signaled the isolated fixture process"
+    elif ! kill -0 "$owner_pid" 2>/dev/null || ! kill -0 "$clock_pid" 2>/dev/null; then
+        fail "$label signaled an isolated fixture process"
     else
         pass "$label is refused without signaling a process"
     fi
 }
 
 assert_guard_fails_closed "$tmp_root/helper-process.out" 'a reserved background helper candidate' helper
+assert_guard_fails_closed "$tmp_root/legacy-short-process.out" 'a launchd legacy background-work candidate' legacy-short
+assert_guard_fails_closed "$tmp_root/legacy-extra-process.out" 'a legacy background-work candidate with extra arguments' legacy-extra
 assert_guard_fails_closed "$tmp_root/helper-reused.out" 'a helper PID now reporting a foreground process' helper-reused
 rm -f "$tmp_root/process-checks"
 if run_guard "$tmp_root/helper-exited.out" 0 1 0 0 0 0 helper-once; then
@@ -258,6 +351,7 @@ if run_guard "$tmp_root/late-churn.out" 0 1 1 0 0 0 churn-late; then
     fail 'the installer continued after a PID changed before quit'
 elif ! grep -Fq 'process changed before quit; no signal was sent' "$tmp_root/late-churn.out"; then
     fail 'late process churn did not fail closed before the quit request'
+    grep -F "install.error" "$tmp_root/late-churn.out" >&2 || true
 elif [[ -e "$tmp_root/quit" || -e "$tmp_root/replaced" ]]; then
     fail 'late process churn reached a quit request or replacement'
 elif ! kill -0 "$owner_pid" 2>/dev/null; then
@@ -343,6 +437,151 @@ else
     pass 'a leftover copy with no test running does not block installation'
 fi
 
+# Sleeping clock regressions under the installer lock:
+# - Verified idle clock ('Wilted --wilted-background-clock' or confirmed full
+#   path) at the installed app path is omitted under the held installer lock,
+#   never triggers quit/signals, and is not mistaken for an external test host
+#   or a crashed-journal owner.
+# - Active clock holding background-install.lock blocks installation up front,
+#   and querying running PIDs without holding the lock refuses to omit it.
+# - Unverified bundles, invalid plists, malformed arguments, and reused PIDs
+#   fail closed without signalling any process.
+plant_clock_bundle "$installed_clock_app"
+sqlite3 "$journal" \
+    "INSERT INTO ZPREPARATIONRECORD VALUES ('podcast-prepare|crashed-clock', '{\"detail\":\"residue\"}');"
+for clock_mode in 'clock-short:launchd short clock arguments' 'clock-full-path:confirmed path clock arguments'; do
+    kind="${clock_mode%%:*}"
+    label="${clock_mode#*:}"
+    rm -rf "$tmp_root/derived"
+    rm -f "$tmp_root/generated" "$tmp_root/active" "$tmp_root/quit" "$tmp_root/replaced"
+    if run_guard "$tmp_root/$kind.out" 0 1 1 0 1 0 "$kind"; then
+        fail "$label unexpectedly completed past the deliberate copy failure"
+    elif ! grep -Fq 'copy to ' "$tmp_root/$kind.out" || [[ ! -e "$tmp_root/replaced" ]]; then
+        fail "$label did not reach staged replacement with an idle clock resident"
+    elif [[ -e "$tmp_root/quit" ]]; then
+        fail "$label sent a quit request when only the verified idle clock was running"
+    elif ! kill -0 "$clock_pid" 2>/dev/null || ! kill -0 "$owner_pid" 2>/dev/null; then
+        fail "$label signaled a fixture process"
+    else
+        pass "$label is omitted under the installer lock without quit or signal"
+    fi
+done
+
+# While both the GUI window owner and the verified idle clock are running, a
+# non-terminal preparation journal still blocks installation.
+assert_guard_refuses "$tmp_root/clock-and-gui-active.out" 'non-terminal journal with GUI and idle clock' 0 1 clock-and-gui
+
+# Once that journal row is terminal, quitting stops the GUI owner while leaving
+# the resident idle clock unsignalled through replacement.
+sqlite3 "$journal" \
+    "INSERT INTO ZPREPARATIONRECORD VALUES ('podcast-prepare|crashed-clock', '{\"terminalResult\":{\"outcome\":\"succeeded\"}}');"
+rm -rf "$tmp_root/derived"
+rm -f "$tmp_root/generated" "$tmp_root/active" "$tmp_root/quit" "$tmp_root/replaced"
+if run_guard "$tmp_root/clock-and-gui.out" 0 1 1 0 0 0 clock-and-gui; then
+    fail 'clock-and-gui unexpectedly completed past the deliberate copy failure'
+elif [[ ! -e "$tmp_root/quit" || ! -e "$tmp_root/replaced" ]] || ! grep -Fq 'copy to ' "$tmp_root/clock-and-gui.out"; then
+    fail 'clock-and-gui did not quit the GUI copy and proceed to replacement with the idle clock resident'
+elif ! kill -0 "$clock_pid" 2>/dev/null || ! kill -0 "$owner_pid" 2>/dev/null; then
+    fail 'clock-and-gui signaled an isolated fixture process'
+else
+    pass 'installer quits the GUI copy while keeping the verified idle clock unsignalled'
+fi
+
+# Active clock work holds background-install.lock, so installation stops before
+# build, quit, or replacement; and without holding that lock, PID classification
+# refuses to omit a clock process.
+active_lock_ready="$tmp_root/active-lock-ready"
+active_lock_release="$tmp_root/active-lock-release"
+rm -f "$active_lock_ready" "$active_lock_release" "$tmp_root/generated" "$tmp_root/quit" "$tmp_root/replaced"
+/usr/bin/python3 - "$background_lock" "$active_lock_ready" "$active_lock_release" <<'PY' >/dev/null 2>&1 &
+import fcntl
+import os
+import sys
+import time
+
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+open(sys.argv[2], "w", encoding="utf-8").close()
+deadline = time.monotonic() + 15
+while not os.path.exists(sys.argv[3]) and time.monotonic() < deadline:
+    time.sleep(0.01)
+os.close(fd)
+PY
+active_lock_pid=$!
+for ((attempt = 0; attempt < 500; attempt++)); do
+    [[ -e "$active_lock_ready" ]] && break
+    sleep 0.01
+done
+if [[ ! -e "$active_lock_ready" ]]; then
+    fail 'active clock lock fixture did not acquire background-install.lock'
+elif run_guard "$tmp_root/active-clock-lock.out" 0 1 0 0 0 0 clock-short; then
+    fail 'installer proceeded while an active clock held background-install.lock'
+elif ! grep -Fq 'background work or another install is active' "$tmp_root/active-clock-lock.out"; then
+    fail 'active clock lock contention did not explain that background work is active'
+elif [[ -e "$tmp_root/generated" || -e "$tmp_root/quit" || -e "$tmp_root/replaced" ]]; then
+    fail 'active clock lock contention ran build, quit, or replace'
+elif ! kill -0 "$clock_pid" 2>/dev/null; then
+    fail 'active clock lock contention signaled the clock fixture'
+else
+    pass 'an active clock holding the installer lock stops installation without signals'
+fi
+: >"$active_lock_release"
+wait "$active_lock_pid" 2>/dev/null || true
+active_lock_pid=''
+
+unlocked_pids=''
+if unlocked_pids="$(
+    PATH="$guard_bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+        HOME="$test_home" \
+        WILTED_BACKGROUND_INSTALL_LOCK_FD='' \
+        WILTED_TEST_APP_RUNNING=1 \
+        WILTED_TEST_PROCESS_KIND=clock-short \
+        WILTED_TEST_CLOCK_PID="$clock_pid" \
+        WILTED_TEST_CLOCK_EXECUTABLE="$clock_executable" \
+        wilted_running_bundle_pids "$bundle_id" "$installed_clock_app"
+)"; then
+    fail "clock process was omitted without holding the installer lock: ${unlocked_pids:-<empty>}"
+elif [[ -n "$unlocked_pids" ]]; then
+    fail "unlocked clock query emitted signallable PIDs: $unlocked_pids"
+else
+    pass 'clock omission is refused unless the installer lock is verifiably held'
+fi
+
+assert_guard_fails_closed "$tmp_root/clock-extra.out" 'a clock command with malformed extra arguments' clock-extra
+assert_guard_fails_closed "$tmp_root/clock-short-extra.out" 'a short clock command with malformed extra arguments' clock-short-extra
+assert_guard_fails_closed "$tmp_root/clock-bad-argv0.out" 'a clock command with an unverified argv0 token' clock-bad-argv0
+assert_guard_fails_closed "$tmp_root/clock-mismatched-path.out" 'a clock command naming a different bundle executable' clock-mismatched-path
+assert_guard_fails_closed "$tmp_root/clock-churn.out" 'a clock PID whose executable changed during verification' clock-churn
+assert_guard_fails_closed "$tmp_root/helper-to-clock.out" 'a legacy helper PID reused by a clock process' helper-to-clock
+
+plant_clock_bundle "$owner_app"
+assert_guard_fails_closed "$tmp_root/clock-uninstalled.out" 'a clock process running from a bundle outside the destination' clock-uninstalled-bundle
+rm -rf "$owner_app"
+mkdir -p "$owner_app/Contents/MacOS"
+/usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string $bundle_id" "$owner_app/Contents/Info.plist" >/dev/null
+
+plant_clock_bundle "$installed_clock_app" 'com.example.wrong.label'
+assert_guard_fails_closed "$tmp_root/clock-wrong-label.out" 'a clock process whose installed plist has the wrong label' clock-short
+plant_clock_bundle "$installed_clock_app" 'com.zerodelta.wilted.mac.background' 1
+assert_guard_fails_closed "$tmp_root/clock-wrong-schedule.out" 'a clock process whose installed plist carries StartInterval' clock-short
+
+plant_clock_bundle "$installed_clock_app"
+rm -f "$tmp_root/process-checks" "$tmp_root/generated" "$tmp_root/quit" "$tmp_root/replaced"
+if run_guard "$tmp_root/gui-to-clock-late.out" 0 1 1 0 0 0 gui-to-clock-late; then
+    fail 'the installer continued after a GUI PID changed into the clock before quit'
+elif ! grep -Fq 'process changed before quit; no signal was sent' "$tmp_root/gui-to-clock-late.out"; then
+    fail 'a GUI PID reused by the clock before quit did not fail closed'
+    grep -F "install.error" "$tmp_root/gui-to-clock-late.out" >&2 || true
+elif [[ -e "$tmp_root/quit" || -e "$tmp_root/replaced" ]]; then
+    fail 'a GUI PID reused by the clock reached quit or replacement'
+elif ! kill -0 "$clock_pid" 2>/dev/null; then
+    fail 'a GUI PID reused by the clock was signaled'
+else
+    pass 'a GUI PID reused by the clock before quit is never signaled'
+fi
+rm -rf "$installed_clock_app"
+
+# Keep the intentional termination last. Earlier cases need both processes alive.
 # A preparation the installer DID kill: the app is running, no preparation is
 # active, so the guard passes and the quit/kill path runs. The installer must
 # leave the library exactly as it found it.

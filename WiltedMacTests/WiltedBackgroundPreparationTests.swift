@@ -35,8 +35,10 @@ final class WiltedBackgroundPreparationTests: XCTestCase {
         addTeardownBlock { [model = fixture.model] in await model.close() }
         let session = WiltedBackgroundSession(directory: fixture.directory, enabled: { true })
 
-        let decision = try await fixture.model.savedBackgroundPreparationCandidates(
-            in: fixture.store, session: session, now: fixture.now
+        guard case let .offPeak(window) = fixture.processing else { return XCTFail("Expected Off-peak") }
+        let decision = try await fixture.model.savedOffPeakPreparationCandidates(
+            in: fixture.store, opening: fixture.now, window: window,
+            session: session, now: fixture.now, members: nil
         )
         let decidedIDs = decision.map { $0.ticket.subjectID }
         let decisionReasons = try session.history.load().map {
@@ -47,7 +49,7 @@ final class WiltedBackgroundPreparationTests: XCTestCase {
             "Saved Off-peak admission should be eligible; history reasons: \(decisionReasons)"
         )
 
-        try await fixture.model.runBackgroundPreparations(session: session, now: { fixture.now })
+        try await fixture.model.runOffPeakOpening(fixture.now, session: session, now: { fixture.now })
 
         let savedTicket = try await fixture.store.workTicket(
             kind: .podcastPreparation, subjectID: fixture.episodeID.rawValue
@@ -82,10 +84,33 @@ final class WiltedBackgroundPreparationTests: XCTestCase {
         restarted.configurePreparationPipeline(fixture.store, background: true)
         addTeardownBlock { [model = restarted] in await model.close() }
         let restartedSession = WiltedBackgroundSession(directory: fixture.directory, enabled: { true })
-        try await restarted.runBackgroundPreparations(session: restartedSession, now: { fixture.now })
+        try await restarted.runOffPeakOpening(fixture.now, session: restartedSession, now: { fixture.now })
         let restartedInvocationCount = await fixture.runner.invocations
         XCTAssertEqual(restartedInvocationCount, 2, "a completed ticket is not called again after restart")
         XCTAssertEqual(try restartedSession.history.load().count, 1)
+    }
+
+    func testMovedStartUsesSavedOptionsAndRejectsStaleAlarmAfterQuit() async throws {
+        let fixture = try await makeFixture(labellerOutcome: .empty)
+        addTeardownBlock { [model = fixture.model] in await model.close() }
+        let session = WiltedBackgroundSession(directory: fixture.directory, enabled: { true })
+        let edited = offPeakWindow(start: 13 * 60 + 45, end: 15 * 60)
+        fixture.model.setAutomationSettings(WiltedAutomationSettings(
+            refreshPolicy: .manual, downloadPolicy: .manual, processingPolicy: edited,
+            transcriptPolicy: .noLocalSTT, removeAds: fixture.policy.removeAds
+        ))
+        try await fixture.model.runOffPeakOpening(fixture.now, session: session, now: { fixture.now })
+        XCTAssertTrue(try session.history.load().isEmpty)
+        let newStart = fixture.now.addingTimeInterval(75 * 60)
+        try await fixture.model.runOffPeakOpening(newStart, session: session, now: { newStart })
+        let ticket = try await fixture.store.workTicket(
+            kind: .podcastPreparation, subjectID: fixture.episodeID.rawValue
+        )
+        XCTAssertEqual(ticket?.state, .succeeded)
+        XCTAssertEqual(ticket?.attemptCount, 1)
+        let saved = try XCTUnwrap(ticket?.policySnapshot)
+        XCTAssertEqual(try JSONDecoder().decode(PodcastPreparationPolicySnapshot.self, from: saved), fixture.policy)
+        XCTAssertEqual(try session.history.load().map(\.outcome), [.completed])
     }
 
     func testStopWhileTranscriptWorkerReturnsPreventsPaidRequest() async throws {
@@ -109,7 +134,7 @@ final class WiltedBackgroundPreparationTests: XCTestCase {
         let session = WiltedBackgroundSession(directory: fixture.directory) {
             !FileManager.default.fileExists(atPath: revoked.path)
         }
-        try await fixture.model.runBackgroundPreparations(session: session, now: { fixture.now })
+        try await fixture.model.runOffPeakOpening(fixture.now, session: session, now: { fixture.now })
 
         let sent = await fixture.labeller?.requestCount
         XCTAssertEqual(sent, requests)
@@ -124,7 +149,7 @@ final class WiltedBackgroundPreparationTests: XCTestCase {
         let history = try session.history.load()
         XCTAssertEqual(history.map(\.outcome), [.stopped])
         XCTAssertEqual(history.first?.reason, revoke ? .disabled : .stoppedByUser)
-        try await fixture.model.runBackgroundPreparations(session: session, now: { fixture.now })
+        try await fixture.model.runOffPeakOpening(fixture.now, session: session, now: { fixture.now })
         let afterRestart = await fixture.labeller?.requestCount
         XCTAssertEqual(afterRestart, requests)
     }
@@ -133,7 +158,7 @@ final class WiltedBackgroundPreparationTests: XCTestCase {
         let fixture = try await makeFixture(labellerOutcome: .rateLimited)
         addTeardownBlock { [model = fixture.model] in await model.close() }
         let session = WiltedBackgroundSession(directory: fixture.directory, enabled: { true })
-        try await fixture.model.runBackgroundPreparations(session: session, now: { fixture.now })
+        try await fixture.model.runOffPeakOpening(fixture.now, session: session, now: { fixture.now })
 
         let firstRequestCount = await fixture.labeller?.requestCount
         XCTAssertEqual(firstRequestCount, 1)
@@ -145,7 +170,7 @@ final class WiltedBackgroundPreparationTests: XCTestCase {
         XCTAssertNotNil(waitingTicket?.nextEligibleAt)
         XCTAssertEqual(try session.history.load().first?.outcome, .waiting)
 
-        try await fixture.model.runBackgroundPreparations(session: session, now: { fixture.now })
+        try await fixture.model.runOffPeakOpening(fixture.now, session: session, now: { fixture.now })
         let repeatedRequestCount = await fixture.labeller?.requestCount
         XCTAssertEqual(repeatedRequestCount, 1, "a saved provider deadline blocks an immediate second request")
         XCTAssertEqual(try session.history.load().count, 1)
@@ -164,7 +189,7 @@ final class WiltedBackgroundPreparationTests: XCTestCase {
             until: Timestamp(expired.date.addingTimeInterval(120)), reason: .providerRateLimited, at: expired
         )
         let session = WiltedBackgroundSession(directory: fixture.directory, enabled: { true })
-        try await fixture.model.runBackgroundPreparations(session: session, now: { fixture.now })
+        try await fixture.model.runOffPeakOpening(fixture.now, session: session, now: { fixture.now })
 
         let sent = await fixture.labeller?.requestCount
         XCTAssertEqual(sent, 0)
@@ -186,7 +211,7 @@ final class WiltedBackgroundPreparationTests: XCTestCase {
         )
         let session = WiltedBackgroundSession(directory: fixture.directory, enabled: { true })
 
-        try await fixture.model.runBackgroundPreparations(session: session, now: { fixture.now })
+        try await fixture.model.runOffPeakOpening(fixture.now, session: session, now: { fixture.now })
 
         let invocationCount = await fixture.runner.invocations
         XCTAssertEqual(invocationCount, 0)
@@ -194,25 +219,29 @@ final class WiltedBackgroundPreparationTests: XCTestCase {
             kind: .podcastPreparation, subjectID: fixture.episodeID.rawValue
         )
         XCTAssertNil(ticket?.policySnapshot)
-        XCTAssertTrue(try session.history.load().isEmpty)
+        let history = try session.history.load()
+        XCTAssertEqual(history.map(\.kind), [.schedule])
+        XCTAssertEqual(history.map(\.reason), [.noWork])
     }
 
-    func testFutureDeferralAndOutsideSavedWindowDoNotWriteHistory() async throws {
+    func testFutureDeferralRecordsOnlyTheEmptyCheckAndOutsideWindowDoesNothing() async throws {
         let future = try await makeFixture(
-            savedPolicy: offPeakWindow(start: 0, end: 23 * 60 + 59),
+            savedPolicy: offPeakWindow(start: 12 * 60 + 30, end: 23 * 60 + 59),
             notBefore: Date(timeIntervalSince1970: 2_000_000_000)
         )
         addTeardownBlock { [model = future.model] in await model.close() }
         let futureSession = WiltedBackgroundSession(directory: future.directory, enabled: { true })
-        try await future.model.runBackgroundPreparations(session: futureSession, now: { future.now })
+        try await future.model.runOffPeakOpening(future.now, session: futureSession, now: { future.now })
         let futureInvocationCount = await future.runner.invocations
         XCTAssertEqual(futureInvocationCount, 0)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: historyURL(in: future.directory).path))
+        let futureRows = try futureSession.history.load()
+        XCTAssertEqual(futureRows.map(\.kind), [.schedule])
+        XCTAssertEqual(futureRows.map(\.reason), [.noWork])
 
         let outside = try await makeFixture(processing: offPeakWindow(start: 1, end: 2))
         addTeardownBlock { [model = outside.model] in await model.close() }
         let outsideSession = WiltedBackgroundSession(directory: outside.directory, enabled: { true })
-        try await outside.model.runBackgroundPreparations(session: outsideSession, now: { outside.now })
+        try await outside.model.runOffPeakOpening(outside.now, session: outsideSession, now: { outside.now })
         let outsideInvocationCount = await outside.runner.invocations
         XCTAssertEqual(outsideInvocationCount, 0)
         XCTAssertFalse(FileManager.default.fileExists(atPath: historyURL(in: outside.directory).path))
@@ -221,7 +250,8 @@ final class WiltedBackgroundPreparationTests: XCTestCase {
     func testManualAndMismatchedSavedJobsAreNotAdmitted() async throws {
         let manual = try await makeFixture(processing: .manual)
         addTeardownBlock { [model = manual.model] in await model.close() }
-        try await manual.model.runBackgroundPreparations(
+        try await manual.model.runOffPeakOpening(
+            manual.now,
             session: WiltedBackgroundSession(directory: manual.directory, enabled: { true }),
             now: { manual.now }
         )
@@ -229,11 +259,12 @@ final class WiltedBackgroundPreparationTests: XCTestCase {
         XCTAssertEqual(manualInvocationCount, 0)
 
         let stale = try await makeFixture(
-            savedPolicy: offPeakWindow(start: 0, end: 23 * 60 + 59),
+            savedPolicy: offPeakWindow(start: 12 * 60 + 30, end: 23 * 60 + 59),
             ticketHasPolicy: false, savedSequence: 99
         )
         addTeardownBlock { [model = stale.model] in await model.close() }
-        try await stale.model.runBackgroundPreparations(
+        try await stale.model.runOffPeakOpening(
+            stale.now,
             session: WiltedBackgroundSession(directory: stale.directory, enabled: { true }),
             now: { stale.now }
         )
@@ -251,7 +282,8 @@ final class WiltedBackgroundPreparationTests: XCTestCase {
         withdrawn.model.setDeferredPreparationWithdrawal(
             withdrawn.episodeID.rawValue, sequence: withdrawn.sequence, pending: true
         )
-        try await withdrawn.model.runBackgroundPreparations(
+        try await withdrawn.model.runOffPeakOpening(
+            withdrawn.now,
             session: WiltedBackgroundSession(directory: withdrawn.directory, enabled: { true }),
             now: { withdrawn.now }
         )
@@ -277,7 +309,8 @@ final class WiltedBackgroundPreparationTests: XCTestCase {
             for: prepared.episodeID, revisionID: ready.revisionID
         )
         XCTAssertNil(outcome, "the regression is a successful artifact journal with no current outcome row")
-        try await prepared.model.runBackgroundPreparations(
+        try await prepared.model.runOffPeakOpening(
+            prepared.now,
             session: WiltedBackgroundSession(directory: prepared.directory, enabled: { true }),
             now: { prepared.now }
         )
@@ -334,14 +367,16 @@ final class WiltedBackgroundPreparationTests: XCTestCase {
             podcastLabellingServicesFactory: labellingFactory,
             preferences: preferences, backgroundExecution: true
         )
-        if labellerOutcome != nil {
-            let settings = model.automationSettings
-            model.automationSettings = WiltedAutomationSettings(
-                refreshPolicy: settings.refreshPolicy, downloadPolicy: settings.downloadPolicy,
-                processingPolicy: settings.processingPolicy, transcriptPolicy: settings.transcriptPolicy,
-                removeAds: true
-            )
-        }
+        let settings = model.automationSettings
+        let chosenProcessing = processing ?? offPeakWindow(start: 12 * 60 + 30, end: 23 * 60 + 59)
+        model.automationSettings = WiltedAutomationSettings(
+            refreshPolicy: settings.refreshPolicy, downloadPolicy: settings.downloadPolicy,
+            processingPolicy: chosenProcessing, transcriptPolicy: settings.transcriptPolicy,
+            removeAds: labellerOutcome != nil || settings.removeAds
+        )
+        preferences.set(
+            try JSONEncoder().encode(model.automationSettings), forKey: WiltedMacModel.automationSettingsPreferenceKey
+        )
         let episodeID = try ItemID.derivePodcastEpisode(
             feedURL: feedURL, rssGUID: guid, enclosureURL: enclosureURL
         )
@@ -358,7 +393,6 @@ final class WiltedBackgroundPreparationTests: XCTestCase {
         model.store = store
         model.configurePreparationPipeline(store, background: true)
         let sequence = 1
-        let chosenProcessing = processing ?? offPeakWindow(start: 0, end: 23 * 60 + 59)
         let snapshot = WiltedMacModel.preparationPolicySnapshot(
             from: model.automationSettings, feedID: feedID.rawValue, preferences: preferences
         )

@@ -142,6 +142,54 @@ final class WiltedBackgroundOwnerTests: XCTestCase {
         ), "a different installed build cannot reuse the old startup proof")
     }
 
+    func testDebugReadinessDoesNotRequireAnUnstampedSourceCommit() throws {
+        let directory = wiltedTemporaryDirectory("background-readiness-debug-unstamped")
+        let bundleURL = try makeStampedBundleURL(in: directory)
+        try writeInfoPlist(in: bundleURL, version: "1", sourceCommit: nil)
+        let bundle = try XCTUnwrap(Bundle(url: bundleURL))
+        let libraryURL = directory.appendingPathComponent("library.sqlite")
+        try Data("SQLite fixture".utf8).write(to: libraryURL)
+
+        try WiltedBackgroundReadiness.writeSuccessfulStartup(in: directory, bundle: bundle, libraryURL: libraryURL)
+        XCTAssertTrue(WiltedBackgroundReadiness.isCurrent(in: directory, bundle: bundle, libraryURL: libraryURL))
+    }
+
+    func testClockReceiptRequiresTheSameLiveImageAndListsScheduleOnly() throws {
+        let directory = wiltedTemporaryDirectory("background-clock-receipt")
+        let bundle = try makeStampedBundle(in: directory)
+        let executableURL = try XCTUnwrap(bundle.executableURL)
+        let executable = try WiltedBackgroundReadiness.FileIdentity(url: executableURL)
+        let process = try WiltedBackgroundClockStatus.ProcessIdentity(processID: getpid())
+        let deadline = Date().addingTimeInterval(300)
+        try WiltedBackgroundClockStatus.write(
+            process: process, executable: executable, startedAt: Date(),
+            nextDeadline: deadline, nextEvent: "offPeak", revision: 7,
+            in: directory, bundle: bundle
+        )
+
+        let status = try XCTUnwrap(WiltedBackgroundClockStatus.current(in: directory, bundle: bundle))
+        XCTAssertEqual(status.process, process)
+        XCTAssertEqual(status.executable, executable)
+        XCTAssertEqual(status.nextDeadline, deadline)
+        XCTAssertEqual(status.nextEvent, "offPeak")
+        XCTAssertEqual(status.revision, 7)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o750], ofItemAtPath: executableURL.path)
+        XCTAssertNotNil(WiltedBackgroundClockStatus.current(in: directory, bundle: bundle),
+                        "A metadata-only change must not retire the running image")
+        try Data("replaced executable".utf8).write(to: executableURL, options: .atomic)
+        XCTAssertNil(WiltedBackgroundClockStatus.current(in: directory, bundle: bundle))
+        let replacement = try WiltedBackgroundReadiness.FileIdentity(url: executableURL)
+        XCTAssertFalse(WiltedBackgroundClock.shouldRetire(launched: executable, current: nil, ownsLibrary: false))
+        XCTAssertFalse(WiltedBackgroundClock.shouldRetire(launched: nil, current: replacement, ownsLibrary: false))
+        XCTAssertFalse(WiltedBackgroundClock.shouldRetire(
+            launched: executable, current: replacement, ownsLibrary: true
+        ))
+        XCTAssertTrue(WiltedBackgroundClock.shouldRetire(
+            launched: executable, current: replacement, ownsLibrary: false
+        ))
+    }
+
     func testManualPreparationStillDrainsWithoutAfterQuitAccess() async throws {
         let model = WiltedMacModel(
             arguments: [], stateDirectoryOverride: wiltedTemporaryDirectory("manual-preparation-quit"),
@@ -237,6 +285,14 @@ final class WiltedBackgroundOwnerTests: XCTestCase {
             start: localTime(scheduledAt), end: localTime(windowEnd)
         ))
         let processing = WiltedAutomationProcessingPolicy.offPeak(window)
+        let savedSettings = WiltedAutomationSettings(
+            refreshPolicy: .manual, downloadPolicy: .manual,
+            processingPolicy: processing, transcriptPolicy: .noLocalSTT, removeAds: false
+        )
+        preferences.set(
+            try JSONEncoder().encode(savedSettings),
+            forKey: WiltedMacModel.automationSettingsPreferenceKey
+        )
         let session = WiltedBackgroundSession.foreground(directory: directory)
         let model = WiltedMacModel(
             arguments: [], stateDirectoryOverride: directory,
@@ -260,16 +316,20 @@ final class WiltedBackgroundOwnerTests: XCTestCase {
             from: model.automationSettings, feedID: feedID.rawValue, preferences: preferences
         )
 
-        XCTAssertTrue(model.prepareEpisode(
+        XCTAssertFalse(model.prepareEpisode(
             episode, policySnapshot: policy, automatic: true,
             processingPolicy: processing, at: now
-        ))
-        let admittedTask = try XCTUnwrap(model.podcastPreparationTasks[episode.id])
-        await admittedTask.value
+        ), "an automatic caller cannot bypass the daily alarm")
+        model.admitAutomaticPreparation(for: episode, at: now)
+        var parkedTicket: WorkTicket?
+        for _ in 0..<200 {
+            parkedTicket = try await store.workTicket(kind: .podcastPreparation, subjectID: episode.id)
+            if parkedTicket?.policySnapshot != nil { break }
+            await Task.yield()
+        }
         XCTAssertTrue(model.podcastPreparationTasks.isEmpty,
-                      "parking completes the admission task instead of leaving a waiting task behind")
+                      "a parked admission does not keep a worker running")
         XCTAssertEqual(model.deferredAutomaticPreparations.map(\.episodeID), [episode.id])
-        let parkedTicket = try await store.workTicket(kind: .podcastPreparation, subjectID: episode.id)
         XCTAssertEqual(parkedTicket?.state, .pending)
         XCTAssertNotNil(parkedTicket?.policySnapshot)
         XCTAssertNotNil(parkedTicket?.processingPolicy)
@@ -282,10 +342,10 @@ final class WiltedBackgroundOwnerTests: XCTestCase {
         for _ in 0..<400 where replies.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(replies, [true], "a persisted Off-peak wait does not hold normal Quit")
 
-        let candidates = try await model.savedBackgroundPreparationCandidates(
-            in: store,
-            session: WiltedBackgroundSession(directory: directory, enabled: { true }),
-            now: eligibleAt
+        let opening = try XCTUnwrap(WiltedOffPeakSchedule.nextOpening(for: window, after: now))
+        let candidates = try await model.savedOffPeakPreparationCandidates(
+            in: store, opening: opening, window: window, session: session,
+            now: eligibleAt, members: nil
         )
         XCTAssertEqual(candidates.map { $0.ticket.subjectID }, [episode.id],
                        "the parked ticket remains eligible inside its saved window after Quit drains")
@@ -327,18 +387,18 @@ final class WiltedBackgroundOwnerTests: XCTestCase {
         return bundle
     }
 
-    private func writeInfoPlist(in bundle: URL, version: String) throws {
+    private func writeInfoPlist(in bundle: URL, version: String, sourceCommit: String? = "fixture-source-commit") throws {
         let contents = bundle.appendingPathComponent("Contents", isDirectory: true)
         try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
-        let values: [String: Any] = [
+        var values: [String: Any] = [
             "CFBundleExecutable": "Wilted",
             "CFBundleIdentifier": "com.zerodelta.wilted.fixture",
             "CFBundleName": "WiltedFixture",
             "CFBundlePackageType": "APPL",
             "CFBundleShortVersionString": version,
-            "CFBundleVersion": "7",
-            "WiltedSourceCommit": "fixture-source-commit"
+            "CFBundleVersion": "7"
         ]
+        if let sourceCommit { values["WiltedSourceCommit"] = sourceCommit }
         try PropertyListSerialization.data(fromPropertyList: values, format: .xml, options: 0)
             .write(to: contents.appendingPathComponent("Info.plist"))
     }

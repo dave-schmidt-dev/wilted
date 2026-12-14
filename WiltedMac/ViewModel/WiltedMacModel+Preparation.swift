@@ -72,7 +72,8 @@ extension WiltedMacModel {
         admitting: Bool = false,
         at date: Date = Date(),
         expectedAttempt: PreparationAttemptIdentity? = nil,
-        requiresAttempt: Bool = false
+        requiresAttempt: Bool = false,
+        offPeakDispatch: WiltedOffPeakDispatchContext? = nil
     ) async -> WorkTicket? {
         if kind == .podcastPreparation, let requestSequence,
            isWithdrawnDeferredPreparation(subjectID, sequence: requestSequence) { return nil }
@@ -118,7 +119,18 @@ extension WiltedMacModel {
         let now = Timestamp(date)
         do {
             let ticket: WorkTicket?
-            if let expectedAttempt, kind == .podcastPreparation {
+            if let dispatch = offPeakDispatch {
+                guard kind == .podcastPreparation, state == .running,
+                      subjectID == dispatch.member.episodeID, requestSequence == dispatch.member.requestSequence
+                else { return nil }
+                ticket = try await store.beginOffPeakPodcastPreparation(
+                    subjectID: subjectID, requestSequence: dispatch.member.requestSequence,
+                    expectedAttemptCount: dispatch.member.attemptCount + 1, opening: dispatch.opening,
+                    contentHash: dispatch.member.contentHash, policySnapshot: dispatch.policySnapshotData,
+                    processingPolicy: dispatch.processingPolicyData, admittedAt: dispatch.admittedAt,
+                    foreground: true, at: now
+                )
+            } else if let expectedAttempt, kind == .podcastPreparation {
                 ticket = try await store.finishPreparationAttempt(subjectID: subjectID, attempt: expectedAttempt,
                     state: state, failureKind: failureKind, lastFailureMessage: lastFailureMessage, at: now)
             } else if admitting, let requestSequence {
@@ -179,10 +191,21 @@ extension WiltedMacModel {
         again: PodcastPrepareAgainCandidate? = nil,
         automatic: Bool = false,
         processingPolicy: WiltedAutomationProcessingPolicy? = nil,
-        at scheduledAt: Date? = nil
+        at scheduledAt: Date? = nil,
+        offPeakDispatch: WiltedOffPeakDispatchContext? = nil
     ) -> Bool {
 #if canImport(WiltedProducer)
         guard !isClosingTemporaryState, podcastPreparationTasks[episode.id] == nil else { return false }
+        let effectiveProcessingPolicy = processingPolicy
+            ?? (automatic ? Self.loadAutomationSettings(from: preferences).processingPolicy : nil)
+        let automaticOffPeak = automatic && effectiveProcessingPolicy?.isOffPeak == true
+        if automaticOffPeak {
+            guard let offPeakDispatch, let effectiveProcessingPolicy,
+                  offPeakMemberIsCurrent(
+                    offPeakDispatch, subjectID: episode.id,
+                    processingPolicy: effectiveProcessingPolicy, at: offPeakDispatch.now()
+                  ) else { return false }
+        }
         // Every automatic start passes this one check; the owner's own Prepare never does.
         if automatic, automaticWorkIsHeld(episode.id) || episode.preparationState.isPrepared { return false }
         if fixtureMode {
@@ -252,9 +275,16 @@ extension WiltedMacModel {
         // this becomes carries this exact snapshot verbatim through to run
         // start, even if `automationSettings` changes while the run sits
         // queued behind another one on the gate.
-        let admittedPolicyData = try? JSONEncoder().encode(policySnapshot)
-        let admittedProcessingData = processingPolicy.flatMap { try? JSONEncoder().encode($0) }
         let queuedAt = Date()
+        let admittedPolicyData: Data?
+        if automaticOffPeak, let offPeakDispatch {
+            admittedPolicyData = offPeakDispatch.policySnapshotData
+        } else {
+            admittedPolicyData = try? JSONEncoder().encode(policySnapshot)
+        }
+        // A nil policy is an explicit override for Prepare everything downloaded.
+        // Do not turn it into a Manual ticket that cannot resume after a deferral.
+        let admittedProcessingData = processingPolicy.flatMap { try? JSONEncoder().encode($0) }
         // The place at the gate is taken in the same synchronous step as the
         // sequence, so two requests made together keep their click order. The
         // run records `.pending` (sequence and frozen policy), waits for the
@@ -277,10 +307,12 @@ extension WiltedMacModel {
                 gate.discard(admission.reservation)
                 return
             }
-            guard await self?.recordQueuedPreparation(
+            // A sealed request is already durable. Requeueing it here could
+            // erase a saved deferral or overwrite its original policy.
+            if !automaticOffPeak, await self?.recordQueuedPreparation(
                 kind: .podcastPreparation, subjectID: episode.id, sequence: requestSequence,
                 policySnapshot: admittedPolicyData, processingPolicy: admittedProcessingData
-            ) == true else {
+            ) != true {
                 // Not durably queued: give the place in line back and do not run.
                 gate.discard(admission.reservation)
                 if self?.isWithdrawnDeferredPreparation(episode.id, sequence: requestSequence) == true { return }
@@ -308,8 +340,8 @@ extension WiltedMacModel {
             guard self?.isClosingTemporaryState == false else { return }
             if self?.isWithdrawnDeferredPreparation(episode.id, sequence: requestSequence) == true { return }
             var dispatchDate = Date()
-            if let self, let processingPolicy, processingPolicy.isOffPeak,
-               let store = self.store {
+            if automaticOffPeak, let self, let effectiveProcessingPolicy,
+               let offPeakDispatch, let store = self.store {
                 _ = await self.automaticWorkIsHeldFresh(episode.id)
                 let ticket = try? await store.workTicket(kind: .podcastPreparation, subjectID: episode.id)
                 guard !self.isWithdrawnDeferredPreparation(episode.id, sequence: requestSequence) else { return }
@@ -326,13 +358,25 @@ extension WiltedMacModel {
                         requestSequence: requestSequence, state: .cancelled)
                     return
                 }
-                dispatchDate = scheduledAt.map { $0.addingTimeInterval(Date().timeIntervalSince(queuedAt)) } ?? Date()
+                dispatchDate = offPeakDispatch.now()
                 if hold == .unknown || ticket.nextEligibleAt.map({ dispatchDate < $0.date }) == true
-                    || WiltedAutomationCoordinator.preparationPlan(processingPolicy: processingPolicy, at: dispatchDate) != .prepareNow {
-                    self.parkAdmittedPreparation(episode, ticket: ticket, processing: processingPolicy,
+                    || WiltedAutomationCoordinator.preparationPlan(
+                        processingPolicy: effectiveProcessingPolicy, at: dispatchDate
+                    ) != .prepareNow
+                    || !self.offPeakMemberIsCurrent(
+                        offPeakDispatch, subjectID: episode.id,
+                        processingPolicy: effectiveProcessingPolicy, at: dispatchDate
+                    ) {
+                    self.parkAdmittedPreparation(episode, ticket: ticket, processing: effectiveProcessingPolicy,
                                                  snapshot: policySnapshot)
                     return
                 }
+            } else if let self, let effectiveProcessingPolicy, effectiveProcessingPolicy.isOffPeak,
+                      !automaticOffPeak {
+                dispatchDate = scheduledAt.map { $0.addingTimeInterval(Date().timeIntervalSince(queuedAt)) } ?? Date()
+                if WiltedAutomationCoordinator.preparationPlan(
+                    processingPolicy: effectiveProcessingPolicy, at: dispatchDate
+                ) != .prepareNow { return }
             }
             self?.preparationQueue.leave(episode.id)
             self?.startProjectedProcessorRun(for: episode)
@@ -342,23 +386,37 @@ extension WiltedMacModel {
                 )
             }
             // The one write that spends an attempt: this run owns the slot now.
-            let runningTicket = await self?.recordRunningPreparation(
+            let acknowledgedTicket = await self?.recordRunningPreparation(
                 kind: .podcastPreparation, subjectID: episode.id, sequence: requestSequence,
                 policySnapshot: admittedPolicyData,
-                failureKind: automatic && processingPolicy?.isOffPeak == true && again == nil
-                    ? WorkTicketForegroundAttemptMarker.automaticOffPeak.rawValue : nil,
-                admitting: true, at: dispatchDate
+                admitting: true, at: dispatchDate,
+                offPeakDispatch: automaticOffPeak ? offPeakDispatch : nil
             )
             if self?.isWithdrawnDeferredPreparation(episode.id, sequence: requestSequence) == true { return }
             // Capture only the actual returned persisted running generation;
             // a missing acknowledgement stops admission before pipeline work.
-            let attempt: PreparationAttemptIdentity?
-            if let runningTicket, runningTicket.state == .running,
-               runningTicket.requestSequence == requestSequence {
-                attempt = try? PreparationAttemptIdentity(requestSequence: runningTicket.requestSequence,
-                                                         attemptCount: runningTicket.attemptCount)
-            } else { attempt = nil }
+            let attempt = acknowledgedTicket.flatMap { ticket -> PreparationAttemptIdentity? in
+                guard ticket.state == .running, ticket.requestSequence == requestSequence else { return nil }
+                return try? PreparationAttemptIdentity(
+                    requestSequence: ticket.requestSequence, attemptCount: ticket.attemptCount
+                )
+            }
             guard let attempt else {
+                if automaticOffPeak, let store = self?.store,
+                   let current = try? await store.workTicket(kind: .podcastPreparation, subjectID: episode.id),
+                   current.requestSequence == requestSequence,
+                   (current.state == .pending || current.state == .deferred) {
+                    self?.parkAdmittedPreparation(
+                        episode, ticket: current,
+                        processing: effectiveProcessingPolicy ?? .manual,
+                        snapshot: policySnapshot
+                    )
+                    return
+                }
+                if automaticOffPeak {
+                    self?.markPreparationNotStarted(episode, again: again != nil)
+                    return
+                }
                 // No pipeline work may start without the exact persisted running
                 // acknowledgement. Preserve the ticket for reconciliation and
                 // leave a truthful local retry state instead of completing work
@@ -379,7 +437,7 @@ extension WiltedMacModel {
                 return
             }
             let foregroundHistory: (WiltedBackgroundSession, WiltedBackgroundHistory.Event)?
-            if let self, automatic, processingPolicy?.isOffPeak == true, again == nil {
+            if let self, automaticOffPeak, again == nil {
                 let session = WiltedBackgroundSession.foreground(
                     directory: self.libraryURL.deletingLastPathComponent()
                 )
@@ -393,7 +451,7 @@ extension WiltedMacModel {
             } else {
                 foregroundHistory = nil
             }
-            let runPolicySnapshot = runningTicket?.policySnapshot.flatMap {
+            let runPolicySnapshot = acknowledgedTicket?.policySnapshot.flatMap {
                 try? JSONDecoder().decode(PodcastPreparationPolicySnapshot.self, from: $0)
             } ?? policySnapshot
             do {
@@ -406,8 +464,8 @@ extension WiltedMacModel {
                     pipeline: pipeline, itemID: itemID, episode: episode,
                     policy: runPolicySnapshot, attempt: attempt, again: again,
                     deferStartupInterruption: self.startupInterruptionDeferral(
-                        for: episode, scheduled: processingPolicy?.isOffPeak == true && automatic,
-                        attempt: attempt, ticket: runningTicket))
+                        for: episode, scheduled: automaticOffPeak,
+                        attempt: attempt, ticket: acknowledgedTicket))
                 await self.finishSuccessfulPreparation(
                     episode: episode, itemID: itemID, summary: summary,
                     requestSequence: requestSequence, attempt: attempt)
@@ -420,12 +478,18 @@ extension WiltedMacModel {
                 )
                 Self.recordForegroundAutomaticOutcome(foregroundHistory, .stopped, reason: .cancelled)
             } catch let waiting as PodcastPreparationError where waiting.isLabellerWaiting {
-                // The store already holds the deferred ticket; writing a transition here
-                // would end the wait. The ticket-drain tick parks and resumes it.
+                // The store already holds the deferred ticket; a targeted
+                // deadline resumes this exact non-Off-peak request.
                 await self?.showLabellerWaitingAttempt(episode.id, attempt: attempt)
+                await self?.scheduleNonOffPeakPreparationRetry(
+                    subjectID: episode.id, requestSequence: requestSequence
+                )
                 Self.recordForegroundAutomaticOutcome(foregroundHistory, .waiting, reason: .waitingForRetry)
             } catch PodcastPreparationError.workerStartupWaiting {
                 // The pipeline has drained its journal and the store has parked this generation.
+                await self?.scheduleNonOffPeakPreparationRetry(
+                    subjectID: episode.id, requestSequence: requestSequence
+                )
                 Self.recordForegroundAutomaticOutcome(foregroundHistory, .waiting, reason: .waitingForRetry)
             } catch {
                 // The row shows a short cause beside Retry; the log that led

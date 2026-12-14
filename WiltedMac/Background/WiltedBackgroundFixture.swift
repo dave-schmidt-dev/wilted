@@ -111,10 +111,13 @@ enum WiltedBackgroundFixture {
                 preferences: preferences,
                 backgroundExecution: true
             )
+            model.store = store
             let session = WiltedBackgroundSession(directory: directory, enabled: { true })
             guard createOnce("fixture-store-opened", in: directory) else { return 74 }
             try marker("fixture-helper-started", in: directory)
-            try await WiltedBackgroundRuntime.runOwnedWork(session: session, store: store, model: model)
+            guard case let .offPeak(window) = WiltedMacModel.loadAutomationSettings(from: preferences).processingPolicy,
+                  let opening = WiltedOffPeakSchedule.currentOpening(for: window, at: Date()) else { return 75 }
+            try await model.runOffPeakOpening(opening, session: session, now: { Date() })
             try marker("fixture-helper-finished", in: directory)
             return 0
         } catch { return 79 }

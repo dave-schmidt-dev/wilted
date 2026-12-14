@@ -72,7 +72,10 @@ struct WiltedBackgroundHistory: Sendable {
 
         var displayTitle: String { WiltedBackgroundHistory.safeTitle(title) ?? kind.displayTitle }
         var displayOutcome: String { outcome.displayTitle }
-        var displayReason: String? { reason?.displayTitle }
+        var displayReason: String? {
+            if reason == .missedWindow, kind == .report { return "The Daily report was more than two hours late." }
+            return reason?.displayTitle
+        }
         var runModeTitle: String { afterQuit ? "After Quit" : "While open" }
 
         var durationTitle: String? {
@@ -119,12 +122,14 @@ struct WiltedBackgroundHistory: Sendable {
         case outsideWindow, missedWindow, waitingForRetry, unavailable, needsApproval, missingAudio
         case held, withdrawn, changedOwner, notScheduled, serviceUnavailable, noReport, interrupted
         case storage, cancelled, stoppedByUser, previousRun, noWork, disabled, expired, invalidPolicy
-        case limitReached, processingFailed, originalKept, historyRecovered
+        case limitReached, processingFailed, originalKept, historyRecovered, scheduleRecovered, scheduleUnavailable
 
         var displayTitle: String {
             switch self {
             case .outsideWindow: "Preparation resumes during Off-peak hours in Listening → Processing."
             case .missedWindow: "Saved time passed while Wilted was closed"
+            case .scheduleRecovered: "Wilted saved the damaged schedule record and will check at the next Start."
+            case .scheduleUnavailable: "Wilted could not save the check. Check available storage and reopen Wilted."
             case .waitingForRetry: "Open Wilted to check when the next retry will run."
             case .unavailable: "Make the required service available in Tools & Models."
             case .needsApproval: "Approve Wilted in System Settings → General → Login Items."

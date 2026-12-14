@@ -20,6 +20,20 @@ final class WiltedBackgroundSettingsTests: XCTestCase {
         }
     }
 
+    func testSettingsExplainsHowToReloadAStaleClock() {
+        let directory = wiltedTemporaryDirectory("background-settings-stale-clock")
+        let preferences = WiltedMacTestPreferences.ephemeral()
+        preferences.set(true, forKey: WiltedBackgroundService.consentPreferenceKey)
+        let service = WiltedBackgroundServiceFake(status: .enabled)
+        service.clockCurrent = false
+        let controller = WiltedBackgroundSettingsController(
+            preferences: preferences, service: service, history: WiltedBackgroundHistory(directory: directory)
+        )
+
+        XCTAssertTrue(controller.statusMessage.contains("current clock is not running"))
+        XCTAssertTrue(controller.statusMessage.contains("off and on"))
+    }
+
     func testFirstEnableRegistersOnceWhenMacOSHasNoRecord() throws {
         for initial in [WiltedBackgroundService.Status.notFound, .notRegistered] {
             var calls = 0
@@ -265,10 +279,12 @@ private final class WiltedBackgroundServiceFake: WiltedBackgroundServiceClient {
     var enableError: Error?
     var disableError: Error?
     var ready = true
+    var clockCurrent = true
 
     init(status: WiltedBackgroundService.Status) { serviceStatus = status }
 
     func status() -> WiltedBackgroundService.Status { serviceStatus }
+    var clockIsCurrent: Bool { clockCurrent }
 
     func isEnabled(preferences: UserDefaults) -> Bool {
         ready && WiltedBackgroundService.isEnabled(preferences: preferences, status: serviceStatus)

@@ -63,11 +63,13 @@ struct WiltedBackgroundReadiness: Codable, Equatable, Sendable {
               let shortVersion = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
               !shortVersion.isEmpty,
               let buildVersion = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
-              !buildVersion.isEmpty,
-              let sourceCommit = bundle.object(forInfoDictionaryKey: "WiltedSourceCommit") as? String,
-              !sourceCommit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+              !buildVersion.isEmpty else {
             throw WiltedBackgroundOwnerError.readinessUnavailable
         }
+        // Unstamped Debug builds still have exact bundle, executable, plist
+        // and library identities; Development and Release carry the source SHA.
+        let sourceCommit = (bundle.object(forInfoDictionaryKey: "WiltedSourceCommit") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let infoURL = bundle.bundleURL.appendingPathComponent("Contents/Info.plist")
         let libraryValues = try libraryURL.resourceValues(forKeys: [.isRegularFileKey])
         guard libraryValues.isRegularFile == true else { throw WiltedBackgroundOwnerError.libraryUnavailable }

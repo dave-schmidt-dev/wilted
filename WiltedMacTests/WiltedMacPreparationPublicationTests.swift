@@ -458,9 +458,35 @@ final class WiltedMacPreparationPublicationTests: XCTestCase {
         XCTAssertNil(model.processorRunsRefreshTask)
     }
 
-    /// Runs that deferred themselves this session are parked by the drain
-    /// tick: a stale one is skipped, a later request prepares while the
-    /// earlier one waits, and once its time passes it starts exactly once.
+    @MainActor
+    func testNonOffPeakDeadlineResumesOnlyTheExactRequestedEpisode() async throws {
+        let runner = DeferralRecordingRunner()
+        let (model, store, ids) = try await deferralModel(["waiting", "untouched"], runner: runner)
+        let waiting = try XCTUnwrap(ids["waiting"])
+        let untouched = try XCTUnwrap(ids["untouched"])
+        let then = Timestamp(Date().addingTimeInterval(-120))
+        var sequences: [String: Int] = [:]
+        for id in [waiting, untouched] {
+            let sequence = model.nextPreparationRequestSequence()
+            sequences[id] = sequence
+            let running = try await store.readmitWorkTicket(kind: .podcastPreparation, subjectID: id,
+                requestSequence: sequence, policySnapshot: deferralSnapshot, to: .running, at: then)
+            let ticket = try await store.deferRunningWorkTicket(subjectID: id, requestSequence: sequence,
+                attemptCount: running.attemptCount, until: Timestamp(Date().addingTimeInterval(-1)),
+                reason: .providerRateLimited, at: then)
+            XCTAssertEqual(ticket?.state, .deferred)
+        }
+        let sequence = try XCTUnwrap(sequences[waiting])
+        await model.scheduleNonOffPeakPreparationRetry(subjectID: waiting, requestSequence: sequence)
+        let starts = try await waitForStarts(of: waiting, count: 1, runner: runner, model: model)
+        let otherStarts = await runner.starts(of: untouched)
+        XCTAssertEqual(starts, 1)
+        XCTAssertEqual(otherStarts, 0)
+        XCTAssertTrue(model.preparationRetryTimers.isEmpty)
+    }
+
+    /// Restoration parks only current requests. An earlier deadline can run
+    /// ahead of a waiting request without consuming its place.
     @MainActor
     func testRunDeferredInSessionWaitsForItsTimeWhileALaterRequestPreparesThenStartsOnce() async throws {
         let runner = DeferralRecordingRunner()
@@ -482,8 +508,7 @@ final class WiltedMacPreparationPublicationTests: XCTestCase {
         // A newer request for `stale`, held in memory and not yet saved, makes its ticket stale.
         _ = model.reservePreparationRequest(for: stale)
 
-        await model.parkDeferredPreparationTickets()
-        await model.parkDeferredPreparationTickets()
+        await model.restorePendingPodcastPreparations(in: store, at: now)
         XCTAssertEqual(model.deferredAutomaticPreparations.map(\.episodeID).sorted(), [other, parked].sorted(),
                        "each current ticket parks once; the stale one not at all")
         XCTAssertEqual(model.deferredAutomaticPreparations.first { $0.episodeID == parked }?.notBefore, parkedTime)
@@ -501,14 +526,12 @@ final class WiltedMacPreparationPublicationTests: XCTestCase {
         XCTAssertEqual(waiting?.attemptCount, 1)
 
         let after = parkedTime.addingTimeInterval(1)
-        await model.parkDeferredPreparationTickets()
         model.startEligibleAutomaticPreparations(at: after)
         let parkedStarts = try await waitForStarts(of: parked, count: 1, runner: runner, model: model)
-        XCTAssertEqual(parkedStarts, 1, "the next tick after its time starts it without owner action")
+        XCTAssertEqual(parkedStarts, 1, "the deferred request starts once its deadline passes")
         let resumed = try await store.workTicket(kind: .podcastPreparation, subjectID: parked)
         XCTAssertEqual(resumed?.requestSequence, sequences[parked], "it resumes as the same request")
         XCTAssertEqual(resumed?.attemptCount, 2)
-        await model.parkDeferredPreparationTickets()
         model.startEligibleAutomaticPreparations(at: after)
         await model.waitForPodcastPreparationOperationsForTesting()
         let repeated = await runner.starts(of: parked)

@@ -123,6 +123,22 @@ assert_capability_source_contract() {
     exit 1
   }
   assert_contains 'NSLocationUsageDescription:' "$project"
+  local background_agent="$repo_root/WiltedMac/Support/com.zerodelta.wilted.mac.background.plist"
+  assert_contains '<string>com.zerodelta.wilted.mac.background</string>' "$background_agent"
+  assert_contains '<string>Contents/MacOS/Wilted</string>' "$background_agent"
+  assert_contains '<string>--wilted-background-clock</string>' "$background_agent"
+  assert_contains '<key>RunAtLoad</key>' "$background_agent"
+  assert_contains '<key>KeepAlive</key>' "$background_agent"
+  assert_contains '<key>ProcessType</key>' "$background_agent"
+  assert_contains '<string>Interactive</string>' "$background_agent"
+  assert_contains '<key>LowPriorityIO</key>' "$background_agent"
+  if grep -En '<key>Start(Calendar)?Interval</key>|--wilted-background-work' "$background_agent"; then
+    printf '%s\n' 'assertion failed: background clock still uses a polling or legacy trigger' >&2
+    exit 1
+  elif [[ $? != 1 ]]; then
+    printf '%s\n' 'assertion failed: could not inspect the background clock configuration' >&2
+    exit 1
+  fi
   for file in "$mac_development" "$mac_release" "$ios_development" "$ios_release"; do
     plutil -p "$file" | grep -Fq 'CloudKit' || {
       printf 'assertion failed: %s missing CloudKit service\n' "$file" >&2

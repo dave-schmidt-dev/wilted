@@ -86,9 +86,15 @@ enum WiltedBackgroundService {
 @MainActor
 protocol WiltedBackgroundServiceClient {
     func status() -> WiltedBackgroundService.Status
+    var clockIsCurrent: Bool { get }
     func isEnabled(preferences: UserDefaults) -> Bool
     func setEnabled(_ enabled: Bool, preferences: UserDefaults) async throws -> WiltedBackgroundService.Status
     func openLoginItems()
+}
+
+@MainActor
+extension WiltedBackgroundServiceClient {
+    var clockIsCurrent: Bool { true }
 }
 
 @MainActor
@@ -96,8 +102,12 @@ struct WiltedSystemBackgroundServiceClient: WiltedBackgroundServiceClient {
     let libraryURL: URL
 
     func status() -> WiltedBackgroundService.Status { WiltedBackgroundService.status() }
+    var clockIsCurrent: Bool {
+        WiltedBackgroundClockStatus.isCurrent(in: libraryURL.deletingLastPathComponent())
+    }
     func isEnabled(preferences: UserDefaults) -> Bool {
         WiltedBackgroundService.isEnabled(preferences: preferences)
+            && clockIsCurrent
             && WiltedBackgroundReadiness.isCurrent(
                 in: libraryURL.deletingLastPathComponent(), libraryURL: libraryURL
             )
@@ -204,6 +214,9 @@ final class WiltedBackgroundSettingsController {
         }
         switch serviceStatus {
         case .enabled:
+            guard service.clockIsCurrent else {
+                return "Wilted’s current clock is not running. Turn After Quit off and on to reload its Login Item."
+            }
             guard isEnabled else {
                 return "Wilted couldn’t confirm that this library is ready for work after Quit. Reopen Wilted before relying on the schedule."
             }

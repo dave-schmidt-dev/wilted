@@ -62,7 +62,11 @@ extension WiltedMacModel {
             WorkTicketImportedDeferral(
                 subjectID: job.episodeID,
                 policySnapshot: try? encoder.encode(job.policySnapshot),
-                processingPolicy: try? encoder.encode(job.processingPolicy),
+                processingPolicy: job.processingPolicy.isOffPeak
+                    ? (job.admittedAt.flatMap {
+                        Self.encodeOffPeakProcessingPolicy(job.processingPolicy, admittedAt: $0)
+                    } ?? (try? encoder.encode(job.processingPolicy)))
+                    : try? encoder.encode(job.processingPolicy),
                 requestSequence: job.requestSequence, nextEligibleAt: job.notBefore.map(Timestamp.init)
             )
         }
@@ -202,6 +206,16 @@ extension WiltedMacModel {
                 // outside Keep, just like an original preference-only admission.
                 guard isKept || (snapshot != nil && processing?.isOffPeak == true) else { continue }
                 if let snapshot {
+                    if let processing, processing.isOffPeak {
+                        starts.append {
+                            guard self.canProjectRecoveredPreparation(ticket) else { return }
+                            self.adoptAdmittedPreparation(sequence: ticket.requestSequence, for: episode.id)
+                            self.parkAdmittedPreparation(
+                                episode, ticket: ticket, processing: processing, snapshot: snapshot
+                            )
+                        }
+                        continue
+                    }
                     // A saved admission without a processing window was already
                     // runnable, including explicit Prepare under current Manual.
                     let admittedProcessing = processing ?? .immediate
@@ -301,73 +315,20 @@ extension WiltedMacModel {
     func saveRecoveryDeferral(for id: String) async {
         guard let job = deferredAutomaticPreparations.first(where: { $0.episodeID == id }),
               let sequence = job.requestSequence,
-              let snapshot = try? JSONEncoder().encode(job.policySnapshot),
-              let processing = try? JSONEncoder().encode(job.processingPolicy) else { return }
+              let snapshot = try? JSONEncoder().encode(job.policySnapshot) else { return }
+        let processing: Data?
+        if job.processingPolicy.isOffPeak, let admittedAt = job.admittedAt {
+            processing = Self.encodeOffPeakProcessingPolicy(job.processingPolicy, admittedAt: admittedAt)
+        } else {
+            processing = try? JSONEncoder().encode(job.processingPolicy)
+        }
+        guard let processing else { return }
         if await recordQueuedPreparation(kind: .podcastPreparation, subjectID: id, sequence: sequence,
                                          policySnapshot: snapshot, processingPolicy: processing) {
             clearPreparationPreference(for: id, through: sequence)
         }
     }
 
-    /// Parks preparations their own run deferred while this process was
-    /// running (`deferRunningWorkTicket`), so the ticket-drain tick starts
-    /// each once its time passes without the owner pressing anything.
-    /// Bootstrap parks the ones found at launch through
-    /// `restorePendingPodcastPreparations`; this covers the rest.
-    ///
-    /// Idempotent: a ticket already parked or still running here is skipped.
-    /// A ticket whose request this process has since replaced (a newer
-    /// sequence held in memory and not yet saved) is stale and is skipped.
-    /// Queue fairness: a parked ticket keeps its original request sequence,
-    /// so other tickets prepare while it waits, and once its time passes the
-    /// gate orders it ahead of later requests; it never preempts a run.
-    func parkDeferredPreparationTickets() async {
-        guard !isClosingTemporaryState, let parkingStore = store else { return }
-        let tickets: [WorkTicket]
-        do {
-            tickets = try await parkingStore.deferredWorkTickets(kind: .podcastPreparation)
-                .sorted { $0.requestSequence < $1.requestSequence }
-        } catch {
-            Self.preparationRecoveryLog.warning("Deferred preparation read failed: \(String(describing: error), privacy: .public)")
-            return
-        }
-        for ticket in tickets {
-            guard !isClosingTemporaryState, store === parkingStore else { return }
-            let id = ticket.subjectID
-            guard ticket.nextEligibleAt != nil,
-                  !deferredAutomaticPreparations.contains(where: { $0.episodeID == id }),
-                  let itemID = try? ItemID(rawValue: id) else { continue }
-            // A later member of a serial recovery batch can still project
-            // completed audio while its forced replacement is pending.
-            guard (try? await parkingStore.requiresForcedRedownload(for: itemID)) == false,
-                  !isClosingTemporaryState, store === parkingStore,
-                  podcastPreparationTasks[id] == nil,
-                  canProjectRecoveredPreparation(ticket),
-                  !deferredAutomaticPreparations.contains(where: { $0.episodeID == id }),
-                  preparationRequestSequences[id].map({ $0 == ticket.requestSequence }) ?? true,
-                  podcastQueueIDs.contains(id), !hiddenEpisodeIDs.contains(id),
-                  let episode = episodes.first(where: { $0.id == id }),
-                  !episode.isAudiobook, episode.removalKind == nil, episode.retiredAt == nil,
-                  episode.downloadState == .completed, !episode.preparationState.isPrepared else { continue }
-            guard !automaticWorkIsHeld(id) else { continue }
-            let snapshot: PodcastPreparationPolicySnapshot
-            let processing: WiltedAutomationProcessingPolicy?
-            do {
-                guard let data = ticket.policySnapshot else { continue }
-                snapshot = try JSONDecoder().decode(PodcastPreparationPolicySnapshot.self, from: data)
-                processing = try ticket.processingPolicy.map {
-                    try JSONDecoder().decode(WiltedAutomationProcessingPolicy.self, from: $0)
-                }
-            } catch {
-                Self.preparationRecoveryLog.warning("Invalid deferred preparation policy: \(self.episodeLogContext(id, requestSequence: ticket.requestSequence, attempt: ticket.attemptCount), privacy: .public) error=\(String(describing: error), privacy: .public)")
-                continue
-            }
-            parkAdmittedPreparation(episode, ticket: ticket, processing: processing ?? .immediate, snapshot: snapshot)
-        }
-    }
-
-    /// The existing ticker owns both admission deadlines and original
-    /// off-peak windows, using the same saved policy.
     func parkAdmittedPreparation(
         _ episode: WiltedMacEpisode, ticket: WorkTicket,
         processing: WiltedAutomationProcessingPolicy, snapshot: PodcastPreparationPolicySnapshot
@@ -375,8 +336,12 @@ extension WiltedMacModel {
         guard !isWithdrawnDeferredPreparation(episode.id, sequence: ticket.requestSequence) else { return }
         adoptAdmittedPreparation(sequence: ticket.requestSequence, for: episode.id)
         deferredAutomaticPreparations.removeAll { $0.episodeID == episode.id }
+        let existingAdmission = Self.loadDeferredAutomaticPreparations(from: preferences).first {
+            $0.episodeID == episode.id && $0.requestSequence == ticket.requestSequence
+        }?.admittedAt
         deferredAutomaticPreparations.append(DeferredAutomaticPreparation(
             episodeID: episode.id, processingPolicy: processing, policySnapshot: snapshot,
+            admittedAt: Self.offPeakAdmissionTime(from: ticket.processingPolicy) ?? existingAdmission,
             notBefore: ticket.nextEligibleAt?.date, requestSequence: ticket.requestSequence,
             startupRetry: ticket.failureKind == WorkTicketStartupInterruption.interrupted.rawValue))
         preparationQueue.enter(WiltedMacWaitingPreparation(id: episode.id, title: episode.title, source: episode.feedTitle))
@@ -389,9 +354,131 @@ extension WiltedMacModel {
             stage = Self.preparationQueuedStage
         }
         updateEpisode(episode.id) { $0.preparationState = .preparing(stage: stage) }
+        if !processing.isOffPeak, let deadline = ticket.nextEligibleAt?.date {
+            scheduleNonOffPeakPreparationRetry(
+                subjectID: episode.id, requestSequence: ticket.requestSequence, notBefore: deadline
+            )
+        }
         // Same call as after `labellerWaiting`: republish the acknowledged generation's
         // waiting status so a queued/active line does not linger on the iPhone.
         librarySyncController?.requestPublish()
+    }
+
+    /// Arms one exact deferred non-Off-peak request. No other ticket is read or resumed.
+    func scheduleNonOffPeakPreparationRetry(
+        subjectID: String, requestSequence: Int, notBefore: Date
+    ) {
+        guard !isClosingTemporaryState, let store else { return }
+        preparationRetryTimers[subjectID]?.cancel()
+        preparationRetryTimers[subjectID] = Task { [weak self, weak store] in
+            let delay = max(0, notBefore.timeIntervalSinceNow)
+            if delay > 0 {
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.preparationRetryTimers[subjectID] = nil
+            guard let store, self.store === store else { return }
+            await self.resumeNonOffPeakPreparation(
+                subjectID: subjectID, requestSequence: requestSequence, notBefore: notBefore
+            )
+        }
+    }
+
+    /// Reads one admitted ticket after its run records a provider wait.
+    func scheduleNonOffPeakPreparationRetry(subjectID: String, requestSequence: Int) async {
+        guard !isClosingTemporaryState, let store,
+              let ticket = try? await store.workTicket(kind: .podcastPreparation, subjectID: subjectID),
+              ticket.requestSequence == requestSequence, ticket.state == .deferred,
+              let deadline = ticket.nextEligibleAt?.date else { return }
+        if let data = ticket.processingPolicy,
+           let policy = try? JSONDecoder().decode(WiltedAutomationProcessingPolicy.self, from: data),
+           policy.isOffPeak { return }
+        scheduleNonOffPeakPreparationRetry(
+            subjectID: subjectID, requestSequence: requestSequence, notBefore: deadline
+        )
+    }
+
+    /// Revalidates one retry's ticket, policy, owner, input and feed before dispatch.
+    private func resumeNonOffPeakPreparation(
+        subjectID: String, requestSequence: Int, notBefore: Date
+    ) async {
+        guard !isClosingTemporaryState, let store,
+              !isWithdrawnDeferredPreparation(subjectID, sequence: requestSequence),
+              preparationRequestSequences[subjectID].map({ $0 <= requestSequence }) ?? true,
+              canDispatchScheduledPreparation(subjectID), !hiddenEpisodeIDs.contains(subjectID),
+              podcastPreparationTasks[subjectID] == nil,
+              let episode = episodes.first(where: { $0.id == subjectID }),
+              !episode.isAudiobook, !episode.preparationState.isPrepared,
+              let itemID = try? ItemID(rawValue: subjectID) else { return }
+        let now = Date()
+        guard now >= notBefore,
+              let ticket = try? await store.workTicket(kind: .podcastPreparation, subjectID: subjectID),
+              ticket.requestSequence == requestSequence, ticket.state == .deferred,
+              let recordedDeadline = ticket.nextEligibleAt?.date,
+              abs(recordedDeadline.timeIntervalSince(notBefore)) < 0.001,
+              recordedDeadline <= now,
+              canProjectRecoveredPreparation(ticket),
+              let policySnapshotData = ticket.policySnapshot,
+              let snapshot = try? JSONDecoder().decode(
+                PodcastPreparationPolicySnapshot.self, from: policySnapshotData
+              ) else { return }
+
+        let processing: WiltedAutomationProcessingPolicy
+        if let data = ticket.processingPolicy {
+            guard let decoded = try? JSONDecoder().decode(WiltedAutomationProcessingPolicy.self, from: data),
+                  !decoded.isOffPeak,
+                  WiltedAutomationCoordinator.preparationPlan(processingPolicy: decoded, at: now) == .prepareNow else {
+                return
+            }
+            processing = decoded
+        } else {
+            processing = .immediate
+        }
+        var orderedQueueIDs: [String] = []
+        do {
+            guard let record = try await store.podcastEpisode(for: itemID) else { return }
+            let feedID = record.feedID
+            guard let subscription = try await store.subscription(for: feedID), subscription.enabled,
+                  try await store.removalKind(for: itemID) == nil,
+                  try await store.cloudPreparationImportState(for: itemID) == .none,
+                  try await store.requiresForcedRedownload(for: itemID) == false,
+                  let download = try await store.download(for: itemID), download.status == .completed,
+                  let audioURL = download.localURL,
+                  FileManager.default.fileExists(atPath: audioURL.path) else { return }
+            let queue = try await store.podcastQueueState()
+            guard queue.episodeIDs.contains(itemID),
+                  let held = await refreshPossibleDuplicateHolds(from: store), !held.contains(subjectID),
+                  !EpisodeAdmissionService.suppressesAutomaticPreparation(
+                    try await store.feedAutomationPolicy(for: feedID)
+                  ), let contentHash = download.contentHash, !contentHash.isEmpty else { return }
+            orderedQueueIDs = queue.episodeIDs.map(\.rawValue)
+            try await store.requirePodcastEpisodeLocalAdmission(episodeID: itemID)
+            guard try await backgroundInputIsUnprepared(
+                itemID, contentHash: contentHash, ticket: ticket, in: store
+            ) else { return }
+        } catch {
+            return
+        }
+        guard !isClosingTemporaryState, self.store === store,
+              !isWithdrawnDeferredPreparation(subjectID, sequence: requestSequence),
+              canDispatchScheduledPreparation(subjectID), !hiddenEpisodeIDs.contains(subjectID),
+              podcastPreparationTasks[subjectID] == nil,
+              let current = try? await store.workTicket(kind: .podcastPreparation, subjectID: subjectID),
+              current.requestSequence == requestSequence, current.state == .deferred,
+              current.attemptCount == ticket.attemptCount,
+              let currentDeadline = current.nextEligibleAt?.date,
+              abs(currentDeadline.timeIntervalSince(notBefore)) < 0.001,
+              current.processingPolicy == ticket.processingPolicy,
+              current.policySnapshot == ticket.policySnapshot else { return }
+
+        podcastQueueIDs = orderedQueueIDs
+        adoptAdmittedPreparation(sequence: requestSequence, for: subjectID)
+        if prepareEpisode(
+            episode, policySnapshot: snapshot, automatic: true,
+            processingPolicy: processing, at: now
+        ) {
+            removeDeferredAutomaticPreparation(subjectID, leaveQueue: false, preservePreference: true)
+        }
     }
 
     private func canProjectRecoveredPreparation(_ ticket: WorkTicket) -> Bool {

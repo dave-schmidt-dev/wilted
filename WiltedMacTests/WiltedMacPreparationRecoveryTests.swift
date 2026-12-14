@@ -221,30 +221,42 @@ final class WiltedMacPreparationRecoveryTests: XCTestCase {
         XCTAssertEqual(model.deferredAutomaticPreparations.filter { $0.episodeID == id }.count, 1)
     }
 
-    func testFutureOffPeakDeadlineStaysProjectedAndTickerHonorsDeadlineAndWindow() async throws {
-        let now = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2035, month: 1, day: 15, hour: 4, minute: 30)))
-        let hour = Calendar.current.component(.hour, from: now)
-        // Current hour is eligible; the following hour is outside this window.
+    func testFutureOffPeakDeadlineWaitsForTheNextOpeningAfterItIsDue() async throws {
+        let firstOpening = try XCTUnwrap(Calendar.current.date(
+            from: DateComponents(year: 2035, month: 1, day: 15, hour: 4, minute: 0)))
         let window = try XCTUnwrap(WiltedAutomationOffPeakWindow(
-            start: WiltedAutomationLocalTime(hour: hour, minute: 0)!,
-            end: WiltedAutomationLocalTime(hour: (hour + 1) % 24, minute: 0)!))
+            start: WiltedAutomationLocalTime(hour: 4, minute: 0)!,
+            end: WiltedAutomationLocalTime(hour: 5, minute: 0)!))
         let policy = WiltedAutomationProcessingPolicy.offPeak(window)
-        let deadline = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 1, to: now))
+        let admittedAt = try XCTUnwrap(Calendar.current.date(
+            from: DateComponents(year: 2035, month: 1, day: 15, hour: 3, minute: 0)))
+        let processing = try XCTUnwrap(WiltedMacModel.encodeOffPeakProcessingPolicy(policy, admittedAt: admittedAt))
+        let deadline = try XCTUnwrap(Calendar.current.date(
+            from: DateComponents(year: 2035, month: 1, day: 16, hour: 4, minute: 30)))
         let (model, store, ids) = try await fixture([Job(name: "future-offpeak", sequence: 13,
-            state: .deferred, processing: JSONEncoder().encode(policy), nextEligible: Timestamp(deadline))])
+            state: .deferred, processing: processing, nextEligible: Timestamp(deadline))])
         let id = ids["future-offpeak"]!
+        model.stopAutomationTicker()
+        model.setAutomationSettings(WiltedAutomationSettings(refreshPolicy: .manual, downloadPolicy: .manual,
+            processingPolicy: policy, transcriptPolicy: .alwaysTranscribe, removeAds: true))
         XCTAssertTrue(model.isDeferredForOffPeak(id))
         XCTAssertEqual(model.preparationQueue.entries.map(\.id), [id])
         XCTAssertEqual(model.deferredAutomaticPreparations.first?.notBefore, deadline)
         XCTAssertEqual(model.deferredAutomaticPreparations.first?.processingPolicy, policy)
         XCTAssertEqual(model.preparationRequestSequences[id], 13)
-        model.startEligibleAutomaticPreparations(at: now)
-        XCTAssertNil(model.podcastPreparationTasks[id], "An open window cannot bypass the saved deadline")
-        let outsideWindow = Calendar.current.date(bySettingHour: (hour + 1) % 24, minute: 30, second: 0,
-            of: Calendar.current.date(byAdding: .day, value: 1, to: deadline)!)!
-        model.startEligibleAutomaticPreparations(at: outsideWindow)
-        XCTAssertNil(model.podcastPreparationTasks[id], "Passing the deadline cannot bypass the original window")
-        model.startEligibleAutomaticPreparations(at: Calendar.current.date(byAdding: .day, value: 1, to: deadline)!)
+        try await model.runOffPeakOpening(firstOpening, session: nil, now: { firstOpening })
+        XCTAssertNil(model.podcastPreparationTasks[id], "The deadline after the opening leaves this day's batch empty")
+        model.startEligibleAutomaticPreparations(at: deadline)
+        XCTAssertNil(model.podcastPreparationTasks[id], "A generic retry cannot start Off-peak work at its deadline")
+
+        let secondOpening = try XCTUnwrap(Calendar.current.date(
+            from: DateComponents(year: 2035, month: 1, day: 16, hour: 4, minute: 0)))
+        try await model.runOffPeakOpening(secondOpening, session: nil, now: { secondOpening })
+        XCTAssertNil(model.podcastPreparationTasks[id], "The queue snapshot is taken before the 04:30 deadline")
+
+        let thirdOpening = try XCTUnwrap(Calendar.current.date(
+            from: DateComponents(year: 2035, month: 1, day: 17, hour: 4, minute: 0)))
+        try await model.runOffPeakOpening(thirdOpening, session: nil, now: { thirdOpening })
         XCTAssertNotNil(model.podcastPreparationTasks[id])
         XCTAssertFalse(model.isDeferredForOffPeak(id))
         let ticket = try await store.workTicket(kind: .podcastPreparation, subjectID: id)
@@ -429,7 +441,6 @@ final class WiltedMacPreparationRecoveryTests: XCTestCase {
         let processing = WiltedAutomationProcessingPolicy.offPeak(window)
         let (model, store, ids) = try await fixture([Job(name: "reset-older-ticket", sequence: 24, state: .failed)])
         model.stopAutomationTicker()
-        model.stopTicketDrainTicker()
         let id = try XCTUnwrap(ids["reset-older-ticket"])
         let previous = try await store.workTicket(kind: .podcastPreparation, subjectID: id)
         let settled = try XCTUnwrap(previous)

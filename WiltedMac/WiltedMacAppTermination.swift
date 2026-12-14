@@ -331,16 +331,19 @@ final class WiltedMacAppDelegate: NSObject, NSApplicationDelegate {
     /// quitting must never wait on the owner's library.
     static var termination: WiltedMacTerminationCoordinator?
     static var windowLifecycleTrace: WiltedMacTerminationJournal?
+    static weak var scheduleModel: WiltedMacModel?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.recordWindowLifecycle("did-finish-launch")
         Self.scheduleWindowLifecycleSnapshot("did-finish-launch-plus-1s", after: 1)
         Self.scheduleWindowLifecycleSnapshot("did-finish-launch-plus-5s", after: 5)
+        Self.scheduleModel?.startDailyScheduleClock()
         Self.onLaunch?()
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
         Self.recordWindowLifecycle("did-become-active")
+        Self.scheduleModel?.dailyScheduleDidBecomeActive()
     }
 
     private static func recordWindowLifecycle(_ event: String) {
@@ -450,7 +453,8 @@ extension WiltedMacModel {
     /// with their errors surfaced. A failure here cancels the quit.
     func flushPlaybackForTermination() async throws {
         stopAutomationTicker()
-        stopTicketDrainTicker()
+        stopArrivalFlagRetryTicker()
+        stopDailyScheduleClock()
         cancelSeamMarker()
 #if canImport(WiltedProducer)
         guard let playback else { return }
@@ -475,6 +479,7 @@ extension WiltedMacAppDelegate {
     /// delegate answers `terminateNow` and the test host is never held open.
     /// A fixture launch with a journal records instead of showing an alert.
     static func installTermination(for model: WiltedMacModel, arguments: [String], hostsTests: Bool) {
+        scheduleModel = hostsTests ? nil : model
         guard !hostsTests else { return }
         // A fixture session installs again for each fixture it switches to;
         // nothing from the previous fixture's quit path may survive that.

@@ -42,6 +42,7 @@ bundle_id='com.zerodelta.wilted.mac'
 product='Wilted'
 legacy_app_name='WiltedMac.app'
 app_name="$product.app"
+target="$destination_dir/$app_name"
 build_cache="$repo_root/scripts/build-with-cache.py"
 derived=''
 build_log="$repo_root/.logs/install-mac-app.log"
@@ -53,7 +54,7 @@ status() { printf '%s\n' "$*" >&2; }
 
 wilted_refresh_running_pids() {
   local query_status
-  if running_pids="$(wilted_running_bundle_pids "$bundle_id")"; then
+  if running_pids="$(wilted_running_bundle_pids "$bundle_id" "$target")"; then
     return 0
   else
     query_status=$?
@@ -68,14 +69,14 @@ wilted_refresh_running_pids() {
 
 wilted_require_gui_signal_target() {
   local pid="$1" phase="$2" verify_status
-  if wilted_verify_gui_process_retry "$pid" "$bundle_id"; then
+  if wilted_verify_gui_process_retry "$pid" "$bundle_id" "" "$target"; then
     return 0
   else
     verify_status=$?
   fi
   if (( verify_status == 3 )); then
     status 'install.error a background helper tick is still visible after retries; no signal was sent, wait for it to finish and retry'
-  elif (( verify_status == 2 )); then
+  elif (( verify_status == 2 || verify_status == 4 )); then
     status "install.error a Wilted process changed before $phase; no signal was sent, retry after it exits"
   else
     status "install.error a Wilted process exited before $phase; no signal was sent, retry the install"
@@ -125,15 +126,20 @@ wilted_refuse_active_preparation() {
 # taken to be its host, and the install waits for the run instead. With no test
 # running, a leftover copy is quit with the rest (the 2026-09-01 stale build).
 wilted_refuse_live_test_host() {
-  local pid path app
+  local pid path app canonical_app canonical_target canonical_legacy
   command -v pgrep >/dev/null 2>&1 || return 0
   pgrep -f 'xcodebuild.*[[:space:]](test|test-without-building)([[:space:]]|$)' >/dev/null 2>&1 || return 0
+  canonical_target="$(wilted_canonical_bundle_path "$target" 2>/dev/null || true)"
+  canonical_legacy="$(wilted_canonical_bundle_path "$destination_dir/$legacy_app_name" 2>/dev/null || true)"
   while read -r pid path; do
     [[ -n "$pid" && "$path" == *.app/Contents/MacOS/* ]] || continue
     app="${path%%.app/Contents/MacOS/*}.app"
     [[ "$(wilted_bundle_identifier "$app")" == "$bundle_id" ]] || continue
-    [[ "$app" == "$destination_dir/$app_name" ]] && continue
+    [[ "$app" == "$target" ]] && continue
     [[ "$app" == "$destination_dir/$legacy_app_name" ]] && continue
+    canonical_app="$(wilted_canonical_bundle_path "$app" 2>/dev/null || true)"
+    [[ -n "$canonical_app" && "$canonical_app" == "$canonical_target" ]] && continue
+    [[ -n "$canonical_app" && "$canonical_app" == "$canonical_legacy" ]] && continue
     status "install.error a test run is using a test copy of Wilted (pid $pid); retry after it ends"
     return 1
   done < <(ps -axo pid=,comm= 2>/dev/null || true)
@@ -205,12 +211,13 @@ entitlements="$(codesign --display --entitlements :- "$app" 2>/dev/null || true)
   { status 'install.error built app has no embedded provisioning profile'; exit 1; }
 status "install.audit configuration=$configuration entitlement=$container profile=embedded"
 
-target="$destination_dir/$app_name"
 if [[ -e "$target" ]]; then
   existing_id="$(wilted_bundle_identifier "$target")"
   [[ "$existing_id" == "$bundle_id" ]] ||
     { status "install.error $target exists and is not $bundle_id; refusing to replace it"; exit 1; }
-  if wilted_has_background_agent "$target" && ! wilted_background_agent_contract_valid "$app"; then
+fi
+if { [[ -e "$target" ]] && wilted_has_background_agent "$target"; } || wilted_has_background_agent "$app"; then
+  if ! wilted_background_agent_contract_valid "$app"; then
     status 'install.error built app is missing the installed background worker contract; the current app was left in place'
     exit 1
   fi
@@ -273,7 +280,7 @@ if (( ${#running[@]} > 0 )); then
   # empty, otherwise the old binary outlives the bundle it was loaded from and
   # keeps running while believing itself current.
   wait_status=0
-  wilted_wait_for_bundle_exit "$bundle_id" 5 || wait_status=$?
+  wilted_wait_for_bundle_exit "$bundle_id" 5 "$target" || wait_status=$?
   if (( wait_status == 3 )); then
     status 'install.error a background helper tick is still visible after retries; no signal was sent, wait for it to finish and retry'
     exit 1
@@ -289,7 +296,7 @@ if (( ${#running[@]} > 0 )); then
     done <<<"$running_pids"
 
     wait_status=0
-    wilted_wait_for_bundle_exit "$bundle_id" 5 || wait_status=$?
+    wilted_wait_for_bundle_exit "$bundle_id" 5 "$target" || wait_status=$?
     if (( wait_status == 3 )); then
       status 'install.error a background helper tick is still visible after retries; no further signal was sent, wait for it to finish and retry'
       exit 1
@@ -304,7 +311,7 @@ if (( ${#running[@]} > 0 )); then
         kill -KILL "$pid" 2>/dev/null || true
       done <<<"$running_pids"
       wait_status=0
-      wilted_wait_for_bundle_exit "$bundle_id" 3 || wait_status=$?
+      wilted_wait_for_bundle_exit "$bundle_id" 3 "$target" || wait_status=$?
       if (( wait_status == 3 )); then
         status 'install.error a background helper tick is still visible after retries; no further signal was sent, wait for it to finish and retry'
         exit 1

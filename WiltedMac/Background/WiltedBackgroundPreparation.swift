@@ -8,7 +8,12 @@ struct WiltedBackgroundPreparationCandidate {
     let ticket: WorkTicket
     let episode: WiltedMacEpisode
     let policy: PodcastPreparationPolicySnapshot
+    let policyData: Data
     let processing: WiltedAutomationProcessingPolicy
+    let processingPolicyData: Data
+    let admittedAt: Date
+    let member: WiltedOffPeakBatch.Member
+    let opening: Date
 }
 
 private enum WiltedBackgroundWorkerResult {
@@ -17,30 +22,7 @@ private enum WiltedBackgroundWorkerResult {
 }
 
 extension WiltedMacModel {
-    /// Executes only durable, already admitted podcast preparations. This
-    /// path projects candidate rows from the open store without running the
-    /// foreground bootstrap, library reload, playback, or automatic intake.
-    func runBackgroundPreparations(
-        session: WiltedBackgroundSession, now: @escaping @MainActor () -> Date
-    ) async throws {
-        guard !session.shouldYield, let store else { return }
-        let admissions = try await savedBackgroundPreparationCandidates(in: store, session: session, now: now())
-        guard !admissions.isEmpty, !session.shouldYield else { return }
-        configurePreparationPipeline(store, background: true)
-        guard let pipeline = podcastPreparationPipeline else { return }
-
-        // Project each due episode once. The store and time are checked again
-        // at dispatch, after any wait behind earlier episodes.
-        episodes = admissions.map(\.episode)
-        for candidate in admissions {
-            guard !session.shouldYield else { return }
-            try await runBackgroundPreparation(
-                candidate, pipeline: pipeline, store: store, session: session, now: now
-            )
-        }
-    }
-
-    private func runBackgroundPreparation(
+    func runBackgroundPreparation(
         _ candidate: WiltedBackgroundPreparationCandidate,
         pipeline: PodcastPreparationPipeline,
         store: LocalLibraryStore,
@@ -50,23 +32,24 @@ extension WiltedMacModel {
         let episode = candidate.episode
         let ticket = candidate.ticket
         let sequence = ticket.requestSequence
-        let expectedAttempt = ticket.attemptCount + 1
+        let expectedAttempt = candidate.member.attemptCount + 1
         let event = WiltedBackgroundHistory.Event(
             kind: .episode, title: episode.title, startedAt: now(), outcome: .running, afterQuit: true
         )
         guard !session.shouldYield,
               !hasDeferredPreparationWithdrawal(episode.id, sequence: sequence),
               !automaticWorkIsHeld(episode.id),
-              await backgroundCandidateIsCurrent(candidate, store: store, at: now()),
-              WiltedAutomationCoordinator.preparationPlan(
-                  processingPolicy: candidate.processing, at: now()
-              ) == .prepareNow else { return }
+              await backgroundCandidateIsCurrent(candidate, store: store, at: now()) else { return }
         try session.begin(event, episodeID: episode.id, sequence: sequence, attempt: expectedAttempt)
         let claimed: WorkTicket?
         do {
-            claimed = try await store.beginBackgroundPodcastPreparation(
+            claimed = try await store.beginOffPeakPodcastPreparation(
                 subjectID: episode.id, requestSequence: sequence,
-                expectedAttemptCount: expectedAttempt, at: Timestamp(now())
+                expectedAttemptCount: expectedAttempt, opening: candidate.opening,
+                contentHash: candidate.member.contentHash,
+                policySnapshot: candidate.policyData,
+                processingPolicy: candidate.processingPolicyData,
+                admittedAt: candidate.admittedAt, foreground: false, at: Timestamp(now())
             )
         } catch {
             try session.finish(terminal(event, .failed, reason: .changedOwner, at: now()))
@@ -140,6 +123,9 @@ extension WiltedMacModel {
         store: LocalLibraryStore,
         at now: Date
     ) async -> Bool {
+        guard case let .offPeak(currentWindow) = Self.loadAutomationSettings(from: preferences).processingPolicy else {
+            return false
+        }
         guard let itemID = try? ItemID(rawValue: candidate.ticket.subjectID),
               !hasDeferredPreparationWithdrawal(candidate.ticket.subjectID, sequence: candidate.ticket.requestSequence) else {
             return false
@@ -150,10 +136,11 @@ extension WiltedMacModel {
             ), current.requestSequence == candidate.ticket.requestSequence,
                current.attemptCount == candidate.ticket.attemptCount,
                current.state == .pending || current.state == .deferred,
-               current.nextEligibleAt.map({ $0.date <= now }) ?? true,
+               current.requestedAt.date <= candidate.opening,
+               current.nextEligibleAt.map({ $0.date <= candidate.opening }) ?? true,
                current.policySnapshot == candidate.ticket.policySnapshot,
                current.processingPolicy == candidate.ticket.processingPolicy,
-               WiltedAutomationCoordinator.preparationPlan(processingPolicy: candidate.processing, at: now) == .prepareNow else {
+               openingIsCurrent(candidate.opening, window: currentWindow, at: now) else {
                 return false
             }
             guard let episode = try await store.podcastEpisode(for: itemID),
@@ -162,9 +149,11 @@ extension WiltedMacModel {
                   try await store.cloudPreparationImportState(for: itemID) == .none,
                   try await store.requiresForcedRedownload(for: itemID) == false,
                   let download = try await store.download(for: itemID), download.status == .completed,
+                  download.updatedAt.date <= candidate.opening,
                   let audioURL = download.localURL,
                   FileManager.default.fileExists(atPath: audioURL.path),
-                  let contentHash = download.contentHash, !contentHash.isEmpty else { return false }
+                  let contentHash = download.contentHash,
+                  contentHash == candidate.member.contentHash else { return false }
             let heldIDs = try await store.podcastEpisodeIdentityReviewHeldIDs()
             guard !heldIDs.contains(itemID) else { return false }
             guard try await backgroundInputIsUnprepared(

@@ -7,15 +7,33 @@ final class BackgroundWorkTicketTests: XCTestCase {
     func testClaimChecksExpectedAttemptBeforeIncrementingAndRejectsDuplicatePass() async throws {
         let fixture = try await makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let snapshot = Data("fixture policy".utf8)
+        let policy = try JSONSerialization.data(withJSONObject: [
+            "kind": "offPeak", "admittedAt": fixture.now.date.timeIntervalSince1970,
+            "window": ["start": ["hour": 1, "minute": 30], "end": ["hour": 5, "minute": 30]]
+        ])
         let ticket = try await fixture.store.issueWorkTicket(
             kind: .podcastPreparation, subjectID: fixture.episodeID.rawValue,
+            policySnapshot: snapshot, processingPolicy: policy,
             requestedAt: fixture.now, requestSequence: 12
         )
 
-        let wrongAttempt = try await fixture.store.beginBackgroundPodcastPreparation(
-            subjectID: fixture.episodeID.rawValue, requestSequence: ticket.requestSequence,
-            expectedAttemptCount: 2, at: fixture.now
-        )
+        func claim(sequence: Int, attempt: Int, offset: TimeInterval = 0,
+                   hash: String = "sha256:" + String(repeating: "a", count: 64),
+                   foreground: Bool = false) async throws -> WorkTicket? {
+            try await fixture.store.beginOffPeakPodcastPreparation(
+                subjectID: fixture.episodeID.rawValue, requestSequence: sequence,
+                expectedAttemptCount: attempt, opening: fixture.now.date.addingTimeInterval(offset),
+                contentHash: hash, policySnapshot: snapshot, processingPolicy: policy,
+                admittedAt: fixture.now.date, foreground: foreground, at: fixture.now
+            )
+        }
+
+        let late = try await claim(sequence: ticket.requestSequence, attempt: 1, offset: -1)
+        let changed = try await claim(sequence: ticket.requestSequence, attempt: 1, hash: "another-download")
+        XCTAssertNil(late)
+        XCTAssertNil(changed)
+        let wrongAttempt = try await claim(sequence: ticket.requestSequence, attempt: 2)
         XCTAssertNil(wrongAttempt)
         let unchanged = try await fixture.store.workTicket(
             kind: .podcastPreparation, subjectID: fixture.episodeID.rawValue
@@ -23,23 +41,16 @@ final class BackgroundWorkTicketTests: XCTestCase {
         XCTAssertEqual(unchanged?.state, .pending)
         XCTAssertEqual(unchanged?.attemptCount, 0)
 
-        let wrongSequence = try await fixture.store.beginBackgroundPodcastPreparation(
-            subjectID: fixture.episodeID.rawValue, requestSequence: 11,
-            expectedAttemptCount: 1, at: fixture.now
-        )
+        let wrongSequence = try await claim(sequence: 11, attempt: 1)
         XCTAssertNil(wrongSequence)
 
-        let claimed = try await fixture.store.beginBackgroundPodcastPreparation(
-            subjectID: fixture.episodeID.rawValue, requestSequence: ticket.requestSequence,
-            expectedAttemptCount: 1, at: fixture.now
-        )
+        let claimed = try await claim(sequence: ticket.requestSequence, attempt: 1, foreground: true)
         XCTAssertEqual(claimed?.state, .running)
         XCTAssertEqual(claimed?.attemptCount, 1)
+        XCTAssertEqual(claimed?.failureKind, WorkTicketForegroundAttemptMarker.automaticOffPeak.rawValue)
+        XCTAssertEqual(claimed?.policySnapshot, snapshot)
 
-        let duplicatePass = try await fixture.store.beginBackgroundPodcastPreparation(
-            subjectID: fixture.episodeID.rawValue, requestSequence: ticket.requestSequence,
-            expectedAttemptCount: 1, at: fixture.now
-        )
+        let duplicatePass = try await claim(sequence: ticket.requestSequence, attempt: 1)
         XCTAssertNil(duplicatePass)
         let final = try await fixture.store.workTicket(
             kind: .podcastPreparation, subjectID: fixture.episodeID.rawValue

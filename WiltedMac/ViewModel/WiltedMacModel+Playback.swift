@@ -271,7 +271,8 @@ extension WiltedMacModel {
     /// that was gone.
     func pauseForQuit() {
         stopAutomationTicker()
-        stopTicketDrainTicker()
+        stopArrivalFlagRetryTicker()
+        stopDailyScheduleClock()
         cancelSeamMarker()
 #if canImport(WiltedProducer)
         guard let playback else { return }

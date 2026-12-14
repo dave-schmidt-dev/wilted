@@ -66,19 +66,16 @@ enum WiltedMorningReportState: Equatable, Sendable {
     }
 }
 
-/// Runs the schedule while the app is open and holds the state. Owned by the model through an
-/// associated object, so it ends with the model.
+/// Builds the scheduled report and owns its visible state. The shared daily
+/// schedule clock delivers automatic report events.
 @MainActor
 @Observable
 final class WiltedMorningReportController {
     typealias SyntheticBuilder = @MainActor (_ now: Date, _ coordinates: WiltedCoordinates?) async -> MorningReportOutcome
 
     static let lastRunPreferenceKey = "wilted.morningReport.lastRunDay"
-    static let tickSeconds: UInt64 = 60
-
     private(set) var state: WiltedMorningReportState = .idle
     @ObservationIgnored private weak var model: WiltedMacModel?
-    @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var running = false
     @ObservationIgnored var syntheticBuilder: SyntheticBuilder?
     @ObservationIgnored private let locationOverride: WiltedLocationProvider?
@@ -93,21 +90,10 @@ final class WiltedMorningReportController {
     }
 
     func start() {
-        guard loop == nil else { return }
-        try? refreshClaimOnTakeover()
-        loop = Task { [weak self] in
-            while !Task.isCancelled {
-                await self?.tick()
-                try? await Task.sleep(nanoseconds: Self.tickSeconds * 1_000_000_000)
-            }
-        }
+        model?.startDailyScheduleClock()
     }
 
-    func stop() { loop?.cancel(); loop = nil }
-
-    private func tick() async {
-        await runScheduledReport(session: nil, now: now())
-    }
+    func stop() { model?.stopDailyScheduleClock() }
 
     /// Applies the same durable daily claim in the GUI and helper processes.
     func runScheduledReport(session: WiltedBackgroundSession?, now scheduledNow: Date) async {
@@ -460,7 +446,7 @@ extension WiltedMacModel {
         return controller
     }
 
-    /// Starts the morning report schedule; called once the library store is open.
+    /// Compatibility entry point; the model owns one shared daily clock.
     func startMorningReportSchedule() { morningReport.start() }
 
     /// Runs only the due automatic report in the after-quit helper.

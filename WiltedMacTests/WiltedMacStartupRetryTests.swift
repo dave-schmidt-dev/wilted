@@ -14,7 +14,6 @@ extension WiltedMacPreparationRecoveryTests {
                 processing: processing, nextEligible: Timestamp(deadline)),
             Job(name: "waiting-stop", sequence: 42, processing: processing, nextEligible: Timestamp(deadline))
         ], runner: runner)
-        model.stopTicketDrainTicker()
         model.stopAutomationTicker()
         let episodeID = try XCTUnwrap(ids["episode-stop"])
         let waitingID = try XCTUnwrap(ids["waiting-stop"])
@@ -41,11 +40,8 @@ extension WiltedMacPreparationRecoveryTests {
         await model.close()
         relaunched.startStoreBootstrap()
         await relaunched.waitForStoreBootstrap()
-        relaunched.stopTicketDrainTicker()
         relaunched.stopAutomationTicker()
         let reopened = try XCTUnwrap(relaunched.store)
-        await relaunched.parkDeferredPreparationTickets()
-        relaunched.startEligibleAutomaticPreparations(at: deadline)
         for original in [beforeRelaunch, waitingBeforeRelaunch] {
             let ticket = try await startupTicket(original.subjectID, store: reopened)
             XCTAssertEqual(ticket.state, .cancelled)
@@ -65,7 +61,6 @@ extension WiltedMacPreparationRecoveryTests {
         let (model, store, ids) = try await fixture([
             Job(name: "prepare-after-stop", sequence: 43, state: .deferred, nextEligible: Timestamp(deadline))
         ], runner: runner)
-        model.stopTicketDrainTicker()
         model.stopAutomationTicker()
         let id = try XCTUnwrap(ids["prepare-after-stop"])
         let old = try await startupTicket(id, store: store)
@@ -122,9 +117,11 @@ extension WiltedMacPreparationRecoveryTests {
         XCTAssertTrue(WiltedMacModel.loadDeferredAutomaticPreparations(from: model.preferences).isEmpty)
     }
 
-    func testStartupInterruptionWaitsForTheSavedWindowAcrossRelaunchAndExhausts() async throws {
-        let first = try startupDate(day: 15, hour: 4, minute: 50)
+    func testStartupInterruptionWaitsForTheSavedOpeningAcrossRelaunchAndExhausts() async throws {
+        let firstRun = try startupDate(day: 15, hour: 4, minute: 50)
         let policy = try startupWindow()
+        let admission = Date(timeIntervalSince1970: 1_700_000_000)
+        let processing = try XCTUnwrap(WiltedMacModel.encodeOffPeakProcessingPolicy(policy, admittedAt: admission))
         let worker = wiltedTemporaryDirectory("startup-interruption-worker").appendingPathComponent("worker.sh")
         try """
             printf x >> "$0.launches"
@@ -137,21 +134,24 @@ extension WiltedMacPreparationRecoveryTests {
         let runner = SubprocessPodcastPipelineRunner(configuration: .init(
             interpreterURL: URL(fileURLWithPath: "/bin/sh"), workerURL: worker), retrySleep: { _ in })
         let (model, store, ids) = try await fixture([
-            Job(name: "scheduled", sequence: 10, state: .failed),
+            Job(name: "scheduled", sequence: 10, processing: processing),
             Job(name: "other", sequence: 11, state: .failed)
         ], holdGate: false, runner: runner)
-        model.stopTicketDrainTicker()
         model.stopAutomationTicker()
         setStartupPolicy(policy, model: model)
-        installStartupPipeline(model, store: store, runner: runner, now: first)
-        let id = ids["scheduled"]!
-        model.admitAutomaticPreparation(for: try episode(id, in: model), at: first)
+        installStartupPipeline(model, store: store, runner: runner, now: firstRun)
+        let id = try XCTUnwrap(ids["scheduled"])
+        let firstOpening = try opening(for: policy, at: firstRun)
+
+        try await model.runOffPeakOpening(firstOpening, session: nil, now: { firstRun })
         await model.waitForPodcastPreparationOperationsForTesting()
         let parked = try await startupTicket(id, store: store)
         XCTAssertEqual(parked.state, .deferred)
         XCTAssertEqual(parked.attemptCount, 1)
-        XCTAssertEqual(parked.nextEligibleAt, Timestamp(first.addingTimeInterval(900)))
+        XCTAssertEqual(parked.nextEligibleAt, Timestamp(firstRun.addingTimeInterval(900)))
         XCTAssertEqual(parked.failureKind, WorkTicketStartupInterruption.interrupted.rawValue)
+        let savedAdmission = try XCTUnwrap(WiltedMacModel.offPeakAdmissionTime(from: parked.processingPolicy))
+        XCTAssertLessThan(abs(savedAdmission.timeIntervalSince(admission)), 0.001)
         XCTAssertEqual(model.preparationQueue.entries.map(\.id), [id])
         XCTAssertEqual(try episode(id, in: model).preparationState,
                        .preparing(stage: WiltedMacModel.startupRetryStage))
@@ -163,6 +163,18 @@ extension WiltedMacPreparationRecoveryTests {
         XCTAssertEqual(journal.map(\.status.step), ["pipeline.start"])
         XCTAssertFalse(journal.contains { $0.status.terminal })
 
+        let launches = worker.appendingPathExtension("launches")
+        XCTAssertEqual(try Data(contentsOf: launches).count, 3)
+
+        // The retry is due after this window. Neither a generic retry call nor
+        // another signal for the sealed opening can run it today.
+        model.startEligibleAutomaticPreparations(at: firstRun.addingTimeInterval(900))
+        try await model.runOffPeakOpening(firstOpening, session: nil,
+            now: { firstRun.addingTimeInterval(540) })
+        let sameDayTicket = try await startupTicket(id, store: store)
+        XCTAssertEqual(sameDayTicket.attemptCount, 1)
+        XCTAssertEqual(try Data(contentsOf: launches).count, 3)
+
         let otherID = ids["other"]!
         model.prepareEpisode(try episode(otherID, in: model))
         await model.waitForPodcastPreparationOperationsForTesting()
@@ -170,7 +182,8 @@ extension WiltedMacPreparationRecoveryTests {
         XCTAssertEqual(other.attemptCount, 1, "a parked retry leaves the gate available")
         XCTAssertEqual(other.state, .failed, "explicit Prepare never parks")
 
-        setStartupPolicy(.manual, model: model, removeAds: true)
+
+        setStartupPolicy(.manual, model: model)
         let relaunched = WiltedMacModel(arguments: [], stateDirectoryOverride: model.libraryURL.deletingLastPathComponent(),
             podcastPipelineRunnerFactory: { runner }, preferences: model.preferences)
         addTeardownBlock { await relaunched.close() }
@@ -178,33 +191,32 @@ extension WiltedMacPreparationRecoveryTests {
         relaunched.startStoreBootstrap()
         await relaunched.waitForStoreBootstrap()
         relaunched.stopAutomationTicker()
-        relaunched.stopTicketDrainTicker()
         let reopened = try XCTUnwrap(relaunched.store)
+        XCTAssertTrue(relaunched.podcastPreparationTasks.isEmpty)
         let recovered = try await startupTicket(id, store: reopened)
         XCTAssertEqual(recovered, parked)
         let afterRestart = try await reopened.preparationJournal(for: requestID, attempt: attempt)
         XCTAssertFalse(afterRestart.contains { $0.status.terminal })
-        relaunched.startEligibleAutomaticPreparations(at: first)
-        relaunched.startEligibleAutomaticPreparations(at: first.addingTimeInterval(900))
-        XCTAssertNil(relaunched.podcastPreparationTasks[id], "Neither the open window nor the deadline alone suffices")
 
-        let second = try startupDate(day: 16, hour: 4, minute: 0)
-        installStartupPipeline(relaunched, store: reopened, runner: runner, now: second)
-        relaunched.startEligibleAutomaticPreparations(at: second)
-        relaunched.startEligibleAutomaticPreparations(at: second)
+        let secondOpening = try startupDate(day: 16, hour: 4, minute: 0)
+        try await relaunched.runOffPeakOpening(secondOpening, session: nil, now: { secondOpening })
+        XCTAssertNil(relaunched.podcastPreparationTasks[id], "Manual prevents an old alarm from starting a retry")
+        setStartupPolicy(policy, model: relaunched)
+        installStartupPipeline(relaunched, store: reopened, runner: runner, now: secondOpening)
+        try await relaunched.runOffPeakOpening(secondOpening, session: nil, now: { secondOpening })
         await relaunched.waitForPodcastPreparationOperationsForTesting()
-        let secondWait = try await startupTicket(id, store: reopened)
-        XCTAssertEqual(secondWait.state, .deferred)
-        XCTAssertEqual(secondWait.attemptCount, 2)
-        XCTAssertEqual(secondWait.nextEligibleAt, Timestamp(second.addingTimeInterval(3_600)))
-        XCTAssertEqual(secondWait.requestSequence, parked.requestSequence)
-        XCTAssertEqual(secondWait.policySnapshot, parked.policySnapshot)
-        XCTAssertEqual(secondWait.processingPolicy, parked.processingPolicy)
-        XCTAssertNil(secondWait.deferralCount)
+        let nextWait = try await startupTicket(id, store: reopened)
+        XCTAssertEqual(nextWait.state, .deferred)
+        XCTAssertEqual(nextWait.attemptCount, 2)
+        XCTAssertEqual(nextWait.requestSequence, parked.requestSequence)
+        XCTAssertEqual(nextWait.nextEligibleAt, Timestamp(secondOpening.addingTimeInterval(3_600)))
+        XCTAssertEqual(nextWait.policySnapshot, parked.policySnapshot)
+        XCTAssertEqual(nextWait.processingPolicy, parked.processingPolicy)
+        XCTAssertNil(nextWait.deferralCount)
 
         let third = try startupDate(day: 17, hour: 4, minute: 0)
         installStartupPipeline(relaunched, store: reopened, runner: runner, now: third)
-        relaunched.startEligibleAutomaticPreparations(at: third)
+        try await relaunched.runOffPeakOpening(third, session: nil, now: { third })
         await relaunched.waitForPodcastPreparationOperationsForTesting()
         let failed = try await startupTicket(id, store: reopened)
         XCTAssertEqual(failed.state, .failed)
@@ -212,8 +224,8 @@ extension WiltedMacPreparationRecoveryTests {
         XCTAssertEqual(failed.requestSequence, parked.requestSequence)
         XCTAssertEqual(relaunched.preparationFailureCauses[id], "Preparation worker could not start")
         XCTAssertFalse(relaunched.isDeferredForOffPeak(id))
-        let launches = try Data(contentsOf: worker.appendingPathExtension("launches"))
-        XCTAssertEqual(launches.count, 12, "three launches each for three scheduled runs and a manual run")
+        XCTAssertEqual(try Data(contentsOf: launches).count, 12,
+                       "three launches each for three scheduled runs and a manual run")
     }
 
     func testBootstrapPreferenceMustMatchBareReservationAndCannotBypassDeadline() async throws {
@@ -252,85 +264,100 @@ extension WiltedMacPreparationRecoveryTests {
         XCTAssertEqual(cancelled.state, .cancelled)
     }
 
-    func testStartupRetryAtAnInWindowDeadlineAndPrepareNowUsesFreshAuthority() async throws {
-        let first = try startupDate(day: 15, hour: 4, minute: 10)
+    func testStoppedStartupRetryIsNotRevivedByTheNextOpening() async throws {
+        let firstRun = try startupDate(day: 15, hour: 4, minute: 10)
+        let policy = try startupWindow()
+        let admission = Date(timeIntervalSince1970: 1_700_000_000)
+        let processing = try XCTUnwrap(WiltedMacModel.encodeOffPeakProcessingPolicy(policy, admittedAt: admission))
         let runner = RecoveryInterruptingRunner()
-        let (model, store, ids) = try await fixture(
-            [Job(name: "in-window", sequence: 10, state: .failed),
-             Job(name: "cancelled", sequence: 11, state: .failed),
-             Job(name: "held", sequence: 12, state: .failed)], holdGate: false, runner: runner)
-        model.stopTicketDrainTicker()
+        let (model, store, ids) = try await fixture([
+            Job(name: "stopped", sequence: 10, processing: processing)
+        ], holdGate: false, runner: runner)
         model.stopAutomationTicker()
-        setStartupPolicy(try startupWindow(), model: model)
+        setStartupPolicy(policy, model: model)
+        installStartupPipeline(model, store: store, runner: runner, now: firstRun)
+        let id = try XCTUnwrap(ids["stopped"])
+        let opening = try opening(for: policy, at: firstRun)
+
+        try await model.runOffPeakOpening(opening, session: nil, now: { firstRun })
+        await model.waitForPodcastPreparationOperationsForTesting()
+        let deferred = try await startupTicket(id, store: store)
+        XCTAssertEqual(deferred.state, .deferred)
+        XCTAssertEqual(deferred.attemptCount, 1)
+
+        model.cancelEpisodePreparation(try episode(id, in: model))
+        var cancelled = try await startupTicket(id, store: store)
+        for _ in 0..<100 where cancelled.state != .cancelled {
+            try await Task.sleep(for: .milliseconds(10))
+            cancelled = try await startupTicket(id, store: store)
+        }
+        XCTAssertEqual(cancelled.state, .cancelled)
+        let nextOpening = try startupDate(day: 16, hour: 4, minute: 0)
+        installStartupPipeline(model, store: store, runner: runner, now: nextOpening)
+        try await model.runOffPeakOpening(nextOpening, session: nil, now: { nextOpening })
+        await model.waitForPodcastPreparationOperationsForTesting()
+        let afterOpening = try await startupTicket(id, store: store)
+        XCTAssertEqual(afterOpening.state, .cancelled)
+        XCTAssertEqual(afterOpening.attemptCount, 1)
+        let starts = await runner.starts
+        XCTAssertEqual(starts, 1)
+    }
+
+    func testPrepareNowUsesANewManualRequestAndAFlagBlocksAutomaticRetry() async throws {
+        let first = try startupDate(day: 15, hour: 4, minute: 10)
+        let policy = try startupWindow()
+        let processing = try XCTUnwrap(WiltedMacModel.encodeOffPeakProcessingPolicy(
+            policy, admittedAt: first.addingTimeInterval(-3_600)
+        ))
+        let runner = RecoveryInterruptingRunner()
+        let (model, store, ids) = try await fixture([
+            Job(name: "in-window", sequence: 10, processing: processing),
+            Job(name: "held", sequence: 11, processing: processing)
+        ], holdGate: false, runner: runner)
+        setStartupPolicy(policy, model: model)
         installStartupPipeline(model, store: store, runner: runner, now: first)
-        let id = ids["in-window"]!
-        model.admitAutomaticPreparation(for: try episode(id, in: model), at: first)
+        let id = try XCTUnwrap(ids["in-window"])
+        let heldID = try XCTUnwrap(ids["held"])
+        let start = try opening(for: policy, at: first)
+        try await model.runOffPeakOpening(start, session: nil, now: { first })
         await model.waitForPodcastPreparationOperationsForTesting()
         let parked = try await startupTicket(id, store: store)
         XCTAssertEqual(parked.state, .deferred)
-        let deadline = first.addingTimeInterval(900)
-        installStartupPipeline(model, store: store, runner: runner, now: deadline)
-        model.startEligibleAutomaticPreparations(at: deadline.addingTimeInterval(-1))
-        XCTAssertTrue(model.podcastPreparationTasks.isEmpty)
-        model.startEligibleAutomaticPreparations(at: deadline)
-        model.startEligibleAutomaticPreparations(at: deadline)
-        await model.waitForPodcastPreparationOperationsForTesting()
-        let second = try await startupTicket(id, store: store)
-        XCTAssertEqual(second.attemptCount, 2)
-        XCTAssertEqual(second.requestSequence, parked.requestSequence)
-
         XCTAssertTrue(model.prepareDeferredEpisodeNow(try episode(id, in: model)))
         await model.waitForPodcastPreparationOperationsForTesting()
         let manual = try await startupTicket(id, store: store)
-        XCTAssertGreaterThan(manual.requestSequence, second.requestSequence)
+        XCTAssertGreaterThan(manual.requestSequence, parked.requestSequence)
         XCTAssertEqual(manual.state, .failed)
         XCTAssertEqual(manual.attemptCount, 1)
         XCTAssertNil(manual.processingPolicy)
         XCTAssertNil(manual.nextEligibleAt)
-
-        let cancelledID = ids["cancelled"]!
-        model.admitAutomaticPreparation(for: try episode(cancelledID, in: model), at: deadline)
-        await model.waitForPodcastPreparationOperationsForTesting()
-        XCTAssertTrue(model.isDeferredForOffPeak(cancelledID))
-        model.cancelEpisodePreparation(try episode(cancelledID, in: model))
-        XCTAssertFalse(model.isDeferredForOffPeak(cancelledID))
-        var cancelled = try await startupTicket(cancelledID, store: store)
-        for _ in 0..<100 where cancelled.state != .cancelled {
-            await Task.yield()
-            cancelled = try await startupTicket(cancelledID, store: store)
-        }
-        XCTAssertEqual(cancelled.state, .cancelled)
-        await model.parkDeferredPreparationTickets()
-        model.startEligibleAutomaticPreparations(at: try startupDate(day: 16, hour: 4, minute: 0))
-        XCTAssertNil(model.podcastPreparationTasks[cancelledID])
-        let workerStarts = await runner.starts
-        XCTAssertEqual(workerStarts, 4)
-
-        let heldID = try XCTUnwrap(ids["held"])
-        model.admitAutomaticPreparation(for: try episode(heldID, in: model), at: deadline)
-        await model.waitForPodcastPreparationOperationsForTesting()
         XCTAssertEqual(try episode(heldID, in: model).preparationState, .preparing(stage: WiltedMacModel.startupRetryStage))
         model.possibleDuplicateHeldIDs = [heldID]
-        model.startEligibleAutomaticPreparations(at: deadline.addingTimeInterval(900))
+        model.admitAutomaticPreparation(for: try episode(heldID, in: model), at: first.addingTimeInterval(900))
         XCTAssertNil(model.podcastPreparationTasks[heldID])
         XCTAssertFalse(model.deferredAutomaticPreparations.contains { $0.episodeID == heldID })
         XCTAssertFalse(model.preparationQueue.entries.contains { $0.id == heldID })
         XCTAssertEqual(try episode(heldID, in: model).preparationState, .notPrepared)
+        let starts = await runner.starts
+        XCTAssertEqual(starts, 3)
     }
 
-    func testStartupRetrySucceedsAtTheFirstEligibleOffPeakTick() async throws {
+    func testStartupRetrySucceedsAtTheNextEligibleDailyOpening() async throws {
         let first = try startupDate(day: 15, hour: 4, minute: 10)
         let retryAt = first.addingTimeInterval(900)
         let runner = RecoveryRetrySuccessRunner()
-        let (model, store, ids) = try await fixture(
-            [Job(name: "retry-success", sequence: 10, state: .failed)], holdGate: false, runner: runner)
-        let id = try XCTUnwrap(ids["retry-success"])
-        model.stopTicketDrainTicker()
-        model.stopAutomationTicker()
         let policy = try startupWindow()
+        let admittedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        let processing = try XCTUnwrap(WiltedMacModel.encodeOffPeakProcessingPolicy(policy, admittedAt: admittedAt))
+        let (model, store, ids) = try await fixture([
+            Job(name: "retry-success", sequence: 10, processing: processing)
+        ], holdGate: false, runner: runner)
+        let id = try XCTUnwrap(ids["retry-success"])
+        model.stopAutomationTicker()
         setStartupPolicy(policy, model: model)
         installStartupPipeline(model, store: store, runner: runner, now: first)
-        model.admitAutomaticPreparation(for: try episode(id, in: model), at: first)
+        let opening = try opening(for: policy, at: first)
+        try await model.runOffPeakOpening(opening, session: nil, now: { first })
         await model.waitForPodcastPreparationOperationsForTesting()
 
         let parked = try await startupTicket(id, store: store)
@@ -343,15 +370,18 @@ extension WiltedMacPreparationRecoveryTests {
         XCTAssertTrue(model.isDeferredForOffPeak(id))
         XCTAssertNotNil(model.startupRetryHelp(for: id))
 
-        setStartupPolicy(.manual, model: model)
-        installStartupPipeline(model, store: store, runner: runner, now: retryAt)
-        model.startEligibleAutomaticPreparations(at: retryAt.addingTimeInterval(-1))
+        // The deadline falls inside the current window, but this opening has
+        // already been checked and sealed.
+        model.startEligibleAutomaticPreparations(at: retryAt)
+        try await model.runOffPeakOpening(opening, session: nil,
+            now: { first.addingTimeInterval(1_200) })
+        let startsBeforeNextDay = await runner.starts
+        XCTAssertEqual(startsBeforeNextDay, 1)
         XCTAssertNil(model.podcastPreparationTasks[id])
-        let startsBeforeDeadline = await runner.starts
-        XCTAssertEqual(startsBeforeDeadline, 1)
-        model.startEligibleAutomaticPreparations(at: retryAt)
-        XCTAssertNotNil(model.podcastPreparationTasks[id])
-        model.startEligibleAutomaticPreparations(at: retryAt)
+
+        let nextOpening = try startupDate(day: 16, hour: 4, minute: 0)
+        installStartupPipeline(model, store: store, runner: runner, now: nextOpening)
+        try await model.runOffPeakOpening(nextOpening, session: nil, now: { nextOpening })
         await model.waitForPodcastPreparationOperationsForTesting()
 
         let succeeded = try await startupTicket(id, store: store)
@@ -365,7 +395,7 @@ extension WiltedMacPreparationRecoveryTests {
         XCTAssertNil(model.startupRetryHelp(for: id))
         XCTAssertTrue(model.preparationQueue.entries.isEmpty)
 
-        model.startEligibleAutomaticPreparations(at: try startupDate(day: 16, hour: 4, minute: 0))
+        model.startEligibleAutomaticPreparations(at: nextOpening)
         XCTAssertNil(model.podcastPreparationTasks[id])
         await model.waitForPodcastPreparationOperationsForTesting()
         let starts = await runner.starts
@@ -393,6 +423,13 @@ extension WiltedMacPreparationRecoveryTests {
     private func startupDate(day: Int, hour: Int, minute: Int) throws -> Date {
         try XCTUnwrap(Calendar.current.date(from: DateComponents(
             year: 2035, month: 1, day: day, hour: hour, minute: minute)))
+    }
+
+    private func opening(
+        for policy: WiltedAutomationProcessingPolicy, at date: Date
+    ) throws -> Date {
+        guard case let .offPeak(window) = policy else { throw XCTSkip("Fixture needs Off-peak policy") }
+        return try XCTUnwrap(WiltedOffPeakSchedule.currentOpening(for: window, at: date))
     }
 
     private func episode(_ id: String, in model: WiltedMacModel) throws -> WiltedMacEpisode {

@@ -8,7 +8,7 @@ import WiltedProducer
 
 @MainActor
 final class WiltedBackgroundProcessTests: XCTestCase {
-    func testBuiltBundleShipsOneShotAgentWithExactExecutableArguments() throws {
+    func testBuiltBundleShipsClockAgentWithExactExecutableArguments() throws {
         let bundle = Bundle.main
         let executable = try XCTUnwrap(bundle.executableURL)
         let info = try XCTUnwrap(bundle.infoDictionary)
@@ -25,8 +25,10 @@ final class WiltedBackgroundProcessTests: XCTestCase {
         ) as? [String: Any])
         XCTAssertEqual(agent["Label"] as? String, "com.zerodelta.wilted.mac.background")
         XCTAssertEqual(agent["BundleProgram"] as? String, "Contents/MacOS/Wilted")
-        XCTAssertEqual(agent["ProgramArguments"] as? [String], ["Wilted", WiltedBackgroundRuntime.argument])
-        XCTAssertEqual(agent["StartInterval"] as? Int, 60)
+        XCTAssertEqual(agent["ProgramArguments"] as? [String], ["Wilted", WiltedBackgroundClock.argument])
+        XCTAssertEqual(agent["StartInterval"] as? Int, nil)
+        XCTAssertEqual(agent["RunAtLoad"] as? Bool, true)
+        XCTAssertEqual(agent["KeepAlive"] as? Bool, true)
         XCTAssertEqual(agent["ProcessType"] as? String, "Interactive")
         XCTAssertEqual(agent["LowPriorityIO"] as? Bool, true)
     }
@@ -34,10 +36,18 @@ final class WiltedBackgroundProcessTests: XCTestCase {
     func testReservedArgumentsAreRoutedBeforeAppInitialization() throws {
         XCTAssertEqual(
             WiltedMacApplicationEntry.route(arguments: ["/build/Wilted", WiltedBackgroundRuntime.argument]),
-            .background
+            .legacyBackground
         )
         XCTAssertEqual(
             WiltedMacApplicationEntry.route(arguments: ["/build/Wilted", WiltedBackgroundRuntime.argument, "/tmp"]),
+            .rejected
+        )
+        XCTAssertEqual(
+            WiltedMacApplicationEntry.route(arguments: ["/build/Wilted", WiltedBackgroundClock.argument]),
+            .backgroundClock
+        )
+        XCTAssertEqual(
+            WiltedMacApplicationEntry.route(arguments: ["/build/Wilted", WiltedBackgroundClock.argument, "/tmp"]),
             .rejected
         )
         let directory = wiltedTemporaryDirectory("background-route")
@@ -45,6 +55,20 @@ final class WiltedBackgroundProcessTests: XCTestCase {
             "/build/Wilted", WiltedBackgroundFixture.argument, directory.path, "helper"
         ])
         XCTAssertEqual(fixtureRoute, WiltedBackgroundFixture.isCompiled ? .fixture : .rejected)
+    }
+
+    func testLegacyArgumentExitsWithoutEnteringTheApp() async throws {
+        let process = Process()
+        process.executableURL = try XCTUnwrap(Bundle.main.executableURL)
+        process.arguments = [WiltedBackgroundRuntime.argument]
+        var environment = ProcessInfo.processInfo.environment
+        environment = environment.filter {
+            !$0.key.hasPrefix("XCTest") && $0.key != "XCInjectBundle" && !$0.key.hasPrefix("DYLD_INSERT_")
+        }
+        process.environment = environment
+        try process.run()
+        try await waitForExit(process, timeout: .seconds(2))
+        XCTAssertEqual(process.terminationStatus, 0)
     }
 
     func testSeparateProcessesSerializeLibraryOwnershipAndPreferForeground() async throws {
@@ -123,7 +147,8 @@ final class WiltedBackgroundProcessTests: XCTestCase {
         let libraryURL = directory.appendingPathComponent("library.sqlite")
         let store = try LocalLibraryStore(url: libraryURL)
         let now = Date()
-        let created = Timestamp(now)
+        let admittedAt = now.addingTimeInterval(-2 * 3_600)
+        let created = Timestamp(admittedAt)
         let feedURL = try XCTUnwrap(URL(string: "https://feeds.example.test/after-quit.xml"))
         let enclosureURL = try XCTUnwrap(URL(string: "https://media.example.test/after-quit.mp3"))
         let guid = "after-quit-\(UUID().uuidString)"
@@ -149,7 +174,9 @@ final class WiltedBackgroundProcessTests: XCTestCase {
         let processing = WiltedAutomationProcessingPolicy.offPeak(window)
         let policy = PodcastPreparationPolicySnapshot(transcriptPolicy: .noLocalSTT, removeAds: false)
         let policyData = try JSONEncoder().encode(policy)
-        let processingData = try JSONEncoder().encode(processing)
+        let processingData = try XCTUnwrap(
+            WiltedMacModel.encodeOffPeakProcessingPolicy(processing, admittedAt: admittedAt)
+        )
         let sequence = 23
         try await store.issueWorkTicket(
             kind: .podcastPreparation, subjectID: episodeID.rawValue,
@@ -167,7 +194,7 @@ final class WiltedBackgroundProcessTests: XCTestCase {
         preferences.set(try JSONEncoder().encode(settings), forKey: WiltedMacModel.automationSettingsPreferenceKey)
         WiltedMacModel.persistDeferredAutomaticPreparations([.init(
             episodeID: episodeID.rawValue, processingPolicy: processing,
-            policySnapshot: policy, requestSequence: sequence
+            policySnapshot: policy, admittedAt: admittedAt, requestSequence: sequence
         )], to: preferences)
         preferences.synchronize()
 

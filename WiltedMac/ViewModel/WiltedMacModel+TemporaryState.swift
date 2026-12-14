@@ -271,6 +271,9 @@ extension WiltedMacModel {
     func cancelPendingTemporaryStateWork() {
         stopLibrarySync()
 #if canImport(WiltedProducer)
+        stopDailyScheduleClock()
+        preparationRetryTimers.values.forEach { $0.cancel() }
+        preparationRetryTimers.removeAll()
         stopBulletinsWithoutResuming()
         cancelPlaybackPresentation()
         processorRunsRefreshTask?.cancel()
@@ -366,6 +369,7 @@ extension WiltedMacModel {
             librarySyncWasRunning: librarySyncController != nil
         )
         isClosingTemporaryState = true
+        stopDailyScheduleClock()
 #if canImport(WiltedProducer)
         stopBulletinsWithoutResuming()
 #endif
@@ -413,8 +417,10 @@ extension WiltedMacModel {
         terminationAdmission = nil
         guard !admission.wasClosing, temporaryStateCloseTask == nil else { return }
         isClosingTemporaryState = false
+        startDailyScheduleClock()
+        Task { await dailyScheduleDidBecomeReady() }
         startAutomationTicker()
-        startTicketDrainTicker()
+        startArrivalFlagRetryTicker()
         if admission.librarySyncWasRunning { startLibrarySyncIfEnabled() }
     }
 

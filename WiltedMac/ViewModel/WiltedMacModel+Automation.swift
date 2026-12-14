@@ -65,6 +65,10 @@ extension WiltedMacModel {
         let previous = automationSettings
         automationSettings = settings
         preferences.set(data, forKey: Self.automationSettingsPreferenceKey)
+        if previous.processingPolicy != settings.processingPolicy
+            || previous.reportEnabled != settings.reportEnabled || previous.reportTime != settings.reportTime {
+            dailyScheduleSettingsChanged()
+        }
 #if canImport(WiltedProducer)
         if previous.skipSportsHeadlines != settings.skipSportsHeadlines
             || previous.skippedHeadlineWords != settings.skippedHeadlineWords {
@@ -170,14 +174,9 @@ extension WiltedMacModel {
     /// still notices the next due refresh.
     static let automationTickInterval: TimeInterval = 900
 
-    /// How often the ticket-drain tick evaluates admission for whatever
-    /// non-terminal work tickets exist -- currently, off-peak-deferred
-    /// automatic preparation. Shorter than `automationTickInterval` on
-    /// purpose: this is the only evaluation left running while the window is
-    /// hidden (see `startTicketDrainTicker`), so a window that opens and
-    /// closes without ever coming to the foreground should not leave an
-    /// eligible off-peak job waiting a full 15 minutes to be noticed.
-    static let ticketDrainTickInterval: TimeInterval = 120
+    /// How often to retry only downloads whose arrival flag list could not be
+    /// read. This timer never scans work tickets or evaluates Off-peak policy.
+    static let arrivalFlagRetryInterval: TimeInterval = 120
 
     /// How often playback progress is written to the store while audio runs.
     ///
@@ -224,7 +223,6 @@ extension WiltedMacModel {
                 } catch {
                     return
                 }
-                self?.startEligibleAutomaticPreparations()
                 self?.runAutomation(trigger: .openWindowTick)
             }
         }
@@ -250,27 +248,13 @@ extension WiltedMacModel {
 #endif
     }
 
-    /// Starts the ticket-drain tick. Idempotent, like the other tickers.
-    ///
-    /// `checkpointForBackground` stops `automationTicker` (the open-window
-    /// tick) when the window is hidden, but download bytes are not stopped
-    /// with it -- their `Task`s keep running, so bytes already keep growing
-    /// while hidden. Admission did not have the same guarantee: nothing
-    /// re-evaluated an off-peak window opening while hidden, because the only
-    /// ticker that did so was the one `checkpointForBackground` stops. This
-    /// ticker is that missing evaluation, kept deliberately separate from
-    /// `automationTicker` rather than folded into it, and deliberately never
-    /// stopped by `checkpointForBackground` -- only by actual termination
-    /// (`pauseForQuit`), the one moment stopping every ticker is correct.
-    /// Each tick first parks runs deferred this session (`parkDeferredPreparationTickets`).
-    ///
-    /// A tick with no non-terminal ticket in the store is a no-op: there is
-    /// nothing to admit, so `startEligibleAutomaticPreparations` is not even
-    /// called.
-    func startTicketDrainTicker(interval: TimeInterval = WiltedMacModel.ticketDrainTickInterval) {
+    /// Retries only the bounded set of downloads whose flag list was unreadable
+    /// at arrival. Off-peak work is admitted only by the daily schedule clock.
+    func startArrivalFlagRetryTicker(interval: TimeInterval = WiltedMacModel.arrivalFlagRetryInterval) {
 #if canImport(WiltedProducer)
-        guard !isClosingTemporaryState, !fixtureMode, ticketDrainTicker == nil, store != nil else { return }
-        ticketDrainTicker = Task { [weak self] in
+        guard !isClosingTemporaryState, !fixtureMode, !arrivalPreparationsAwaitingFlagList.isEmpty,
+              arrivalPreparationRetryTicker == nil, store != nil else { return }
+        arrivalPreparationRetryTicker = Task { [weak self] in
             while !Task.isCancelled {
                 do {
                     try await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
@@ -278,38 +262,35 @@ extension WiltedMacModel {
                     return
                 }
                 guard let self else { return }
+                guard !self.arrivalPreparationsAwaitingFlagList.isEmpty else {
+                    self.stopArrivalFlagRetryTicker()
+                    return
+                }
                 await self.retryArrivalPreparationsAwaitingFlagList()
-                guard await self.hasNonTerminalWorkTicket() else { continue }
-                await self.parkDeferredPreparationTickets()
-                self.startEligibleAutomaticPreparations()
+                if self.arrivalPreparationsAwaitingFlagList.isEmpty {
+                    self.stopArrivalFlagRetryTicker()
+                    return
+                }
             }
         }
 #endif
     }
 
-    func stopTicketDrainTicker() {
+    func stopArrivalFlagRetryTicker() {
 #if canImport(WiltedProducer)
-        ticketDrainTicker?.cancel()
-        ticketDrainTicker = nil
+        arrivalPreparationRetryTicker?.cancel()
+        arrivalPreparationRetryTicker = nil
 #endif
     }
 
-    /// Read by tests: the one thing distinguishing "hidden and still
-    /// draining" from "hidden and stalled."
-    var ticketDrainTickerIsRunning: Bool {
+    /// Read by tests: hidden mode retains only targeted arrival retries.
+    var arrivalFlagRetryTickerIsRunning: Bool {
 #if canImport(WiltedProducer)
-        ticketDrainTicker != nil
+        arrivalPreparationRetryTicker != nil
 #else
         false
 #endif
     }
-
-#if canImport(WiltedProducer)
-    private func hasNonTerminalWorkTicket() async -> Bool {
-        guard let store else { return false }
-        return (try? await store.hasNonTerminalWorkTickets()) ?? false
-    }
-#endif
 
     /// Starts the playback progress tick. Idempotent.
     ///
@@ -396,25 +377,26 @@ extension WiltedMacModel {
         removeAutomationWakeObserver()
         automationTask?.cancel()
         automationTicker?.cancel()
-        ticketDrainTicker?.cancel()
+        arrivalPreparationRetryTicker?.cancel()
         playbackCheckpointTicker?.cancel()
 #endif
+        stopDailyScheduleClock()
     }
 
     func waitForAutomationForTemporaryState() async {
 #if canImport(WiltedProducer)
         let task = automationTask
         let ticker = automationTicker
-        let drainTicker = ticketDrainTicker
+        let arrivalRetryTicker = arrivalPreparationRetryTicker
         let checkpointTicker = playbackCheckpointTicker
         await task?.value
         await ticker?.value
-        await drainTicker?.value
+        await arrivalRetryTicker?.value
         await checkpointTicker?.value
         await automation?.cancel()
         automationTask = nil
         automationTicker = nil
-        ticketDrainTicker = nil
+        arrivalPreparationRetryTicker = nil
         playbackCheckpointTicker = nil
 #endif
     }

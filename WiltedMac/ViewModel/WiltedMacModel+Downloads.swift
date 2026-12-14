@@ -322,6 +322,7 @@ extension WiltedMacModel {
         let verdict = await automaticPreparationVerdict(for: episode)
         if verdict == .unknown {
             arrivalPreparationsAwaitingFlagList.insert(episode.id)
+            startArrivalFlagRetryTicker()
             return
         }
         arrivalPreparationsAwaitingFlagList.remove(episode.id)
@@ -405,12 +406,13 @@ extension WiltedMacModel {
         let episodeID: String
         let processingPolicy: WiltedAutomationProcessingPolicy
         let policySnapshot: PodcastPreparationPolicySnapshot
+        var admittedAt: Date? = nil
         var notBefore: Date? = nil
         var requestSequence: Int? = nil
         var startupRetry = false
 
         private enum CodingKeys: String, CodingKey {
-            case episodeID, processingPolicy, policySnapshot, notBefore, requestSequence
+            case episodeID, processingPolicy, policySnapshot, admittedAt, notBefore, requestSequence
         }
     }
 
@@ -501,20 +503,24 @@ extension WiltedMacModel {
         }
         let settings = automationSettings
         let snapshot = Self.preparationPolicySnapshot(from: settings, feedID: episode.feedID, preferences: preferences)
-        switch WiltedAutomationCoordinator.preparationPlan(
-            processingPolicy: settings.processingPolicy, at: date
-        ) {
-        case .prepareNow:
+        switch settings.processingPolicy {
+        case .immediate:
             prepareEpisode(episode, policySnapshot: snapshot, automatic: true,
-                           processingPolicy: settings.processingPolicy, at: date)
-        case .skip:
+                           processingPolicy: .immediate, at: date)
+        case .manual:
             break
-        case .deferUntilOffPeak:
-            guard !deferredAutomaticPreparations.contains(where: { $0.episodeID == episode.id }) else { return }
-            let sequence = preparationRequestSequences[episode.id] ?? reservePreparationRequest(for: episode.id)
+        case .offPeak:
+            guard !deferredAutomaticPreparations.contains(where: {
+                $0.episodeID == episode.id && $0.requestSequence == preparationRequestSequences[episode.id]
+            }) else { return }
+            let sequence = preparationRequestSequences[episode.id] ?? registerPreparationRequest(
+                for: episode.id, policySnapshot: try? JSONEncoder().encode(snapshot),
+                processingPolicy: Self.encodeOffPeakProcessingPolicy(settings.processingPolicy, admittedAt: date),
+                at: date
+            )
             let job = DeferredAutomaticPreparation(
-                episodeID: episode.id,
-                processingPolicy: settings.processingPolicy, policySnapshot: snapshot, requestSequence: sequence
+                episodeID: episode.id, processingPolicy: settings.processingPolicy,
+                policySnapshot: snapshot, admittedAt: date, requestSequence: sequence
             )
             deferredAutomaticPreparations.append(job)
             let saved = Self.loadDeferredAutomaticPreparations(from: preferences)
@@ -589,7 +595,8 @@ extension WiltedMacModel {
             Task { [weak self] in _ = await self?.refreshPossibleDuplicateHolds(from: store) }
         }
         let eligible = deferredAutomaticPreparations.filter { deferred in
-            !hasDeferredPreparationWithdrawal(deferred.episodeID, sequence: deferred.requestSequence)
+            !deferred.processingPolicy.isOffPeak
+            && !hasDeferredPreparationWithdrawal(deferred.episodeID, sequence: deferred.requestSequence)
             && (deferred.notBefore.map { date >= $0 } ?? true) && WiltedAutomationCoordinator.preparationPlan(
                 processingPolicy: deferred.processingPolicy, at: date
             ) == .prepareNow
@@ -660,14 +667,17 @@ extension WiltedMacModel {
     /// Download button or an automation download -- so the place in line is
     /// the click's, not the download completion's.
     @discardableResult
-    func registerPreparationRequest(for episodeID: String) -> Int {
+    func registerPreparationRequest(
+        for episodeID: String, policySnapshot: Data? = nil, processingPolicy: Data? = nil, at date: Date = Date()
+    ) -> Int {
         if let existing = preparationRequestSequences[episodeID] { return existing }
         let sequence = nextPreparationRequestSequence()
         preparationRequestSequences[episodeID] = sequence
         Task { [weak self] in
             await self?.recordWorkTicketTransition(
                 kind: .podcastPreparation, subjectID: episodeID,
-                requestSequence: sequence, state: .pending, admitting: true
+                requestSequence: sequence, state: .pending, policySnapshot: policySnapshot,
+                processingPolicy: processingPolicy, admitting: true, at: date
             )
         }
         return sequence

@@ -197,7 +197,7 @@ extension WiltedMacModelTests {
         XCTAssertNotNil(model.undoableSkip?.manualCompletionOperationID)
     }
 
-    func testOffPeakAdmissionKeepsItsOriginalWindowAndSnapshotUntilEligible() async throws {
+    func testOffPeakAdmissionKeepsItsOriginalWindowAndSnapshotWithoutTickStarts() async throws {
         let (_, model, episode) = try automationFixture("automatic-off-peak")
         let originalWindow = try offPeakWindow()
         let originalSettings = WiltedAutomationSettings(
@@ -227,12 +227,19 @@ extension WiltedMacModelTests {
         model.startEligibleAutomaticPreparations(at: try localDate(hour: 21))
         XCTAssertEqual(model.deferredAutomaticPreparations, [admitted],
                        "later settings cannot skip or rewrite the admitted job")
+        XCTAssertNil(model.podcastPreparationTasks[episode.id])
 
+        model.setAutomationSettings(WiltedAutomationSettings(
+            refreshPolicy: .manual, downloadPolicy: .manual, processingPolicy: .immediate,
+            transcriptPolicy: .noLocalSTT, removeAds: true
+        ))
         model.startEligibleAutomaticPreparations(at: try localDate(hour: 23))
-        XCTAssertTrue(model.deferredAutomaticPreparations.isEmpty)
-        XCTAssertTrue(model.preparationQueue.isEmpty)
-        XCTAssertTrue(model.episodes.first(where: { $0.id == episode.id })?.preparationState.isRunning == true)
-        try await Task.sleep(for: .milliseconds(10))
+        XCTAssertEqual(model.deferredAutomaticPreparations, [admitted],
+                       "Only the saved daily opening can admit this Off-peak request")
+        XCTAssertEqual(model.preparationQueue.entries.map(\.id), [episode.id])
+        XCTAssertNil(model.podcastPreparationTasks[episode.id])
+        XCTAssertEqual(model.episodes.first(where: { $0.id == episode.id })?.preparationState,
+                       .preparing(stage: WiltedMacModel.preparationQueuedStage))
     }
 
     /// Walkthrough frame 6.4 -- an episode started while an article is playing --

@@ -216,6 +216,21 @@ final class WiltedBackgroundOwner {
         return true
     }
 
+    /// Identifies the first contended lock after a nonblocking ownership loss.
+    /// Probe locks are released before the caller starts its off-main waiter.
+    func contendedBackgroundLockName() throws -> String? {
+        try Self.prepareDirectory(directory)
+        guard let install = try Self.tryInstallationLock(in: directory) else {
+            return Self.installationLockName
+        }
+        defer { install.release() }
+        guard let library = try Self.tryLibraryLock(in: directory) else {
+            return Self.libraryLockName
+        }
+        library.release()
+        return nil
+    }
+
     func release() {
         libraryLock?.release()
         libraryLock = nil

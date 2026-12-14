@@ -316,91 +316,10 @@ enum WiltedBackgroundRuntime {
         return true
     }
 
-    /// Shared scheduler after either production or fixture ownership has been
-    /// acquired and the caller has opened the existing store. The isolated
-    /// subprocess therefore exercises the same recovery, report and queue path.
-    static func runOwnedWork(
-        session: WiltedBackgroundSession,
-        store: LocalLibraryStore,
-        model: WiltedMacModel,
-        now: Date = Date()
-    ) async throws {
-        guard !session.shouldYield else { return }
-        try await session.reconcileInterruptedRun(in: store, now: now)
-        guard !session.shouldYield else { return }
-        model.store = store
-        await model.runBackgroundReportIfDue(session: session, now: now)
-        guard !session.shouldYield else { return }
-        try await model.runBackgroundPreparations(session: session, now: { Date() })
-    }
-
     static func run(arguments: [String] = ProcessInfo.processInfo.arguments) async -> Int32 {
-        guard arguments.count == 2, arguments.last == argument,
-              !WiltedMacModel.hostsTests else { return 64 }
-        let directory: URL
-        do {
-            directory = try WiltedBackgroundOwner.productionDirectory()
-            try WiltedBackgroundOwner.prepareDirectory(directory)
-        } catch {
-            return 0
-        }
-
-        let owner = WiltedBackgroundOwner(directory: directory)
-        guard (try? owner.tryBackgroundOwnership()) == true else {
-            return 0
-        }
-        defer { owner.release() }
-
-        // A foreground open has priority. It publishes its request before it
-        // waits for this lock, so no subsequent queue item is admitted.
-        guard WiltedBackgroundService.isEnabled(preferences: .standard) else {
-            WiltedBackgroundWarning.write(.serviceNotEnabled, in: directory)
-            return 0
-        }
-        let libraryURL = directory.appendingPathComponent("library.sqlite")
-        guard WiltedBackgroundReadiness.isCurrent(in: directory, libraryURL: libraryURL) else {
-            WiltedBackgroundWarning.write(.readinessMissing, in: directory)
-            return 0
-        }
-
-        // An old owner may have left a worker child running. Do not open
-        // SQLite or recover its ticket until the exact lease drains.
-        do {
-            guard try await waitForWorkerDrain(in: directory, timeout: .seconds(2)) else {
-                WiltedBackgroundWarning.write(.workerStillRunning, in: directory)
-                return 0
-            }
-        } catch {
-            WiltedBackgroundWarning.write(.stateUnavailable, in: directory)
-            return 0
-        }
-
-        let session = WiltedBackgroundSession.background(directory: directory)
-        defer { session.releaseActivity() }
-
-        if case .uncertain = session.activeRunState() {
-            WiltedBackgroundWarning.write(.stateUnavailable, in: directory)
-            return 0
-        }
-        guard !WiltedBackgroundHandoff.foregroundIsWaiting(in: directory) else { return 0 }
-
-        do {
-            let store = try LocalLibraryStore(url: libraryURL, migrate: false)
-            let model = WiltedMacModel(
-                arguments: [],
-                stateDirectoryOverride: directory,
-                preferences: .standard,
-                backgroundExecution: true
-            )
-            WiltedBackgroundWarning.clear(in: directory)
-            try await runOwnedWork(session: session, store: store, model: model)
-            return 0
-        } catch WiltedBackgroundOwnerError.workerStateUncertain {
-            WiltedBackgroundWarning.write(.interruptedRun, in: directory)
-            return 0
-        } catch {
-            WiltedBackgroundWarning.write(.stateUnavailable, in: directory)
-            return 0
-        }
+        guard arguments.count == 2, arguments.last == argument else { return 64 }
+        // This historical switch cannot scan work. The launch agent now stays
+        // alive in WiltedBackgroundClock and handles only scheduled events.
+        return 0
     }
 }

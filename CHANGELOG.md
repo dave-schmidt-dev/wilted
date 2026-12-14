@@ -16,6 +16,7 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 
+- Wilted checks once a day at the Off-peak start set on this Mac. Episodes that finish downloading later wait for the next day, even if Wilted stays open. The Daily report keeps its own schedule.
 - During a feed handoff, the Mac reports when work pauses or a library change could not be saved. Playback progress is preserved.
 - The WiltedKit test suite checks for a local Docker endpoint, the pinned Linux image and verified wheels before building. Tests never pull images automatically.
 - Cloud speech assets now have a fixed clean-checkout preparation recipe; normal gates remain cache-only and reject unreviewed model, wheel, or fixture files.

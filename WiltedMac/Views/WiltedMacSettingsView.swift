@@ -300,7 +300,7 @@ struct WiltedMacSettingsView: View {
 
     var processingHelp: WiltedMacHelpContent {
         WiltedMacHelpContent(title: "Processing", text:
-            "Prepare episodes: Immediately starts downloaded episodes as they arrive. Manual waits for Prepare; Off-peak waits for the local-time window. "
+            "Immediately starts downloaded episodes as they arrive. Manual waits until you choose Prepare. Off-peak checks once a day at Start for ready episodes. Later downloads wait until the next day. "
             + "Low-priority processing gives other apps more CPU time starting with the next preparation. It leaves playback unchanged. "
             + "Run after quitting Wilted lets downloaded episodes and Daily reports follow their saved schedules while you’re logged in and this Mac is awake. Approve Wilted in Login Items if prompted. Recent activity stays here even when you turn the switch off. "
             + "Level voices brings quiet and loud voices closer together, adds preparation time for new episodes, and lets you choose a different setting for each show. "
@@ -327,9 +327,13 @@ struct WiltedMacSettingsView: View {
                 DatePicker("End", selection: offPeakEndBinding, displayedComponents: .hourAndMinute)
                     .accessibilityIdentifier("wilted-automation-off-peak-end")
                 Text(model.automationSettings.downloadEverythingOnLarder
-                     ? "Kept episodes download right away. Automatic preparation waits for these hours."
-                     : "Automatic preparation waits for these hours. For automatic downloads, turn on Download everything in Larder in Feeds & Reports, or enable downloads for individual shows.")
+                     ? "Kept episodes download right away."
+                     : "For automatic downloads, turn on Download everything in Larder in Feeds & Reports, or enable downloads for individual shows.")
                     .wiltedFont(.utility)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("This Mac checks once a day at Start for ready episodes. Later downloads wait until the next day. At End, the current episode can finish.")
+                    .wiltedFont(.utility)
+                    .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
                     .fixedSize(horizontal: false, vertical: true)
                 Text("Uses local time. The window may continue overnight.")
                     .wiltedFont(.utility)

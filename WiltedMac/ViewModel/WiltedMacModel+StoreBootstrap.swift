@@ -259,6 +259,8 @@ extension WiltedMacModel {
                 resetting: invalidatedIDs.subtracting(forcedRedownloadIDs)
             )
             startupState = .ready
+            startDailyScheduleClock()
+            await dailyScheduleDidBecomeReady()
             if cloudDelivery != nil || cloudDeliveryFactory != nil {
                 trackSubscriptionWrite { [weak self] in await self?.restoreCloudLarderIfOwned() }
             }
@@ -274,7 +276,7 @@ extension WiltedMacModel {
             resumePossibleDuplicateCatchUps()
             startAutomationTicker()
             startPlaybackCheckpointTicker()
-            startTicketDrainTicker()
+            startArrivalFlagRetryTicker()
             startLibrarySyncIfEnabled()
             if backgroundSession != nil {
                 do {
@@ -692,7 +694,6 @@ extension WiltedMacModel {
             }
         }
         configurePreparationPipeline(configuredStore, background: false)
-        if configuredStore != nil, !fixtureMode { startMorningReportSchedule() }
     }
 
     private func restorePodcastPlayback() async {

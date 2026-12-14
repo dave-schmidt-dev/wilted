@@ -249,15 +249,20 @@ struct WiltedMacApp: App {
 enum WiltedMacApplicationEntry {
     enum Route: Equatable {
         case foreground
-        case background
+        case backgroundClock
+        case legacyBackground
         case fixture
         case rejected
     }
 
     static func route(arguments: [String]) -> Route {
+        if arguments.contains(WiltedBackgroundClock.argument) {
+            return arguments.count == 2 && arguments.last == WiltedBackgroundClock.argument
+                ? .backgroundClock : .rejected
+        }
         if arguments.contains(WiltedBackgroundRuntime.argument) {
             return arguments.count == 2 && arguments.last == WiltedBackgroundRuntime.argument
-                ? .background : .rejected
+                ? .legacyBackground : .rejected
         }
         guard arguments.contains(WiltedBackgroundFixture.argument) else { return .foreground }
 #if WILTED_BACKGROUND_FIXTURE && !WILTED_CLOUDKIT_LIVE
@@ -271,11 +276,16 @@ enum WiltedMacApplicationEntry {
     static func main() {
         let arguments = ProcessInfo.processInfo.arguments
         switch route(arguments: arguments) {
-        case .background:
+        case .backgroundClock:
             Task { @MainActor in
-                Darwin.exit(await WiltedBackgroundRuntime.run(arguments: arguments))
+                let result = await WiltedBackgroundClock.run(arguments: arguments)
+                if result != 0 { Darwin.exit(result) }
             }
             CFRunLoopRun()
+            Darwin.exit(0)
+        case .legacyBackground:
+            // Old launchd records may briefly supply the superseded argument.
+            // Exit before opening a library or entering the SwiftUI app.
             Darwin.exit(0)
         case .fixture:
 #if WILTED_BACKGROUND_FIXTURE && !WILTED_CLOUDKIT_LIVE

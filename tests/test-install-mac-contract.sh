@@ -194,6 +194,7 @@ refute_installer '-configuration Debug' 'installer no longer builds Debug'
 refute_installer 'allowProvisioningUpdates' 'installer never asks the developer portal for a profile'
 refute_installer 'WILTED_LIBRARY_SYNC' 'installer sets no library-sync launch flag'
 refute_installer '(^|[[:space:]])open([[:space:]]|$)' 'installer never launches the app'
+refute_installer '(^|[[:space:]])(launchctl|bootout)([[:space:]]|$)' 'installer never disturbs launchd registration'
 
 # 4. Installer stubbed run: the build receives -configuration Development, and a
 #    product without the container entitlement is refused before any quit or
@@ -228,8 +229,24 @@ printf '%s\n' '#!/usr/bin/env bash' \
     'if [[ "${WILTED_TEST_AGENT_CONTRACT:-0}" == 1 ]]; then' \
     '  agent="$app/Contents/Library/LaunchAgents/com.zerodelta.wilted.mac.background.plist"' \
     '  mkdir -p "$(dirname "$agent")"' \
-    '  /usr/libexec/PlistBuddy -c "Add :Label string ${WILTED_TEST_AGENT_LABEL:-com.zerodelta.wilted.mac.background}" -c "Add :BundleProgram string ${WILTED_TEST_AGENT_PROGRAM:-Contents/MacOS/Wilted}" -c "Add :ProgramArguments array" -c "Add :ProgramArguments:0 string Wilted" -c "Add :ProgramArguments:1 string ${WILTED_TEST_AGENT_ARGUMENT:---wilted-background-work}" -c "Add :StartInterval integer 60" "$agent" >/dev/null' \
+    '  /usr/libexec/PlistBuddy -c "Add :Label string ${WILTED_TEST_AGENT_LABEL:-com.zerodelta.wilted.mac.background}" -c "Add :BundleProgram string ${WILTED_TEST_AGENT_PROGRAM:-Contents/MacOS/Wilted}" -c "Add :ProgramArguments array" -c "Add :ProgramArguments:0 string ${WILTED_TEST_AGENT_ARGV0:-Wilted}" -c "Add :ProgramArguments:1 string ${WILTED_TEST_AGENT_ARGUMENT:---wilted-background-clock}" -c "Add :RunAtLoad bool true" -c "Add :KeepAlive bool true" -c "Add :ProcessType string Interactive" -c "Add :LowPriorityIO bool true" "$agent" >/dev/null' \
     '  if [[ -n "${WILTED_TEST_AGENT_EXTRA_ARGUMENT:-}" ]]; then /usr/libexec/PlistBuddy -c "Add :ProgramArguments:2 string $WILTED_TEST_AGENT_EXTRA_ARGUMENT" "$agent" >/dev/null; fi' \
+    '  case "${WILTED_TEST_AGENT_MUTATION:-}" in' \
+    '    start-interval) /usr/libexec/PlistBuddy -c "Add :StartInterval integer 60" "$agent" >/dev/null ;;' \
+    '    replace-with-interval) /usr/libexec/PlistBuddy -c "Delete :RunAtLoad" -c "Delete :KeepAlive" -c "Add :StartInterval integer 60" "$agent" >/dev/null ;;' \
+    '    calendar-interval) /usr/libexec/PlistBuddy -c "Add :StartCalendarInterval dict" -c "Add :StartCalendarInterval:Hour integer 2" "$agent" >/dev/null ;;' \
+    '    watch-paths) /usr/libexec/PlistBuddy -c "Add :WatchPaths array" -c "Add :WatchPaths:0 string /var/empty" "$agent" >/dev/null ;;' \
+    '    launch-events) /usr/libexec/PlistBuddy -c "Add :LaunchEvents dict" "$agent" >/dev/null ;;' \
+    '    run-at-load-false) /usr/libexec/PlistBuddy -c "Delete :RunAtLoad" -c "Add :RunAtLoad bool false" "$agent" >/dev/null ;;' \
+    '    run-at-load-missing) /usr/libexec/PlistBuddy -c "Delete :RunAtLoad" "$agent" >/dev/null ;;' \
+    '    run-at-load-int) /usr/libexec/PlistBuddy -c "Delete :RunAtLoad" -c "Add :RunAtLoad integer 1" "$agent" >/dev/null ;;' \
+    '    keep-alive-false) /usr/libexec/PlistBuddy -c "Delete :KeepAlive" -c "Add :KeepAlive bool false" "$agent" >/dev/null ;;' \
+    '    keep-alive-missing) /usr/libexec/PlistBuddy -c "Delete :KeepAlive" "$agent" >/dev/null ;;' \
+    '    keep-alive-dict) /usr/libexec/PlistBuddy -c "Delete :KeepAlive" -c "Add :KeepAlive dict" -c "Add :KeepAlive:SuccessfulExit bool false" "$agent" >/dev/null ;;' \
+    '    process-type-background) /usr/libexec/PlistBuddy -c "Delete :ProcessType" -c "Add :ProcessType string Background" "$agent" >/dev/null ;;' \
+    '    low-priority-false) /usr/libexec/PlistBuddy -c "Delete :LowPriorityIO" -c "Add :LowPriorityIO bool false" "$agent" >/dev/null ;;' \
+    '    program-key) /usr/libexec/PlistBuddy -c "Add :Program string Contents/MacOS/Wilted" "$agent" >/dev/null ;;' \
+    '  esac' \
     'fi' \
     >"$fake_bin/xcodebuild"
 printf '%s\n' '#!/usr/bin/env bash' \
@@ -253,8 +270,8 @@ chmod +x "$fake_bin"/*
 run_installer() {
     local output="$1" entitlements="$2" no_profile="${3:-0}" legacy_executable="${4:-0}"
     local agent_contract="${5:-0}" agent_label="${6:-com.zerodelta.wilted.mac.background}"
-    local agent_program="${7:-Contents/MacOS/Wilted}" agent_argument="${8:---wilted-background-work}"
-    local agent_extra="${9:-}"
+    local agent_program="${7:-Contents/MacOS/Wilted}" agent_argument="${8:---wilted-background-clock}"
+    local agent_extra="${9:-}" agent_mutation="${10:-}" agent_argv0="${11:-Wilted}"
     rm -rf "$tmp_root/derived" "$tmp_root/markers"
     mkdir -p "$tmp_root/markers"
     PATH="$fake_bin:/usr/bin:/bin:/usr/sbin:/sbin" \
@@ -269,8 +286,10 @@ run_installer() {
         WILTED_TEST_AGENT_CONTRACT="$agent_contract" \
         WILTED_TEST_AGENT_LABEL="$agent_label" \
         WILTED_TEST_AGENT_PROGRAM="$agent_program" \
+        WILTED_TEST_AGENT_ARGV0="$agent_argv0" \
         WILTED_TEST_AGENT_ARGUMENT="$agent_argument" \
         WILTED_TEST_AGENT_EXTRA_ARGUMENT="$agent_extra" \
+        WILTED_TEST_AGENT_MUTATION="$agent_mutation" \
         WILTED_TEST_MARKERS="$tmp_root/markers" \
         bash "$installer" "$destination" >"$output" 2>&1
 }
@@ -397,9 +416,9 @@ printf '%s\n' current >"$background_bundle/Contents/Resources/marker"
 : >"$background_agent"
 assert_background_refused() {
     local output="$1" label="$2" contract="${3:-0}" agent_label="${4:-com.zerodelta.wilted.mac.background}"
-    local agent_program="${5:-Contents/MacOS/Wilted}" agent_argument="${6:---wilted-background-work}"
-    local agent_extra="${7:-}"
-    if run_installer "$output" "$entitled" 0 0 "$contract" "$agent_label" "$agent_program" "$agent_argument" "$agent_extra"; then
+    local agent_program="${5:-Contents/MacOS/Wilted}" agent_argument="${6:---wilted-background-clock}"
+    local agent_extra="${7:-}" agent_mutation="${8:-}" agent_argv0="${9:-Wilted}"
+    if run_installer "$output" "$entitled" 0 0 "$contract" "$agent_label" "$agent_program" "$agent_argument" "$agent_extra" "$agent_mutation" "$agent_argv0"; then
         fail "$label unexpectedly completed the installer"
     elif ! grep -Fq 'built app is missing the installed background worker contract' "$output"; then
         fail "$label did not fail on the missing background contract"
@@ -414,8 +433,30 @@ assert_background_refused() {
 assert_background_refused "$tmp_root/background-missing.out" 'a missing candidate launch agent' 0
 assert_background_refused "$tmp_root/background-label.out" 'a candidate with the wrong launch-agent label' 1 'com.example.wilted.background'
 assert_background_refused "$tmp_root/background-path.out" 'a candidate with the wrong BundleProgram path' 1 'com.zerodelta.wilted.mac.background' 'Contents/MacOS/Other'
-assert_background_refused "$tmp_root/background-argument.out" 'a candidate without the worker argument' 1 'com.zerodelta.wilted.mac.background' 'Contents/MacOS/Wilted' '--unexpected-mode'
-assert_background_refused "$tmp_root/background-extra-argument.out" 'a candidate with an extra ProgramArguments entry' 1 'com.zerodelta.wilted.mac.background' 'Contents/MacOS/Wilted' '--wilted-background-work' '--unexpected-extra'
+assert_background_refused "$tmp_root/background-argv0.out" 'a candidate with the wrong ProgramArguments executable token' 1 'com.zerodelta.wilted.mac.background' 'Contents/MacOS/Wilted' '--wilted-background-clock' '' '' 'Other'
+assert_background_refused "$tmp_root/background-legacy-arg.out" 'a candidate carrying the legacy background-work argument' 1 'com.zerodelta.wilted.mac.background' 'Contents/MacOS/Wilted' '--wilted-background-work'
+assert_background_refused "$tmp_root/background-argument.out" 'a candidate without the clock argument' 1 'com.zerodelta.wilted.mac.background' 'Contents/MacOS/Wilted' '--unexpected-mode'
+assert_background_refused "$tmp_root/background-extra-argument.out" 'a candidate with an extra ProgramArguments entry' 1 'com.zerodelta.wilted.mac.background' 'Contents/MacOS/Wilted' '--wilted-background-clock' '--unexpected-extra'
+for schedule_case in \
+    'start-interval:an extra StartInterval trigger' \
+    'replace-with-interval:legacy StartInterval without RunAtLoad and KeepAlive' \
+    'calendar-interval:an extra StartCalendarInterval trigger' \
+    'watch-paths:an extra WatchPaths trigger' \
+    'launch-events:an extra LaunchEvents trigger' \
+    'run-at-load-false:RunAtLoad set to false' \
+    'run-at-load-missing:missing RunAtLoad' \
+    'run-at-load-int:non-boolean RunAtLoad' \
+    'keep-alive-false:KeepAlive set to false' \
+    'keep-alive-missing:missing KeepAlive' \
+    'keep-alive-dict:conditional KeepAlive dictionary' \
+    'process-type-background:wrong ProcessType value' \
+    'low-priority-false:LowPriorityIO set to false' \
+    'program-key:an extra Program key alongside BundleProgram'; do
+    mutation="${schedule_case%%:*}"
+    reason="${schedule_case#*:}"
+    assert_background_refused "$tmp_root/background-$mutation.out" "a candidate with $reason" 1 \
+        'com.zerodelta.wilted.mac.background' 'Contents/MacOS/Wilted' '--wilted-background-clock' '' "$mutation"
+done
 
 if run_installer "$tmp_root/background-valid.out" "$entitled" 0 0 1; then
     fail 'valid background candidate unexpectedly bypassed the deliberate copy failure'
@@ -427,6 +468,15 @@ else
     pass 'a valid candidate launch contract reaches replacement and preserves old app on copy failure'
 fi
 rm -rf "$background_bundle"
+
+# Even on a clean destination with no prior install, a candidate carrying a
+# malformed launch agent plist is refused before replacement.
+if run_installer "$tmp_root/fresh-bad-agent.out" "$entitled" 0 0 1 'com.zerodelta.wilted.mac.background' 'Contents/MacOS/Wilted' '--wilted-background-clock' '' 'start-interval'; then
+    fail 'clean-destination install accepted a malformed candidate launch agent'
+else
+    assert_refused "$tmp_root/fresh-bad-agent.out" 'built app is missing the installed background worker contract' \
+        'a clean-destination candidate with extra schedule triggers is refused before replace'
+fi
 
 # 4b. The previous WiltedMac.app is retired to the Trash only after every audit
 #     passes, and a failed replacement puts it back. The shared bundle
