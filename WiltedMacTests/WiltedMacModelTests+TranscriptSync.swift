@@ -186,8 +186,12 @@ extension WiltedMacModelTests {
                     title: "Finished episode", publishedTime: created, enclosureURL: enclosureURL,
                     enclosureMediaType: "audio/mpeg", createdAt: created
                 ))
+                // Ten seconds, not one: the press has to land while the episode is
+                // still playing. A one-second file can reach its natural end during
+                // the settle below on a loaded host, and that end, not the press,
+                // then closes the episode out.
                 let assembled = try AudioAssembler().assemble(
-                    pcm: (0..<44_100).map { Float(0.2 * sin(2 * Double.pi * 220 * Double($0) / 44_100)) },
+                    pcm: (0..<(44_100 * 10)).map { Float(0.2 * sin(2 * Double.pi * 220 * Double($0) / 44_100)) },
                     itemID: episodeID, destinationURL: audioURL
                 )
                 try await store.finalizePodcastDownload(
