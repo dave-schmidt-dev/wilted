@@ -25,8 +25,9 @@ struct WiltedMacToolsModelsView: View {
             transcriptionModelCard
             managedAssetsCard
         }
-        .task(id: model.settingsSection) {
-            guard model.settingsSection == .toolsAndModels else { return }
+        // The card is visible while an earlier section of the same tab is still the current
+        // one, so check on appearance too, not only on arrival at this section.
+        .task(id: model.settingsSection == .toolsAndModels) {
             await assets.refresh()
         }
         .accessibilityElement(children: .contain)

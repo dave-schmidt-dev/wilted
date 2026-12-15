@@ -137,6 +137,31 @@ final class WiltedMacToolsModelsTests: XCTestCase {
         XCTAssertTrue(text.contains("Make a Wilted copy"), text)
     }
 
+    /// The card shares a Settings tab with earlier sections, so it is on screen while one of
+    /// them is still the current section. It must run its check then, not stay on "Checking…".
+    func testTheCardChecksAvailabilityWhenItAppearsUnderAnEarlierSection() async throws {
+        let model = await WiltedMacHeadless.model(self, ["--wilted-ui-fixture-ready"], suffix: "card-appears")
+        let root = wiltedTemporaryDirectory("card-appears-assets")
+        let assets = WiltedManagedAssets(
+            paths: fixturePaths(root: root), transfer: UnusedTransfer(),
+            daemonStatusReader: DaemonCapabilities("installed").reader
+        )
+        model.settingsSection = .about
+        XCTAssertEqual(assets.availability(for: .cohere2BQ4), .checking)
+        let hosted = WiltedMacHeadless.hosted(
+            WiltedMacToolsModelsView(model: model, assetsOverride: assets), size: CGSize(width: 720, height: 900)
+        )
+        defer { withExtendedLifetime(hosted.window) {} }
+        let deadline = Date().addingTimeInterval(10)
+        while assets.availability(for: .cohere2BQ4) == .checking, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(model.settingsSection, .about)
+        XCTAssertEqual(assets.availability(for: .cohere2BQ4), .ready)
+        XCTAssertNotEqual(assets.availability(for: .parakeet), .checking)
+        await model.close()
+    }
+
     func testSelectorRendersEachAvailabilityStateDetailsFiguresAndNarrowWindow() async throws {
         let model = await WiltedMacHeadless.model(self, ["--wilted-ui-fixture-ready"], suffix: "selector-states")
         defer { Task { await model.close() } }

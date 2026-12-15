@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-15
+
+### Fixed
+
+- **Tools & Models** no longer stays on "Checking…" for both transcription models when you scroll to it within **Library & Sync**; it now checks as soon as the card appears.
+
 ## [0.13.0] - 2026-12-14
 
 ### Added
