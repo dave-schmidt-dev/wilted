@@ -314,6 +314,7 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
         downloadPolicy: .manual,
         processingPolicy: .immediate,
         transcriptPolicy: .bestAvailable,
+        transcriptionModel: .parakeet,
         transcriptionPrecision: .sixteenBit,
         removeAds: true,
         levelVoices: true,
@@ -330,9 +331,11 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
     let downloadPolicy: WiltedAutomationDownloadPolicy
     let processingPolicy: WiltedAutomationProcessingPolicy
     let transcriptPolicy: WiltedAutomationTranscriptPolicy
+    /// Which local speech-to-text model new preparations request.
+    let transcriptionModel: WiltedAutomationTranscriptionModel
     /// The local Parakeet precision new preparations request. Kept in the
     /// admitted policy snapshot, so a queued job keeps the choice it started
-    /// with even if this preference changes.
+    /// with even if this preference changes. Applies to Parakeet only.
     let transcriptionPrecision: WiltedAutomationTranscriptionPrecision
     let removeAds: Bool
     /// New preparations normalize voice level unless a show opts out.
@@ -396,6 +399,7 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
 
     init(refreshPolicy: WiltedAutomationRefreshPolicy, downloadPolicy: WiltedAutomationDownloadPolicy,
          processingPolicy: WiltedAutomationProcessingPolicy, transcriptPolicy: WiltedAutomationTranscriptPolicy,
+         transcriptionModel: WiltedAutomationTranscriptionModel = .parakeet,
          transcriptionPrecision: WiltedAutomationTranscriptionPrecision = .sixteenBit,
          removeAds: Bool, levelVoices: Bool = true, autoAddPreparedToLarder: Bool = true,
          downloadEverythingOnLarder: Bool = false, prepareEverythingDownloaded: Bool = false,
@@ -406,6 +410,7 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
         self.downloadPolicy = downloadPolicy
         self.processingPolicy = processingPolicy
         self.transcriptPolicy = transcriptPolicy
+        self.transcriptionModel = transcriptionModel
         self.transcriptionPrecision = transcriptionPrecision
         self.removeAds = removeAds
         self.levelVoices = levelVoices
@@ -418,8 +423,8 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, refreshPolicy, downloadPolicy, processingPolicy, transcriptPolicy, transcriptionPrecision,
-             removeAds, levelVoices
+        case version, refreshPolicy, downloadPolicy, processingPolicy, transcriptPolicy, transcriptionModel,
+             transcriptionPrecision, removeAds, levelVoices
         // Stored settings keep the keys they were written under; only the Swift names moved.
         case autoAddPreparedToLarder = "autoAddPreparedToMenu"
         case downloadEverythingOnLarder = "downloadEverythingOnMenu"
@@ -450,6 +455,13 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
         downloadPolicy = try container.decode(WiltedAutomationDownloadPolicy.self, forKey: .downloadPolicy)
         processingPolicy = try container.decode(WiltedAutomationProcessingPolicy.self, forKey: .processingPolicy)
         transcriptPolicy = try container.decode(WiltedAutomationTranscriptPolicy.self, forKey: .transcriptPolicy)
+        // Missing or unknown stored identifiers decode explicitly to Parakeet.
+        if let rawModel = try? container.decodeIfPresent(String.self, forKey: .transcriptionModel),
+           let decodedModel = WiltedAutomationTranscriptionModel(rawValue: rawModel) {
+            transcriptionModel = decodedModel
+        } else {
+            transcriptionModel = .parakeet
+        }
         // Absent in every file saved before this choice existed, and those
         // installs transcribed at 16-bit. An unknown future value also falls
         // back rather than discarding every other preference in the envelope.
@@ -514,6 +526,7 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
         try container.encode(downloadPolicy, forKey: .downloadPolicy)
         try container.encode(processingPolicy, forKey: .processingPolicy)
         try container.encode(transcriptPolicy, forKey: .transcriptPolicy)
+        try container.encode(transcriptionModel, forKey: .transcriptionModel)
         try container.encode(transcriptionPrecision, forKey: .transcriptionPrecision)
         try container.encode(removeAds, forKey: .removeAds)
         try container.encode(levelVoices, forKey: .levelVoices)
@@ -629,7 +642,8 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
     func settingAutoKeepNewEpisodes(_ value: Bool) -> Self {
         Self(
             refreshPolicy: refreshPolicy, downloadPolicy: downloadPolicy, processingPolicy: processingPolicy,
-            transcriptPolicy: transcriptPolicy, transcriptionPrecision: transcriptionPrecision,
+            transcriptPolicy: transcriptPolicy, transcriptionModel: transcriptionModel,
+            transcriptionPrecision: transcriptionPrecision,
             removeAds: removeAds, levelVoices: levelVoices,
             autoAddPreparedToLarder: autoAddPreparedToLarder,
             downloadEverythingOnLarder: downloadEverythingOnLarder, prepareEverythingDownloaded: prepareEverythingDownloaded,
@@ -642,12 +656,27 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
     func settingKeptLimitPerFeed(_ limit: Int?) -> Self {
         Self(
             refreshPolicy: refreshPolicy, downloadPolicy: downloadPolicy, processingPolicy: processingPolicy,
-            transcriptPolicy: transcriptPolicy, transcriptionPrecision: transcriptionPrecision,
+            transcriptPolicy: transcriptPolicy, transcriptionModel: transcriptionModel,
+            transcriptionPrecision: transcriptionPrecision,
             removeAds: removeAds, levelVoices: levelVoices,
             autoAddPreparedToLarder: autoAddPreparedToLarder,
             downloadEverythingOnLarder: downloadEverythingOnLarder, prepareEverythingDownloaded: prepareEverythingDownloaded,
             initialEpisodeMetadataCount: initialEpisodeMetadataCount, autoKeepNewEpisodes: autoKeepNewEpisodes,
             keptLimitPerFeed: limit
+        ).carryingReports(of: self)
+    }
+
+    /// These settings with the transcription model replaced; everything else is kept.
+    func settingTranscriptionModel(_ value: WiltedAutomationTranscriptionModel) -> Self {
+        Self(
+            refreshPolicy: refreshPolicy, downloadPolicy: downloadPolicy, processingPolicy: processingPolicy,
+            transcriptPolicy: transcriptPolicy, transcriptionModel: value,
+            transcriptionPrecision: transcriptionPrecision,
+            removeAds: removeAds, levelVoices: levelVoices,
+            autoAddPreparedToLarder: autoAddPreparedToLarder,
+            downloadEverythingOnLarder: downloadEverythingOnLarder, prepareEverythingDownloaded: prepareEverythingDownloaded,
+            initialEpisodeMetadataCount: initialEpisodeMetadataCount, autoKeepNewEpisodes: autoKeepNewEpisodes,
+            keptLimitPerFeed: keptLimitPerFeed
         ).carryingReports(of: self)
     }
 

@@ -5,13 +5,345 @@ import SwiftUI
 struct WiltedMacToolsModelsView: View {
     let model: WiltedMacModel
     var assetsOverride: WiltedManagedAssets? = nil
+    @State private var showsBenchmarkDetails: Bool
     @Environment(\.colorScheme) private var colorScheme
+
+    init(
+        model: WiltedMacModel,
+        assetsOverride: WiltedManagedAssets? = nil,
+        showsBenchmarkDetailsInitially: Bool = false
+    ) {
+        self.model = model
+        self.assetsOverride = assetsOverride
+        _showsBenchmarkDetails = State(initialValue: showsBenchmarkDetailsInitially)
+    }
 
     private var assets: WiltedManagedAssets { assetsOverride ?? model.managedAssets }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: WiltedTheme.Spacing.large) {
+            transcriptionModelCard
+            managedAssetsCard
+        }
+        .task(id: model.settingsSection) {
+            guard model.settingsSection == .toolsAndModels else { return }
+            await assets.refresh()
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("wilted-managed-assets")
+    }
+
+    private var transcriptionModelCard: some View {
+        WiltedSettingsCard(title: "Transcription model") {
+            VStack(alignment: .leading, spacing: WiltedTheme.Spacing.medium) {
+                ForEach(Array(WiltedAutomationTranscriptionModel.allCases.enumerated()), id: \.element.id) { index, option in
+                    if index > 0 { Divider() }
+                    transcriptionModelOptionRow(option)
+                }
+
+                Divider()
+
+                DisclosureGroup("Details", isExpanded: $showsBenchmarkDetails) {
+                    VStack(alignment: .leading, spacing: WiltedTheme.Spacing.xSmall) {
+                        ForEach(
+                            Array(WiltedAutomationTranscriptionModel.benchmarkSummaryLines.enumerated()),
+                            id: \.offset
+                        ) { _, line in
+                            Text(line)
+                                .wiltedFont(.utility)
+                                .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(.top, WiltedTheme.Spacing.xSmall)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("wilted-transcription-model-details-content")
+                }
+                .wiltedFont(.utility)
+                .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
+                .accessibilityIdentifier("wilted-transcription-model-details")
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Transcription model")
+            .accessibilityIdentifier("wilted-transcription-model-selector")
+        }
+    }
+
+    private func transcriptionModelOptionRow(_ option: WiltedAutomationTranscriptionModel) -> some View {
+        let isSelected = model.automationSettings.transcriptionModel == option
+        let availability = assets.availability(for: option)
+        return VStack(alignment: .leading, spacing: WiltedTheme.Spacing.xSmall) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: WiltedTheme.Spacing.medium) {
+                    optionChoiceButton(option, isSelected: isSelected, availability: availability)
+                    Spacer(minLength: WiltedTheme.Spacing.small)
+                    optionTrailingControls(option, isSelected: isSelected, availability: availability, compact: false)
+                }
+                VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
+                    optionChoiceButton(option, isSelected: isSelected, availability: availability)
+                    optionTrailingControls(option, isSelected: isSelected, availability: availability, compact: true)
+                        .padding(.leading, WiltedTheme.Spacing.large)
+                }
+            }
+
+            if option == .parakeet {
+                VStack(alignment: .leading, spacing: WiltedTheme.Spacing.xSmall) {
+                    Text(WiltedAutomationTranscriptionPrecision.listenerNote)
+                        .wiltedFont(.utility)
+                        .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("wilted-transcription-model-parakeet-precision-note")
+                    Button("Listening > Preparing") {
+                        model.settingsSection = .preparing
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Open Listening > Preparing to choose 16-bit or 8-bit Parakeet precision.")
+                    .accessibilityHint("Opens Listening, Preparing in Settings")
+                    .accessibilityIdentifier("wilted-transcription-model-preparing-link")
+                }
+                .padding(.leading, WiltedTheme.Spacing.large)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("wilted-transcription-model-row-\(option.rawValue)")
+    }
+
+    private func optionChoiceButton(
+        _ option: WiltedAutomationTranscriptionModel,
+        isSelected: Bool,
+        availability: WiltedManagedAssets.SelectorAvailability
+    ) -> some View {
+        Button {
+            Task { await model.selectTranscriptionModel(option, managedAssets: assets) }
+        } label: {
+            HStack(alignment: .top, spacing: WiltedTheme.Spacing.small) {
+                Image(systemName: isSelected ? "circle.inset.filled" : "circle")
+                    .foregroundStyle(
+                        isSelected
+                            ? WiltedTheme.color(.wiltedLeaf, scheme: colorScheme)
+                            : WiltedTheme.color(.secondaryText, scheme: colorScheme)
+                    )
+                    .font(.system(size: 13))
+                    .padding(.top, 2)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(option.settingsControlLabel)
+                        .wiltedFont(.body)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(option.settingsCaption)
+                        .wiltedFont(.utility)
+                        .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onKeyPress(.upArrow) {
+            Task { await model.selectTranscriptionModel(.parakeet, managedAssets: assets) }
+            return .handled
+        }
+        .onKeyPress(.downArrow) {
+            Task { await model.selectTranscriptionModel(.cohere2BQ4, managedAssets: assets) }
+            return .handled
+        }
+        .accessibilityLabel("\(option.settingsControlLabel). \(option.settingsCaption)")
+        .accessibilityValue(choiceAccessibilityValue(option, isSelected: isSelected, availability: availability))
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+        .accessibilityIdentifier("wilted-transcription-model-choice-\(option.rawValue)")
+    }
+
+    @ViewBuilder
+    private func optionTrailingControls(
+        _ option: WiltedAutomationTranscriptionModel,
+        isSelected: Bool,
+        availability: WiltedManagedAssets.SelectorAvailability,
+        compact: Bool
+    ) -> some View {
+        VStack(alignment: compact ? .leading : .trailing, spacing: WiltedTheme.Spacing.xSmall) {
+            if isSelected {
+                Text(activeBadgeText(for: option))
+                    .wiltedFont(.utility)
+                    .fontWeight(.medium)
+                    .foregroundStyle(WiltedTheme.color(.wiltedLeaf, scheme: colorScheme))
+                    .accessibilityLabel("Active model, \(activeBadgeAccessibilityText(for: option))")
+                    .accessibilityIdentifier("wilted-transcription-model-active-\(option.rawValue)")
+            }
+
+            switch availability {
+            case .checking:
+                HStack(spacing: WiltedTheme.Spacing.xSmall) {
+                    WiltedLoadingMotif(size: .compact)
+                    Text("Checking…")
+                        .wiltedFont(.utility)
+                        .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                }
+            case .ready:
+                EmptyView()
+            case let .missing(downloadBytes):
+                let formatted = WiltedManagedAssets.formattedSize(downloadBytes)
+                HStack(spacing: WiltedTheme.Spacing.small) {
+                    Text(formatted)
+                        .wiltedFont(.utility)
+                        .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                        .accessibilityLabel("Download size, \(formatted)")
+                        .accessibilityIdentifier("wilted-transcription-model-size-\(option.rawValue)")
+                    Button("Download") {
+                        Task { await model.downloadParakeetModel(managedAssets: assets) }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Download \(option.settingsControlLabel)")
+                    .accessibilityHint("Downloads \(option.settingsControlLabel)")
+                    .accessibilityIdentifier("wilted-transcription-model-download-\(option.rawValue)")
+                }
+            case let .downloading(progress, _):
+                let clamped = min(1, max(0, progress))
+                let percent = Int((clamped * 100).rounded())
+                HStack(spacing: WiltedTheme.Spacing.small) {
+                    ProgressView(value: clamped)
+                        .tint(WiltedTheme.color(.progress, scheme: colorScheme))
+                        .frame(minWidth: 96, idealWidth: 140, maxWidth: 180)
+                    Text("\(percent)%")
+                        .wiltedFont(.utility)
+                        .monospacedDigit()
+                        .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                    Button("Cancel") {
+                        model.cancelParakeetModelDownload(managedAssets: assets)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Cancel downloading \(option.settingsControlLabel)")
+                    .accessibilityHint("Cancels downloading \(option.settingsControlLabel)")
+                    .accessibilityIdentifier("wilted-transcription-model-cancel-\(option.rawValue)")
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Downloading \(option.settingsControlLabel), \(percent) percent")
+                .accessibilityIdentifier("wilted-transcription-model-progress-\(option.rawValue)")
+            case let .failed(message, _):
+                VStack(alignment: compact ? .leading : .trailing, spacing: WiltedTheme.Spacing.xSmall) {
+                    Text(message)
+                        .wiltedFont(.utility)
+                        .foregroundStyle(WiltedTheme.color(.degraded, scheme: colorScheme))
+                        .multilineTextAlignment(compact ? .leading : .trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("wilted-transcription-model-error-\(option.rawValue)")
+                    Button("Retry") {
+                        Task { await model.downloadParakeetModel(managedAssets: assets) }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Retry downloading \(option.settingsControlLabel)")
+                    .accessibilityHint("Retries downloading \(option.settingsControlLabel)")
+                    .accessibilityIdentifier("wilted-transcription-model-retry-\(option.rawValue)")
+                }
+            case let .cohereUnavailable(reason):
+                cohereUnavailableControls(option, reason: reason, compact: compact)
+            }
+        }
+    }
+
+    /// Cohere is installed outside Wilted. The row names the state and the exact command,
+    /// as text the owner can select or copy, and offers a re-check.
+    private func cohereUnavailableControls(
+        _ option: WiltedAutomationTranscriptionModel,
+        reason: WiltedManagedAssets.CohereUnavailableReason,
+        compact: Bool
+    ) -> some View {
+        VStack(alignment: compact ? .leading : .trailing, spacing: WiltedTheme.Spacing.xSmall) {
+            Text(Self.cohereStateText(reason))
+                .wiltedFont(.utility)
+                .foregroundStyle(WiltedTheme.color(.degraded, scheme: colorScheme))
+                .multilineTextAlignment(compact ? .leading : .trailing)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("wilted-transcription-model-state-\(option.rawValue)")
+            Text(WiltedManagedAssets.cohereInstallCommand)
+                .wiltedFont(.utility)
+                .monospaced()
+                .textSelection(.enabled)
+                .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
+                .multilineTextAlignment(compact ? .leading : .trailing)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel("Install command, \(WiltedManagedAssets.cohereInstallCommand)")
+                .accessibilityIdentifier("wilted-transcription-model-install-command-\(option.rawValue)")
+            HStack(spacing: WiltedTheme.Spacing.small) {
+                Button("Copy command") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(WiltedManagedAssets.cohereInstallCommand, forType: .string)
+                }
+                .help("Copy the install command")
+                .accessibilityHint("Copies the command that installs \(option.settingsControlLabel)")
+                .accessibilityIdentifier("wilted-transcription-model-copy-command-\(option.rawValue)")
+                Button("Check again") {
+                    Task { await assets.refresh() }
+                }
+                .help("Ask the speech service again whether \(option.settingsControlLabel) is installed")
+                .accessibilityHint("Rechecks \(option.settingsControlLabel) in the speech service")
+                .accessibilityIdentifier("wilted-transcription-model-recheck-\(option.rawValue)")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+    }
+
+    private static func cohereStateText(_ reason: WiltedManagedAssets.CohereUnavailableReason) -> String {
+        switch reason {
+        case .notInstalled: "Not installed. Run this command in Terminal, then check again."
+        case .partial: "Partly installed. Run this command in Terminal to finish, then check again."
+        case .invalid: "Installed files are damaged. Run this command in Terminal to repair them, then check again."
+        case .daemonUpdateRequired: "Speech worker update required. Reopen Wilted, then check again. If Cohere is not installed, run this command in Terminal."
+        case .daemonUnreachable: "Speech service not running. Start it, install with this command if needed, then check again."
+        }
+    }
+
+    private func activeBadgeText(for option: WiltedAutomationTranscriptionModel) -> String {
+        switch option {
+        case .parakeet:
+            "Active · \(model.automationSettings.transcriptionPrecision.settingsControlLabel)"
+        case .cohere2BQ4:
+            "Active"
+        }
+    }
+
+    private func activeBadgeAccessibilityText(for option: WiltedAutomationTranscriptionModel) -> String {
+        switch option {
+        case .parakeet:
+            "\(option.settingsControlLabel), \(model.automationSettings.transcriptionPrecision.settingsControlLabel)"
+        case .cohere2BQ4:
+            option.settingsControlLabel
+        }
+    }
+
+    private func choiceAccessibilityValue(
+        _ option: WiltedAutomationTranscriptionModel,
+        isSelected: Bool,
+        availability: WiltedManagedAssets.SelectorAvailability
+    ) -> String {
+        let prefix = isSelected ? "Active model" : "Not selected"
+        return switch availability {
+        case .checking:
+            "\(prefix), checking files"
+        case .ready:
+            "\(prefix), ready"
+        case let .missing(bytes):
+            "\(prefix), \(WiltedManagedAssets.formattedSize(bytes)) download required"
+        case let .downloading(progress, _):
+            "\(prefix), downloading \(Int((min(1, max(0, progress)) * 100).rounded())) percent"
+        case let .failed(message, _):
+            "\(prefix), download failed: \(message)"
+        case let .cohereUnavailable(reason):
+            "Unavailable, \(Self.cohereStateText(reason))"
+        }
+    }
+
+    private var managedAssetsCard: some View {
         WiltedSettingsCard(title: "On this Mac") {
-            Text("Wilted can download its transcription model here. 8-bit transcription reuses the same model files; Remove deletes only Wilted’s verified copy.")
+            Text("Wilted can download Parakeet here. Cohere 2B Q4 is installed with the command shown under Transcription model. 8-bit Parakeet transcription reuses the same Parakeet files; Remove deletes only Wilted’s verified Parakeet copy.")
                 .wiltedFont(.utility)
                 .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
                 .fixedSize(horizontal: false, vertical: true)
@@ -27,12 +359,6 @@ struct WiltedMacToolsModelsView: View {
                 )
             }
         }
-        .task(id: model.settingsSection) {
-            guard model.settingsSection == .toolsAndModels else { return }
-            await assets.refresh()
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("wilted-managed-assets")
     }
 }
 
@@ -57,11 +383,11 @@ struct WiltedMacManagedAssetRow: View {
     }
 
     private var downloadLabel: String {
-        row.status == "Available in shared Hugging Face cache" ? "Make a Wilted copy" : "Download"
+        return row.status == "Available in shared Hugging Face cache" ? "Make a Wilted copy" : "Download"
     }
 
     private var downloadHelp: String {
-        row.status == "Available in shared Hugging Face cache"
+        return row.status == "Available in shared Hugging Face cache"
             ? "Verify and copy the shared model for Wilted"
             : "Download \(row.title)"
     }

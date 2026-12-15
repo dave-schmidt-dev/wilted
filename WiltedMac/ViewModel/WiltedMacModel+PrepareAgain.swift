@@ -36,7 +36,8 @@ extension WiltedMacModel {
         removeDeferredAutomaticPreparation(episode.id)
         _ = prepareEpisode(
             episode, policySnapshot: preparationPolicySnapshot(for: episode),
-            again: candidate.isCut && !fixtureMode ? candidate : nil
+            again: candidate.isCut && !fixtureMode ? candidate : nil,
+            keepsReady: !fixtureMode
         )
     }
 
@@ -161,7 +162,9 @@ extension WiltedMacModel {
             let policy = Self.preparationPolicySnapshot(from: settings, feedID: id, preferences: preferences)
             let alternate = PodcastPreparationPolicySnapshot(
                 transcriptPolicy: policy.transcriptPolicy,
-                transcriptionPrecision: policy.transcriptionPrecision, removeAds: policy.removeAds,
+                transcriptionModel: policy.transcriptionModel,
+                transcriptionPrecision: policy.transcriptionPrecision,
+                transcriptionModelRevision: policy.transcriptionModelRevision, removeAds: policy.removeAds,
                 removeSelfPromotion: policy.removeSelfPromotion,
                 evenOutVoiceLoudness: !policy.evenOutVoiceLoudness
             )

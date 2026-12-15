@@ -31,6 +31,10 @@ extension PodcastPreparationPipeline {
         var cues: Data
         var digest: String
         var durationSeconds: Double
+        /// The Cohere identity the cues were transcribed under. Absent for Parakeet, so
+        /// files written before Cohere existed stay readable for Parakeet jobs only.
+        var transcriptionModel: String?
+        var transcriptionModelRevision: String?
     }
 
     /// Only a first-time run with an acknowledged generation may be deferred.
@@ -48,6 +52,7 @@ extension PodcastPreparationPipeline {
     func settleLabellerHold(
         _ trigger: LabellerRetryTrigger,
         transcript: LabelledTranscript?,
+        policy: PodcastPreparationPolicySnapshot,
         deferral: LabelledDeferralContext?,
         services: PodcastLabellingServices,
         onStatus: @escaping @Sendable (PodcastPreparationProgress) -> Void
@@ -71,7 +76,7 @@ extension PodcastPreparationPipeline {
         case .wait(let until, let reason):
             // Nothing to park: a provider wait ends as the wait limit, the cap as the cap.
             guard let deferral else { return trigger == .dailyCap ? .dailyCap : .waitLimit }
-            if let transcript { saveCueFile(transcript, for: deferral) }
+            if let transcript { saveCueFile(transcript, policy: policy, for: deferral) }
             let kind: String
             switch trigger {
             case .failure(let failure): kind = failure.kind
@@ -128,9 +133,14 @@ extension PodcastPreparationPipeline {
 
     /// Saves the cue list so the next attempt of this request skips the transcript stage.
     /// Failing to save only costs that stage later, so it never fails the run.
-    func saveCueFile(_ transcript: LabelledTranscript, for deferral: LabelledDeferralContext) {
+    func saveCueFile(
+        _ transcript: LabelledTranscript, policy: PodcastPreparationPolicySnapshot,
+        for deferral: LabelledDeferralContext
+    ) {
         let file = LabellerCueFile(
-            cues: transcript.cuesData, digest: transcript.digest, durationSeconds: transcript.durationSeconds)
+            cues: transcript.cuesData, digest: transcript.digest, durationSeconds: transcript.durationSeconds,
+            transcriptionModel: policy.transcriptionModelRevision == nil ? nil : policy.alignedTranscriptModel,
+            transcriptionModelRevision: policy.transcriptionModelRevision)
         guard let data = try? JSONEncoder().encode(file) else { return }
         let url = cueFileURL(for: deferral)
         let manager = FileManager.default
@@ -141,11 +151,15 @@ extension PodcastPreparationPipeline {
 
     /// The saved cues of this request, when the file is there and its cue bytes match the digest
     /// it recorded. A file that does not match is removed.
-    func loadCueFile(for deferral: LabelledDeferralContext) -> LabelledTranscript? {
+    func loadCueFile(
+        for deferral: LabelledDeferralContext, policy: PodcastPreparationPolicySnapshot
+    ) -> LabelledTranscript? {
         let url = cueFileURL(for: deferral)
         guard let data = try? Data(contentsOf: url) else { return nil }
         guard let file = try? JSONDecoder().decode(LabellerCueFile.self, from: data),
               file.durationSeconds > 0,
+              file.transcriptionModelRevision == policy.transcriptionModelRevision,
+              file.transcriptionModel == (policy.transcriptionModelRevision == nil ? nil : policy.alignedTranscriptModel),
               let cues = try? Self.decodeLabellerCues(file.cues, expectedDigest: file.digest) else {
             try? FileManager.default.removeItem(at: url)
             return nil

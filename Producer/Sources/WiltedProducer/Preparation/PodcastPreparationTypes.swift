@@ -351,6 +351,31 @@ public enum PodcastTranscriptPolicy: String, Codable, Equatable, Sendable {
     case noLocalSTT
 }
 
+/// Which local speech-to-text model a new podcast preparation uses.
+///
+/// Parakeet remains the default so existing settings, snapshots and policy
+/// digests keep their byte-for-byte meaning. Cohere is fixed 4-bit Q4 at its
+/// pinned upstream revision regardless of the Parakeet precision preference.
+public enum PodcastTranscriptionModel: String, Codable, Equatable, Sendable, CaseIterable {
+    case parakeet
+    case cohere2BQ4
+
+    public static let cohere2BQ4ModelID = "cohere-transcribe-2.0-q4"
+    public static let cohere2BQ4Revision = "46ce3bb1af85663f7e4fdb051325b734f49a3a26"
+    public static let cohere2BQ4Repository = "nativ-community/cohere-transcribe-2.0-4bit"
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = (try? container.decode(String.self)) ?? ""
+        self = Self(rawValue: raw) ?? .parakeet
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
 /// The local Parakeet precision a new podcast preparation may use.
 ///
 /// Both cases name a logical identity. Only the speech daemon resolves it to
@@ -376,11 +401,19 @@ public enum PodcastTranscriptionPrecision: String, Codable, Equatable, Sendable,
 /// preference changes. The default is the pipeline's legacy behavior.
 public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
     public let transcriptPolicy: PodcastTranscriptPolicy
-    /// The precision chosen when this job was admitted. It is part of the same
-    /// snapshot as the transcript policy so the transcript and cut stages, the
-    /// aligned cache and every refill decode cannot disagree if the preference
-    /// changes while the job waits.
+    /// The speech-to-text model chosen when this job was admitted.
+    public let transcriptionModel: PodcastTranscriptionModel
+    /// The Parakeet precision chosen when this job was admitted. Ignored when
+    /// `transcriptionModel` is `.cohere2BQ4`, which is fixed Q4.
     public let transcriptionPrecision: PodcastTranscriptionPrecision
+    /// The pinned model revision recorded when a Cohere job was admitted; nil for
+    /// Parakeet. Stored with the snapshot so a job that waits across an upgrade
+    /// that moves the pin is refused instead of mixing revisions between stages.
+    public let transcriptionModelRevision: String?
+    /// The model name a saved JOB snapshot carried that this build does not know (a newer build
+    /// wrote it). Nil for every snapshot this build can run. A snapshot with a value here is
+    /// refused before any cache read or worker start; it is never read as Parakeet.
+    public let unrecognizedTranscriptionModel: String?
     public let removeAds: Bool
     /// Whether the show's own promotion (its sponsor roll call, ad-free or
     /// Patreon pitches, events and webinars) is cut as well. Off by default:
@@ -395,46 +428,114 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
         removeAds: true
     )
 
+    /// Copies every field exactly as given. A Cohere snapshot with no revision stays without
+    /// one (never current); no initializer substitutes the pin, so a stored or derived policy
+    /// can never be laundered into the current revision.
     public init(
         transcriptPolicy: PodcastTranscriptPolicy,
-        transcriptionPrecision: PodcastTranscriptionPrecision = .sixteenBit,
+        transcriptionModel: PodcastTranscriptionModel,
+        transcriptionPrecision: PodcastTranscriptionPrecision,
+        transcriptionModelRevision: String?,
         removeAds: Bool,
         removeSelfPromotion: Bool = false,
         evenOutVoiceLoudness: Bool = false
     ) {
         self.transcriptPolicy = transcriptPolicy
+        self.transcriptionModel = transcriptionModel
         self.transcriptionPrecision = transcriptionPrecision
+        // Parakeet carries no revision whatever is passed; Cohere keeps exactly what it was given.
+        self.transcriptionModelRevision = transcriptionModel == .cohere2BQ4 ? transcriptionModelRevision : nil
+        self.unrecognizedTranscriptionModel = nil
         self.removeAds = removeAds
         self.removeSelfPromotion = removeSelfPromotion
         self.evenOutVoiceLoudness = evenOutVoiceLoudness
     }
 
-    /// The logical model identity this snapshot's worker requests must carry.
-    public var alignedTranscriptModel: String { transcriptionPrecision.alignedTranscriptModel }
-
-    private enum CodingKeys: String, CodingKey {
-        case transcriptPolicy, transcriptionPrecision, removeAds, removeSelfPromotion, evenOutVoiceLoudness
+    /// Admission: a new job records the pin this build serves (Cohere) or none (Parakeet).
+    /// This is the only place the current pin enters a snapshot.
+    public init(
+        transcriptPolicy: PodcastTranscriptPolicy,
+        transcriptionModel: PodcastTranscriptionModel = .parakeet,
+        transcriptionPrecision: PodcastTranscriptionPrecision = .sixteenBit,
+        removeAds: Bool,
+        removeSelfPromotion: Bool = false,
+        evenOutVoiceLoudness: Bool = false
+    ) {
+        self.init(
+            transcriptPolicy: transcriptPolicy, transcriptionModel: transcriptionModel,
+            transcriptionPrecision: transcriptionPrecision,
+            transcriptionModelRevision: transcriptionModel == .cohere2BQ4
+                ? PodcastTranscriptionModel.cohere2BQ4Revision : nil,
+            removeAds: removeAds, removeSelfPromotion: removeSelfPromotion,
+            evenOutVoiceLoudness: evenOutVoiceLoudness)
     }
 
-    /// Snapshots stored before the option existed carry no key and read as off.
-    /// An unrecognised precision falls back to 16-bit rather than refusing the
-    /// whole snapshot, which would discard every other admitted choice.
+    /// The logical model identity this snapshot's worker requests must carry.
+    public var alignedTranscriptModel: String {
+        switch transcriptionModel {
+        case .parakeet: transcriptionPrecision.alignedTranscriptModel
+        case .cohere2BQ4: PodcastTranscriptionModel.cohere2BQ4ModelID
+        }
+    }
+
+    /// Whether the revision recorded at admission is the one this build serves.
+    /// Parakeet has no recorded revision and is always current.
+    public var transcriptionRevisionIsCurrent: Bool {
+        switch transcriptionModel {
+        case .parakeet: true
+        case .cohere2BQ4: transcriptionModelRevision == PodcastTranscriptionModel.cohere2BQ4Revision
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case transcriptPolicy, transcriptionModel, transcriptionPrecision, transcriptionModelRevision, removeAds,
+             removeSelfPromotion, evenOutVoiceLoudness
+    }
+
+    /// Snapshots stored before an option existed carry no key and read as the
+    /// historical Parakeet 16-bit default. Unrecognised model or precision
+    /// values fall back rather than refusing the whole snapshot.
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         transcriptPolicy = try container.decode(PodcastTranscriptPolicy.self, forKey: .transcriptPolicy)
+        // An absent key is a legacy snapshot and reads as Parakeet. A key naming a model this build
+        // does not know is kept as a marker so the job fails clearly instead of running as Parakeet.
+        let rawModel = try? container.decodeIfPresent(String.self, forKey: .transcriptionModel)
+        if let rawModel, let decodedModel = PodcastTranscriptionModel(rawValue: rawModel) {
+            transcriptionModel = decodedModel
+            unrecognizedTranscriptionModel = nil
+        } else {
+            transcriptionModel = .parakeet
+            unrecognizedTranscriptionModel = rawModel
+        }
         transcriptionPrecision = (try? container.decodeIfPresent(
             PodcastTranscriptionPrecision.self, forKey: .transcriptionPrecision)) ?? .sixteenBit
+        // A Cohere snapshot with no readable revision keeps nil, which is never current.
+        if transcriptionModel == .cohere2BQ4 || unrecognizedTranscriptionModel != nil {
+            transcriptionModelRevision = try? container.decodeIfPresent(
+                String.self, forKey: .transcriptionModelRevision)
+        } else {
+            transcriptionModelRevision = nil
+        }
         removeAds = try container.decode(Bool.self, forKey: .removeAds)
         removeSelfPromotion = try container.decodeIfPresent(Bool.self, forKey: .removeSelfPromotion) ?? false
         evenOutVoiceLoudness = try container.decodeIfPresent(Bool.self, forKey: .evenOutVoiceLoudness) ?? false
     }
 
-    /// The key is written only when on, so every snapshot without the option
-    /// encodes to the same bytes it did before the option existed.
+    /// Optional keys are written only when non-default, so every Parakeet
+    /// snapshot encodes to the exact bytes it produced before Cohere existed.
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(transcriptPolicy, forKey: .transcriptPolicy)
         try container.encode(removeAds, forKey: .removeAds)
+        if let unrecognizedTranscriptionModel {
+            try container.encode(unrecognizedTranscriptionModel, forKey: .transcriptionModel)
+        } else if transcriptionModel != .parakeet {
+            try container.encode(transcriptionModel, forKey: .transcriptionModel)
+        }
+        if let transcriptionModelRevision {
+            try container.encode(transcriptionModelRevision, forKey: .transcriptionModelRevision)
+        }
         if transcriptionPrecision != .sixteenBit {
             try container.encode(transcriptionPrecision, forKey: .transcriptionPrecision)
         }

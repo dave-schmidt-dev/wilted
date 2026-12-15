@@ -189,6 +189,7 @@ extension WiltedMacModel {
         _ episode: WiltedMacEpisode,
         policySnapshot: PodcastPreparationPolicySnapshot,
         again: PodcastPrepareAgainCandidate? = nil,
+        keepsReady: Bool = false,
         automatic: Bool = false,
         processingPolicy: WiltedAutomationProcessingPolicy? = nil,
         at scheduledAt: Date? = nil,
@@ -247,8 +248,13 @@ extension WiltedMacModel {
         let queued = preparationGate.isBusy || !podcastPreparationTasks.isEmpty
             || articlePreparationIsPending
         let restoringFullEpisode = again != nil && !policySnapshot.removeAds
+        // An explicit re-preparation never takes a Ready episode out of Ready: a cut
+        // is staged beside its old cut, and an uncut original is prepared over its
+        // old media. Either way a failure leaves it playable with a note.
+        let preservesReady = again != nil || keepsReady
         showPreparationAdmitted(
-            episode.id, queued: queued, again: again != nil, restoringFullEpisode: restoringFullEpisode
+            episode.id, queued: queued, again: preservesReady, stagesOriginal: again != nil,
+            restoringFullEpisode: restoringFullEpisode
         )
         if queued {
             preparationQueue.enter(WiltedMacWaitingPreparation(
@@ -321,7 +327,7 @@ extension WiltedMacModel {
                 // failure below does.
                 await self?.recordWorkTicketTransition(kind: .podcastPreparation, subjectID: episode.id,
                     requestSequence: requestSequence, state: .failed, requiresAttempt: true)
-                self?.markPreparationNotStarted(episode, again: again != nil)
+                self?.markPreparationNotStarted(episode, again: preservesReady)
                 return
             }
             self?.clearPreparationPreference(for: episode.id, through: requestSequence)
@@ -329,7 +335,7 @@ extension WiltedMacModel {
                 try await gate.admit(admission.reservation)
             } catch {
                 if self?.isWithdrawnDeferredPreparation(episode.id, sequence: requestSequence) == true { return }
-                self?.markPreparationCancelled(episode.id, again: again != nil)
+                self?.markPreparationCancelled(episode.id, again: preservesReady)
                 await self?.recordWorkTicketTransition(
                     kind: .podcastPreparation, subjectID: episode.id,
                     requestSequence: requestSequence, state: .cancelled
@@ -382,7 +388,8 @@ extension WiltedMacModel {
             self?.startProjectedProcessorRun(for: episode)
             if queued {
                 self?.showPreparationStarted(
-                    episode, again: again != nil, restoringFullEpisode: restoringFullEpisode
+                    episode, again: preservesReady, stagesOriginal: again != nil,
+                    restoringFullEpisode: restoringFullEpisode
                 )
             }
             // The one write that spends an attempt: this run owns the slot now.
@@ -414,7 +421,7 @@ extension WiltedMacModel {
                     return
                 }
                 if automaticOffPeak {
-                    self?.markPreparationNotStarted(episode, again: again != nil)
+                    self?.markPreparationNotStarted(episode, again: preservesReady)
                     return
                 }
                 // No pipeline work may start without the exact persisted running
@@ -433,7 +440,7 @@ extension WiltedMacModel {
                     failureKind: PodcastDownloadFailureKind.retryable.rawValue,
                     lastFailureMessage: Self.articlePreparationNotSavedDetail
                 )
-                self?.markPreparationNotStarted(episode, again: again != nil)
+                self?.markPreparationNotStarted(episode, again: preservesReady)
                 return
             }
             let foregroundHistory: (WiltedBackgroundSession, WiltedBackgroundHistory.Event)?
@@ -463,6 +470,7 @@ extension WiltedMacModel {
                 let summary = try await self.runPreparation(
                     pipeline: pipeline, itemID: itemID, episode: episode,
                     policy: runPolicySnapshot, attempt: attempt, again: again,
+                    replacesReadyAudio: preservesReady,
                     deferStartupInterruption: self.startupInterruptionDeferral(
                         for: episode, scheduled: automaticOffPeak,
                         attempt: attempt, ticket: acknowledgedTicket))
@@ -471,7 +479,7 @@ extension WiltedMacModel {
                     requestSequence: requestSequence, attempt: attempt)
                 Self.recordForegroundAutomaticOutcome(foregroundHistory, .completed, reason: nil)
             } catch is CancellationError {
-                self?.finishCancelledPreparationAttempt(episode.id, attempt: attempt, again: again != nil)
+                self?.finishCancelledPreparationAttempt(episode.id, attempt: attempt, again: preservesReady)
                 await self?.recordWorkTicketTransition(
                     kind: .podcastPreparation, subjectID: episode.id,
                     requestSequence: requestSequence, state: .cancelled, expectedAttempt: attempt, requiresAttempt: true
@@ -496,7 +504,7 @@ extension WiltedMacModel {
                 // to it stays with the run.
                 let startupFailure = (error as? PodcastPreparationError) == .workerStartupInterrupted
                 if !startupFailure {
-                    self?.finishFailedPreparationAttempt(episode, attempt: attempt, error: error, again: again != nil)
+                    self?.finishFailedPreparationAttempt(episode, attempt: attempt, error: error, again: preservesReady)
                 }
                 // `PreparationCoordinator` classifies every terminal failure
                 // into a `ProducerError` with its own `retryable` flag before
@@ -520,7 +528,7 @@ extension WiltedMacModel {
                         )
                         return
                     }
-                    self.finishFailedPreparationAttempt(episode, attempt: attempt, error: error, again: again != nil)
+                    self.finishFailedPreparationAttempt(episode, attempt: attempt, error: error, again: preservesReady)
                 }
                 Self.recordForegroundAutomaticOutcome(
                     foregroundHistory,
@@ -593,6 +601,7 @@ extension WiltedMacModel {
         if (error as? PodcastPreparationError) == .workerStartupInterrupted {
             return "Preparation worker could not start"
         }
+        if let guidance = cohereFailureGuidance(for: error) { return guidance }
         guard let code = (error as? ProducerError)?.code else { return "Preparation failed" }
         switch code {
         case .timedOut: return "Timed out"

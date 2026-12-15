@@ -48,6 +48,7 @@ extension WiltedMacModel {
     /// feed is marked ad-free so preparation leaves that show's audio uncut.
     static func preparationPolicySnapshot(
         from settings: WiltedAutomationSettings,
+        transcriptionModel: WiltedAutomationTranscriptionModel? = nil,
         transcriptionPrecision: WiltedAutomationTranscriptionPrecision? = nil,
         removeAds: Bool? = nil,
         removeSelfPromotion: Bool = false,
@@ -61,6 +62,7 @@ extension WiltedMacModel {
         }
         return PodcastPreparationPolicySnapshot(
             transcriptPolicy: transcriptPolicy,
+            transcriptionModel: (transcriptionModel ?? settings.transcriptionModel).podcastModel,
             transcriptionPrecision: (transcriptionPrecision ?? settings.transcriptionPrecision).podcastPrecision,
             removeAds: removeAds ?? settings.removeAds,
             removeSelfPromotion: removeSelfPromotion,

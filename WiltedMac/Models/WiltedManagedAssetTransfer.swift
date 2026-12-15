@@ -389,6 +389,8 @@ struct WiltedManagedAssetPaths: Sendable {
     let workerOverride: URL?
     let pythonPathOverride: URL?
     let localModelsDirectoryOverride: URL?
+    /// The process environment the speech daemon socket is resolved from (`SPEECH_STACK_STATE_DIR`).
+    var environment: [String: String] = ProcessInfo.processInfo.environment
 }
 
 enum WiltedManagedAssetError: Error {

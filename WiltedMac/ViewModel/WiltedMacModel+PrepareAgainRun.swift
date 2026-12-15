@@ -68,7 +68,8 @@ extension WiltedMacModel {
     /// The row's state when an admitted run starts: a cut keeps its Ready row
     /// and gets the run's own line, anything else shows the usual `.preparing`.
     func showPreparationAdmitted(
-        _ episodeID: String, queued: Bool, again: Bool, restoringFullEpisode: Bool = false
+        _ episodeID: String, queued: Bool, again: Bool, stagesOriginal: Bool = true,
+        restoringFullEpisode: Bool = false
     ) {
         guard again else {
             updateEpisode(episodeID) {
@@ -77,18 +78,20 @@ extension WiltedMacModel {
             return
         }
         prepareAgainRows[episodeID] = WiltedMacPrepareAgainRow(
-            phase: queued ? .waiting : .downloading(fraction: nil),
+            phase: queued ? .waiting : (stagesOriginal ? .downloading(fraction: nil) : .preparing),
             restoringFullEpisode: restoringFullEpisode
         )
     }
 
     /// A queued run reached the slot.
     func showPreparationStarted(
-        _ episode: WiltedMacEpisode, again: Bool, restoringFullEpisode: Bool = false
+        _ episode: WiltedMacEpisode, again: Bool, stagesOriginal: Bool = true,
+        restoringFullEpisode: Bool = false
     ) {
         if again {
             prepareAgainRows[episode.id] = WiltedMacPrepareAgainRow(
-                phase: .downloading(fraction: nil), restoringFullEpisode: restoringFullEpisode
+                phase: stagesOriginal ? .downloading(fraction: nil) : .preparing,
+                restoringFullEpisode: restoringFullEpisode
             )
         } else {
             updateEpisode(episode.id) { $0.preparationState = .preparing(stage: Self.preparingStage) }
@@ -156,6 +159,8 @@ extension WiltedMacModel {
             note = "Could not download the original (\(cause)), so nothing changed"
         } else if error is PodcastDownloadCoordinatorError {
             note = "Could not download the original, so nothing changed"
+        } else if let guidance = Self.cohereFailureGuidance(for: error, hasPreparedCopy: true) {
+            note = "Preparing again failed, so nothing changed. \(guidance)."
         } else {
             note = "Preparing again failed, so nothing changed"
         }
@@ -269,6 +274,7 @@ extension WiltedMacModel {
         policy: PodcastPreparationPolicySnapshot,
         attempt: PreparationAttemptIdentity,
         again: PodcastPrepareAgainCandidate?,
+        replacesReadyAudio: Bool = false,
         deferStartupInterruption: (@Sendable (Date) async -> Bool)? = nil
     ) async throws -> String {
         let onJournaled: @Sendable () async -> Void = { [weak self] in
@@ -289,6 +295,7 @@ extension WiltedMacModel {
             }
             return try await pipeline.prepare(
                 episodeID: itemID, policy: policy, attempt: attempt,
+                replacesReadyAudio: replacesReadyAudio,
                 onStatus: { continuation.yield(($0, Date())) },
                 deferStartupInterruption: deferStartupInterruption, onJournaled: onJournaled
             ).summary

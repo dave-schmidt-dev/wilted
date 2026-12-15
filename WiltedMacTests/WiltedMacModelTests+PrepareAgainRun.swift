@@ -103,6 +103,37 @@ extension WiltedMacModelTests {
         XCTAssertNil(model.prepareAgainCandidates[episode.id], "the engine ran, so it is not offered again")
     }
 
+    /// A staged re-preparation that fails inside Cohere keeps the old cut and says how to fix it.
+    func testAStagedRunThatFailsInCohereKeepsTheCutAndNamesTheRecovery() async throws {
+        let runner = BlockingPodcastPipelineRunner()
+        let body = Data("a different original".utf8)
+        let fixture = try await cutFixture("cohere", transport: { enclosure in
+            StubPodcastDownloadTransport(events: [
+                .response(.init(url: enclosure, statusCode: 200, mediaType: "audio/mpeg",
+                                expectedByteCount: Int64(body.count))),
+                .data(body),
+            ])
+        }, runner: runner)
+        let model = fixture.model
+        let episode = try XCTUnwrap(model.episodes.first { $0.id == fixture.episodeID.rawValue })
+        let readyBefore = try await fixture.store.readyRevision(for: fixture.episodeID)
+        let ready = try XCTUnwrap(readyBefore)
+
+        model.prepareAgain(episode)
+        try await eventually("the engine to start") { model.prepareAgainRows[episode.id]?.phase == .preparing }
+        await runner.resume(throwing: PodcastPreparationError.workerFailed(
+            code: "cohere-assets-missing", message: "raw worker text /Users/owner/secret"))
+        await model.waitForPodcastPreparationOperationsForTesting()
+
+        XCTAssertEqual(
+            model.prepareAgainRows[episode.id]?.phase,
+            .note("Preparing again failed, so nothing changed. Install Cohere 2B Q4 with ~/.venvs/speech/bin/python -m speech_stack.model_assets install cohere-transcribe-2.0-q4."))
+        XCTAssertEqual(model.prepareAgainRows[episode.id]?.isRunning, false)
+        let readyAfter = try await fixture.store.readyRevision(for: fixture.episodeID)
+        XCTAssertEqual(readyAfter, ready, "the old cut is the ready revision, untouched")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ready.mediaURL.path))
+    }
+
     func testARunThatCannotCarryThePlaceShowsItsReasonAndNoRetry() async throws {
         let attempts = DownloadAttemptCounter()
         let fixture = try await cutFixture(

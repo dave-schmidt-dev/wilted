@@ -21,9 +21,20 @@ from hashlib import sha256
 from pathlib import Path
 from . import cue_timing as _worker_cue_timing
 from . import reporting as _worker_reporting
-from .constants import ALIGNED_STT_CACHE_MAXIMUM_ENTRIES, ALIGNED_STT_CACHE_SCHEMA_VERSION, ALIGNED_STT_MODEL, PUBLISHED_TRANSCRIPT_GAP_FLOOR_S, PUBLISHED_TRANSCRIPT_GAP_FRACTION, TIMED_MEDIA_TYPES
+from .constants import (
+    ALIGNED_STT_CACHE_MAXIMUM_ENTRIES,
+    ALIGNED_STT_CACHE_SCHEMA_VERSION,
+    ALIGNED_STT_COHERE_MODEL,
+    ALIGNED_STT_COHERE_REVISION,
+    ALIGNED_STT_MODEL,
+    PUBLISHED_TRANSCRIPT_GAP_FLOOR_S,
+    PUBLISHED_TRANSCRIPT_GAP_FRACTION,
+    TIMED_MEDIA_TYPES,
+)
+from .cohere_timing import cohere_timed_cues, untimed_error
 from .cue_timing import CachedAlignedSegment, in_time_order, join_split_words
 from .microgap_refill import MICROGAP_ALIGNMENT_FRAME_S, refill_intercue_microgaps
+from .reporting import WorkerError
 from .stt_refill import refill_holes, refill_short_opening_gaps
 
 CUE_MARKUP_PATTERN = re.compile(r"<[^>]*>")
@@ -158,9 +169,26 @@ def _aligned_cache_directory(request: dict) -> Path | None:
         return None
     return Path(request.get("workDir") or tempfile.gettempdir()) / "wilted-pipeline" / "aligned-stt-cache"
 
-def _aligned_cache_path(cache_directory: Path, source_hash: str, model: str) -> Path:
-    """Give one opaque, filesystem-safe path to a source hash/model pair."""
-    digest = sha256(f"{ALIGNED_STT_CACHE_SCHEMA_VERSION}\0{source_hash}\0{model}".encode()).hexdigest()
+def _expected_model_revision(model: str) -> str | None:
+    """Return the pinned cache revision required for a revision-bound model."""
+    if model == ALIGNED_STT_COHERE_MODEL:
+        return ALIGNED_STT_COHERE_REVISION
+    return None
+
+def _aligned_cache_path(
+    cache_directory: Path,
+    source_hash: str,
+    model: str,
+    *,
+    model_revision: str | None = None,
+) -> Path:
+    """Give one opaque, filesystem-safe path to a source hash/model(/revision) tuple."""
+    revision = model_revision if model_revision is not None else _expected_model_revision(model)
+    if revision is not None:
+        key = f"{ALIGNED_STT_CACHE_SCHEMA_VERSION}\0{source_hash}\0{model}\0{revision}"
+    else:
+        key = f"{ALIGNED_STT_CACHE_SCHEMA_VERSION}\0{source_hash}\0{model}"
+    digest = sha256(key.encode()).hexdigest()
     return cache_directory / f"{digest}.json"
 
 def _discard_aligned_cache_entry(path: Path) -> None:
@@ -186,6 +214,14 @@ def _decode_cached_aligned_segments(payload: object, *, source_hash: str | None 
         raise ValueError("source hash does not match cache key")
     if model is not None and payload["model"] != model:
         raise ValueError("model does not match cache key")
+    expected_revision = _expected_model_revision(model if model is not None else payload["model"])
+    if expected_revision is not None:
+        if payload["model"] != ALIGNED_STT_COHERE_MODEL:
+            raise ValueError("legacy or non-Cohere record cannot satisfy Cohere request")
+        if payload.get("modelRevision") != expected_revision:
+            raise ValueError("missing or mismatched Cohere model revision")
+    elif "modelRevision" in payload and not isinstance(payload["modelRevision"], str):
+        raise ValueError("invalid model revision")
     raw_segments = payload.get("segments")
     if not isinstance(raw_segments, list):
         raise ValueError("missing segments")
@@ -220,12 +256,16 @@ def _cache_record(segments, source_hash: str, model: str) -> dict:
         if record_segments and start < record_segments[-1]["start_s"]:
             raise ValueError("out-of-order aligned STT segments")
         record_segments.append({"text": text, "start_s": start, "end_s": end})
-    return {
+    record = {
         "schemaVersion": ALIGNED_STT_CACHE_SCHEMA_VERSION,
         "sourceHash": source_hash,
         "model": model,
         "segments": record_segments,
     }
+    expected_revision = _expected_model_revision(model)
+    if expected_revision is not None:
+        record["modelRevision"] = expected_revision
+    return record
 
 def _prune_aligned_stt_cache(cache_directory: Path) -> None:
     """Remove temporary/corrupt entries and retain the 32 most-recent valid ones."""
@@ -241,7 +281,12 @@ def _prune_aligned_stt_cache(cache_directory: Path) -> None:
         try:
             payload = json.loads(entry.read_text(encoding="utf-8"))
             _decode_cached_aligned_segments(payload)
-            if entry != _aligned_cache_path(cache_directory, payload["sourceHash"], payload["model"]):
+            if entry != _aligned_cache_path(
+                cache_directory,
+                payload["sourceHash"],
+                payload["model"],
+                model_revision=payload.get("modelRevision"),
+            ):
                 raise ValueError("cache file does not match its key")
         except (OSError, ValueError, TypeError, json.JSONDecodeError):
             _discard_aligned_cache_entry(entry)
@@ -312,19 +357,97 @@ def _store_cached_aligned_segments(request: dict, source_hash: str, model: str, 
         _prune_aligned_stt_cache(cache_directory)
         _worker_reporting.progress("transcript.stt.cache.failed", f"{type(error).__name__}: {error}")
 
+_COHERE_ERROR_GUIDANCE: tuple[tuple[str, str, str], ...] = (
+    (
+        "cohere_runtime_missing",
+        "cohere-runtime-missing",
+        "Cohere 2B Q4 runtime is not ready in the speech service. "
+        "Quit and reopen Wilted to update the speech service, or switch Transcription model to Parakeet 0.6B "
+        "in Settings → Library & Sync → Tools & Models.",
+    ),
+    (
+        "cohere_assets_missing",
+        "cohere-assets-missing",
+        "Cohere 2B Q4 model files are not installed. "
+        "Install them with: ~/.venvs/speech/bin/python -m speech_stack.model_assets install cohere-transcribe-2.0-q4 "
+        "or switch Transcription model to Parakeet 0.6B.",
+    ),
+    (
+        "cohere_assets_invalid",
+        "cohere-assets-invalid",
+        "Cohere 2B Q4 model files are incomplete or damaged. "
+        "Repair them with: ~/.venvs/speech/bin/python -m speech_stack.model_assets install cohere-transcribe-2.0-q4",
+    ),
+    (
+        "cohere_unknown_model",
+        "cohere-unknown-model",
+        "The speech service does not recognise Cohere 2B Q4. "
+        "Quit and reopen Wilted to update the speech service, or switch Transcription model to Parakeet 0.6B "
+        "in Settings → Library & Sync → Tools & Models.",
+    ),
+    (
+        "cohere_worker_failed",
+        "cohere-worker-failed",
+        "Cohere 2B Q4 failed in the speech service. "
+        "Retry the episode, or inspect Cohere 2B Q4 in Settings → Library & Sync → Tools & Models.",
+    ),
+)
+
+def _map_cohere_error(error: BaseException) -> WorkerError | None:
+    """Map a Cohere daemon or provenance failure to a clean user-facing WorkerError."""
+    if isinstance(error, WorkerError):
+        return error
+    text = str(error).strip()
+    for daemon_code, worker_code, guidance in _COHERE_ERROR_GUIDANCE:
+        if text.startswith(f"{daemon_code}:") or f"({daemon_code})" in text or f": {daemon_code}:" in text:
+            return WorkerError(worker_code, guidance)
+    if "unexpected model provenance" in text:
+        return WorkerError("cohere-provenance-mismatch", text)
+    return None
+
+def _cohere_unmapped_failure(error: BaseException) -> WorkerError:
+    """A Cohere decode failure without a recognised daemon code, still fatal."""
+    return WorkerError(
+        "cohere-stt-failed",
+        "Cohere 2B Q4 transcription failed in the speech service "
+        f"({type(error).__name__}: {error}). Retry the episode, or switch Transcription model to Parakeet 0.6B "
+        "in Settings → Library & Sync → Tools & Models.",
+    )
+
 def transcribe_with_daemon(audio_path: Path, model: str = ALIGNED_STT_MODEL):
     """Tier three: our own speech-to-text, aligned against this exact audio.
 
     ``model`` is the logical identity used by the cache and replay records.
-    ``wilted.transcribe`` resolves it to the verified packaged BF16 weights
-    only for the live daemon call.
+    ``wilted.transcribe`` resolves Parakeet identities to the verified packaged
+    BF16 weights only for the live daemon call, and passes Cohere through
+    unchanged without any cross-model fallback.
     """
     from wilted import transcribe
+
+    def _invoke(target_path: Path):
+        try:
+            return transcribe.transcribe_audio(target_path, model_name=model)
+        except Exception as exc:  # noqa: BLE001
+            if model != ALIGNED_STT_COHERE_MODEL:
+                raise
+            if isinstance(exc, getattr(transcribe, "CohereUntimedTranscript", ())):
+                raise untimed_error() from exc
+            # Cohere has no fallback and no best-effort tier: a decode failure is fatal.
+            raise (_map_cohere_error(exc) or _cohere_unmapped_failure(exc)) from exc
 
     # The model label rides with the event so the journal says which precision
     # produced this pass; it is also what keeps a reader from assuming 16-bit.
     _worker_reporting.progress("transcript.stt.start", f"{audio_path.name} · {model}")
-    segments = in_time_order(transcribe.transcribe_audio(audio_path, model_name=model))
+    replied = _invoke(audio_path)
+    if model == ALIGNED_STT_COHERE_MODEL:
+        # The one decision point: a Cohere job runs no gap refill. Refill splices crops by
+        # per-token timestamps, which Cohere does not reliably give, so no crop is ever sent
+        # to the daemon. The main pass must place every word in a timed cue, or the job fails.
+        # Reply order is kept: nothing is sorted before the fold.
+        segments = cohere_timed_cues(replied)
+        _worker_reporting.progress("transcript.stt.complete", f"{len(segments)} segments")
+        return segments
+    segments = in_time_order(replied)
     if segments:
         duration = None
         # Without a duration only the trailing hole goes unchecked.
@@ -339,7 +462,7 @@ def transcribe_with_daemon(audio_path: Path, model: str = ALIGNED_STT_MODEL):
             audio_path,
             segments,
             duration,
-            lambda wav: transcribe.transcribe_audio(wav, model_name=model),
+            _invoke,
         )
         # Rejoin only the transcript already present before each exact short
         # crop; the crop is an independent text island and must stay separate.
@@ -348,7 +471,7 @@ def transcribe_with_daemon(audio_path: Path, model: str = ALIGNED_STT_MODEL):
             audio_path,
             segments,
             duration,
-            lambda wav: transcribe.transcribe_audio(wav, model_name=model),
+            _invoke,
         )
         # The alignment-frame tolerance was measured on the 16-bit model. The
         # 8-bit snapshot gets no tolerance rather than borrowing that evidence;
@@ -357,7 +480,7 @@ def transcribe_with_daemon(audio_path: Path, model: str = ALIGNED_STT_MODEL):
             audio_path,
             segments,
             duration,
-            lambda wav: transcribe.transcribe_audio(wav, model_name=model),
+            _invoke,
             frame_tolerance_s=MICROGAP_ALIGNMENT_FRAME_S if model == ALIGNED_STT_MODEL else 0.0,
         )
         segments = in_time_order(segments)

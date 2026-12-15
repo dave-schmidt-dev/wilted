@@ -10,9 +10,12 @@ import pytest
 from speech_stack import client, isolated
 
 from wilted.transcribe import (
+    COHERE_TRANSCRIBE_2_0_Q4_MODEL,
+    COHERE_TRANSCRIBE_2_0_Q4_REVISION,
     PARAKEET_TDT_0_6B_V3_INT8_MODEL,
     PARAKEET_TDT_0_6B_V3_MODEL,
     PARAKEET_TDT_0_6B_V3_WEIGHTS,
+    CohereUntimedTranscript,
     TranscriptionAborted,
     TranscriptionError,
     TranscriptionTimeout,
@@ -369,3 +372,178 @@ class TestTranscribeAudioDaemonOnly:
             transcribe_audio(audio)
 
         mock_stt_path.assert_called_once()
+
+
+class TestCohereTranscriptionContract:
+    """Cohere 2B Q4 passes through unchanged, pins provenance, and never falls back."""
+
+    _COHERE_RESULT = {
+        "text": "Welcome back to the show.",
+        "model": COHERE_TRANSCRIBE_2_0_Q4_MODEL,
+        "model_revision": COHERE_TRANSCRIBE_2_0_Q4_REVISION,
+        "backend": "cohere",
+        "token_kind": "word",
+        "segments": [
+            {
+                "start_s": 1.2,
+                "end_s": 3.4,
+                "text": "Welcome back to the show.",
+                "tokens": [
+                    {"text": " Welcome", "start_s": 1.2, "end_s": 1.6},
+                    {"text": " back", "start_s": 1.6, "end_s": 2.0},
+                    {"text": " to", "start_s": 2.0, "end_s": 2.3},
+                    {"text": " the", "start_s": 2.3, "end_s": 2.6},
+                    {"text": " show.", "start_s": 2.6, "end_s": 3.4},
+                ],
+            }
+        ],
+    }
+
+    def test_cohere_id_passes_through_without_parakeet_snapshot_or_hf_lookup(self, cached_weights):
+        assert _daemon_model(COHERE_TRANSCRIBE_2_0_Q4_MODEL) == "cohere-transcribe-2.0-q4"
+        cached_weights.assert_not_called()
+
+    @patch("wilted.transcribe.client.stt_path")
+    def test_cohere_request_uses_sentence_cues_only_and_verifies_pinned_provenance(
+        self, mock_stt_path, cached_weights
+    ):
+        mock_stt_path.return_value = self._COHERE_RESULT
+
+        segments = transcribe_audio(Path("/tmp/cohere.mp3"), model_name=COHERE_TRANSCRIBE_2_0_Q4_MODEL)
+
+        mock_stt_path.assert_called_once()
+        assert mock_stt_path.call_args.kwargs["model"] == COHERE_TRANSCRIBE_2_0_Q4_MODEL
+        cached_weights.assert_not_called()
+        assert len(segments) == 1
+        assert (segments[0].start_s, segments[0].end_s, segments[0].text) == (
+            1.2,
+            3.4,
+            "Welcome back to the show.",
+        )
+        assert segments[0].tokens is None, "Cohere per-word timings are never decoded"
+
+    @pytest.mark.parametrize(
+        "bad_tokens",
+        [[{"text": " Welcome", "start_s": 1.2}], "not a list", [None], [{"start_s": 1}]],
+    )
+    @patch("wilted.transcribe.client.stt_path")
+    def test_cohere_malformed_token_data_cannot_fail_valid_sentence_cues(
+        self, mock_stt_path, bad_tokens, cached_weights
+    ):
+        reply = {**self._COHERE_RESULT, "segments": [{**self._COHERE_RESULT["segments"][0], "tokens": bad_tokens}]}
+        mock_stt_path.return_value = reply
+
+        segments = transcribe_audio(Path("/tmp/cohere.mp3"), model_name=COHERE_TRANSCRIBE_2_0_Q4_MODEL)
+
+        assert [(s.start_s, s.end_s, s.text) for s in segments] == [(1.2, 3.4, "Welcome back to the show.")]
+
+    @patch("wilted.transcribe.client.stt_path")
+    def test_parakeet_still_decodes_tokens_and_rejects_malformed_ones(self, mock_stt_path, cached_weights):
+        good = {"segments": [{"start_s": 0.0, "end_s": 1.0, "text": "Hi", "tokens": [
+            {"text": " Hi", "start_s": 0.0, "end_s": 1.0}]}]}
+        mock_stt_path.return_value = good
+        parsed = transcribe_audio(Path("/tmp/p.mp3"), model_name=PARAKEET_TDT_0_6B_V3_MODEL)
+        assert parsed[0].tokens is not None and parsed[0].tokens[0].text == " Hi"
+        mock_stt_path.return_value = {"segments": [{"start_s": 0.0, "end_s": 1.0, "text": "Hi", "tokens": [
+            {"text": " Hi", "start_s": 0.0}]}]}
+        with pytest.raises(KeyError):
+            transcribe_audio(Path("/tmp/p.mp3"), model_name=PARAKEET_TDT_0_6B_V3_MODEL)
+
+    @pytest.mark.parametrize(
+        ("full_text", "segment_texts"),
+        [
+            ("First sentence. Second sentence.", ["First sentence."]),
+            ("First sentence.", ["First sentence.", "Invented sentence."]),
+            ("First sentence. Second sentence.", ["Second sentence.", "First sentence."]),
+            (None, ["First sentence."]),
+        ],
+    )
+    @patch("wilted.transcribe.client.stt_path")
+    def test_cohere_segments_must_account_for_every_word_of_the_reply_text(
+        self, mock_stt_path, full_text, segment_texts, cached_weights
+    ):
+        reply = {**self._COHERE_RESULT, "segments": [
+            {"start_s": float(i), "end_s": float(i) + 0.9, "text": text} for i, text in enumerate(segment_texts)]}
+        if full_text is None:
+            reply.pop("text")
+        else:
+            reply["text"] = full_text
+        mock_stt_path.return_value = reply
+        with pytest.raises(CohereUntimedTranscript):
+            transcribe_audio(Path("/tmp/cohere.mp3"), model_name=COHERE_TRANSCRIBE_2_0_Q4_MODEL)
+
+    @patch("wilted.transcribe.client.stt_path")
+    def test_cohere_whitespace_differences_between_text_and_segments_are_not_a_mismatch(
+        self, mock_stt_path, cached_weights
+    ):
+        reply = {**self._COHERE_RESULT, "text": " First   sentence.\n Second sentence. ", "segments": [
+            {"start_s": 0.0, "end_s": 1.0, "text": "First sentence."},
+            {"start_s": 1.0, "end_s": 2.0, "text": "Second  sentence."},
+        ]}
+        mock_stt_path.return_value = reply
+        assert len(transcribe_audio(Path("/tmp/c.mp3"), model_name=COHERE_TRANSCRIBE_2_0_Q4_MODEL)) == 2
+
+    @pytest.mark.parametrize(
+        ("bad_model", "bad_revision"),
+        [
+            (COHERE_TRANSCRIBE_2_0_Q4_MODEL, "0000000000000000000000000000000000000000"),
+            (COHERE_TRANSCRIBE_2_0_Q4_MODEL, None),
+            (PARAKEET_TDT_0_6B_V3_MODEL, COHERE_TRANSCRIBE_2_0_Q4_REVISION),
+            (None, COHERE_TRANSCRIBE_2_0_Q4_REVISION),
+        ],
+    )
+    @patch("wilted.transcribe.client.stt_path")
+    def test_cohere_rejects_mismatched_model_or_revision(self, mock_stt_path, bad_model, bad_revision):
+        payload = {
+            **self._COHERE_RESULT,
+            "model": bad_model,
+            "model_revision": bad_revision,
+        }
+        mock_stt_path.return_value = payload
+
+        with pytest.raises(TranscriptionError, match="unexpected model provenance"):
+            transcribe_audio(Path("/tmp/cohere.mp3"), model_name=COHERE_TRANSCRIBE_2_0_Q4_MODEL)
+
+        mock_stt_path.assert_called_once()
+
+    @pytest.mark.parametrize(
+        "daemon_message",
+        [
+            "cohere_runtime_missing: Cohere worker venv absent",
+            "cohere_assets_missing: weights not found",
+            "cohere_assets_invalid: sha256 mismatch on model.safetensors",
+            "cohere_worker_failed: child exited 1",
+            "cohere_unknown_model: cohere-transcribe-9",
+        ],
+    )
+    @patch("wilted.transcribe.client.stt_path")
+    def test_cohere_daemon_errors_surface_recovery_guidance_and_never_fallback(
+        self, mock_stt_path, cached_weights, daemon_message
+    ):
+        mock_stt_path.side_effect = isolated.WorkerError(daemon_message)
+
+        with pytest.raises(TranscriptionWorkerError) as excinfo:
+            transcribe_audio(Path("/tmp/cohere.mp3"), model_name=COHERE_TRANSCRIBE_2_0_Q4_MODEL)
+
+        if daemon_message.startswith(("cohere_assets_missing", "cohere_assets_invalid")):
+            # No in-app downloader: the guidance names the exact install command.
+            assert "install cohere-transcribe-2.0-q4" in str(excinfo.value)
+            assert "~/.venvs/speech/bin/python -m speech_stack.model_assets" in str(excinfo.value)
+        else:
+            assert "Tools & Models" in str(excinfo.value)
+        mock_stt_path.assert_called_once()
+        assert mock_stt_path.call_args.kwargs["model"] == COHERE_TRANSCRIBE_2_0_Q4_MODEL
+        cached_weights.assert_not_called()
+
+    @patch("wilted.transcribe.client.stt_path")
+    def test_cohere_text_with_no_segments_raises_the_typed_untimed_error(self, mock_stt_path, cached_weights):
+        mock_stt_path.return_value = {**self._COHERE_RESULT, "segments": []}
+        assert self._COHERE_RESULT["text"]
+        with pytest.raises(CohereUntimedTranscript):
+            transcribe_audio(Path("/tmp/cohere.mp3"), model_name=COHERE_TRANSCRIBE_2_0_Q4_MODEL)
+
+    @patch("wilted.transcribe.client.stt_path")
+    def test_cohere_whole_file_empty_reply_is_a_failure(self, mock_stt_path, cached_weights):
+        mock_stt_path.return_value = {**self._COHERE_RESULT, "segments": []}
+        with pytest.raises(TranscriptionError, match="no segments"):
+            transcribe_audio(Path("/tmp/cohere.mp3"), model_name=COHERE_TRANSCRIBE_2_0_Q4_MODEL)

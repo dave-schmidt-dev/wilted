@@ -12,6 +12,16 @@ extension WiltedMacModelTests {
     /// A worker that fails the run without touching the store. The pipeline's
     /// own failure path journals the attempt; nothing about the prepared audio
     /// changes.
+    private struct CohereFailingRunner: PodcastPipelineRunning {
+        let code: String
+        func run(
+            request: Data,
+            onProgress: @escaping @Sendable (PodcastPreparationProgress) -> Void
+        ) async throws -> Data {
+            throw PodcastPreparationError.workerFailed(code: code, message: "raw worker text /Users/owner/secret")
+        }
+    }
+
     private struct FailingRepreparationRunner: PodcastPipelineRunning {
         func run(
             request: Data,
@@ -214,10 +224,13 @@ extension WiltedMacModelTests {
         await model.waitForPodcastPreparationOperationsForTesting()
 
         let row = try XCTUnwrap(model.episodes.first { $0.id == episodeID.rawValue })
-        guard case .failed = row.preparationState else {
-            return XCTFail("a failed re-preparation must offer Retry, not read as prepared")
+        if case .failed = row.preparationState {
+            XCTFail("a failed explicit re-preparation must not mark the Ready episode Failed")
         }
-        XCTAssertNotNil(model.preparationFailureCauses[episode.id])
+        XCTAssertTrue(row.preparationState.isPrepared, "the episode stays Ready")
+        XCTAssertEqual(WiltedMacModel.larderGroup(for: row), .playable, "Play stays; no Retry replaces it")
+        XCTAssertNil(model.preparationFailureCauses[episode.id])
+        XCTAssertEqual(model.prepareAgainRows[episode.id]?.phase, .note("Preparing again failed, so nothing changed"))
         XCTAssertTrue(row.isReadyMediaAvailable, "the prepared audio is still on disk")
 
         // Nothing durable about the prepared episode changed: the same revision
@@ -235,5 +248,117 @@ extension WiltedMacModelTests {
             for: episodeID, revisionID: storedRevision.revision.revisionID
         )
         XCTAssertEqual(playbackAfter?.positionSeconds, 90)
+    }
+
+    /// Switching to Cohere makes a prepared, uncut Parakeet episode eligible for Prepare Again.
+    /// If Cohere then fails, the episode stays Ready and playable, and the guidance sits beside it.
+    func testAFailedCohereRepreparationOfAnUncutEpisodeKeepsItReadyAndPlayable() async throws {
+        let directory = temporaryDirectory("prepare-again-switch-failure")
+        let store = try LocalLibraryStore(url: directory.appendingPathComponent("library.sqlite"))
+        let episodeID = try await installPreparedLarderEpisode(
+            into: store, directory: directory, suffix: "switch-failure", durationSeconds: 600, playbackSeconds: 90)
+        let readyBeforeValue = try await store.readyRevision(for: episodeID)
+        let readyBefore = try XCTUnwrap(readyBeforeValue)
+        try await seedKeptAdsRun(
+            in: store, episodeID: episodeID, revisionID: readyBefore.revision.revisionID,
+            at: Date(timeIntervalSince1970: 1_700_000_100))
+        let model = WiltedMacModel(
+            arguments: [], stateDirectoryOverride: directory, storeBootstrap: { _ in store },
+            podcastPipelineRunnerFactory: { CohereFailingRunner(code: "cohere-assets-missing") },
+            preferences: WiltedMacTestPreferences.ephemeral()
+        )
+        addTeardownBlock { await model.close() }
+        model.startStoreBootstrap()
+        await model.waitForStoreBootstrap()
+        model.updateAutomationSettings { $0.settingTranscriptionModel(.cohere2BQ4) }
+        await model.refreshEpisodesToPrepareAgain(from: store, readEpoch: model.libraryReadEpoch)
+        let episode = try XCTUnwrap(model.episodes.first { $0.id == episodeID.rawValue })
+        let candidate = try XCTUnwrap(model.prepareAgainCandidates[episode.id])
+        XCTAssertFalse(candidate.isCut, "the episode is an uncut original")
+        XCTAssertTrue(model.canPrepareAgain(episode))
+
+        model.prepareAgain(episode)
+        let during = try XCTUnwrap(model.episodes.first { $0.id == episodeID.rawValue })
+        XCTAssertTrue(during.preparationState.isPrepared, "the run does not take the episode out of Ready")
+        await model.waitForPodcastPreparationOperationsForTesting()
+
+        let after = try XCTUnwrap(model.episodes.first { $0.id == episodeID.rawValue })
+        XCTAssertTrue(after.preparationState.isPrepared)
+        XCTAssertEqual(WiltedMacModel.larderGroup(for: after), .playable, "Play is not replaced by Retry")
+        XCTAssertTrue(after.isReadyMediaAvailable)
+        XCTAssertNil(model.preparationFailureCauses[episode.id])
+        let note = try XCTUnwrap(model.prepareAgainRows[episode.id]?.label)
+        XCTAssertTrue(note.contains("nothing changed"), note)
+        XCTAssertTrue(note.contains("model_assets install cohere-transcribe-2.0-q4"), note)
+        let readyAfterValue = try await store.readyRevision(for: episodeID)
+        let readyAfter = try XCTUnwrap(readyAfterValue)
+        XCTAssertEqual(readyAfter, readyBefore)
+    }
+
+    /// A Cohere failure must tell the owner what to do on the failed row. The worker's own
+    /// text never reaches it, and a failure that is not Cohere's keeps the plain cause.
+    private static let providerRevisionGuidance =
+        "The speech service has a different Cohere 2B Q4 revision. Update the speech service or install the expected one with ~/.venvs/speech/bin/python -m speech_stack.model_assets install cohere-transcribe-2.0-q4"
+
+    func testACohereFailureShowsFixedRecoveryGuidanceOnTheFailedRow() async throws {
+        let expected = [
+            ("cohere-assets-missing", "Install Cohere 2B Q4 with ~/.venvs/speech/bin/python -m speech_stack.model_assets install cohere-transcribe-2.0-q4"),
+            ("cohere-assets-invalid", "Install Cohere 2B Q4 with ~/.venvs/speech/bin/python -m speech_stack.model_assets install cohere-transcribe-2.0-q4"),
+            ("cohere-unknown-model", "Reopen Wilted to update the speech worker"),
+            ("cohere-stt-failed", "Cohere 2B Q4 failed. Retry, or check Cohere in Tools & Models"),
+            ("cohere-revision-changed", "Cohere 2B Q4 changed. Use Prepare Again"),
+            ("cohere-provenance-mismatch", Self.providerRevisionGuidance),
+            ("cohere-revision-mismatch", Self.providerRevisionGuidance),
+        ]
+        for (code, cause) in expected {
+            let directory = temporaryDirectory("prepare-cohere-\(code)")
+            let store = try LocalLibraryStore(url: directory.appendingPathComponent("library.sqlite"))
+            let episodeID = try await installPreparedLarderEpisode(
+                into: store, directory: directory, suffix: "cohere-\(code)",
+                durationSeconds: 600, playbackSeconds: 0
+            )
+            let prepared = try await store.readyRevision(for: episodeID)
+            try await seedKeptAdsRun(
+                in: store, episodeID: episodeID, revisionID: try XCTUnwrap(prepared).revision.revisionID,
+                at: Date(timeIntervalSince1970: 1_700_000_100))
+            let model = WiltedMacModel(
+                arguments: [], stateDirectoryOverride: directory, storeBootstrap: { _ in store },
+                podcastPipelineRunnerFactory: { CohereFailingRunner(code: code) },
+                preferences: WiltedMacTestPreferences.ephemeral()
+            )
+            addTeardownBlock { await model.close() }
+            model.startStoreBootstrap()
+            await model.waitForStoreBootstrap()
+            let episode = try XCTUnwrap(model.episodes.first { $0.id == episodeID.rawValue })
+
+            model.prepareAgain(episode)
+            await model.waitForPodcastPreparationOperationsForTesting()
+
+            // An explicit re-preparation never fails the Ready row: the guidance is the note beside it.
+            let after = try XCTUnwrap(model.episodes.first { $0.id == episodeID.rawValue })
+            if case .failed = after.preparationState { XCTFail("\(code): the Ready episode must stay Ready") }
+            XCTAssertEqual(WiltedMacModel.larderGroup(for: after), .playable, code)
+            XCTAssertNil(model.preparationFailureCauses[episode.id], code)
+            XCTAssertEqual(model.prepareAgainRows[episode.id]?.phase,
+                           .note("Preparing again failed, so nothing changed. \(cause)."), code)
+            XCTAssertFalse(model.prepareAgainRows[episode.id]?.label.contains("secret") ?? true)
+            // The same code on an ordinary (first) preparation is what fails the row with that cause.
+            // A first-time job has no prepared copy, so a changed model tells it to Retry.
+            let firstTimeCause = code == "cohere-revision-changed" ? "Cohere 2B Q4 changed. Retry it" : cause
+            XCTAssertEqual(
+                WiltedMacModel.preparationFailureCause(for: PodcastPreparationError.workerFailed(code: code, message: "x")),
+                firstTimeCause, code)
+            XCTAssertFalse(firstTimeCause.contains("Prepare Again") && code == "cohere-revision-changed")
+        }
+        XCTAssertEqual(
+            WiltedMacModel.preparationFailureCause(
+                for: PodcastPreparationError.workerFailed(code: "aligned-stt-required", message: "x")),
+            "Preparation failed", "a failure that is not Cohere's keeps the plain cause")
+        // A saved job that names a model this build lacks has its own guidance, not a generic failure.
+        let unsupported = PodcastPreparationError.workerFailed(code: "transcription-model-unsupported", message: "x")
+        XCTAssertEqual(WiltedMacModel.preparationFailureCause(for: unsupported),
+                       "A newer Wilted queued this with another speech model. Update Wilted or Retry it")
+        XCTAssertEqual(WiltedMacModel.cohereFailureGuidance(for: unsupported, hasPreparedCopy: true),
+                       "A newer Wilted queued this with another speech model. Update Wilted or use Prepare Again")
     }
 }

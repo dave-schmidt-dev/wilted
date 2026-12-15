@@ -45,6 +45,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from wilted_worker import constants as _worker_constants
+from wilted_worker import cohere_timing as _worker_cohere_timing
 from wilted_worker import cue_timing as _worker_cue_timing
 from wilted_worker import cut_support as _worker_cut_support
 from wilted_worker import glossary as _worker_glossary
@@ -56,8 +57,11 @@ from wilted_worker import silence_trim as _worker_silence_trim
 from wilted_worker import transcript_sources as _worker_transcript_sources
 from wilted_worker.constants import (
     ALIGNED_STT_CACHE_MAXIMUM_ENTRIES,
+    ALIGNED_STT_COHERE_MODEL,
+    ALIGNED_STT_COHERE_REVISION,
     ALIGNED_STT_INT8_MODEL,
     ALIGNED_STT_MODEL,
+    ALIGNED_STT_MODELS,
     ALIGNED_STT_PREVIOUS_MODEL,
     CUT_TOOLS,
     PROTOCOL_VERSION,
@@ -90,11 +94,6 @@ from wilted_worker.transcript_sources import (
     parse_published_transcript,
     published_transcript_matches_audio,
 )
-
-# The two precisions a current app may name. Both transcribe the same audio;
-# the logical IDs keep their aligned caches, refill decodes and cut stages apart.
-ALIGNED_STT_MODELS = (ALIGNED_STT_MODEL, ALIGNED_STT_INT8_MODEL)
-
 
 def run(request: dict) -> dict:
     if request.get("operation") == "summary":
@@ -157,10 +156,28 @@ def run(request: dict) -> dict:
         elif requested_model not in ALIGNED_STT_MODELS:
             raise WorkerError(
                 "aligned-stt-model-required",
-                f"audio-aligned transcription requires {ALIGNED_STT_MODEL} or {ALIGNED_STT_INT8_MODEL}",
+                "audio-aligned transcription requires "
+                f"{ALIGNED_STT_MODEL}, {ALIGNED_STT_INT8_MODEL} or {ALIGNED_STT_COHERE_MODEL}",
             )
         elif requested_model == ALIGNED_STT_INT8_MODEL:
             _worker_reporting.progress("transcript.stt.model.int8", ALIGNED_STT_INT8_MODEL)
+        elif requested_model == ALIGNED_STT_COHERE_MODEL:
+            _worker_reporting.progress(
+                "transcript.stt.model.cohere",
+                f"{ALIGNED_STT_COHERE_MODEL}@{ALIGNED_STT_COHERE_REVISION}",
+            )
+
+    # Every Cohere call, in every stage, must name the revision the job was admitted
+    # under and it must be the pinned one; a stale or missing revision is never served.
+    if request.get("alignedTranscriptModel") == ALIGNED_STT_COHERE_MODEL:
+        requested_revision = request.get("alignedTranscriptModelRevision")
+        if requested_revision != ALIGNED_STT_COHERE_REVISION:
+            raise WorkerError(
+                "cohere-revision-mismatch",
+                "Cohere 2B Q4 was updated after this episode was queued "
+                f"(request revision {requested_revision!r}, installed pin {ALIGNED_STT_COHERE_REVISION}). "
+                "Use Prepare Again to transcribe it with the current model.",
+            )
 
     cues: list[dict] = []
     segments = None
@@ -203,13 +220,23 @@ def run(request: dict) -> dict:
             aligned_model = ALIGNED_STT_MODEL
         source_hash = request.get("sourceHash")
         try:
-            audio_duration = _worker_cue_timing.probe_duration(audio_path) if need_aligned else None
-            if isinstance(source_hash, str) and source_hash and isinstance(aligned_model, str) and aligned_model:
+            is_cohere = aligned_model == ALIGNED_STT_COHERE_MODEL
+            # Cohere needs the duration on the transcript-only route too: its cue timing is checked
+            # against the file before anything is cached or published.
+            audio_duration = _worker_cue_timing.probe_duration(audio_path) if (need_aligned or is_cohere) else None
+            cacheable = bool(isinstance(source_hash, str) and source_hash
+                             and isinstance(aligned_model, str) and aligned_model)
+            if cacheable:
                 segments = _load_cached_aligned_segments(request, source_hash, aligned_model)
-            if segments is None:
+            fresh = segments is None
+            if fresh:
                 segments = _worker_transcript_sources.transcribe_with_daemon(audio_path, aligned_model)
-                if isinstance(source_hash, str) and source_hash and isinstance(aligned_model, str) and aligned_model:
-                    _store_cached_aligned_segments(request, source_hash, aligned_model, segments)
+            if is_cohere:
+                # The one gate for a Cohere reply, cached or fresh, on every route: a cue Swift cannot
+                # store, or timing outside the file, fails here and nothing from the reply is cached.
+                _worker_cohere_timing.require_cohere_segments_storable(segments, audio_duration)
+            if fresh and cacheable:
+                _store_cached_aligned_segments(request, source_hash, aligned_model, segments)
             if need_aligned:
                 segments = validate_aligned_segments(segments, audio_duration)
             cues = segments_to_cues(segments)
@@ -217,10 +244,12 @@ def run(request: dict) -> dict:
         except Exception as error:  # noqa: BLE001 - a failed tier falls through
             segments = None
             _worker_reporting.progress("transcript.stt.failed", f"{type(error).__name__}: {error}")
+            if isinstance(error, WorkerError) and (need_aligned or aligned_model == ALIGNED_STT_COHERE_MODEL):
+                raise
             if need_aligned:
-                if isinstance(error, WorkerError):
-                    raise
                 raise WorkerError("aligned-stt-unavailable", f"ad removal requires aligned speech-to-text: {type(error).__name__}: {error}") from error
+            if aligned_model == ALIGNED_STT_COHERE_MODEL:
+                raise WorkerError("cohere-stt-failed", f"Cohere 2B Q4 transcription failed: {error}") from error
     if not cues:
         _worker_reporting.progress("transcript.absent", "no published or aligned transcript")
 
@@ -264,7 +293,10 @@ def run(request: dict) -> dict:
             _worker_reporting.progress("transcript.remap", f"{before} cues to {len(cues)} on the cut timeline")
 
     if cues:
-        cues = polish_with_notes(request, cues)
+        # The show-notes glossary rewrites words toward the notes' spellings. Cohere's own words are
+        # published as the daemon returned them; a published feed transcript is still polished.
+        if not (timing == "aligned" and request.get("alignedTranscriptModel") == ALIGNED_STT_COHERE_MODEL):
+            cues = polish_with_notes(request, cues)
         text = cues_to_text(cues)
 
     # Measure the delivered file rather than subtracting what was removed: the

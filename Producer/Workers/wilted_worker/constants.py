@@ -38,6 +38,18 @@ ALIGNED_STT_MODEL = "mlx-community/parakeet-tdt-0.6b-v3"
 # the aligned cache and every refill decode keep it separate from the 16-bit ID.
 ALIGNED_STT_INT8_MODEL = "wilted/parakeet-tdt-0.6b-v3-int8"
 
+# Pinned 4-bit Cohere Transcribe 2.0 Q4 identity and upstream revision served by
+# speech-stack (nativ-community/cohere-transcribe-2.0-4bit, Apache-2.0).
+ALIGNED_STT_COHERE_MODEL = "cohere-transcribe-2.0-q4"
+ALIGNED_STT_COHERE_REVISION = "46ce3bb1af85663f7e4fdb051325b734f49a3a26"
+
+# The transcription models a current app may request for audio-aligned work.
+ALIGNED_STT_MODELS = (
+    ALIGNED_STT_MODEL,
+    ALIGNED_STT_INT8_MODEL,
+    ALIGNED_STT_COHERE_MODEL,
+)
+
 # The model an app built before engine v13 still names in its removal requests.
 # The app runs this checkout's worker, so it meets the new model before it is
 # rebuilt; its requests are served with ALIGNED_STT_MODEL rather than refused.
@@ -55,6 +67,15 @@ SPLIT_WORD_CONTIGUITY_TOLERANCE_S = 0.001
 ALIGNED_STT_CACHE_MAXIMUM_ENTRIES = 32
 
 ALIGNED_TIMING_TAIL_ALLOWANCE_S = 3.0
+
+# Swift's transcript storage limits (WiltedKit `TranscriptCue` and `Transcript`). A cue Swift cannot
+# store is dropped there while its text stays in the plain transcript, so a Cohere job must never
+# send one. `WiltedKit/Tests` / `PodcastPreparationPipelineTests+CohereStorageLimits` compare these
+# lines with the Swift values; keep one `NAME = integer` per line.
+SWIFT_CUE_TEXT_MAX_UTF8_BYTES = 8192
+SWIFT_TRANSCRIPT_TEXT_MAX_UTF8_BYTES = 500000
+SWIFT_TRANSCRIPT_MAX_CUE_COUNT = 20000
+SWIFT_TRANSCRIPT_CUES_MAX_ENCODED_BYTES = 1000000
 
 RENDER_DURATION_TOLERANCE_S = 0.35
 

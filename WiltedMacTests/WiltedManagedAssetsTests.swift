@@ -7,7 +7,7 @@ import XCTest
 
 @MainActor
 final class WiltedManagedAssetsTests: XCTestCase {
-    private struct Rig {
+    struct Rig {
         let root: URL
         let paths: WiltedManagedAssetPaths
         let artifacts: [WiltedManagedAssetArtifact]
@@ -16,7 +16,7 @@ final class WiltedManagedAssetsTests: XCTestCase {
         let attempts: TransferAttempts
     }
 
-    private struct FixtureTransfer: WiltedManagedAssetTransferring {
+    struct FixtureTransfer: WiltedManagedAssetTransferring {
         let contents: [String: Data]
         let gate: TransferGate?
         let attempts: TransferAttempts
@@ -52,7 +52,7 @@ final class WiltedManagedAssetsTests: XCTestCase {
         }
     }
 
-    private actor TransferAttempts {
+    actor TransferAttempts {
         private var sharedCache = 0
         private var remote = 0
 
@@ -63,7 +63,7 @@ final class WiltedManagedAssetsTests: XCTestCase {
         func counts() -> (sharedCache: Int, remote: Int) { (sharedCache, remote) }
     }
 
-    private actor TransferGate {
+    actor TransferGate {
         private var hasEntered = false
         private var releaseWaiter: CheckedContinuation<Void, Never>?
 
@@ -512,7 +512,7 @@ final class WiltedManagedAssetsTests: XCTestCase {
         XCTAssertEqual(counts.remote, 0)
     }
 
-    private func makeRig(
+    func makeRig(
         fixtureContents contentsOverride: [String: Data]? = nil,
         artifacts: [WiltedManagedAssetArtifact]? = nil,
         gate: TransferGate? = nil,

@@ -123,8 +123,8 @@ extension WiltedMacLarderView {
                 Text(cause)
                     .wiltedFont(.utility)
                     .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                    .lineLimit(1)
-                    .frame(maxWidth: 120, alignment: .trailing)
+                    .lineLimit(5)
+                    .frame(maxWidth: 220, alignment: .trailing)
                     .help(cause)
                     .accessibilityIdentifier("wilted-larder-preparation-cause-\(episode.id)")
             }

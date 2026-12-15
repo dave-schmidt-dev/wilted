@@ -16,6 +16,8 @@ extension WiltedManagedAssets {
                 status: "Checking…", bytes: nil, progress: nil, canDownload: false, canCancel: false, canRemove: false),
             Row(id: Self.parakeetID, title: "Parakeet transcription model", detail: "16-bit BF16 · CC BY 4.0",
                 status: "Checking…", bytes: nil, progress: nil, canDownload: false, canCancel: false, canRemove: false),
+            Row(id: Self.cohereID, title: Self.cohereRowTitle, detail: "4-bit Q4 · Apache 2.0 · shared speech service",
+                status: "Checking…", bytes: nil, progress: nil, canDownload: false, canCancel: false, canRemove: false),
             Row(id: "kokoro-tts", title: "Speech narration model", detail: "Kokoro 82M · shared speech service",
                 status: "Checking…", bytes: nil, progress: nil, canDownload: false, canCancel: false, canRemove: false),
             Row(id: "gemma-transcript-summary", title: "Transcript summary model", detail: "Gemma 4 E4B · repaired GGUF",
@@ -39,7 +41,11 @@ extension WiltedManagedAssets {
         ]
     }
 
-    nonisolated static func makeInventory(paths: WiltedManagedAssetPaths, artifacts: [WiltedManagedAssetArtifact]) -> [Row] {
+    nonisolated static func makeInventory(
+        paths: WiltedManagedAssetPaths,
+        artifacts: [WiltedManagedAssetArtifact],
+        cohereState: CohereInventoryState = .notInstalled
+    ) -> [Row] {
         let revision = parakeetRevision
         let owned = paths.applicationSupport
             .appending(path: "Wilted/Models/\(parakeetDirectoryName)/\(revision)", directoryHint: .isDirectory)
@@ -77,7 +83,7 @@ extension WiltedManagedAssets {
                 : "Incomplete configuration"
         }
 
-        let socket = paths.home.appending(path: "Documents/Projects/speech-stack/.state/speechd.sock")
+        let socket = SpeechDaemonEndpoint.socketURL(home: paths.home, environment: paths.environment)
         let speechServiceAvailable = isSocket(socket)
 
         let ffmpeg = findTool("ffmpeg", paths: paths)
@@ -156,6 +162,7 @@ extension WiltedManagedAssets {
             toolRow(id: "ffmpeg", title: "FFmpeg", detail: "Audio conversion and silence detection", tool: ffmpeg),
             toolRow(id: "ffprobe", title: "FFprobe", detail: "Audio duration and stream inspection", tool: ffprobe),
             modelRow,
+            cohereInventoryRow(from: cohereState),
             kokoroRow,
             ggufRow,
         ]

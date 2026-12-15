@@ -175,6 +175,8 @@ final class WiltedMacModel {
     var prepareAgainCandidates: [String: PodcastPrepareAgainCandidate] = [:]
     /// Counts candidate reads, so only the newest one started is applied.
     @ObservationIgnored var prepareAgainRefreshGeneration: UInt64 = 0
+    /// Bumped by every transcription-model choice, so a slow Cohere check cannot overwrite a newer choice.
+    @ObservationIgnored var transcriptionSelectionGeneration: UInt64 = 0
     /// What a prepare-again run is saying on its Larder row, by episode id.
     var prepareAgainRows: [String: WiltedMacPrepareAgainRow] = [:]
     /// The wait before a prepare-again download is tried again after a server error.

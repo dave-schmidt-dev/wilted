@@ -197,6 +197,26 @@ extension PodcastPreparationPipelineTests {
         #expect(!String(describing: entries).contains("Fizzbolt"), "no transcript text is journalled")
     }
 
+    @Test func aRunThatReplacesReadyAudioNeverParksItsTicketOnAProviderWait() async throws {
+        let fixture = try await Fixture()
+        let (defaults, defaultsName) = makeDefaults()
+        defer { fixture.remove(); defaults.removePersistentDomain(forName: defaultsName) }
+        let clock = RetryTestClock()
+        let sender = LabellerSenderStub(outcomes: [.fail(.rateLimited(retryAfter: 120))])
+        try await saveFeed(in: fixture.store)
+        let attempt = try await startTicket(fixture, clock: clock)
+        let worker = retryWorker(try writeCueFile(to: fixture.workDirectory), fixture: fixture)
+        let pipeline = retryPipeline(
+            fixture, runner: worker, labelling: configureLabelling(defaults: defaults, sender: sender), clock: clock)
+        do {
+            _ = try await pipeline.prepare(
+                episodeID: fixture.episodeID, attempt: attempt, replacesReadyAudio: true)
+        } catch let error as PodcastPreparationError {
+            #expect(!error.isLabellerWaiting, "a replacement never waits on the provider")
+        }
+        #expect(try await ticket(fixture).state != .deferred)
+    }
+
     @Test func theRetriedTicketMakesOneRequestWithoutATranscriptRunThenCutsAndDeletesTheFile() async throws {
         let fixture = try await Fixture()
         let (defaults, defaultsName) = makeDefaults()

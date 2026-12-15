@@ -24,14 +24,23 @@ final class WiltedManagedAssets {
     nonisolated static let parakeetDirectoryName = "parakeet-tdt-0.6b-v3-bf16"
     nonisolated static let parakeetRevision = "5668bb2ddf29647ad38cecda5f09371a306381e5"
 
-    private(set) var rows: [Row] = []
+    nonisolated static let cohereID = "cohere-transcription"
+    nonisolated static let cohereRowTitle = "Cohere 2B Q4 transcription model"
+    nonisolated static let cohereModelID = PodcastTranscriptionModel.cohere2BQ4ModelID
+    nonisolated static let cohereRevision = PodcastTranscriptionModel.cohere2BQ4Revision
 
-    @ObservationIgnored private let paths: WiltedManagedAssetPaths
-    @ObservationIgnored private let artifacts: [WiltedManagedAssetArtifact]
+    private(set) var rows: [Row] = []
+    var cohereInventoryState: CohereInventoryState = .checking
+    private(set) var isParakeetDownloading = false
+    var parakeetLastFailure: String?
+    var downloadedBytes: Int64 = 0
+    var statusOverride: String?
+
+    @ObservationIgnored let paths: WiltedManagedAssetPaths
+    @ObservationIgnored let artifacts: [WiltedManagedAssetArtifact]
     @ObservationIgnored private let transfer: any WiltedManagedAssetTransferring
-    @ObservationIgnored private var downloadTask: Task<Void, Never>?
-    @ObservationIgnored private var downloadedBytes: Int64 = 0
-    @ObservationIgnored private var statusOverride: String?
+    @ObservationIgnored private let daemonStatusReader: SpeechDaemonStatusReader
+    @ObservationIgnored var downloadTask: Task<Void, Never>?
     @ObservationIgnored private var isManaging = false
     @ObservationIgnored private var refreshGeneration: UInt64 = 0
 
@@ -63,30 +72,46 @@ final class WiltedManagedAssets {
             resources: resources,
             toolDirectories: toolPaths,
             huggingFaceHub: hub,
-            speechGPUCohortLock: home.appending(path: "Documents/Projects/speech-stack/.state/gpu.lock"),
+            speechGPUCohortLock: SpeechDaemonEndpoint.socketURL(home: home, environment: environment)
+                .deletingLastPathComponent().appending(path: "gpu.lock"),
             pythonOverride: environment["WILTED_PIPELINE_PYTHON"].map { URL(fileURLWithPath: $0) },
             workerOverride: environment["WILTED_PIPELINE_WORKER"].map { URL(fileURLWithPath: $0) },
             pythonPathOverride: environment["WILTED_PIPELINE_PYTHONPATH"].map { URL(fileURLWithPath: $0) },
             localModelsDirectoryOverride: environment["LOCAL_MODELS_DIR"].flatMap { configuredRoot in
                 guard !configuredRoot.isEmpty else { return nil }
                 return URL(fileURLWithPath: NSString(string: configuredRoot).expandingTildeInPath, isDirectory: true)
-            }
+            },
+            environment: environment
         )
         artifacts = Self.pinnedArtifacts
         transfer = URLSessionWiltedAssetTransfer()
+        // A unit-test host must never read the live daemon.
+        if WiltedMacModel.hostsTests {
+            daemonStatusReader = { _ in throw DaemonUnreachableError() }
+        } else {
+            daemonStatusReader = Self.defaultDaemonStatusReader
+        }
         rows = Self.initialRows
     }
 
-    /// Internal seams keep filesystem and download behavior fixture-testable.
+    /// Internal seams keep filesystem, transfer, and daemon-capabilities behavior fixture-testable.
     init(
         paths: WiltedManagedAssetPaths,
         artifacts: [WiltedManagedAssetArtifact] = WiltedManagedAssets.pinnedArtifacts,
-        transfer: any WiltedManagedAssetTransferring
+        transfer: any WiltedManagedAssetTransferring,
+        daemonStatusReader: @escaping SpeechDaemonStatusReader = { _ in
+            throw DaemonUnreachableError()
+        }
     ) {
         self.paths = paths
         self.artifacts = artifacts
         self.transfer = transfer
+        self.daemonStatusReader = daemonStatusReader
         rows = Self.initialRows
+    }
+
+    deinit {
+        downloadTask?.cancel()
     }
 
     var modelDirectory: URL {
@@ -96,21 +121,40 @@ final class WiltedManagedAssets {
             .appending(path: Self.parakeetRevision, directoryHint: .isDirectory)
     }
 
-    /// Rechecks installed, shared-cache, bundled, and developer-tool paths.
+    /// Rechecks installed, shared-cache, bundled, speech-daemon, and developer-tool paths.
+    ///
     func refresh() async {
+        _ = await probeAndPublish()
+    }
+
+    /// Rechecks like `refresh()` and returns the Cohere state this call read, but only while
+    /// that read is still the latest probe. A newer Check again that finished (or will publish)
+    /// after this one owns the state, so a superseded read returns nil and authorizes nothing.
+    func refreshCohereForSelection() async -> CohereInventoryState? {
+        await probeAndPublish()
+    }
+
+    private func probeAndPublish() async -> CohereInventoryState? {
         refreshGeneration &+= 1
         let generation = refreshGeneration
         let paths = self.paths
         let artifacts = self.artifacts
-        let inventory = await Task.detached(priority: .utility) {
-            Self.makeInventory(paths: paths, artifacts: artifacts)
+        let daemonStatusReader = self.daemonStatusReader
+        let (inventory, cohereState) = await Task.detached(priority: .utility) {
+            let cohere = Self.probeCohereInventory(paths: paths, daemonStatusReader: daemonStatusReader)
+            return (Self.makeInventory(paths: paths, artifacts: artifacts, cohereState: cohere), cohere)
         }.value
-        guard generation == refreshGeneration else { return }
+        guard generation == refreshGeneration else { return nil }
+        cohereInventoryState = cohereState
         let isDownloading = downloadTask != nil
         let notice = statusOverride
         // A terminal notice stays visible for the refresh that follows its
         // action. The next refresh publishes the inventory again.
         if !isDownloading { statusOverride = nil }
+        if let parakeetRow = inventory.first(where: { $0.id == Self.parakeetID }),
+           parakeetRow.status == "Installed for Wilted" || parakeetRow.status == "Available in shared Hugging Face cache" {
+            parakeetLastFailure = nil
+        }
         rows = Self.applyingDownloadState(
             inventory,
             artifacts: artifacts,
@@ -118,17 +162,22 @@ final class WiltedManagedAssets {
             isDownloading: isDownloading,
             statusOverride: notice
         )
+        return cohereState
     }
 
-    /// Copies a verified cached snapshot when present, or downloads the pinned
+    /// Copies a verified cached snapshot when present, or downloads Parakeet's pinned
     /// upstream files. The result is published only after both hashes match.
     func download(_ id: String) async {
         guard id == Self.parakeetID, downloadTask == nil, !isManaging else { return }
         guard Self.lstatType(modelDirectory) == 0 else {
-            statusOverride = "An unverified Wilted model folder already exists. It was kept for safety."
+            let warning = "An unverified Wilted model folder already exists. It was kept for safety."
+            statusOverride = warning
+            parakeetLastFailure = warning
             await refresh()
             return
         }
+        parakeetLastFailure = nil
+        isParakeetDownloading = true
         downloadTask = Task { [weak self] in
             await self?.performDownload()
         }
@@ -137,6 +186,7 @@ final class WiltedManagedAssets {
         await refresh()
         await downloadTask?.value
         downloadTask = nil
+        isParakeetDownloading = false
         downloadedBytes = 0
         await refresh()
     }
@@ -284,6 +334,7 @@ final class WiltedManagedAssets {
                 }
                 try Self.publish(staging: staging, to: modelDirectory)
                 statusOverride = nil
+                parakeetLastFailure = nil
             } catch {
                 if Self.hasValidStagingMarker(staging) {
                     try? Self.removeTreeWithoutFollowingLinks(staging)
@@ -292,14 +343,23 @@ final class WiltedManagedAssets {
             }
         } catch is CancellationError {
             statusOverride = "Download cancelled. Wilted removed the incomplete files."
+            parakeetLastFailure = nil
         } catch WiltedManagedAssetError.integrity(let filename) {
-            statusOverride = "Wilted removed the incomplete download because \(filename) failed its SHA-256 check."
+            let message = "Wilted removed the incomplete download because \(filename) failed its SHA-256 check."
+            statusOverride = message
+            parakeetLastFailure = message
         } catch WiltedManagedAssetError.unsafePath {
-            statusOverride = "Wilted kept a protected download folder for safety."
+            let message = "Wilted kept a protected download folder for safety."
+            statusOverride = message
+            parakeetLastFailure = message
         } catch WiltedManagedAssetLock.Error.inUse {
-            statusOverride = "Another Wilted window is already managing model files."
+            let message = "Another Wilted window is already managing model files."
+            statusOverride = message
+            parakeetLastFailure = message
         } catch {
-            statusOverride = "Download failed. Check the connection and free disk space, then try again."
+            let message = "Download failed. Check the connection and free disk space, then try again."
+            statusOverride = message
+            parakeetLastFailure = message
         }
     }
 

@@ -74,6 +74,18 @@ extension WiltedMacModel {
             || previous.skippedHeadlineWords != settings.skippedHeadlineWords {
             _ = headlineCatalogState.reconcileFilteredStories(userInitiated: true)
         }
+        // Switching transcription model or precision never re-prepares anything
+        // automatically; it only updates which already-prepared episodes offer
+        // an explicit Prepare Again action.
+        if (previous.transcriptionModel != settings.transcriptionModel
+            || previous.transcriptionPrecision != settings.transcriptionPrecision),
+           !isClosingTemporaryState, let store {
+            let readEpoch = libraryReadEpoch
+            libraryFollowUps.enqueue { [weak self] in
+                guard let self, !self.isClosingTemporaryState else { return }
+                await self.refreshEpisodesToPrepareAgain(from: store, readEpoch: readEpoch)
+            }
+        }
 #endif
         // Turning an override on acts on the Larder the reader is looking at,
         // through the same bulk admission the matching Larder button uses.

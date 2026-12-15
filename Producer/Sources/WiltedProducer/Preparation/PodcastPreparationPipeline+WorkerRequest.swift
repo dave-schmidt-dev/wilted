@@ -8,6 +8,9 @@ extension PodcastPreparationPipeline {
         policy: PodcastPreparationPolicySnapshot,
         onStatus: @escaping @Sendable (PodcastPreparationProgress) -> Void
     ) async throws -> [String: Any] {
+        // Every worker call re-checks the revision recorded at admission, so a job that
+        // waited across an upgrade that moved the pin never reaches the worker or labeller.
+        try Self.requireCurrentTranscriptionRevision(policy)
         var request: [String: Any] = [
             "protocolVersion": 2,
             "feedID": episode.feedID.rawValue,
@@ -23,6 +26,9 @@ extension PodcastPreparationPipeline {
             // cut stages of one preparation must name the same precision.
             "alignedTranscriptModel": policy.alignedTranscriptModel,
         ]
+        if let revision = policy.transcriptionModelRevision {
+            request["alignedTranscriptModelRevision"] = revision
+        }
         // The worker echoes this back into the result it stores. Sending
         // the sentinel would persist it one layer further out.
         if let fingerprint = Self.semanticFingerprintResolution {
@@ -43,6 +49,24 @@ extension PodcastPreparationPipeline {
         }
         request["episodeTitle"] = episode.title
         return request
+    }
+
+    /// Refuses a snapshot whose admitted Cohere revision is not the pin this build serves.
+    static func requireCurrentTranscriptionRevision(_ policy: PodcastPreparationPolicySnapshot) throws {
+        // A saved job naming a model this build does not know was written by a newer build. It is
+        // never read as Parakeet: it fails here, before any cache read or worker start.
+        if policy.unrecognizedTranscriptionModel != nil {
+            throw PodcastPreparationError.workerFailed(
+                code: "transcription-model-unsupported",
+                message: "This episode was queued with a speech model this version of Wilted does not have. "
+                    + "Update Wilted, or use Prepare Again to transcribe it with the current model.")
+        }
+        guard policy.transcriptionRevisionIsCurrent else {
+            throw PodcastPreparationError.workerFailed(
+                code: "cohere-revision-changed",
+                message: "Cohere 2B Q4 was updated after this episode was queued. "
+                    + "Use Prepare Again to transcribe it with the current model.")
+        }
     }
 
     /// The worker request for one source file, serialized.

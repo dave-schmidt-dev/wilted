@@ -109,6 +109,33 @@ extension PodcastPreparationPipeline {
         deferral: LabelledDeferralContext?,
         onStatus: @escaping @Sendable (PodcastPreparationProgress) -> Void
     ) async throws -> PreparationWorkerRun {
+        let run = try await dispatchPreparationWorker(
+            episode: episode, audioURL: audioURL, preparedURL: preparedURL, sourceHash: sourceHash,
+            policy: policy, route: route, deferral: deferral, onStatus: onStatus)
+        // The one place a Cohere result is checked for lost cues, on every route. The worker
+        // already refuses a cue Swift would drop; this refuses to commit one if it ever did, so a
+        // Prepare Again can never replace a complete transcript with an incomplete one.
+        if policy.transcriptionModel == .cohere2BQ4, run.payload.droppedCueCount > 0 {
+            throw PodcastPreparationError.workerFailed(
+                code: "cohere-untimed-transcript",
+                message: "\(run.payload.droppedCueCount) transcript cues could not be stored, so nothing was changed.")
+        }
+        return run
+    }
+
+    private func dispatchPreparationWorker(
+        episode: PodcastEpisode, audioURL: URL, preparedURL: URL, sourceHash: String,
+        policy: PodcastPreparationPolicySnapshot, route: LabelledAttemptRoute,
+        deferral: LabelledDeferralContext?,
+        onStatus: @escaping @Sendable (PodcastPreparationProgress) -> Void
+    ) async throws -> PreparationWorkerRun {
+        // The one validation point: an admitted Cohere snapshot (model plus a revision equal to the
+        // pin) is checked before ANY stage policy is derived from it, on every route (labelled,
+        // not-sent, ad removal off, Prepare Again, resume), before saved cues or the worker are read.
+        do { try Self.requireCurrentTranscriptionRevision(policy) } catch {
+            if let deferral { removeCueFile(for: deferral) }
+            throw error
+        }
         if let notSent = route.notSent {
             onStatus(PodcastPreparationProgress(
                 stage: "ads.not-sent", detail: notSent.sentence,
@@ -158,7 +185,9 @@ extension PodcastPreparationPipeline {
     ) -> PodcastPreparationPolicySnapshot {
         PodcastPreparationPolicySnapshot(
             transcriptPolicy: policy.transcriptPolicy,
+            transcriptionModel: policy.transcriptionModel,
             transcriptionPrecision: policy.transcriptionPrecision,
+            transcriptionModelRevision: policy.transcriptionModelRevision,
             removeAds: false,
             removeSelfPromotion: policy.removeSelfPromotion,
             evenOutVoiceLoudness: policy.evenOutVoiceLoudness && !keepingOriginal)
@@ -207,7 +236,7 @@ extension PodcastPreparationPipeline {
         var cached: LabelledTranscript?
         if let deferral {
             removeStaleCueFiles(for: deferral)
-            cached = loadCueFile(for: deferral)
+            cached = loadCueFile(for: deferral, policy: policy)
         }
         func original(_ reason: String, outcome: String = "uncertain") async throws -> PreparationWorkerRun {
             do {
@@ -235,7 +264,7 @@ extension PodcastPreparationPipeline {
             let run: PreparationWorkerRun
             if routing == .dailyCap {
                 let reason = try await settleLabellerHold(
-                    .dailyCap, transcript: nil, deferral: deferral, services: services, onStatus: onStatus)
+                    .dailyCap, transcript: nil, policy: policy, deferral: deferral, services: services, onStatus: onStatus)
                 run = try await original(stopLabelledPath(reason, onStatus: onStatus), outcome: "disabled")
             } else {
                 run = try await labelledLoop(
@@ -273,7 +302,7 @@ extension PodcastPreparationPipeline {
                 return PreparationWorkerRun(payload: payload, labelledProvenance: provenance)
             } catch let failed as LabelledAttemptFailure {
                 let reason = try await settleLabellerHold(
-                    .failure(failed.failure), transcript: failed.transcript, deferral: deferral,
+                    .failure(failed.failure), transcript: failed.transcript, policy: policy, deferral: deferral,
                     services: services, onStatus: onStatus)
                 let outcome: String
                 switch reason {

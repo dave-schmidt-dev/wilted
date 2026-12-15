@@ -26,6 +26,10 @@ class TranscriptionError(RuntimeError):
     """Raised when all transcript sourcing tiers fail."""
 
 
+class CohereUntimedTranscript(TranscriptionError):
+    """A Cohere reply whose timed segments do not account for all of its text."""
+
+
 class TranscriptionTimeout(TranscriptionError):
     """Tier-3 worker exceeded its wall-clock timeout (``isolated.Timeout``)."""
 
@@ -75,6 +79,41 @@ PARAKEET_TDT_0_6B_V3_MODEL = "mlx-community/parakeet-tdt-0.6b-v3"
 # aligned cache and replay records keep this name distinct on purpose.
 PARAKEET_TDT_0_6B_V3_INT8_MODEL = "wilted/parakeet-tdt-0.6b-v3-int8"
 
+# Speech-stack-managed Cohere Transcribe 2.0 4-bit Q4 model and pinned revision.
+COHERE_TRANSCRIBE_2_0_Q4_MODEL = "cohere-transcribe-2.0-q4"
+COHERE_TRANSCRIBE_2_0_Q4_REVISION = "46ce3bb1af85663f7e4fdb051325b734f49a3a26"
+
+_COHERE_DAEMON_ERRORS: tuple[tuple[str, str], ...] = (
+    (
+        "cohere_runtime_missing:",
+        "Cohere 2B Q4 runtime is not ready in the speech service. "
+        "Quit and reopen Wilted to update the speech service, or switch Transcription model to Parakeet 0.6B "
+        "in Settings → Library & Sync → Tools & Models.",
+    ),
+    (
+        "cohere_assets_missing:",
+        "Cohere 2B Q4 model files are not installed. "
+        "Install them with: ~/.venvs/speech/bin/python -m speech_stack.model_assets install cohere-transcribe-2.0-q4 "
+        "or switch Transcription model to Parakeet 0.6B.",
+    ),
+    (
+        "cohere_assets_invalid:",
+        "Cohere 2B Q4 model files are incomplete or damaged. "
+        "Repair them with: ~/.venvs/speech/bin/python -m speech_stack.model_assets install cohere-transcribe-2.0-q4",
+    ),
+    (
+        "cohere_unknown_model:",
+        "The speech service does not recognise Cohere 2B Q4. "
+        "Quit and reopen Wilted to update the speech service, or switch Transcription model to Parakeet 0.6B "
+        "in Settings → Library & Sync → Tools & Models.",
+    ),
+    (
+        "cohere_worker_failed:",
+        "Cohere 2B Q4 failed in the speech service. "
+        "Retry the episode, or inspect Cohere 2B Q4 in Settings → Library & Sync → Tools & Models.",
+    ),
+)
+
 # The only physical weights Wilted may load for those identities: the verified
 # packaged MLX bfloat16 conversion. The daemon resolves artifacts and provenance
 # from this repository, so requesting the logical ID would load float32 bytes.
@@ -95,8 +134,9 @@ def _daemon_model(model_name: str) -> str:
 
     The 8-bit logical identity resolves to that same pinned directory with
     ``#linear-int8-g64`` appended, which the daemon handles as its int8 load.
-    Every other model name, including an explicit test or recovery model, is
-    requested unchanged.
+    Every other model name — including ``cohere-transcribe-2.0-q4``, which
+    speech-stack owns directly, and explicit test or recovery models — is
+    requested unchanged with no Parakeet snapshot or Hugging Face lookup.
     """
     if model_name not in (
         PARAKEET_TDT_0_6B_V3_MODEL,
@@ -327,27 +367,87 @@ def transcribe_audio(
     except (isolated.GpuAborted, isolated.GpuSegfault) as e:
         raise TranscriptionAborted(f"Transcription crashed on GPU: {e}") from e
     except (isolated.WorkerError, client.ConnectionLost) as e:
+        if model_name == COHERE_TRANSCRIBE_2_0_Q4_MODEL and isinstance(e, isolated.WorkerError):
+            mapped = _map_cohere_worker_error(str(e))
+            if mapped is not None:
+                raise TranscriptionWorkerError(mapped) from e
         raise TranscriptionWorkerError(f"Transcription worker failed: {e}") from e
     except isolated.IsolatedError as e:
         raise TranscriptionError(f"Transcription failed: {e}") from e
 
+    if model_name == COHERE_TRANSCRIBE_2_0_Q4_MODEL:
+        _verify_cohere_provenance(result)
+
     # speech_stack.stt already returns sentence-split, text-stripped segments as
-    # list[{"start_s", "end_s", "text"}] with empties dropped.
+    # list[{"start_s", "end_s", "text"}] with empties dropped. Cohere's per-word timings are
+    # never decoded: Wilted uses its sentence cues only, so malformed token data cannot fail a job.
+    is_cohere = model_name == COHERE_TRANSCRIBE_2_0_Q4_MODEL
     segments = [
         TranscriptSegment(
             start_s=float(seg["start_s"]),
             end_s=float(seg["end_s"]),
             text=str(seg["text"]),
-            tokens=_parse_aligned_tokens(seg.get("tokens")),
+            tokens=None if is_cohere else _parse_aligned_tokens(seg.get("tokens")),
         )
         for seg in result.get("segments", [])
     ]
 
     if not segments:
+        if is_cohere:
+            # A reply with text but no timed segment is the same loss as a partial one: the typed
+            # error carries the timing guidance, not the generic one.
+            raise CohereUntimedTranscript("Transcription produced no segments, so Cohere 2B Q4 timed none of its text")
         raise TranscriptionError("Transcription produced no segments")
+
+    if is_cohere:
+        _require_segments_account_for_reply_text(result, segments)
 
     logger.info("Transcribed %d segments from %s", len(segments), audio_path.name)
     return segments
+
+
+def _words(text: str) -> list[str]:
+    """Whitespace-normalized word sequence."""
+    return text.split()
+
+
+def _require_segments_account_for_reply_text(result: dict, segments: list) -> None:
+    """Fail unless the segments carry exactly the words of the reply's full ``text``.
+
+    The daemon's formatter can omit a segment that has no word timings while the full text still
+    holds it. Publishing the segments alone would silently shorten the transcript.
+    """
+    full = result.get("text")
+    if not isinstance(full, str):
+        raise CohereUntimedTranscript("Cohere 2B Q4 reply carries no full text to check the segments against")
+    if _words(full) != _words(" ".join(segment.text for segment in segments)):
+        raise CohereUntimedTranscript(
+            "Cohere 2B Q4 reply text and its timed segments disagree, so words would be lost"
+        )
+
+
+def _map_cohere_worker_error(raw_message: str) -> str | None:
+    """Translate ``cohere_*`` daemon error codes into user-facing recovery guidance."""
+    normalized = raw_message.strip()
+    for prefix, guidance in _COHERE_DAEMON_ERRORS:
+        if normalized.startswith(prefix):
+            code = prefix[:-1]
+            return f"{guidance} ({code})"
+    return None
+
+
+def _verify_cohere_provenance(result: dict) -> None:
+    """Require exact model and revision provenance on every Cohere daemon reply."""
+    returned_model = result.get("model")
+    returned_revision = result.get("model_revision")
+    if returned_model != COHERE_TRANSCRIBE_2_0_Q4_MODEL or returned_revision != COHERE_TRANSCRIBE_2_0_Q4_REVISION:
+        raise TranscriptionError(
+            "Cohere 2B Q4 returned unexpected model provenance "
+            f"(model={returned_model!r}, revision={returned_revision!r}); "
+            f"expected {COHERE_TRANSCRIBE_2_0_Q4_MODEL} at {COHERE_TRANSCRIBE_2_0_Q4_REVISION}. "
+            "Update the speech service or reinstall Cohere 2B Q4 with: "
+            "~/.venvs/speech/bin/python -m speech_stack.model_assets install cohere-transcribe-2.0-q4"
+        )
 
 
 def _parse_aligned_tokens(raw_tokens: object) -> tuple[TranscriptToken, ...] | None:

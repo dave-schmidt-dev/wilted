@@ -4,6 +4,20 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-14
+
+### Added
+
+- In **Settings → Library & Sync → Tools & Models**, choose between **Parakeet 0.6B** (default, using the 16-bit or 8-bit precision set under **Listening → Preparing**) and **Cohere 2B Q4** (fixed 4-bit, installed with a `speech-stack` command that the row shows and lets you copy, selectable once the speech service reports it installed, with M5 Max benchmark details). Changing the model applies only to new preparations and explicit **Prepare again** runs without re-preparing existing episodes or falling back across models.
+- A Cohere preparation is bound to the revision it was queued under, and Cohere failures show fixed recovery steps that name the install command on the failed episode row.
+
+### Fixed
+
+- A failed Prepare Again no longer marks a Ready episode Failed, a late Cohere availability check can no longer overwrite a newer model choice, and damaged Cohere files show their own repair state with the install command.
+- Cohere preparations skip gap refill. They transcribe the file once, fold any zero-length sentence into the neighbouring timed cue, and fail with a clear message, publishing and caching nothing, if any text cannot be timed. Parakeet is unchanged. The update-required state keeps the install command and Copy command, a first-time Cohere job whose model changed is told to Retry, and a superseded availability check can no longer switch the model.
+- Cohere hardening: a saved Cohere job with no recorded revision is refused on every route instead of resuming under the current one, a transcript whose full text differs from its timed sentences fails instead of dropping words, per-word token data is no longer read for Cohere, show-notes cleanup no longer rewrites Cohere words, the Settings check and the worker find the speech service the same way, a speech service on a different Cohere revision gets its own guidance, and a Prepare Again of an uncut episode keeps it Ready and playable while a provider is unavailable.
+- A Cohere transcript with a sentence too long to store, or timed beyond the end of the audio, now fails with a clear message instead of publishing a transcript with a hole (a Prepare Again keeps the previous one), a queued job saved by a newer Wilted with an unknown speech model fails with its own guidance instead of running as Parakeet, and an empty Cohere reply shows the timing guidance.
+
 ## [0.12.3] - 2026-12-14
 
 ### Fixed

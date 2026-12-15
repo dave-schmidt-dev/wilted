@@ -275,6 +275,7 @@ final class WiltedMacSettingsJourneyTests: XCTestCase {
             WiltedAutomationSettings(
                 refreshPolicy: settings.refreshPolicy, downloadPolicy: settings.downloadPolicy,
                 processingPolicy: policy, transcriptPolicy: settings.transcriptPolicy,
+                transcriptionModel: settings.transcriptionModel,
                 transcriptionPrecision: settings.transcriptionPrecision,
                 removeAds: settings.removeAds, autoAddPreparedToLarder: settings.autoAddPreparedToLarder,
                 downloadEverythingOnLarder: settings.downloadEverythingOnLarder,

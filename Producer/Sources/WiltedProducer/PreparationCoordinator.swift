@@ -47,8 +47,7 @@ public actor PreparationCoordinator {
     typealias AssemblyOperation = @Sendable ([Float], ItemID, URL, String) async throws -> AudioAssemblyResult
     typealias SaveOperation = @Sendable (AudioAssemblyResult, Transcript, [LifetimeStatisticContribution]) async throws -> Void
 
-    public static let defaultSocketURL = FileManager.default.homeDirectoryForCurrentUser
-        .appending(path: "Documents/Projects/speech-stack/.state/speechd.sock")
+    public static var defaultSocketURL: URL { SpeechDaemonEndpoint.socketURL() }
 
     /// Per-frame read budget for a `tts_stream`, not a whole-synthesis budget: the
     /// daemon streams one frame per segment and this bounds the gap between them.

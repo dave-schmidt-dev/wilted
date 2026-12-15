@@ -164,6 +164,9 @@ public actor PodcastPreparationPipeline {
     /// shape as the 16-bit one but selects the daemon's int8 load; the aligned
     /// cache and every refill decode keep the two apart by this name.
     public static let alignedTranscriptInt8Model = PodcastTranscriptionPrecision.eightBit.alignedTranscriptModel
+    /// The pinned 4-bit Cohere speech-to-text identity and revision served by speech-stack.
+    public static let alignedTranscriptCohereModel = PodcastTranscriptionModel.cohere2BQ4ModelID
+    public static let alignedTranscriptCohereRevision = PodcastTranscriptionModel.cohere2BQ4Revision
 
     let store: LocalLibraryStore
     let runner: any PodcastPipelineRunning
@@ -190,6 +193,7 @@ public actor PodcastPreparationPipeline {
         chapterLoader: any PodcastChapterDocumentLoading = PublicHTTPSPodcastChapterLoader(),
         removeAds: Bool = true,
         allowSpeechToText: Bool = true,
+        transcriptionModel: PodcastTranscriptionModel = .parakeet,
         transcriptionPrecision: PodcastTranscriptionPrecision = .sixteenBit,
         now: @escaping @Sendable () -> Date = Date.init,
         appVersion: String? = PodcastPreparationBuildStamp.hostAppVersion(),
@@ -203,6 +207,7 @@ public actor PodcastPreparationPipeline {
         self.workDirectory = workDirectory
         self.defaultPolicy = PodcastPreparationPolicySnapshot(
             transcriptPolicy: allowSpeechToText ? .bestAvailable : .noLocalSTT,
+            transcriptionModel: transcriptionModel,
             transcriptionPrecision: transcriptionPrecision,
             removeAds: removeAds
         )
@@ -221,6 +226,7 @@ public actor PodcastPreparationPipeline {
         episodeID: ItemID,
         policy: PodcastPreparationPolicySnapshot? = nil,
         attempt: PreparationAttemptIdentity? = nil,
+        replacesReadyAudio: Bool = false,
         onStatus: @escaping @Sendable (PodcastPreparationProgress) -> Void = { _ in },
         deferStartupInterruption: (@Sendable (Date) async -> Bool)? = nil,
         onJournaled: @escaping @Sendable () async -> Void = {}
@@ -276,7 +282,9 @@ public actor PodcastPreparationPipeline {
             let run = try await runPreparationWorker(
                 episode: episode, audioURL: audioURL, preparedURL: preparedURL,
                 sourceHash: stored.revision.contentHash, policy: policy, route: route,
-                deferral: labelledDeferral(episodeID: episodeID, attempt: attempt, writes: writes), onStatus: report)
+                deferral: replacesReadyAudio ? nil
+                    : labelledDeferral(episodeID: episodeID, attempt: attempt, writes: writes),
+                onStatus: report)
             let payload = run.payload
             if payload.droppedCueCount > 0 {
                 let totalCues = payload.cues.count + payload.droppedCueCount
@@ -315,6 +323,7 @@ public actor PodcastPreparationPipeline {
             let failedAt = now()
             await writes.drain()
             if !Task.isCancelled, attempt != nil,
+               !replacesReadyAudio,
                (error as? PodcastPreparationError) == .workerStartupInterrupted,
                let deferStartupInterruption, await deferStartupInterruption(failedAt) {
                 await onJournaled()
