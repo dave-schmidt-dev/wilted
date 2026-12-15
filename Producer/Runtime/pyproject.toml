@@ -54,7 +54,7 @@ constraint-dependencies = [
     "mlx==0.32.4",
     "mlx-metal==0.32.4",
     "parakeet-mlx==0.5.2",
-    "mlx-audio==0.6.7",
+    "mlx-audio==0.6.10",
     "mlx-lm==0.31.3",
     "mlx-vlm==0.8.0",
     "numpy==2.4.4",
