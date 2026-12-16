@@ -357,6 +357,12 @@ extension PodcastPreparationPipeline {
         }
         let cues = transcript.cues
         let episodeProvider = AdLabellerProvider(rawValue: provenance.provider) ?? services.preferences.provider
+        // Two identical correction requests, started before the label request so
+        // they overlap it and the cut call. They are awaited only after the cut
+        // returns its payload, and neither can fail the run.
+        let correction = Self.transcriptCorrectionPlan(episode: episode, cues: cues, provider: episodeProvider)
+        async let correctionReplyA = Self.sendTranscriptCorrection(correction, sender: services.sender)
+        async let correctionReplyB = Self.sendTranscriptCorrection(correction, sender: services.sender)
         onStatus(PodcastPreparationProgress(
             stage: "ads.label.start",
             detail: "\(cues.count) transcript cues",
@@ -431,6 +437,11 @@ extension PodcastPreparationPipeline {
             throw Self.terminalAfterLabelling(error)
         }
         var payload = try Self.decode(response, evenOutVoiceLoudness: policy.evenOutVoiceLoudness)
+        let correctionA = await correctionReplyA
+        let correctionB = await correctionReplyB
+        Self.applyTranscriptCorrections(
+            plan: correction, first: correctionA, second: correctionB,
+            cues: cues, to: &payload, onStatus: onStatus)
         reportLeftInBreaks(
             workerLeftIn: payload.labelledLeftIn, rejected: reply.rejected, cues: cues, onStatus: onStatus)
         payload.adsMayRemain = payload.adsMayRemain || !reply.rejected.isEmpty

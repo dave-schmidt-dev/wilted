@@ -258,6 +258,12 @@ final class MarkedCueLabellerSender: LabellerSending, @unchecked Sendable {
         onRequestStarted: @escaping @Sendable () -> Void,
         onProgress: @escaping @Sendable (LabellerProgress) -> Void
     ) async throws -> LabellerResponse {
+        // The transcript-correction pass shares this sender. Its requests are
+        // not ad-label requests, so they are neither counted nor given a
+        // break-bearing prompt to parse, and answer with nothing to fix.
+        if request.prompt.hasPrefix(TranscriptCorrection.instruction) {
+            return LabellerResponse(text: #"{"replace":[]}"#, usage: LabellerUsage())
+        }
         lock.withLock { sent += 1 }
         onRequestStarted()
         let marked = request.prompt.split(separator: "\n").compactMap { line -> Int? in
@@ -343,6 +349,12 @@ final class LabellerSenderStub: LabellerSending, @unchecked Sendable {
         onRequestStarted: @escaping @Sendable () -> Void,
         onProgress: @escaping @Sendable (LabellerProgress) -> Void
     ) async throws -> LabellerResponse {
+        // The transcript-correction pass shares this sender. Its requests are
+        // not ad-label requests: they must not consume the scripted outcomes a
+        // test indexes by label-request order, and answer with nothing to fix.
+        if request.prompt.hasPrefix(TranscriptCorrection.instruction) {
+            return LabellerResponse(text: #"{"replace":[]}"#, usage: LabellerUsage())
+        }
         let index = lock.withLock {
             requests.append(request)
             return requests.count - 1
