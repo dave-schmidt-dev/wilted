@@ -140,6 +140,28 @@ extension LibraryPlayer {
     /// (2026-11-18). The phone's own Play button on that episode still plays it again.
     func handleRemote(_ command: LibraryRemoteCommand) -> Bool {
         let loaded = item != nil
+        switch command {
+        case .play:
+            if carResume?.requestRemoteResume(command) == true {
+                logRemote(command, loaded: loaded, handled: true)
+                return true
+            }
+        case .togglePlayPause where !isPlaying || engineStopPending:
+            if carResume?.requestRemoteResume(command) == true {
+                logRemote(command, loaded: loaded, handled: true)
+                return true
+            }
+        case .togglePlayPause:
+            carResume?.cancel()
+        case .pause, .skipForward, .skipBackward, .seek, .setRate, .beginSeeking, .endSeeking:
+            carResume?.cancel()
+        }
+        return handleRemoteNormally(command)
+    }
+
+    /// Normal transport handling after a confirmed stable non-car route.
+    func handleRemoteNormally(_ command: LibraryRemoteCommand) -> Bool {
+        let loaded = item != nil
         let handled: Bool
         if speechHold != nil, case .skipForward = command {
             skipSpeech()

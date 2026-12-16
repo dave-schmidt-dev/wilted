@@ -16,6 +16,7 @@ final class LibraryRuntime {
     let player: LibraryPlayer
     let settings: LibrarySettingsStore
     let journal: LibraryJournal?
+    let carResume: LibraryCarResume
     private let artwork: LibraryArtworkCache?
     private let watchSession: (any WatchSessionProtocol)?
     private let pushHandler: any LibraryPushHandling
@@ -31,7 +32,8 @@ final class LibraryRuntime {
         model: LibraryAppModel, player: LibraryPlayer, settings: LibrarySettingsStore,
         artwork: LibraryArtworkCache? = nil, watchSession: (any WatchSessionProtocol)? = nil,
         pushHandler: any LibraryPushHandling = LibraryPushHandler.shared,
-        journal: LibraryJournal? = nil
+        journal: LibraryJournal? = nil,
+        carResume: LibraryCarResume? = nil
     ) {
         let activeJournal = journal ?? model.journal ?? player.journal
         self.journal = activeJournal
@@ -43,6 +45,12 @@ final class LibraryRuntime {
         self.model = model
         self.player = player
         self.settings = settings
+        let carResumeURL = model.handoffState.ownPositionStore.url?
+            .deletingLastPathComponent().appendingPathComponent("car-resume-v1.json")
+        let resume = carResume ?? LibraryCarResume(store: LibraryCarResumeStore(url: carResumeURL))
+        self.carResume = resume
+        player.carResume = resume
+        resume.attach(to: self)
         recordLaunch()
         settings.$listSort
             .sink { [weak model] sort in
@@ -149,6 +157,12 @@ final class LibraryRuntime {
         model.$queued.combineLatest(model.$media)
             .sink { [weak self] queued, media in
                 MainActor.assumeIsolated {
+                    if let self, self.model.localStateLoaded,
+                       let evidence = self.carResume.store.load(
+                        now: self.carResume.currentDate, ownerToken: self.model.outboxState.ownerToken),
+                       (!queued.contains(where: { $0.id == evidence.entryID }) || media[evidence.entryID] != .onPhone) {
+                        self.carResume.invalidate(entryID: evidence.entryID)
+                    }
                     guard let player = self?.player, let playing = player.item else { return }
                     if !queued.contains(where: { $0.id == playing.entryID }) {
                         player.invalidateLoadedItem(reason: .queueRemoved)
@@ -159,6 +173,8 @@ final class LibraryRuntime {
             }
             .store(in: &subscriptions)
         await model.loadLocalState()
+        carResume.invalidateOwner(model.outboxState.ownerToken)
+        discardIneligibleCarResume()
         await model.restoreStoryPlaybackAfterRelaunch()
         keepArtworkCached()
         startWatchBridge()

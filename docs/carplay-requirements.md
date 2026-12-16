@@ -71,6 +71,9 @@ Consequence for Wilted: the car offers listening only. Downloading, deleting, La
 - Now Playing buttons: playback rate and the user's skip intervals, using the phone's settings.
 - Empty and error states are statements, not instructions to use the phone ("No episodes on this iPhone").
 - Handoff, position sync, and stats keep working because CarPlay drives the same `LibraryPlayer`.
+- If the selected car audio output disconnects while a downloaded podcast or audiobook is actively playing, the shared player pauses and saves one private, owner- and revision-bound resume marker. A later request from the same car resumes only that exact unfinished item after the car output returns. The marker playhead is an offline fallback only when no valid same-revision saved position exists. A valid saved zero remains authoritative. An explicit remote Play or paused Toggle first waits for the route to settle. If the same ordinary non-car output stays stable and no CarPlay scene is connected, the explicit request uses normal playback and clears the marker. Conditional Shortcut and interruption-hint requests never fall back to another item. A generic Bluetooth or headphone disconnect, a route change alone, and a car connection alone never start playback. Any Pause cancels the pending attempt.
+- A head unit that does not send Play can use the optional Shortcuts action **Resume Interrupted Car Playback**. Add it to a Shortcut or choose the CarPlay Connects trigger in a personal automation. Wilted creates no automation. The action is silent and does nothing unless the same car and exact unfinished item are still eligible. Its saved marker expires after seven days.
+- iOS does not expose ignition or identify whether a remote Play or Pause came from a person or the head unit. Wilted cannot guarantee a process wake, route timing, head-unit command delivery or stable car-port identity. These behaviors still need separate real-car verification.
 
 ## Siri
 

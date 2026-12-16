@@ -632,24 +632,61 @@ final class MediaPlayerLibraryRemoteCommands: LibraryRemoteCommands {
 @MainActor
 final class AVAudioSessionEvents: LibrarySessionEvents {
     private var tokens: [NSObjectProtocol] = []
+    private var routeReducer = LibraryCarAudioRouteReducer()
 
     func observe(_ handler: @escaping @MainActor (LibrarySessionEvent) -> Void) {
         #if os(iOS)
         let center = NotificationCenter.default
-        tokens.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { note in
+        routeReducer.observe(currentCarPortUID: Self.singleCarPortUID(AVAudioSession.sharedInstance().currentRoute))
+        tokens.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
             guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
                   let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
             let options = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt).map(AVAudioSession.InterruptionOptions.init(rawValue:))
-            let event: LibrarySessionEvent = type == .began
-                ? .interruptionBegan
-                : .interruptionEnded(shouldResume: options?.contains(.shouldResume) ?? false)
-            MainActor.assumeIsolated { handler(event) }
+            let interruptionReason = note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt
+            let routeDisconnected = interruptionReason == AVAudioSession.InterruptionReason.routeDisconnected.rawValue
+            let began = type == .began
+            let shouldResume = options?.contains(.shouldResume) ?? false
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let route = AVAudioSession.sharedInstance()
+                let currentUID = Self.singleCarPortUID(route.currentRoute)
+                let event: LibrarySessionEvent
+                if began {
+                    event = self.routeReducer.interruptionEvent(
+                        currentCarPortUID: currentUID, routeDisconnected: routeDisconnected,
+                        competingAudio: route.isOtherAudioPlaying)
+                } else {
+                    event = .interruptionEnded(shouldResume: shouldResume)
+                }
+                handler(event)
+            }
         })
-        tokens.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { note in
-            guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
-                  AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
-            MainActor.assumeIsolated { handler(.routeLost) }
+        tokens.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt else { return }
+            let previous = note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+            let previousCarPortUID = previous.flatMap(Self.singleCarPortUID)
+            MainActor.assumeIsolated {
+                guard let self,
+                      let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
+                let session = AVAudioSession.sharedInstance()
+                let currentUID = Self.singleCarPortUID(session.currentRoute)
+                let oldDeviceUnavailable = reason == .oldDeviceUnavailable
+                if oldDeviceUnavailable {
+                    let event = self.routeReducer.oldDeviceEvent(
+                        previousCarPortUID: previousCarPortUID,
+                        competingAudio: session.isOtherAudioPlaying)
+                    handler(event)
+                }
+                self.routeReducer.observe(
+                    currentCarPortUID: currentUID,
+                    preservingPairedDisconnect: oldDeviceUnavailable && previousCarPortUID != nil && currentUID == nil)
+            }
         })
         #endif
+    }
+
+    nonisolated private static func singleCarPortUID(_ route: AVAudioSessionRouteDescription) -> String? {
+        guard route.outputs.count == 1, let output = route.outputs.first, output.portType == .carAudio else { return nil }
+        return output.uid.isEmpty ? nil : output.uid
     }
 }

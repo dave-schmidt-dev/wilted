@@ -11,6 +11,7 @@ final class AppIntentsMetadataTests: XCTestCase {
         "PlayNextEpisodeIntent", "PlayEpisodeIntent", "PlayFirstEpisodeIntent", "PauseEpisodeIntent",
         "ResumeEpisodeIntent", "SkipForwardIntent", "SkipBackIntent", "RestartEpisodeIntent",
         "MarkCompletedIntent", "WhatsPlayingIntent", "ListDownloadedIntent",
+        "ResumeInterruptedCarPlaybackIntent",
         "TimeLeftIntent", "SetSpeedIntent", "SleepTimerIntent", "SaveThatIntent",
     ]
     private static let audioSchemaIntents: Set<String> = ["WiltedPlayAudioIntent"]
@@ -21,7 +22,7 @@ final class AppIntentsMetadataTests: XCTestCase {
     /// Voiced by Siri's own transport commands, so they have no App Shortcut phrase.
     private static let unvoiced: Set<String> = [
         "PauseEpisodeIntent", "ResumeEpisodeIntent", "SkipForwardIntent", "SkipBackIntent",
-        "SleepTimerIntent",
+        "SleepTimerIntent", "ResumeInterruptedCarPlaybackIntent",
     ]
 
     private func metadata() throws -> [String: Any] {
@@ -45,6 +46,8 @@ final class AppIntentsMetadataTests: XCTestCase {
         }
         let audioAction = try XCTUnwrap(actionMetadata["WiltedPlayAudioIntent"] as? [String: Any])
         XCTAssertEqual(audioAction["isDiscoverable"] as? Bool, true, "the production audio intent must be discoverable")
+        let conditionalCarResume = try XCTUnwrap(actionMetadata["ResumeInterruptedCarPlaybackIntent"] as? [String: Any])
+        XCTAssertEqual(conditionalCarResume["isDiscoverable"] as? Bool, true)
         let entities = Set(try XCTUnwrap(metadata["entities"] as? [String: Any]).keys)
         XCTAssertEqual(entities, [
             "ShowEntity", "EpisodeEntity", "WiltedPodcastShowEntity", "WiltedPodcastEpisodeEntity",
@@ -72,7 +75,7 @@ final class AppIntentsMetadataTests: XCTestCase {
         let withPhrases = Set(shortcuts.compactMap { $0["actionIdentifier"] as? String })
         XCTAssertEqual(
             withPhrases, Self.intents.subtracting(Self.unvoiced),
-            "pause, resume and skip are voiced by Siri's own transport commands and the sleep timer has no shortcut; every other intent has a phrase")
+            "system transport, timer and conditional car-resume actions have no shortcut phrase")
         XCTAssertEqual(shortcuts.count, 10, "App Shortcuts must stay within the system limit")
     }
 

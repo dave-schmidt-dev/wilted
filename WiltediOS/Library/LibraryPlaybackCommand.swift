@@ -246,6 +246,8 @@ enum LibraryStartKind: Equatable, Sendable {
     case select
     /// Auto-continue after a natural end: never replaces a command the listener gave.
     case automatic
+    /// One exact, locally recorded car interruption. It never adopts a manual queue order.
+    case carResume
 }
 
 /// What the Larder shows about the start in flight or the start that just failed.
@@ -323,16 +325,26 @@ extension LibraryAppModel {
     /// cache lookup. `onlyIf` is asked after the lookup, so an automatic start never overrides a
     /// command given while it looked.
     func startCached(
-        _ row: LibraryRow, kind: LibraryStartKind, onlyIf: (@MainActor (LibraryPlayer) -> Bool)? = nil
+        _ row: LibraryRow, kind: LibraryStartKind,
+        requiredRevision: RevisionID? = nil,
+        requiredRawEntryID: ItemID? = nil,
+        carResumeFallbackPosition: Double? = nil,
+        onlyIf: (@MainActor (LibraryPlayer) -> Bool)? = nil
     ) async -> LibraryStartOutcome {
         guard let player = handoffState.player else { return .failed(.playerUnavailable) }
+        if kind == .toggle || kind == .select { player.carResume?.cancel() }
         // Every start goes through here: toggle is the phone's own row or button, select is the car's
         // list, Siri, the Watch, a remote play with nothing loaded or Retry, automatic is auto-continue.
-        journal?.note("start-request kind=\(kind) entry=\(row.id.rawValue) title=\"\(row.title.prefix(40))\"")
+        if kind == .carResume {
+            journal?.note("start-request kind=car-resume")
+        } else {
+            journal?.note("start-request kind=\(kind) entry=\(row.id.rawValue) title=\"\(row.title.prefix(40))\"")
+        }
         let state = commandState
         if let pending = state.pending {
             // The listener's own command always outranks auto-continue.
             if kind == .automatic, pending.kind != .automatic { return .superseded }
+            if kind == .carResume, pending.kind != .carResume { return .superseded }
             // The same press again while it is still looking: one attempt, one outcome.
             if kind != .automatic, pending.kind == kind, pending.entryID == row.id { return await pending.task.value }
         }
@@ -346,7 +358,11 @@ extension LibraryAppModel {
         let token = state.token
         playbackCommand = .starting(entryID: row.id, title: row.title)
         LibraryPlaybackTrace.shared.record(.acknowledged, token: token)
-        let task = Task { @MainActor in await self.runStart(row, kind: kind, token: token, onlyIf: onlyIf) }
+        let task = Task { @MainActor in
+            await self.runStart(row, kind: kind, token: token, requiredRevision: requiredRevision,
+                                requiredRawEntryID: requiredRawEntryID,
+                                carResumeFallbackPosition: carResumeFallbackPosition, onlyIf: onlyIf)
+        }
         state.pending = .init(token: token, entryID: row.id, kind: kind, task: task)
         return await task.value
     }
@@ -354,7 +370,9 @@ extension LibraryAppModel {
     /// The lookup and the player effect of one start. Pending is settled before the player is
     /// touched, so the player's own command hook never cancels the start that issued it.
     private func runStart(
-        _ row: LibraryRow, kind: LibraryStartKind, token: UInt64, onlyIf: (@MainActor (LibraryPlayer) -> Bool)?
+        _ row: LibraryRow, kind: LibraryStartKind, token: UInt64,
+        requiredRevision: RevisionID?, requiredRawEntryID: ItemID?, carResumeFallbackPosition: Double?,
+        onlyIf: (@MainActor (LibraryPlayer) -> Bool)?
     ) async -> LibraryStartOutcome {
         defer {
             LibraryPlaybackTrace.shared.record(.settled, token: token)
@@ -364,6 +382,7 @@ extension LibraryAppModel {
             }
         }
         let rawID = backingEntryID(for: row.id)
+        guard requiredRawEntryID == nil || requiredRawEntryID == rawID else { return .declined }
         // A manual start of an episode that is not loaded reads its records fresh, alongside the
         // file check: the last sync can predate what another device played since.
         let freshRecords: Task<Void, Never>? = kind == .automatic || handoffState.player?.item?.entryID == rawID
@@ -378,7 +397,8 @@ extension LibraryAppModel {
               sameLogicalEpisode(rawID, row.id),
               !accountQuarantined else { return .declined }
         guard let cached else { return failStart(row, .missingMedia, kind: kind) }
-        let isManual = kind != .automatic
+        guard requiredRevision == nil || requiredRevision == cached.revisionID else { return .declined }
+        let isManual = kind == .toggle || kind == .select
         let item = LibraryPlayer.Item(
             entryID: rawID, title: row.title, showTitle: row.showTitle, showID: row.showID,
             fileURL: cached.url, artworkURL: row.artworkURL,
@@ -386,7 +406,8 @@ extension LibraryAppModel {
             podcastChapters: decisionContent.entries[rawID].map {
                 LibraryRowBuilder.podcastChapters($0, revisionID: cached.revisionID)
             } ?? row.podcastChapters,
-            feedbackRevisionID: row.kind == .podcastEpisode ? cached.revisionID : nil)
+            feedbackRevisionID: row.kind == .podcastEpisode ? cached.revisionID : nil,
+            cachedRevisionID: cached.revisionID)
         guard player.item?.entryID != rawID || player.item?.fileURL != cached.url else {
             // Loaded already: playing stays playing (a start made during the lookup is not undone).
             if player.isPlaying { return .alreadyPlaying }
@@ -396,6 +417,10 @@ extension LibraryAppModel {
             let commands = player.transportCount
             let target = await resumePositionFromOtherDevice(rawID)
             guard commandState.token == token, player.transportCount == commands else { return .superseded }
+            if kind == .carResume {
+                guard let final = await verifiedCachedMedia(rawID, token: token, walked: [rawID: cached]), final == cached else { return .declined }
+                guard commandState.token == token, player.transportCount == commands else { return .superseded }
+            }
             guard player.item?.entryID == rawID, player.item?.fileURL == cached.url,
                   queued.contains(where: { $0.id == rawID }), media[rawID] == .onPhone,
                   !accountQuarantined else { return .declined }
@@ -403,7 +428,9 @@ extension LibraryAppModel {
             if let target { player.adoptPausedPosition(target) }
             commandState.pending = nil
             playbackCommand = nil
-            guard player.playAdmitted(traceToken: token) else { return failStart(row, player.lastFailure ?? .engineRefused, kind: kind) }
+            guard player.playAdmitted(traceToken: token, preservesStoryQueue: kind == .carResume) else {
+                return failStart(row, player.lastFailure ?? .engineRefused, kind: kind)
+            }
             // A manual resume of the row that is already loaded adopts its forward suffix only
             // when no valid one exists (empty, or captured around another episode): a suffix
             // that already holds this row is never rebased because progress reordered the list.
@@ -414,13 +441,26 @@ extension LibraryAppModel {
         }
         let forwardSequence: [ItemID] = isManual ? manualForwardSuffix(from: row.id) : []
         await freshRecords?.value
-        guard let position = await associatedStartPosition(rawID, revision: cached.revisionID, walked: walked) else {
+        let associatedPosition = await associatedStartPosition(rawID, revision: cached.revisionID, walked: walked)
+        let position: Double
+        guard let associatedPosition else {
             return failStart(row, .engineRefused, kind: kind)
+        }
+        let positionIDs = episodeGroup(rawID)?.memberIDs ?? [rawID]
+        let hasSameRevisionPosition = positionIDs.contains { id in
+            handoffState.ownPositions[id]?.record.revision == cached.revisionID
+                || checkpoints[id]?.record.revision == cached.revisionID
+        }
+        if kind == .carResume, associatedPosition == 0, !hasSameRevisionPosition,
+           let carResumeFallbackPosition {
+            position = carResumeFallbackPosition
+        } else {
+            position = associatedPosition
         }
         guard commandState.token == token else { return .superseded }
         guard queued.contains(where: { $0.id == rawID }), media[rawID] == .onPhone,
               !accountQuarantined else { return .declined }
-        if episodeGroup(rawID) != nil {
+        if episodeGroup(rawID) != nil || kind == .carResume {
             // Re-admit the file verified above after the position lookup's awaits: every fence runs
             // again, without a second walk or a second hash of unchanged bytes.
             guard let final = await verifiedCachedMedia(rawID, token: token, walked: [rawID: cached]),
@@ -441,7 +481,9 @@ extension LibraryAppModel {
         let startPosition = position > 0 || hasSavedPlayback ? position : freshOffset
         let showRate = row.kind == .podcastEpisode ? row.showID.flatMap { showPlaybackSpeed(for: $0) } : nil
         guard player.start(
-            item, at: startPosition, traceToken: token, automatic: kind == .automatic, startingRate: showRate
+            item, at: startPosition, traceToken: token,
+            automatic: kind == .automatic || kind == .carResume, startingRate: showRate,
+            isCarResume: kind == .carResume
         ) else {
             return failStart(row, player.lastFailure ?? .engineRefused, kind: kind)
         }

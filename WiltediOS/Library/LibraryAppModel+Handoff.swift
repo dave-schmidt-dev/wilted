@@ -200,6 +200,19 @@ extension LibraryAppModel {
     /// Waits until every queued coordinator call has finished. For tests.
     func waitForHandoff() async { await handoffState.chain?.value }
 
+    /// Saves a car-disconnect playhead synchronously, without waiting for a cache inventory walk.
+    func saveCarInterruptedPosition(_ entryID: ItemID, revision: RevisionID, position: Double, at date: Date) {
+        guard position.isFinite, position >= 0 else { return }
+        let epoch = max(handoffState.ownPositions[entryID]?.record.epoch ?? 0,
+                        checkpoints[entryID]?.record.epoch ?? 0)
+        guard let record = try? DevicePlaybackPosition(
+            deviceID: deviceID, entryID: entryID, revision: revision,
+            positionSeconds: position, isPlaying: false, epoch: epoch, publishedAt: date) else { return }
+        handoffState.ownPositions[entryID] = ObservedPlayback(record: record, serverModifiedAt: date)
+        handoffState.unpublished[entryID] = (position, date)
+        handoffState.lastLocalSave = position
+    }
+
     /// Where `entryID` should start: the newest same-revision position, else the start.
     func resumeStart(for entryID: ItemID, cachedRevision: RevisionID) -> Double {
         let candidates = [checkpoints[entryID], handoffState.ownPositions[entryID]]

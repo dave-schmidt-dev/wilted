@@ -82,7 +82,8 @@ extension LibraryAppModel {
                 podcastChapters: decisionContent.entries[entryID].map {
                     LibraryRowBuilder.podcastChapters($0, revisionID: cached.revisionID)
                 } ?? [],
-                feedbackRevisionID: entry?.kind == .podcastEpisode ? cached.revisionID : nil)
+                feedbackRevisionID: entry?.kind == .podcastEpisode ? cached.revisionID : nil,
+                cachedRevisionID: cached.revisionID)
             let forwardSequence = manualForwardSuffix(from: entryID)
             guard commandState.token == token else { return }
             continuation = nil
