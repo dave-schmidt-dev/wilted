@@ -68,10 +68,15 @@ The iOS 27 audio intent below leaves the confirmation to Siri.
 Siri also handles transport words itself ("pause", "resume", "skip") through the lock-screen remote
 commands `LibraryPlayer` installs on `MPRemoteCommandCenter` when Wilted is the Now Playing app; the
 App Intents below add the phrases that name Wilted and the commands the remote center cannot express.
-An app may declare at most 10 App Shortcuts (the build fails on the 11th), so pause, resume and the two
-skips, which the remote commands already serve, have intents but no App Shortcut phrase (the intents stay
-in the Shortcuts app); the other seven each have one, and time left and speed (phase 3) take two more: 9 of 10.
-The sleep timer intent has no App Shortcut (see Phase 3).
+The app keeps its existing 10 App Shortcuts and their phrase templates. Pause, resume and the two skips are handled by
+remote commands. The sleep timer and **Resume Interrupted Car Playback** have no phrase. The latter is
+an optional silent action in the Shortcuts app for a head unit that does not send Play. Add it manually
+to a Shortcut. You can use it in a personal automation with the CarPlay Connects trigger. Wilted does not
+create that automation. The marker expires after seven days. It resumes only the exact unfinished item
+saved for the same car output, and stays silent when that evidence is absent or no longer eligible. An
+explicit remote Play or paused Toggle waits for route settling and uses normal playback only after one
+ordinary non-car route stays stable and no CarPlay scene is connected. The conditional action never
+falls back to another item.
 
 | v1 command | Path | Intent | Planner command | Tests |
 |---|---|---|---|---|
@@ -86,6 +91,7 @@ The sleep timer intent has no App Shortcut (see Phase 3).
 | mark this episode completed (at once, no question) | App Intent | `MarkCompletedIntent` | `markCompleted` | planner, runner, adapter |
 | what's playing | App Intent | `WhatsPlayingIntent` | `whatsPlaying` | planner |
 | list downloaded | App Intent | `ListDownloadedIntent` | `listDownloaded` | planner |
+| resume interrupted car playback | optional silent App Intent in Shortcuts | `ResumeInterruptedCarPlaybackIntent` | conditional exact-item car resume | `AppIntentsMetadataTests`, `LibraryCarResumeTests` |
 
 ### Added rows for play a named episode and play latest
 

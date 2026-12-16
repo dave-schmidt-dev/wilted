@@ -383,6 +383,7 @@ final class LibraryAppModel: ObservableObject {
                     for await _ in events {
                         guard let self else { return }
                         self.accountQuarantined = true
+                        self.handoffState.player?.carResume?.cancel()
                         await self.loadLocalState()
                     }
                 }
@@ -510,12 +511,14 @@ final class LibraryAppModel: ObservableObject {
         do { fresh = try await recovery.recover() }
         catch {
             accountQuarantined = true
+            handoffState.player?.carResume?.cancel()
             errorMessage = "Account recovery failed. The saved library is still held."
             return
         }
         store = fresh
         reconciler = LibraryReconciler(transport: transport, store: fresh)
         accountQuarantined = false
+        handoffState.player?.carResume?.cancel()
         discardListenNextAfterAccountChange()
         let generation = await transport.operationGeneration()
         headlinePhoneState.reset(for: nil, generation: generation)
@@ -699,6 +702,7 @@ final class LibraryAppModel: ObservableObject {
         verifyShowStartOffsetOwner(saved.ownerToken)
         verifyShowPlaybackSpeedOwner(saved.ownerToken)
         finishedHereOwnerSeen(saved.ownerToken)
+        handoffState.player?.carResume?.invalidateOwner(saved.ownerToken)
         accountQuarantined = accountQuarantined || saved.reviewHold
         cachedDisplayIDs = saved.displayPreparedIDs ?? []
         if saved.ownerToken != nil, saved.displayRefreshPending, let content = saved.completedDisplay {

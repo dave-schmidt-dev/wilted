@@ -530,6 +530,7 @@ final class LibraryHandoffModelTests: XCTestCase {
 
         XCTAssertEqual(rig.player.status, .playing)
         XCTAssertEqual(rig.player.position, 110)
+        XCTAssertEqual(rig.player.item?.cachedRevisionID, rev1, "the continued item must retain the exact verified cache revision")
         XCTAssertNil(rig.model.continuation)
         let record = try await phoneRecord()
         XCTAssertEqual(record.epoch, 2, "continuing is a takeover")

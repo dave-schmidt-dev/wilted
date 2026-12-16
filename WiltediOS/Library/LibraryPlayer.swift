@@ -31,10 +31,14 @@ protocol LibraryRateAdjustable: AnyObject {
 /// Something the system tells the player about its audio session.
 enum LibrarySessionEvent: Equatable, Sendable {
     case interruptionBegan
+    /// The interruption began while one unambiguous car audio output was selected.
+    case carInterruptionBegan(portUID: String)
     /// `shouldResume` is the system's own hint that playback may continue.
     case interruptionEnded(shouldResume: Bool)
     /// The output the audio was playing through went away, such as unplugged headphones.
     case routeLost
+    /// An old-device notification whose previous route contained only a car audio output.
+    case carRouteLost(portUID: String)
 }
 
 /// Delivers `LibrarySessionEvent`s on the main actor.
@@ -83,6 +87,8 @@ final class LibraryPlayer: ObservableObject {
         var podcastChapters: [PodcastChapterMark] = []
         /// The prepared podcast revision the file holds, which ad feedback is about; nil for anything else.
         var feedbackRevisionID: RevisionID? = nil
+        /// Revision of the verified cached media, for exact local resume admission.
+        var cachedRevisionID: RevisionID? = nil
     }
 
     enum Status: Equatable {
@@ -194,6 +200,8 @@ final class LibraryPlayer: ObservableObject {
     var remoteCommandsInstalled = false
     /// Where a play or play/pause command goes when nothing is loaded. Set by the runtime, which knows the library.
     var onIdleRemoteCommand: (@MainActor (LibraryRemoteCommand) -> Bool)?
+    /// Runtime-owned, one-shot car resume. It is separate from the model's `onCommand` hook.
+    var carResume: LibraryCarResume?
     private let tickInterval: Duration
     /// Shared with same-module extensions so all explicit resumes clear one stop observation.
     let engineStopGrace: Duration
@@ -216,6 +224,7 @@ final class LibraryPlayer: ObservableObject {
     var seekSessionID: String? { item == nil ? nil : "\(seekInstanceID.uuidString):\(loadGeneration)" }
     var ownedSeekRequest: (id: UUID, direction: LibrarySeekDirection, sessionID: String, epoch: UInt64)?
     var resumeAfterInterruption = false
+    var interruptedCarPortUID: String?
     private var tickTask: Task<Void, Never>?
     var remoteSeekState: LibraryRemoteSeekState?
     let remoteSeekSleep: @Sendable (Duration) async throws -> Void
@@ -301,9 +310,11 @@ final class LibraryPlayer: ObservableObject {
     /// sets `.failed` when the file cannot be loaded or the session or engine refuses.
     @discardableResult
     func start(_ item: Item, at start: TimeInterval = 0, autoplay: Bool = true,
-               traceToken: UInt64 = 0, automatic: Bool = false, startingRate: Double? = nil) -> Bool {
+               traceToken: UInt64 = 0, automatic: Bool = false, startingRate: Double? = nil,
+               isCarResume: Bool = false) -> Bool {
         if let old = self.item, old.entryID != item.entryID { journal?.note("stop reason=replaced entry=\(old.entryID.rawValue) position=\(String(format: "%.1f", position))") }
         _ = cancelRemoteSeeking()
+        if !isCarResume { carResume?.cancel() }
         onCommand?()
         transportCount &+= 1; cancelAdmission()
         if !automatic { rearmStoryQueueForExplicitStart() }
@@ -355,7 +366,7 @@ final class LibraryPlayer: ObservableObject {
             publishNowPlaying()
             return true
         }
-        return playAdmitted(traceToken: traceToken)
+        return playAdmitted(traceToken: traceToken, preservesStoryQueue: isCarResume)
     }
 
     /// Starts or resumes; after the end, starts over.
@@ -366,12 +377,13 @@ final class LibraryPlayer: ObservableObject {
 
     /// Synchronous effect consumed only after the model or system boundary admitted this target.
     @discardableResult
-    func playAdmitted(traceToken: UInt64 = 0) -> Bool {
+    func playAdmitted(traceToken: UInt64 = 0, preservesStoryQueue: Bool = false) -> Bool {
+        if !preservesStoryQueue { carResume?.cancel() }
         skipSpeechForCommand()
         _ = cancelRemoteSeeking()
         onCommand?()
         transportCount &+= 1; cancelAdmission()
-        rearmStoryQueueForExplicitStart()
+        if !preservesStoryQueue { rearmStoryQueueForExplicitStart() }
         autoPausedAt = nil
         guard item != nil else { return false }
         do {
@@ -404,7 +416,8 @@ final class LibraryPlayer: ObservableObject {
         return true
     }
 
-    func pause(reason: String = "direct") {
+    func pause(reason: String = "direct", preservingCarResume: Bool = false) {
+        if !preservingCarResume { carResume?.cancel() }
         captureDeferredSpeechEOFIfReported()
         _ = cancelRemoteSeeking()
         onCommand?()
@@ -448,6 +461,7 @@ final class LibraryPlayer: ObservableObject {
     }
 
     func seekAdmitted(to seconds: TimeInterval) {
+        carResume?.cancel()
         skipSpeechForCommand()
         deferredSpeechEOF = nil
         _ = cancelRemoteSeeking(resume: true)
@@ -509,6 +523,7 @@ final class LibraryPlayer: ObservableObject {
 
     func setRate(_ newRate: Double) {
         guard supportsRate else { return }
+        carResume?.cancel()
         rate = Self.clampRate(newRate)
         applyRateToEngine()
         publishNowPlaying()
@@ -517,6 +532,7 @@ final class LibraryPlayer: ObservableObject {
     /// Stops and forgets the item and releases the audio session. The system command handlers stay
     /// registered, so a play command can still start something from the library.
     func stop(reason: UnloadReason = .explicitStop) {
+        carResume?.cancel()
         onCommand?()
         transportCount &+= 1; cancelAdmission()
         storyAutoStartEpoch &+= 1
@@ -612,6 +628,7 @@ final class LibraryPlayer: ObservableObject {
     // MARK: Internals
 
     func finishNaturalCompletion(deferred: DeferredSpeechEOF? = nil) {
+        if let entryID = item?.entryID { carResume?.invalidate(entryID: entryID) }
         stopTicking()
         if engine is any LibraryDecoderGuardedAudioEngine {
             let checkedDuration = engine.duration

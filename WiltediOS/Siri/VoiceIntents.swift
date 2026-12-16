@@ -144,6 +144,17 @@ struct ResumeEpisodeIntent: AudioPlaybackIntent {
     }
 }
 
+/// Optional, silent Shortcuts action for a head unit that does not send Play on reconnect.
+struct ResumeInterruptedCarPlaybackIntent: AudioPlaybackIntent {
+    static let title: LocalizedStringResource = "Resume Interrupted Car Playback"
+    static let description = IntentDescription("Resumes the exact unfinished item interrupted by car audio, when that car is connected.")
+
+    @MainActor func perform() async throws -> some IntentResult {
+        await LibraryRuntime.shared.carResume.requestResumeAndWait()
+        return .result()
+    }
+}
+
 struct SkipForwardIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "Skip forward"
     @MainActor func perform() async throws -> some IntentResult & ProvidesDialog {
