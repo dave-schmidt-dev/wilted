@@ -14,6 +14,8 @@ enum TranscriptCorrection {
     static let level = "low"
     /// How many characters of the show notes the prompt may carry.
     static let maximumShowNotesCharacters = 4_000
+    /// How long a finished cut waits for the two correction replies before publishing uncorrected.
+    static let waitAfterCut: Duration = .seconds(240)
 
     /// One replacement one reply proposed: the shortest text that identifies
     /// the name, exactly as the transcript spells it, and its correct form.
@@ -126,7 +128,11 @@ enum TranscriptCorrection {
         }
         for pair in first { admit(pair, against: second, agrees: { agrees($0, $1) }) }
         for pair in second { admit(pair, against: first, agrees: { agrees($1, $0) }) }
-        return (candidates, held)
+        // One spelling with two different corrections is a disagreement: hold both.
+        var targets: [String: Set<String>] = [:]
+        for pair in candidates { targets[pair.from, default: []].insert(pair.to) }
+        let settled = candidates.filter { targets[$0.from]?.count == 1 }
+        return (settled, held + candidates.count - settled.count)
     }
 
     // MARK: Guard

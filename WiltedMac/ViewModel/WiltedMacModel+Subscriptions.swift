@@ -80,6 +80,7 @@ extension WiltedMacModel {
         case "transcript.stt.failed": "Transcription unavailable."
         case "transcript.glossary.terms", "transcript.glossary.progress", "transcript.glossary.complete":
             "Correcting names from the show notes…"
+        case "transcript.correct.wait": "Checking names and spellings…"
         case "transcript.absent": "No transcript available."
         case "transcript.remap": "Resynchronising the transcript…"
         case "ads.detect.complete",

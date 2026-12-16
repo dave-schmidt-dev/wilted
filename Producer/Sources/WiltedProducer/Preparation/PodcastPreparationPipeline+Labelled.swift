@@ -361,8 +361,10 @@ extension PodcastPreparationPipeline {
         // they overlap it and the cut call. They are awaited only after the cut
         // returns its payload, and neither can fail the run.
         let correction = Self.transcriptCorrectionPlan(episode: episode, cues: cues, provider: episodeProvider)
-        async let correctionReplyA = Self.sendTranscriptCorrection(correction, sender: services.sender)
-        async let correctionReplyB = Self.sendTranscriptCorrection(correction, sender: services.sender)
+        let sender = services.sender
+        let correctionTaskA = Task { await Self.sendTranscriptCorrection(correction, sender: sender) }
+        let correctionTaskB = Task { await Self.sendTranscriptCorrection(correction, sender: sender) }
+        defer { correctionTaskA.cancel(); correctionTaskB.cancel() }
         onStatus(PodcastPreparationProgress(
             stage: "ads.label.start",
             detail: "\(cues.count) transcript cues",
@@ -437,8 +439,8 @@ extension PodcastPreparationPipeline {
             throw Self.terminalAfterLabelling(error)
         }
         var payload = try Self.decode(response, evenOutVoiceLoudness: policy.evenOutVoiceLoudness)
-        let correctionA = await correctionReplyA
-        let correctionB = await correctionReplyB
+        let (correctionA, correctionB) = await Self.awaitTranscriptCorrections(
+            plan: correction, first: correctionTaskA, second: correctionTaskB, onStatus: onStatus)
         Self.applyTranscriptCorrections(
             plan: correction, first: correctionA, second: correctionB,
             cues: cues, to: &payload, onStatus: onStatus)

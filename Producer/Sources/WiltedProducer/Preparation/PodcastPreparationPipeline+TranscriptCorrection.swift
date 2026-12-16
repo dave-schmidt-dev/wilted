@@ -39,6 +39,35 @@ extension PodcastPreparationPipeline {
         }
     }
 
+    /// Waits for both correction replies after the cut has finished, for at most
+    /// `limit`. The wait is reported first so it is never silent. When the limit
+    /// passes, or the run is cancelled, both requests are cancelled and yield nil.
+    static func awaitTranscriptCorrections(
+        plan: TranscriptCorrectionPlan?,
+        first: Task<[TranscriptCorrection.Replacement]?, Never>,
+        second: Task<[TranscriptCorrection.Replacement]?, Never>,
+        limit: Duration = TranscriptCorrection.waitAfterCut,
+        onStatus: @escaping @Sendable (PodcastPreparationProgress) -> Void
+    ) async -> ([TranscriptCorrection.Replacement]?, [TranscriptCorrection.Replacement]?) {
+        guard plan != nil else { return (nil, nil) }
+        onStatus(PodcastPreparationProgress(
+            stage: "transcript.correct.wait",
+            detail: "waiting up to \(limit.components.seconds) s for name and spelling fixes"))
+        let timer = Task {
+            try? await Task.sleep(for: limit)
+            guard !Task.isCancelled else { return }
+            first.cancel()
+            second.cancel()
+        }
+        defer { timer.cancel() }
+        return await withTaskCancellationHandler {
+            (await first.value, await second.value)
+        } onCancel: {
+            first.cancel()
+            second.cancel()
+        }
+    }
+
     /// Applies the corrections both replies agreed on and the guard accepted.
     /// Never throws and never fails the run: without two usable replies, or
     /// with no stored cues to correct, the episode is published uncorrected

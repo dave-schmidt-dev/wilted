@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 import WiltedDomain
 @testable import WiltedProducer
@@ -85,6 +86,29 @@ struct TranscriptCorrectionTests {
         let result = TranscriptCorrection.agreeingCandidates([short], [full])
         #expect(result.candidates.count == 2)
         #expect(result.held == 0)
+    }
+
+    @Test func oneSpellingWithTwoDifferentCorrectionsIsHeld() {
+        let singular = replacement("Gento Monsters", "Gentle Monster")
+        let plural = replacement("Gento Monsters", "Gentle Monsters")
+        let other = replacement("Amadei", "Amodei")
+        let result = TranscriptCorrection.agreeingCandidates([singular, other], [plural, other])
+        #expect(result.candidates == [other])
+        #expect(result.held == 2)
+    }
+
+    @Test func aCorrectionSlowerThanTheLimitIsCancelledAndYieldsNothing() async {
+        let slow = Task<[TranscriptCorrection.Replacement]?, Never> {
+            do { try await Task.sleep(for: .seconds(30)); return [] } catch { return nil }
+        }
+        let fast = Task<[TranscriptCorrection.Replacement]?, Never> { [] }
+        let stages = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let result = await PodcastPreparationPipeline.awaitTranscriptCorrections(
+            plan: .init(prompt: "p"), first: slow, second: fast, limit: .milliseconds(50),
+            onStatus: { progress in stages.withLock { $0.append(progress.stage) } })
+        #expect(result.0 == nil)
+        #expect(result.1 == [])
+        #expect(stages.withLock { $0 } == ["transcript.correct.wait"])
     }
 
     @Test func identicalPairsInBothRepliesMakeOneCandidate() {
