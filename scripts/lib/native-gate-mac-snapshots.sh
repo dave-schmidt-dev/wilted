@@ -34,7 +34,10 @@ validate_pixel_snapshot_baselines() {
     grep -Eq "^[[:space:]]*func[[:space:]]+$method\\(" "$snapshot_test_source" ||
       fail "Mac pixel snapshot test method is missing: $method"
   done
-  for method in testSettingsTabScrollTargetsRenderTheirSections; do
+  for method in \
+    testSettingsTabScrollTargetsRenderTheirSections \
+    testLocalCorrectionSettingsPixels \
+    testCloudCorrectionSettingsPixels; do
     grep -Eq "^[[:space:]]*func[[:space:]]+$method\\(" \
       "$root/WiltedMacTests/WiltedPixelSnapshotTests+Reports.swift" ||
       fail "Mac settings scroll pixel test method is missing: $method"
@@ -83,7 +86,7 @@ validate_pixel_snapshot_baselines() {
     "$repo_root/WiltedMacTests/WiltedMacPlaybackJourneyTests.swift" ||
     fail 'Mac persistent compact-player journey selector is missing'
 
-  expected_count=116
+  expected_count=118
   [[ "$(find "$snapshot_dir" -type f -name '*.png' | wc -l | tr -d ' ')" -eq "$expected_count" ]] ||
     fail "Mac pixel baseline count is not $expected_count"
   empty_pngs="$(find "$snapshot_dir" -type f -name '*.png' -size 0c -print)"
@@ -133,7 +136,9 @@ validate_pixel_snapshot_baselines() {
     settings-tab-ads-providers-scrolled \
     settings-tab-library-sync-top \
     settings-tab-library-sync-scrolled \
-    settings-providers; do
+    settings-providers \
+    settings-correction-local \
+    settings-correction-cloud; do
     expected_selectors+="\nmac-shell-$settings_snapshot-light"
   done
   expected_selectors="$(printf '%b' "$expected_selectors" | sort)"
@@ -213,6 +218,8 @@ validate_pixel_snapshot_baselines() {
     testNowPlayingPanePixelBaselines.mac-shell-now-playing-pane-dark.png \
     testDevicesSettingsWithSyntheticDeviceRowsPixels.mac-shell-section-devices-synthetic-rows-light.png \
     testProvidersSettingsPixels.mac-shell-settings-providers-light.png \
+    testLocalCorrectionSettingsPixels.mac-shell-settings-correction-local-light.png \
+    testCloudCorrectionSettingsPixels.mac-shell-settings-correction-cloud-light.png \
     testDirectDownloadsDeviceMenuPixels.mac-shell-direct-downloads-device-menu-light.png \
     testDeviceRemovalConfirmationPixels.mac-shell-device-removal-confirmation-light.png; do
     [[ -s "$snapshot_dir/$shell_name" ]] || fail "missing Mac shell baseline: $shell_name"
@@ -274,6 +281,8 @@ validate_pixel_snapshot_baselines() {
       testPlaylistRuleEditorPixelBaselines.mac-shell-playlist-rules-*.png) expected_size='520 x 620' ;;
       testReportsSettingsPixelBaselines.mac-shell-settings-reports-*.png) expected_size='760 x 1200' ;;
       testProvidersSettingsPixels.mac-shell-settings-providers-*.png) expected_size='760 x 700' ;;
+      testLocalCorrectionSettingsPixels.mac-shell-settings-correction-local-*.png) expected_size='760 x 480' ;;
+      testCloudCorrectionSettingsPixels.mac-shell-settings-correction-cloud-*.png) expected_size='760 x 480' ;;
       testDirectDownloadsDeviceMenuPixels.mac-shell-direct-downloads-device-menu-*.png) expected_size='360 x 210' ;;
       testDeviceRemovalConfirmationPixels.mac-shell-device-removal-confirmation-*.png) expected_size='520 x 260' ;;
       testBulletinBannerPixelBaselines.mac-shell-player-bulletin-banner-*.png) expected_size='760 x 150' ;;
@@ -285,5 +294,5 @@ validate_pixel_snapshot_baselines() {
     }
   done < <(find "$snapshot_dir" -type f -name '*.png' -print)
   [[ "$bad_pngs" -eq 0 ]] || fail "pixel baselines contain invalid or zero-size images: $bad_pngs"
-  printf 'native.snapshots.baselines count=%s states=19 variants=2 shells=78 window_shells=17\n' "$expected_count"
+  printf 'native.snapshots.baselines count=%s states=19 variants=2 shells=80 window_shells=17\n' "$expected_count"
 }

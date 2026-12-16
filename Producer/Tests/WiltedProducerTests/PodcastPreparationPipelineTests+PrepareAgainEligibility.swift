@@ -377,8 +377,22 @@ extension PodcastPreparationPipelineTests {
             defaults: defaults, sender: LabellerSenderStub(outcomes: [
                 .respond(LabellerResponse(text: mustCutReply(), usage: LabellerUsage()))
             ]), modelID: "invented-model-b")
-        _ = try await labelledPipeline(fixture, runner: keepWorker, labelling: keepLabelling)
-            .prepareAgain(candidate: candidate, stage: { staged }, policy: policy)
+        let correctionPreferences = TranscriptCorrectionPreferences(preferences: defaults)
+        correctionPreferences.destination = .provider(.opencodeGoKey)
+        correctionPreferences.isEnabled = true
+        let correctionSender = CorrectionScriptSender(correctionScript: [
+            .reply(PodcastPreparationPipelineTests.agreedFix),
+            .reply(PodcastPreparationPipelineTests.agreedFix),
+        ])
+        let keepPipeline = PodcastPreparationPipeline(
+            store: fixture.store, workDirectory: fixture.workDirectory, runner: keepWorker,
+            now: { Date(timeIntervalSince1970: 1_700_000_200) }, appVersion: nil,
+            labelling: keepLabelling, transcriptCorrectionPreferences: correctionPreferences,
+            transcriptCorrectionSenderFactory: { _ in correctionSender })
+        let kept = try await keepPipeline.prepareAgain(candidate: candidate, stage: { staged }, policy: policy)
+        guard case .keptExisting = kept else { Issue.record("expected the uncertain cut to stay existing"); return }
+        #expect(correctionSender.startedCount == 0)
+        #expect(correctionSender.correctionCount == 0)
         let after = LabelledPolicyDigestInForce.digest(
             policy: policy, input: input, preferences: keepLabelling.preferences, hasKey: true)
         #expect(try await fixture.store.podcastEpisodesToPrepareAgain(

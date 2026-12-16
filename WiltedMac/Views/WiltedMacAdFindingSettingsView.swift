@@ -81,6 +81,11 @@ struct WiltedMacAdFindingSettingsView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("\(allowedPodcastShowCount) of \(podcastSubscriptions.count) podcasts selected for ad finding. All shows")
                     .accessibilityIdentifier("wilted-ad-finding-consent-summary")
+                    Text("Show exclusions apply to ad finding only. Transcript correction follows its own setting in Providers.")
+                        .wiltedFont(.utility)
+                        .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("wilted-ad-finding-scope-note")
                     if let paused = model.providerPausedSentence {
                         VStack(alignment: .leading, spacing: WiltedTheme.Spacing.xSmall) {
                             HStack(alignment: .firstTextBaseline) {
@@ -218,7 +223,7 @@ struct WiltedMacAdFindingSettingsView: View {
 
     private var help: WiltedMacHelpContent {
         WiltedMacHelpContent(title: "Ad finding", text:
-            "The selected online service checks transcripts for ad breaks during preparation. Choose which podcasts to send in Show settings; the summary below lists the current choices.")
+            "The selected online service checks transcripts for ad breaks during preparation. Shows confirmed in Show settings are sent for ad finding. Exclusions apply to ad finding only. Transcript correction has its own setting in Providers. Local correction stays on this Mac. If you enable cloud correction, Wilted sends two requests for each eligible preparation or Prepare Again across every show. These requests are outside the daily ad-finding limit. Your provider may bill for them.")
     }
 }
 
@@ -253,6 +258,10 @@ struct WiltedMacAdFindingConfirmSheet: View {
                     group("Selected for ad finding", shows: model.sheetSentShows)
                     Divider()
                     group("Other shows", shows: model.sheetNotSentShows, detail: model.confirmationNotSentMessage)
+                    Text("Show exclusions apply to ad finding only. Transcript correction follows its own setting in Providers.")
+                        .wiltedFont(.utility)
+                        .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                        .fixedSize(horizontal: false, vertical: true)
                     Text("For shows you add later, turn on ad finding in Show settings.")
                         .wiltedFont(.utility)
                         .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))

@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-16
+
+### Added
+
+- Build 45 lets you choose Gemma on this Mac or a cloud provider for name and spelling correction, independently of ad finding. Correction starts off on new installations. Local correction uses the installed Gemma 4 E4B model without downloading anything or switching to the cloud. The next transcription may need to reload its speech model.
+
+### Changed
+
+- The cloud provider you select and approve receives two requests per eligible preparation, including ad-free shows. Both include the transcript, title and up to 4,000 characters of notes. They fall outside the daily ad limit and may incur charges. Deferred preparations send neither request. Falling back to original audio never adds a second pair.
+- Wilted preserves timing and leaves the original text in place if correction fails or takes longer than four minutes after audio processing. Existing episodes stay unchanged until you use **Prepare Again**.
+- Changing the ad provider leaves the correction destination in place. Upgrades keep explicitly selected OpenCode providers. Older setups that used Go by default need a saved correction opt-in and a previous Go configuration to stay enabled. Build 45 disables the old correction switch. Turn correction off before downgrading to 0.15.0 (build 44).
+
 ## [0.15.0] - 2026-12-15
 
 ### Added

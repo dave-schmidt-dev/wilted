@@ -317,6 +317,11 @@ public final class WiltedMacProviderSettings {
 
     // MARK: - Actions
 
+    public func hasSavedKey(for provider: AdLabellerProvider) -> Bool {
+        _ = revision
+        return keyStore.savedKeyPresent(for: provider)
+    }
+
     public func saveKey(_ key: String, for provider: AdLabellerProvider) {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {

@@ -147,13 +147,8 @@ final class WiltedMacProviderSettingsTests: XCTestCase {
         XCTAssertEqual(settings.levelLabel(settings.level), "Low")
 
         let expectedOrder: [AdLabellerProvider] = [
-            .openCodeCLI,
-            .claudeCodeCLI,
-            .codexCLI,
-            .opencodeGoKey,
-            .openRouterKey,
-            .openAIKey,
-            .anthropicKey,
+            .openCodeCLI, .claudeCodeCLI, .codexCLI,
+            .opencodeGoKey, .openRouterKey, .openAIKey, .anthropicKey,
         ]
         XCTAssertEqual(settings.rows.map(\.id), expectedOrder)
         XCTAssertEqual(settings.rows.first(where: { $0.id == .opencodeGoKey })?.isChosen, true)
@@ -517,20 +512,24 @@ final class WiltedMacProviderSettingsTests: XCTestCase {
 
         // 2. Saves trimmed key to keyStore
         let secretKey = "anthropic-secret-token-XYZ-789"
+        XCTAssertFalse(settings.hasSavedKey(for: .anthropicKey))
         settings.saveKey("  \(secretKey)  \n", for: .anthropicKey)
         XCTAssertNil(settings.keyMessage)
+        XCTAssertTrue(settings.hasSavedKey(for: .anthropicKey))
+        XCTAssertFalse(settings.hasSavedKey(for: .opencodeGoKey))
+        XCTAssertFalse(TranscriptCorrectionPreferences(preferences: preferences).isEnabled,
+                       "saving an ad-finding key must never enable transcript correction")
         XCTAssertTrue(keyStore.slot(for: .anthropicKey).hasKey())
         XCTAssertEqual(try? keyStore.slot(for: .anthropicKey).read(), secretKey)
 
         // 3. Assert UserDefaults dictionary has no value equal to the key
-        let defaultsDict = preferences.dictionaryRepresentation()
-        for (key, value) in defaultsDict {
-            let valueString = String(describing: value)
-            XCTAssertFalse(valueString.contains(secretKey), "Key appeared in preferences key '\(key)'!")
+        for (key, value) in preferences.dictionaryRepresentation() {
+            XCTAssertFalse(String(describing: value).contains(secretKey), "Key appeared in preferences key '\(key)'!")
         }
 
         // 4. Remove key
         settings.removeKey(for: .anthropicKey)
+        XCTAssertFalse(settings.hasSavedKey(for: .anthropicKey))
         XCTAssertFalse(keyStore.slot(for: .anthropicKey).hasKey())
     }
 

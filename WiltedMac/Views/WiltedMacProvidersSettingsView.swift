@@ -1,73 +1,78 @@
 import SwiftUI
 import WiltedProducer
 
-/// The Providers section in Settings: command-line tools and key providers,
-/// readiness checks, and key storage and removal.
+/// The Providers section in Settings: command-line tools and key providers for
+/// ad finding, readiness checks, key storage and removal, and the independent
+/// transcript name-and-spelling correction card.
 struct WiltedMacProvidersSettingsView: View {
     private let appModel: WiltedMacModel
     @Environment(\.colorScheme) private var colorScheme
     @State private var transcriptCorrection: WiltedMacTranscriptCorrectionSettings
 
-    init(model appModel: WiltedMacModel) {
+    init(
+        model appModel: WiltedMacModel,
+        transcriptCorrection: WiltedMacTranscriptCorrectionSettings? = nil
+    ) {
         self.appModel = appModel
-        _transcriptCorrection = State(initialValue: WiltedMacTranscriptCorrectionSettings(
-            preferences: appModel.preferences,
-            providers: appModel.providers
-        ))
+        _transcriptCorrection = State(
+            initialValue: transcriptCorrection ?? appModel.makeTranscriptCorrectionSettings()
+        )
     }
 
     private var providers: WiltedMacProviderSettings {
         appModel.providers
     }
 
-    private var help: WiltedMacHelpContent {
+    var help: WiltedMacHelpContent {
         WiltedMacHelpContent(
             title: "Providers",
-            text: "Subscription tools use their own sign-in. Checking a saved key sends a short test message to that provider. Name and spelling correction asks the chosen provider twice per episode and keeps only fixes both answers agree on."
+            text: "Choose an online service for ad finding here. Command-line tools use their own sign-in. Checking a saved key sends a short test message. Transcript correction has its own destination below. Cloud correction sends the episode title, show notes, and timed transcript in two requests for each eligible preparation or Prepare Again, across every show regardless of ad-finding settings. Your provider may bill for those requests."
         )
     }
 
     var body: some View {
         let rows = providers.rows
-        WiltedSettingsCard(title: "Ad finding services") {
-            VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
-                HStack {
-                    Text("Command-line tools (use your subscription)")
+        VStack(alignment: .leading, spacing: WiltedTheme.Spacing.large) {
+            WiltedSettingsCard(title: "Ad finding services") {
+                VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
+                    HStack {
+                        Text("Command-line tools (use your subscription)")
+                            .wiltedFont(.utility)
+                            .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                            .accessibilityIdentifier("wilted-providers-heading-cli")
+                        Spacer()
+                        Button("Check all") {
+                            Task { await providers.checkAll() }
+                        }
+                        .disabled(providers.isCheckingAny)
+                        .accessibilityIdentifier("wilted-providers-check-all")
+                        WiltedMacHelpButton(content: help, identifier: "wilted-providers-help")
+                    }
+
+                    ForEach(rows.filter { !$0.provider.requiresSavedKey }) { row in
+                        WiltedMacProviderRow(
+                            providers: providers,
+                            row: row,
+                            lastEpisodeReply: appModel.providerEpisodeReplies[row.provider]
+                        )
+                    }
+
+                    Text("Keys")
                         .wiltedFont(.utility)
                         .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                        .accessibilityIdentifier("wilted-providers-heading-cli")
-                    Spacer()
-                    Button("Check all") {
-                        Task { await providers.checkAll() }
+                        .accessibilityIdentifier("wilted-providers-heading-keys")
+
+                    ForEach(rows.filter { $0.provider.requiresSavedKey }) { row in
+                        WiltedMacProviderRow(
+                            providers: providers,
+                            row: row,
+                            lastEpisodeReply: appModel.providerEpisodeReplies[row.provider]
+                        )
                     }
-                    .disabled(providers.isCheckingAny)
-                    .accessibilityIdentifier("wilted-providers-check-all")
-                    WiltedMacHelpButton(content: help, identifier: "wilted-providers-help")
-                }
-
-                ForEach(rows.filter { !$0.provider.requiresSavedKey }) { row in
-                    WiltedMacProviderRow(
-                        providers: providers,
-                        transcriptCorrection: transcriptCorrection,
-                        row: row,
-                        lastEpisodeReply: appModel.providerEpisodeReplies[row.provider]
-                    )
-                }
-
-                Text("Keys")
-                    .wiltedFont(.utility)
-                    .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                    .accessibilityIdentifier("wilted-providers-heading-keys")
-
-                ForEach(rows.filter { $0.provider.requiresSavedKey }) { row in
-                    WiltedMacProviderRow(
-                        providers: providers,
-                        transcriptCorrection: transcriptCorrection,
-                        row: row,
-                        lastEpisodeReply: appModel.providerEpisodeReplies[row.provider]
-                    )
                 }
             }
+
+            WiltedMacTranscriptCorrectionSection(correction: transcriptCorrection)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("wilted-providers-page")
@@ -77,7 +82,6 @@ struct WiltedMacProvidersSettingsView: View {
 /// A provider's readiness, check action and (where applicable) key controls.
 private struct WiltedMacProviderRow: View {
     let providers: WiltedMacProviderSettings
-    let transcriptCorrection: WiltedMacTranscriptCorrectionSettings
     let row: WiltedMacProviderSettings.Row
     let lastEpisodeReply: WiltedMacProviderEpisodeReply?
     @Environment(\.colorScheme) private var colorScheme
@@ -150,9 +154,6 @@ private struct WiltedMacProviderRow: View {
             if row.provider.requiresSavedKey { keyControls }
             if row.isChosen {
                 WiltedMacAdFindingModelSection(providers: providers)
-                    .padding(.leading, WiltedTheme.Spacing.large)
-                    .padding(.top, WiltedTheme.Spacing.xSmall)
-                WiltedMacTranscriptCorrectionSection(correction: transcriptCorrection)
                     .padding(.leading, WiltedTheme.Spacing.large)
                     .padding(.top, WiltedTheme.Spacing.xSmall)
             }

@@ -184,6 +184,9 @@ public actor PodcastPreparationPipeline {
     /// Nil reads as the switch being off: an episode with ad removal on is not
     /// sent and keeps its original audio with the reason.
     let labelling: PodcastLabellingServices?
+    let transcriptCorrectionPreferences: TranscriptCorrectionPreferences?
+    let transcriptCorrectionSenderFactory: PodcastTranscriptCorrectionSenderFactory?
+    let transcriptCorrectionLocalConfiguration: TranscriptSummaryService.Configuration?
 
     public init(
         store: LocalLibraryStore,
@@ -198,7 +201,10 @@ public actor PodcastPreparationPipeline {
         now: @escaping @Sendable () -> Date = Date.init,
         appVersion: String? = PodcastPreparationBuildStamp.hostAppVersion(),
         engineVersion: String = PodcastPreparationPipeline.semanticVersion,
-        labelling: PodcastLabellingServices? = nil
+        labelling: PodcastLabellingServices? = nil,
+        transcriptCorrectionPreferences: TranscriptCorrectionPreferences? = nil,
+        transcriptCorrectionSenderFactory: PodcastTranscriptCorrectionSenderFactory? = nil,
+        transcriptCorrectionLocalConfiguration: TranscriptSummaryService.Configuration? = nil
     ) {
         self.store = store
         self.runner = runner
@@ -215,6 +221,9 @@ public actor PodcastPreparationPipeline {
         self.appVersion = appVersion
         self.engineVersion = engineVersion
         self.labelling = labelling
+        self.transcriptCorrectionPreferences = transcriptCorrectionPreferences
+        self.transcriptCorrectionSenderFactory = transcriptCorrectionSenderFactory
+        self.transcriptCorrectionLocalConfiguration = transcriptCorrectionLocalConfiguration
     }
 
     /// The journal key for one episode's preparation history.
@@ -245,6 +254,7 @@ public actor PodcastPreparationPipeline {
             }
         }
         let writes = JournalWrites()
+        let correctionAttempt = TranscriptCorrectionAttempt()
         let report = reporter(writes: writes, episodeID: episodeID, requestID: requestID, attempt: attempt,
                               onStatus: onStatus, onJournaled: onJournaled)
 
@@ -279,14 +289,19 @@ public actor PodcastPreparationPipeline {
             let preparedURL = preparedAudioURL(for: audioURL)
             store.inFlightMedia.begin(preparedURL)
             defer { store.inFlightMedia.end(preparedURL) }
-            let run = try await runPreparationWorker(
-                episode: episode, audioURL: audioURL, preparedURL: preparedURL,
-                sourceHash: stored.revision.contentHash, policy: policy, route: route,
-                deferral: replacesReadyAudio ? nil
-                    : labelledDeferral(episodeID: episodeID, attempt: attempt, writes: writes),
-                onStatus: report)
+            let run = try await withTaskCancellationHandler {
+                try await runPreparationWorker(
+                    episode: episode, audioURL: audioURL, preparedURL: preparedURL,
+                    sourceHash: stored.revision.contentHash, policy: policy, route: route,
+                    deferral: replacesReadyAudio ? nil
+                        : labelledDeferral(episodeID: episodeID, attempt: attempt, writes: writes),
+                    correctionAttempt: correctionAttempt, allowsCorrectionOverlap: true, onStatus: report)
+            } onCancel: {
+                Task { await correctionAttempt.cancel() }
+            }
             var payload = run.payload
-            await correctTranscriptBeforeCommit(&payload, episode: episode, onStatus: report)
+            try await correctTranscriptBeforeCommit(
+                &payload, episode: episode, attempt: correctionAttempt, onStatus: report)
             if payload.droppedCueCount > 0 {
                 let totalCues = payload.cues.count + payload.droppedCueCount
                 report(PodcastPreparationProgress(
@@ -317,11 +332,15 @@ public actor PodcastPreparationPipeline {
             return result
         } catch let waiting as PodcastPreparationError where waiting.isLabellerWaiting {
             // The ticket is deferred and its generation stays open: no terminal row.
+            await correctionAttempt.cancel()
+            await correctionAttempt.awaitLocalCleanup()
             await writes.drain()
             await onJournaled()
             throw waiting
         } catch {
             let failedAt = now()
+            await correctionAttempt.cancel()
+            await correctionAttempt.awaitLocalCleanup()
             await writes.drain()
             if !Task.isCancelled, attempt != nil,
                !replacesReadyAudio,

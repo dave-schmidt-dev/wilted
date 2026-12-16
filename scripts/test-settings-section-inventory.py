@@ -53,6 +53,13 @@ class SettingsInventory(unittest.TestCase):
         for content in ("StatisticsRows(", "aboutRows(", "supportDetails"):
             self.assertIn(content, about)
 
+    def test_ad_help_distinguishes_local_from_optional_cloud_correction(self):
+        help_text = source("WiltedMacAdFindingSettingsView").split("private var help: WiltedMacHelpContent", 1)[1]
+        for disclosure in ("Exclusions apply to ad finding only", "Local correction stays on this Mac",
+                           "If you enable cloud correction", "two requests", "every show",
+                           "outside the daily ad-finding limit", "may bill"):
+            self.assertIn(disclosure, help_text.split("\n    }", 1)[0])
+
     def test_sections(self):
         settings = source("WiltedMacSettingsView")
         self.assertIn("settingsContent", settings, "Settings must render one continuous page")
@@ -74,7 +81,10 @@ class SettingsInventory(unittest.TestCase):
         providers_page = source("WiltedMacProvidersSettingsView")
         declarations["WiltedMacProvidersSettingsView"] = providers_page.split("private struct WiltedMacProviderRow")[0]
         declarations["WiltedMacProviderRow"] = providers_page.split("private struct WiltedMacProviderRow")[1]
+        self.assertNotIn("WiltedMacTranscriptCorrectionSection", declarations["WiltedMacProviderRow"],
+                         "correction controls must not repeat inside provider rows")
         declarations["WiltedMacAdFindingModelSection"] = source("WiltedMacAdFindingModelSection")
+        declarations["WiltedMacTranscriptCorrectionSection"] = source("WiltedMacTranscriptCorrectionSection")
         declarations["WiltedMacGlobalFeedDefaultsControls"] = source("WiltedMacGlobalFeedDefaultsControls").split("struct WiltedMacGlobalFeedDefaultsControls")[1]
         declarations["WiltedMacToolsModelsView"] = source("WiltedMacToolsModelsView")
 
@@ -275,6 +285,7 @@ INVENTORY = {
         'wilted-ad-finding-requests',
         'wilted-ad-finding-help',
         'wilted-ad-finding-consent-summary',
+        'wilted-ad-finding-scope-note',
         'wilted-ad-finding-controls',
         'wilted-settings-all-show-\\(subscription.id)',
         'wilted-settings-all-shows-page',
@@ -341,6 +352,26 @@ INVENTORY = {
         'wilted-ad-finding-model-picker',
         'wilted-ad-finding-level-picker',
         'wilted-ad-finding-level-message',
+        'wilted-transcript-correction-toggle',
+        'wilted-transcript-correction-switch-message',
+        'wilted-transcript-correction-destination-picker',
+        'wilted-transcript-correction-unsupported-warning',
+        'wilted-transcript-correction-readiness',
+        'wilted-transcript-correction-local-recheck',
+        'wilted-transcript-correction-off-status',
+        'wilted-transcript-correction-model-field',
+        'wilted-transcript-correction-model-save',
+        'wilted-transcript-correction-model-picker',
+        'wilted-transcript-correction-model-message',
+        'wilted-transcript-correction-level-picker',
+        'wilted-transcript-correction-level-message',
+        'wilted-transcript-correction-local-disclosure',
+        'wilted-transcript-correction-cloud-disclosure',
+        'wilted-transcript-correction-help',
+        'wilted-transcript-correction-controls',
+        'wilted-transcript-correction-sheet-cancel',
+        'wilted-transcript-correction-sheet-confirm',
+        'wilted-transcript-correction-sheet',
     ],
     "reports": [
         'wilted-reports-interruptions-summary',

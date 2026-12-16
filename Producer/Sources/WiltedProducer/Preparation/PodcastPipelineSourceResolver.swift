@@ -39,6 +39,7 @@ public enum PodcastPipelineSourceResolver {
         "Workers/wilted_worker/reporting.py",
         "Workers/wilted_worker/silence_trim.py",
         "Workers/wilted_worker/stt_refill.py",
+        "Workers/wilted_worker/transcript_correction.py",
         "Workers/wilted_worker/transcript_sources.py",
         "Workers/wilted_worker/transcript_summary.py",
         "src/wilted/__init__.py",

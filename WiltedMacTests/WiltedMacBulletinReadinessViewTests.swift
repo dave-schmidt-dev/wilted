@@ -30,8 +30,14 @@ final class WiltedMacBulletinReadinessViewTests: XCTestCase {
             let card = WiltedMacReportsCard(
                 model: model, location: location, readinessOverride: readiness)
                 .padding(12)
-            let text = try WiltedMacHeadless.recognizedText(
-                card, size: CGSize(width: 760, height: 300)).joined(separator: " ")
+                // The four cards are taller than this viewport. Keep Bulletins at its top.
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: 760, height: 300, alignment: .topLeading)
+                .background(Color.white)
+            let bitmap = try WiltedMacHeadless.render(
+                card, size: CGSize(width: 760, height: 300), scale: 2)
+            let text = try WiltedMacHeadless.recognizedLines(in: bitmap, readEnglish: true)
+                .map(\.text).joined(separator: " ")
             // OCR reads the button beside a wrapped line in the middle of it and prints ’ as ', so
             // the full line is compared with the button title lifted out and apostrophes unified.
             let unified = { (value: String) in value.replacingOccurrences(of: "\u{2019}", with: "'") }

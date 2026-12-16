@@ -100,6 +100,10 @@ def run(request: dict) -> dict:
         from wilted_worker.transcript_summary import run_summary, summary_request_id
         with _worker_reporting.summary_scope(summary_request_id(request)):
             return run_summary(request)
+    if request.get("operation") == "correctTranscript":
+        from wilted_worker.transcript_correction import correction_request_id, run_correction
+        with _worker_reporting.correction_scope(correction_request_id(request)):
+            return run_correction(request)
     audio_path = Path(request["audioPath"])
     if not audio_path.exists():
         raise WorkerError("audio-missing", f"no audio at {audio_path}")
@@ -424,35 +428,52 @@ def main() -> int:
         json.dump({"ok": False, "code": "bad-request", "message": "request must be an object"}, sys.stdout)
         return 2
 
-    if request.get("operation") == "summary":
-        from wilted_worker.transcript_summary import summary_request_id
-        request_id = summary_request_id(request)
-        with _worker_reporting.summary_scope(request_id):
+    if request.get("operation") in ("summary", "correctTranscript"):
+        if request["operation"] == "summary":
+            from wilted_worker.transcript_summary import summary_request_id
+            request_id, scope = summary_request_id(request), _worker_reporting.summary_scope
+            owner_id, failed_code, label = "wilted-native-summary", "summary-failed", "summary"
+        else:
+            from wilted_worker.transcript_correction import correction_request_id
+            request_id, scope = correction_request_id(request), _worker_reporting.correction_scope
+            owner_id, failed_code, label = "wilted-native-correction", "correction-failed", "correction"
+        with scope(request_id):
             warnings = ForwardedWarnings()
             logging.getLogger().addHandler(warnings)
             try:
                 data_dir = Path(request.get("workDir") or tempfile.gettempdir()) / "wilted-pipeline"
                 data_dir.mkdir(parents=True, exist_ok=True)
                 from wilted.execution_capability import execution_capability_scope
-                with execution_capability_scope(owner_id="wilted-native-summary", data_dir=data_dir):
+                with execution_capability_scope(owner_id=owner_id, data_dir=data_dir):
                     result = run(request)
             except WorkerError as error:
                 warnings.summarize()
-                json.dump({"ok": False, "operation": "summary", "protocolVersion": PROTOCOL_VERSION,
-                           "requestID": request_id, "code": error.code, "message": str(error)}, sys.stdout)
+                if request["operation"] == "correctTranscript":
+                    from wilted_worker.transcript_correction import _CorrectionError
+                    if isinstance(error, _CorrectionError):
+                        code, message = error.code, str(error)
+                    else:
+                        code, message = "correction-failed", "Local transcript correction failed."
+                else:
+                    code, message = error.code, str(error)
+                json.dump({"ok": False, "operation": request["operation"], "protocolVersion": PROTOCOL_VERSION,
+                           "requestID": request_id, "code": code, "message": message}, sys.stdout)
                 return 1
             except Exception as error:
                 warnings.summarize()
-                json.dump({"ok": False, "operation": "summary", "protocolVersion": PROTOCOL_VERSION,
-                           "requestID": request_id, "code": "summary-failed",
-                           "message": f"Local transcript summary failed ({type(error).__name__})."}, sys.stdout)
+                message = (
+                    "Local transcript correction failed."
+                    if request["operation"] == "correctTranscript"
+                    else f"Local transcript summary failed ({type(error).__name__})."
+                )
+                json.dump({"ok": False, "operation": request["operation"], "protocolVersion": PROTOCOL_VERSION,
+                           "requestID": request_id, "code": failed_code, "message": message}, sys.stdout)
                 return 1
             finally:
                 logging.getLogger().removeHandler(warnings)
             warnings.summarize()
             json.dump(result, sys.stdout)
             return 0
-
     data_dir = Path(request.get("workDir") or tempfile.gettempdir()) / "wilted-pipeline"
     data_dir.mkdir(parents=True, exist_ok=True)
     warnings = ForwardedWarnings()

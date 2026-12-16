@@ -1,18 +1,19 @@
 import Foundation
 import Testing
+import WiltedDomain
 @testable import WiltedProducer
 
 @Suite("Labeller active provider key store")
 struct ActiveProviderLabellerKeyStoreTests {
-    private func makePreferences() -> (UserDefaults, AdLabellerPreferences) {
+    private func makePreferences() -> (String, UserDefaults, AdLabellerPreferences) {
         let suite = "test-active-keystore-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
-        return (defaults, AdLabellerPreferences(preferences: defaults))
+        return (suite, defaults, AdLabellerPreferences(preferences: defaults))
     }
 
     @Test func truthTableAcrossProvidersWithInMemorySlots() throws {
-        let (defaults, preferences) = makePreferences()
-        defer { defaults.removePersistentDomain(forName: defaults.description) }
+        let (suite, defaults, preferences) = makePreferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
 
         // Start with empty in-memory slots
         let keyStore = ActiveProviderKeyStore.inMemory(preferences: preferences)
@@ -47,8 +48,8 @@ struct ActiveProviderLabellerKeyStoreTests {
     }
 
     @Test func slotIsolationAcrossProviders() throws {
-        let (defaults, preferences) = makePreferences()
-        defer { defaults.removePersistentDomain(forName: defaults.description) }
+        let (suite, defaults, preferences) = makePreferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
 
         preferences.setModelID("gpt-4o", for: .openAIKey)
 
@@ -100,8 +101,8 @@ struct ActiveProviderLabellerKeyStoreTests {
     }
 
     @Test func preloadedInMemorySlotsTruthTable() throws {
-        let (defaults, preferences) = makePreferences()
-        defer { defaults.removePersistentDomain(forName: defaults.description) }
+        let (suite, defaults, preferences) = makePreferences()
+        defer { defaults.removePersistentDomain(forName: suite) }
 
         let initialKeys: [AdLabellerProvider: String] = [
             .opencodeGoKey: "opencode-key",
@@ -141,5 +142,132 @@ struct ActiveProviderLabellerKeyStoreTests {
         preferences.provider = .codexCLI
         #expect(keyStore.hasKey())
         #expect(keyStore.isReady(provider: .codexCLI))
+    }
+}
+
+
+private final class ProviderSelectionRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [AdLabellerProvider] = []
+    func record(_ provider: AdLabellerProvider) { lock.withLock { values.append(provider) } }
+    var providers: [AdLabellerProvider] { lock.withLock { values } }
+}
+
+private final class CorrectionSlotHTTPState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String] = []
+    func reset() { lock.withLock { values.removeAll() } }
+    func record(_ request: URLRequest) {
+        lock.withLock { values.append(request.value(forHTTPHeaderField: "Authorization") ?? "") }
+    }
+    var authorizationHeaders: [String] { lock.withLock { values } }
+}
+
+private final class CorrectionSlotURLProtocol: URLProtocol, @unchecked Sendable {
+    static let state = CorrectionSlotHTTPState()
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.scheme == "https"
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url,
+              let response = HTTPURLResponse(
+                url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json"]
+              ) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        Self.state.record(request)
+        let body = Data(#"{"choices":[{"message":{"content":"{\"replace\":[]}"},"finish_reason":"stop"}]}"#.utf8)
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+extension PodcastPreparationPipelineTests {
+    private struct ProviderCorrectionRun {
+        let factoryProviders: [AdLabellerProvider]
+        let authorizationHeaders: [String]
+        let stages: [String]
+        let adRequestCount: Int
+        let text: String?
+    }
+
+    private func runProviderCorrectionWithActiveSlots(hasCorrectionKey: Bool) async throws -> ProviderCorrectionRun {
+        let fixture = try await Fixture(labelled: true)
+        defer { fixture.remove() }
+        let originalServices = try #require(fixture.labelling)
+        let adPreferences = originalServices.preferences
+        adPreferences.provider = .anthropicKey
+        adPreferences.setModelID(
+            try #require(AdLabellerModelCatalog.modelsByProvider[.anthropicKey]?.first?.id), for: .anthropicKey)
+        adPreferences.setLevel("low", for: .anthropicKey)
+        let correctionPreferences = TranscriptCorrectionPreferences(preferences: adPreferences.preferences)
+        correctionPreferences.destination = .provider(.openRouterKey)
+        correctionPreferences.setModelID("synthetic/router-model", for: .openRouterKey)
+        correctionPreferences.setLevel("low", for: .openRouterKey)
+        correctionPreferences.isEnabled = true
+        #expect(correctionPreferences.isEnabled)
+
+        let initialKeys: [AdLabellerProvider: String] = hasCorrectionKey
+            ? [.anthropicKey: "synthetic-ad-slot", .openRouterKey: "synthetic-correction-slot"]
+            : [.anthropicKey: "synthetic-ad-slot"]
+        let keyStore = ActiveProviderKeyStore(preferences: adPreferences, inMemoryKeys: initialKeys)
+        let services = PodcastLabellingServices(
+            preferences: adPreferences, counter: originalServices.counter,
+            keyStore: keyStore, sender: originalServices.sender)
+        let cue = try writeCueFile(to: fixture.workDirectory)
+        let worker = LabelledStageWorker { request, _ in
+            if request["adStage"] as? String == "transcript" {
+                return ([
+                    "ok": true, "adStage": "transcript", "timing": "aligned",
+                    "durationSeconds": 12, "labellerCuesPath": cue.path, "labellerCuesDigest": cue.digest,
+                ], nil)
+            }
+            return (Self.cutResponse(audioPath: request["outputPath"] as? String ?? ""), Fixture.cuttingAudio)
+        }
+        let selectedProviders = ProviderSelectionRecorder()
+        CorrectionSlotURLProtocol.state.reset()
+        let senderFactory: PodcastTranscriptCorrectionSenderFactory = { provider in
+            selectedProviders.record(provider)
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [CorrectionSlotURLProtocol.self]
+            return try LabellerSenderFactory.make(
+                provider: provider, keyStore: keyStore.slot(for: provider), configuration: configuration)
+        }
+        let status = StatusLog()
+        let pipeline = PodcastPreparationPipeline(
+            store: fixture.store, workDirectory: fixture.workDirectory, runner: worker,
+            now: { Date(timeIntervalSince1970: 1_700_000_200) }, appVersion: nil,
+            labelling: services, transcriptCorrectionPreferences: correctionPreferences,
+            transcriptCorrectionSenderFactory: senderFactory)
+        let result = try await pipeline.prepare(episodeID: fixture.episodeID, onStatus: { status.append($0.stage, detail: $0.detail) })
+        return ProviderCorrectionRun(
+            factoryProviders: selectedProviders.providers,
+            authorizationHeaders: CorrectionSlotURLProtocol.state.authorizationHeaders,
+            stages: status.stages, adRequestCount: services.counter.count, text: result.transcript.text)
+    }
+
+    @Test func productionCorrectionUsesItsProviderSlotAndFailsClosedWhenThatKeyIsMissing() async throws {
+        let ready = try await runProviderCorrectionWithActiveSlots(hasCorrectionKey: true)
+        #expect(ready.factoryProviders == [.openRouterKey], "the saved correction provider is independent of ads")
+        #expect(ready.authorizationHeaders == [
+            "Bearer synthetic-correction-slot", "Bearer synthetic-correction-slot",
+        ])
+        #expect(ready.adRequestCount == 1)
+        #expect(ready.stages.contains("transcript.correct.complete"))
+
+        let missing = try await runProviderCorrectionWithActiveSlots(hasCorrectionKey: false)
+        #expect(missing.factoryProviders.isEmpty, "a missing correction slot never builds or falls back")
+        #expect(missing.authorizationHeaders.isEmpty)
+        #expect(missing.adRequestCount == 1)
+        #expect(missing.stages.contains("transcript.correct.skipped"))
     }
 }

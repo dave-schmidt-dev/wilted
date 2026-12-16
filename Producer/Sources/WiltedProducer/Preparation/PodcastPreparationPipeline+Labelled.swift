@@ -24,17 +24,21 @@ public struct PodcastLabellingServices: Sendable {
     public let counter: LabellerRequestCounter
     public let keyStore: any LabellerKeyStoring
     public let sender: any LabellerSending
+    /// Optional provider-bound sender factory for isolated correction tests and hosts.
+    public let transcriptCorrectionSenderFactory: PodcastTranscriptCorrectionSenderFactory?
 
     public init(
         preferences: AdLabellerPreferences,
         counter: LabellerRequestCounter,
         keyStore: any LabellerKeyStoring,
-        sender: any LabellerSending
+        sender: any LabellerSending,
+        transcriptCorrectionSenderFactory: PodcastTranscriptCorrectionSenderFactory? = nil
     ) {
         self.preferences = preferences
         self.counter = counter
         self.keyStore = keyStore
         self.sender = sender
+        self.transcriptCorrectionSenderFactory = transcriptCorrectionSenderFactory
     }
 }
 
@@ -106,12 +110,15 @@ extension PodcastPreparationPipeline {
     func runPreparationWorker(
         episode: PodcastEpisode, audioURL: URL, preparedURL: URL, sourceHash: String,
         policy: PodcastPreparationPolicySnapshot, route: LabelledAttemptRoute,
-        deferral: LabelledDeferralContext?,
+        deferral: LabelledDeferralContext?, correctionAttempt: TranscriptCorrectionAttempt,
+        allowsCorrectionOverlap: Bool,
         onStatus: @escaping @Sendable (PodcastPreparationProgress) -> Void
     ) async throws -> PreparationWorkerRun {
         let run = try await dispatchPreparationWorker(
             episode: episode, audioURL: audioURL, preparedURL: preparedURL, sourceHash: sourceHash,
-            policy: policy, route: route, deferral: deferral, onStatus: onStatus)
+            policy: policy, route: route, deferral: deferral,
+            correctionAttempt: correctionAttempt, allowsCorrectionOverlap: allowsCorrectionOverlap,
+            onStatus: onStatus)
         // The one place a Cohere result is checked for lost cues, on every route. The worker
         // already refuses a cue Swift would drop; this refuses to commit one if it ever did, so a
         // Prepare Again can never replace a complete transcript with an incomplete one.
@@ -126,7 +133,8 @@ extension PodcastPreparationPipeline {
     private func dispatchPreparationWorker(
         episode: PodcastEpisode, audioURL: URL, preparedURL: URL, sourceHash: String,
         policy: PodcastPreparationPolicySnapshot, route: LabelledAttemptRoute,
-        deferral: LabelledDeferralContext?,
+        deferral: LabelledDeferralContext?, correctionAttempt: TranscriptCorrectionAttempt,
+        allowsCorrectionOverlap: Bool,
         onStatus: @escaping @Sendable (PodcastPreparationProgress) -> Void
     ) async throws -> PreparationWorkerRun {
         // The one validation point: an admitted Cohere snapshot (model plus a revision equal to the
@@ -151,7 +159,8 @@ extension PodcastPreparationPipeline {
                 episode: episode, audioURL: audioURL, preparedURL: preparedURL,
                 sourceHash: sourceHash, policy: policy,
                 services: services, routing: routing, provenance: provenance,
-                deferral: deferral, onStatus: onStatus)
+                deferral: deferral, correctionAttempt: correctionAttempt,
+                allowsCorrectionOverlap: allowsCorrectionOverlap, onStatus: onStatus)
         }
         // Ad removal is off for this episode. An ad-free feed admitted with ad removal on
         // still asks the worker for nothing: only a labelled stage may remove ads.
@@ -229,7 +238,8 @@ extension PodcastPreparationPipeline {
         episode: PodcastEpisode, audioURL: URL, preparedURL: URL, sourceHash: String,
         policy: PodcastPreparationPolicySnapshot, services: PodcastLabellingServices,
         routing: LabelledRouting, provenance: LabelledRunProvenance,
-        deferral: LabelledDeferralContext?,
+        deferral: LabelledDeferralContext?, correctionAttempt: TranscriptCorrectionAttempt,
+        allowsCorrectionOverlap: Bool,
         onStatus: @escaping @Sendable (PodcastPreparationProgress) -> Void
     ) async throws -> PreparationWorkerRun {
         let feedTitle = (try? await store.podcastFeed(for: episode.feedID))?.title ?? ""
@@ -271,6 +281,8 @@ extension PodcastPreparationPipeline {
                     episode: episode, audioURL: audioURL, preparedURL: preparedURL, sourceHash: sourceHash,
                     policy: policy, services: services, feedTitle: feedTitle,
                     provenance: provenance, deferral: deferral, cached: cached, original: original,
+                    correctionAttempt: correctionAttempt,
+                    allowsCorrectionOverlap: allowsCorrectionOverlap && deferral == nil,
                     onStatus: onStatus)
             }
             if let deferral { removeCueFile(for: deferral) }
@@ -288,6 +300,7 @@ extension PodcastPreparationPipeline {
         policy: PodcastPreparationPolicySnapshot, services: PodcastLabellingServices,
         feedTitle: String, provenance: LabelledRunProvenance, deferral: LabelledDeferralContext?,
         cached: LabelledTranscript?, original: (String, String) async throws -> PreparationWorkerRun,
+        correctionAttempt: TranscriptCorrectionAttempt, allowsCorrectionOverlap: Bool,
         onStatus: @escaping @Sendable (PodcastPreparationProgress) -> Void
     ) async throws -> PreparationWorkerRun {
         var cached = cached
@@ -298,6 +311,7 @@ extension PodcastPreparationPipeline {
                     episode: episode, audioURL: audioURL, preparedURL: preparedURL,
                     sourceHash: sourceHash, policy: policy,
                     services: services, feedTitle: feedTitle, provenance: provenance, cached: cached,
+                    correctionAttempt: correctionAttempt, allowsCorrectionOverlap: allowsCorrectionOverlap,
                     onStatus: onStatus)
                 return PreparationWorkerRun(payload: payload, labelledProvenance: provenance)
             } catch let failed as LabelledAttemptFailure {
@@ -333,6 +347,7 @@ extension PodcastPreparationPipeline {
         episode: PodcastEpisode, audioURL: URL, preparedURL: URL, sourceHash: String,
         policy: PodcastPreparationPolicySnapshot, services: PodcastLabellingServices,
         feedTitle: String, provenance: LabelledRunProvenance, cached: LabelledTranscript?,
+        correctionAttempt: TranscriptCorrectionAttempt, allowsCorrectionOverlap: Bool,
         onStatus: @escaping @Sendable (PodcastPreparationProgress) -> Void
     ) async throws -> WorkerPayload {
         let transcript: LabelledTranscript
@@ -356,15 +371,10 @@ extension PodcastPreparationPipeline {
             )
         }
         let cues = transcript.cues
+        if await correctionAttempt.hasStarted() {
+            _ = await correctionAttempt.validateInput(cueTexts: cues.map(\.text))
+        }
         let episodeProvider = AdLabellerProvider(rawValue: provenance.provider) ?? services.preferences.provider
-        // Two identical correction requests, started before the label request so
-        // they overlap it and the cut call. They are awaited only after the cut
-        // returns its payload, and neither can fail the run.
-        let correction = Self.transcriptCorrectionPlan(episode: episode, cues: cues, services: services)
-        let sender = services.sender
-        let correctionTaskA = Task { await Self.sendTranscriptCorrection(correction, sender: sender) }
-        let correctionTaskB = Task { await Self.sendTranscriptCorrection(correction, sender: sender) }
-        defer { correctionTaskA.cancel(); correctionTaskB.cancel() }
         onStatus(PodcastPreparationProgress(
             stage: "ads.label.start",
             detail: "\(cues.count) transcript cues",
@@ -411,6 +421,12 @@ extension PodcastPreparationPipeline {
                 "modelID": provenance.modelID,
                 "level": provenance.level,
             ])))
+        // Start only after a valid ad reply so a deferred label attempt cannot
+        // incur correction charges. Prepare Again starts after its keep decision.
+        if allowsCorrectionOverlap {
+            try await startTranscriptCorrectionAfterLabel(
+                episode: episode, cues: cues, attempt: correctionAttempt, onStatus: onStatus)
+        }
         let cutFields = try await workerRequestFields(
             episode: episode, audioURL: audioURL, preparedURL: preparedURL, sourceHash: sourceHash,
             policy: policy, onStatus: onStatus)
@@ -439,11 +455,6 @@ extension PodcastPreparationPipeline {
             throw Self.terminalAfterLabelling(error)
         }
         var payload = try Self.decode(response, evenOutVoiceLoudness: policy.evenOutVoiceLoudness)
-        let (correctionA, correctionB) = await Self.awaitTranscriptCorrections(
-            plan: correction, first: correctionTaskA, second: correctionTaskB, onStatus: onStatus)
-        Self.applyTranscriptCorrections(
-            plan: correction, first: correctionA, second: correctionB,
-            cues: cues, to: &payload, onStatus: onStatus)
         reportLeftInBreaks(
             workerLeftIn: payload.labelledLeftIn, rejected: reply.rejected, cues: cues, onStatus: onStatus)
         payload.adsMayRemain = payload.adsMayRemain || !reply.rejected.isEmpty

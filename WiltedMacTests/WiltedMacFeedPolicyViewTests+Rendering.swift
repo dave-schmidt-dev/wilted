@@ -152,7 +152,8 @@ extension WiltedMacFeedPolicyViewTests {
     /// OCR uses the exact canvas so page layout changes do not clip the visible controls. The dark
     /// pass only attaches an image for a person to look at, so a test that reads text renders light only.
     func capture<V: View>(
-        _ view: V, _ name: String, width: CGFloat, height: CGFloat, lightOnly: Bool = false
+        _ view: V, _ name: String, width: CGFloat, height: CGFloat, lightOnly: Bool = false,
+        topReadHeight: CGFloat? = nil
     ) throws -> String {
         let size = CGSize(width: width, height: height)
         var text = ""
@@ -169,6 +170,19 @@ extension WiltedMacFeedPolicyViewTests {
                 request.customWords = ["Larder", "Processing"]; request.minimumTextHeight = 0.001
                 try VNImageRequestHandler(cgImage: XCTUnwrap(bitmap.cgImage)).perform([request])
                 text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+                if let topReadHeight {
+                    let image = try XCTUnwrap(bitmap.cgImage)
+                    let cropHeight = Int(min(topReadHeight, size.height) * CGFloat(image.height) / size.height)
+                    let crop = try XCTUnwrap(image.cropping(to: CGRect(
+                        x: 0, y: 0, width: image.width, height: cropHeight)))
+                    let top = VNRecognizeTextRequest(); top.recognitionLevel = .accurate
+                    top.usesCPUOnly = true
+                    top.usesLanguageCorrection = true; top.recognitionLanguages = ["en-US"]
+                    top.customWords = ["Larder", "Processing"]; top.minimumTextHeight = 0.001
+                    try VNImageRequestHandler(cgImage: crop).perform([top])
+                    text += " " + (top.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+                        .joined(separator: " ")
+                }
                 if name.hasPrefix("defaults-") {
                     let image = try XCTUnwrap(bitmap.cgImage)
                     let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)

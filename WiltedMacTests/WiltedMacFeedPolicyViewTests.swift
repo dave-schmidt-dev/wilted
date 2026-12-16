@@ -124,7 +124,9 @@ final class WiltedMacFeedPolicyViewTests: XCTestCase {
         XCTAssertEqual(resolved, .init(autoKeep: true, autoDownload: true, autoPrepare: false, keptLimit: 4))
         XCTAssertFalse(shown.contains("Resolved now"), shown)
         XCTAssertFalse(shown.contains("Processing is set to Manual"), shown)
-        XCTAssertTrue(shown.split { $0.isWhitespace }.contains("4"), shown)
+        let newEpisodeSection = try WiltedMacHeadless.showSectionText(content, .newEpisodes, width: 900)
+        XCTAssertTrue(newEpisodeSection.joined(separator: " ").split { $0.isWhitespace }.contains("4"),
+                      "the focused new-episode section reads its explicit limit: \(newEpisodeSection)")
         XCTAssertTrue(shown.contains("episodes"), shown)
         XCTAssertTrue(shown.contains("Same as default") || shown.contains("On"), shown)
     }
@@ -339,7 +341,8 @@ final class WiltedMacFeedPolicyViewTests: XCTestCase {
         let f = try await makeFixture(); let board = WiltedMacFeedPolicyBoard(model: f.model); await board.reload()
         let subscription = try XCTUnwrap(f.model.subscriptions.first)
         let content = WiltedMacShowSettingsView(model: board.model, board: board, subscription: subscription)
-        let inherited = try capture(content, "inherited", width: 900, height: 1_600, lightOnly: true)
+        let inherited = try capture(
+            content, "inherited", width: 900, height: 1_600, lightOnly: true, topReadHeight: 500)
         XCTAssertTrue(inherited.contains("Same as default"), inherited)
         XCTAssertTrue(inherited.contains("Default: Off"), inherited)
         XCTAssertTrue(inherited.contains("Default: On"), inherited)
@@ -347,7 +350,8 @@ final class WiltedMacFeedPolicyViewTests: XCTestCase {
         XCTAssertFalse(inherited.contains("Resolved now"), inherited)
         f.model.updateAutomationSettings { $0.settingAutoKeepNewEpisodes(true).settingKeptLimitPerFeed(7) }
         XCTAssertEqual(board.policy(for: f.feed), FeedAutomationPolicy(), "the feed still inherits, not a copied value")
-        let changed = try capture(content, "inherited-changed", width: 900, height: 1_600, lightOnly: true)
+        let changed = try capture(
+            content, "inherited-changed", width: 900, height: 1_600, lightOnly: true, topReadHeight: 500)
         XCTAssertTrue(changed.contains("Default: 7 episodes"), changed)
         XCTAssertTrue(board.resolved(for: f.feed).autoKeep)
         XCTAssertTrue(board.update(f.feed, autoKeep: .on, autoDownload: .on, autoPrepare: .off, keptLimit: .explicit(3)))

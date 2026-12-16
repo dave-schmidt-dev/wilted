@@ -24,6 +24,7 @@ final class JournalWrites: @unchecked Sendable {
         "summary.model.verify",
         "summary.load",
         "summary.generate",
+        "transcript.correct.wait",
     ]
 
     private static let loudnessPasses: Set<String> = [

@@ -9,6 +9,8 @@ extension WiltedMacModel {
     func configurePreparationPipeline(_ configuredStore: LocalLibraryStore?, background: Bool) {
         let injectedLabellingServices = podcastLabellingServicesFactory?()
         let syntheticRunner = background && podcastPipelineRunnerFactory != nil
+        let correctionPreferences = TranscriptCorrectionPreferences(
+            preferences: injectedLabellingServices?.preferences.preferences ?? preferences)
         let labellingServices: PodcastLabellingServices?
         if let injectedLabellingServices {
             labellingServices = injectedLabellingServices
@@ -41,14 +43,16 @@ extension WiltedMacModel {
                     workDirectory: mediaDirectory.appendingPathComponent("preparation", isDirectory: true),
                     runner: podcastPipelineRunnerFactory(),
                     removeAds: removesAdvertisements,
-                    labelling: labellingServices
+                    labelling: labellingServices,
+                    transcriptCorrectionPreferences: correctionPreferences
                 )
             }
             return PodcastPreparationPipeline(
                 store: store,
                 workDirectory: mediaDirectory.appendingPathComponent("preparation", isDirectory: true),
                 removeAds: removesAdvertisements,
-                labelling: labellingServices
+                labelling: labellingServices,
+                transcriptCorrectionPreferences: correctionPreferences
             )
         }
     }

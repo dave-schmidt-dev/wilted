@@ -1,0 +1,91 @@
+{
+  "limits": {
+    "MAX_MODEL_BYTES": 17179869184,
+    "MAX_INSTRUCTION_UTF8_BYTES": 32768,
+    "MAX_EPISODE_TITLE_UTF8_BYTES": 4096,
+    "MAX_SHOW_NOTES_CHARS": 4000,
+    "MAX_SHOW_NOTES_UTF8_BYTES": 16384,
+    "SWIFT_TRANSCRIPT_MAX_CUE_COUNT": 20000,
+    "SWIFT_CUE_TEXT_MAX_UTF8_BYTES": 8192,
+    "SWIFT_TRANSCRIPT_TEXT_MAX_UTF8_BYTES": 500000,
+    "MAX_SERIALIZED_RESPONSE_UTF8_BYTES": 1048576,
+    "MAX_LOGICAL_REPLY_REPLACEMENTS": 128,
+    "MAX_OPERAND_CHARS": 128,
+    "MAX_WHY_CHARS": 120,
+    "OUTPUT_RESERVE_TOKENS": 2048
+  },
+  "cases": [
+    {
+      "name": "sharp-s expansion conflicts for nested source with divergent destinations",
+      "left": {"from": "Straße River", "to": "Green River", "rule": "c", "why": "fixture"},
+      "right": {"from": "Strasse", "to": "Blue", "rule": "c", "why": "fixture"},
+      "conflicts": true,
+      "expectedMerged": []
+    },
+    {
+      "name": "canonical NFC and NFD sources conflict despite identical destination",
+      "left": {"from": "Café", "to": "Cafe House", "rule": "c", "why": "fixture"},
+      "right": {"from": "Cafe\u0301", "to": "Cafe House", "rule": "c", "why": "fixture"},
+      "conflicts": true,
+      "expectedMerged": []
+    },
+    {
+      "name": "Greek capital sigma matches ordinary lowercase sigma",
+      "left": {"from": "ΟΣ River", "to": "Athens", "rule": "c", "why": "fixture"},
+      "right": {"from": "οσ", "to": "Sparta", "rule": "c", "why": "fixture"},
+      "conflicts": true,
+      "expectedMerged": []
+    },
+    {
+      "name": "Greek capital sigma matches final lowercase sigma",
+      "left": {"from": "ΟΣ River", "to": "Athens", "rule": "c", "why": "fixture"},
+      "right": {"from": "ος", "to": "Sparta", "rule": "c", "why": "fixture"},
+      "conflicts": true,
+      "expectedMerged": []
+    },
+    {
+      "name": "Hebrew vowel marks do not split the source key",
+      "left": {"from": "שלוֹם", "to": "Alpha", "rule": "c", "why": "fixture"},
+      "right": {"from": "שלום", "to": "Beta", "rule": "c", "why": "fixture"},
+      "conflicts": true,
+      "expectedMerged": []
+    },
+    {
+      "name": "same exact byte pair is allowed",
+      "left": {"from": "Arvello", "to": "Arvelo", "rule": "c", "why": "fixture"},
+      "right": {"from": "Arvello", "to": "Arvelo", "rule": "c", "why": "fixture"},
+      "conflicts": false,
+      "expectedMerged": [{"from": "Arvello", "to": "Arvelo"}]
+    },
+    {
+      "name": "unrelated names are allowed",
+      "left": {"from": "Arvello", "to": "Arvelo", "rule": "c", "why": "fixture"},
+      "right": {"from": "Marlo", "to": "Marloq", "rule": "c", "why": "fixture"},
+      "conflicts": false,
+      "expectedMerged": [
+        {"from": "Arvello", "to": "Arvelo"},
+        {"from": "Marlo", "to": "Marloq"}
+      ]
+    },
+    {
+      "name": "Devanagari nukta nested target remains allowed",
+      "left": {"from": "River क़", "to": "Green क़", "rule": "c", "why": "fixture"},
+      "right": {"from": "क़", "to": "क", "rule": "c", "why": "fixture"},
+      "conflicts": false,
+      "expectedMerged": [
+        {"from": "River क़", "to": "Green क़"},
+        {"from": "क़", "to": "क"}
+      ]
+    },
+    {
+      "name": "Japanese voiced kana nested target remains allowed",
+      "left": {"from": "River ゔ", "to": "Green ゔ", "rule": "c", "why": "fixture"},
+      "right": {"from": "ゔ", "to": "う", "rule": "c", "why": "fixture"},
+      "conflicts": false,
+      "expectedMerged": [
+        {"from": "River ゔ", "to": "Green ゔ"},
+        {"from": "ゔ", "to": "う"}
+      ]
+    }
+  ]
+}

@@ -30,6 +30,8 @@ class WorkerError(RuntimeError):
         self.code = code
 
 _summary_request_id: ContextVar[str | None] = ContextVar("summary_request_id", default=None)
+_correction_request_id: ContextVar[str | None] = ContextVar("correction_request_id", default=None)
+_correction_active: ContextVar[bool] = ContextVar("correction_active", default=False)
 
 @contextlib.contextmanager
 def summary_scope(request_id: str | None):
@@ -40,6 +42,17 @@ def summary_scope(request_id: str | None):
     finally:
         _summary_request_id.reset(token)
 
+@contextlib.contextmanager
+def correction_scope(request_id: str | None):
+    """Correlate local transcript correction progress and redact library warnings."""
+    id_token = _correction_request_id.set(request_id)
+    active_token = _correction_active.set(True)
+    try:
+        yield
+    finally:
+        _correction_active.reset(active_token)
+        _correction_request_id.reset(id_token)
+
 def progress(stage: str, detail: str = "", fraction: float | None = None) -> None:
     """Emit one progress record on stderr.
 
@@ -47,9 +60,13 @@ def progress(stage: str, detail: str = "", fraction: float | None = None) -> Non
     feedback channel cannot tell a working transcription from a hung one, so
     this is part of the contract rather than logging.
     """
-    request_id = _summary_request_id.get()
-    if request_id is not None:
-        stage = stage if stage.startswith("summary.") else "summary." + stage
+    if _correction_active.get():
+        request_id = _correction_request_id.get()
+        stage = stage if stage.startswith("correction.") else "correction." + stage
+    else:
+        request_id = _summary_request_id.get()
+        if request_id is not None:
+            stage = stage if stage.startswith("summary.") else "summary." + stage
     record = {"stage": stage, "detail": detail}
     if request_id is not None:
         record["requestID"] = request_id
@@ -76,6 +93,8 @@ class ForwardedWarnings(logging.Handler):
         self.suppressed = 0
         # Logging handlers may run on threads that do not inherit ContextVars.
         self.summary_request_id = _summary_request_id.get()
+        self.correction_active = _correction_active.get()
+        self.correction_request_id = _correction_request_id.get()
 
     def emit(self, record: logging.LogRecord) -> None:
         if self.forwarded >= self.limit:
@@ -83,20 +102,29 @@ class ForwardedWarnings(logging.Handler):
             return
         self.forwarded += 1
         try:
-            if self.summary_request_id is not None:
+            if self.correction_active:
+                with correction_scope(self.correction_request_id):
+                    progress(
+                        f"log.{record.levelname.lower()}.{self.forwarded}",
+                        "Local transcript correction reported a warning.",
+                    )
+            elif self.summary_request_id is not None:
                 with summary_scope(self.summary_request_id):
                     progress(f"log.{record.levelname.lower()}.{self.forwarded}", f"Local summarizer warning from {record.name}.")
             else:
                 progress(f"log.{record.levelname.lower()}.{self.forwarded}", f"{record.name}: {record.getMessage()}")
         except Exception:  # noqa: BLE001 - a handler must never unwind its caller
-            # handleError can print the original message and traceback. Summary
-            # records may contain transcript text supplied by a model library.
-            if self.summary_request_id is None:
+            # handleError can print the original message and traceback. Summary and
+            # correction records may contain transcript text supplied by a model library.
+            if not self.correction_active and self.summary_request_id is None:
                 self.handleError(record)
 
     def summarize(self) -> None:
         if self.suppressed:
-            if self.summary_request_id is not None:
+            if self.correction_active:
+                with correction_scope(self.correction_request_id):
+                    progress("log.suppressed", f"{self.suppressed} further warnings not relayed")
+            elif self.summary_request_id is not None:
                 with summary_scope(self.summary_request_id):
                     progress("log.suppressed", f"{self.suppressed} further warnings not relayed")
             else:

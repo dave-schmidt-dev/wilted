@@ -88,6 +88,7 @@ worker_sources=(
   Producer/Workers/wilted_worker/reporting.py
   Producer/Workers/wilted_worker/silence_trim.py
   Producer/Workers/wilted_worker/stt_refill.py
+  Producer/Workers/wilted_worker/transcript_correction.py
   Producer/Workers/wilted_worker/transcript_sources.py
   Producer/Workers/wilted_worker/transcript_summary.py
   Producer/Runtime/src/wilted/__init__.py

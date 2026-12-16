@@ -71,6 +71,8 @@ final class WiltedPixelSnapshotTests: XCTestCase {
             "settings-tab-library-sync-top",
             "settings-tab-library-sync-scrolled",
             "settings-providers",
+            "settings-correction-local",
+            "settings-correction-cloud",
         ].map {
             WiltedSnapshotContract.shellName(kind: $0, appearance: .light)
         }

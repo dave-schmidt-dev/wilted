@@ -58,6 +58,65 @@ extension WiltedPixelSnapshotTests {
         await model.close()
     }
 
+    func testLocalCorrectionSettingsPixels() async {
+        let model = WiltedMacModel(arguments: ["--wilted-ui-fixture-ready"],
+            stateDirectoryOverride: wiltedTemporaryDirectory("settings-correction-local"),
+            preferences: WiltedMacTestPreferences.ephemeral())
+        await model.waitForLifetimeStatisticsForTesting()
+        let correction = model.makeTranscriptCorrectionSettings(
+            localModelProbe: { true },
+            initialLocalModelAvailability: .available
+        )
+        correction.selectDestination(.local)
+        correction.setEnabled(true)
+        await correction.refreshLocalModelAvailability()
+        let content = WiltedMacTranscriptCorrectionSection(correction: correction)
+            .padding(WiltedTheme.Spacing.large)
+            .environment(\.wiltedTextScale, model.textScale)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(WiltedTheme.color(.page, scheme: .light))
+        let image = render(content,
+            variant: .init(appearance: .light, dynamicType: .standard, reduceMotion: false),
+            size: CGSize(width: 760, height: 480))
+        if let bitmap = image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)) {
+            XCTAssertGreaterThan(distinctColorCount(in: bitmap), 8, "local correction settings drew")
+        }
+        assertSnapshot(image,
+            named: WiltedSnapshotContract.shellName(kind: "settings-correction-local", appearance: .light),
+            testName: "testLocalCorrectionSettingsPixels")
+        await model.close()
+    }
+
+    func testCloudCorrectionSettingsPixels() async {
+        let model = WiltedMacModel(arguments: ["--wilted-ui-fixture-ready"],
+            stateDirectoryOverride: wiltedTemporaryDirectory("settings-correction-cloud"),
+            preferences: WiltedMacTestPreferences.ephemeral())
+        model.providers.saveKey("fixture-provider-key", for: .opencodeGoKey)
+        await model.waitForLifetimeStatisticsForTesting()
+        let correction = model.makeTranscriptCorrectionSettings(
+            localModelProbe: { true },
+            initialLocalModelAvailability: .available
+        )
+        correction.selectDestination(.provider(.opencodeGoKey))
+        correction.confirmCloudDestination()
+        correction.setEnabled(true)
+        let content = WiltedMacTranscriptCorrectionSection(correction: correction)
+            .padding(WiltedTheme.Spacing.large)
+            .environment(\.wiltedTextScale, model.textScale)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(WiltedTheme.color(.page, scheme: .light))
+        let image = render(content,
+            variant: .init(appearance: .light, dynamicType: .standard, reduceMotion: false),
+            size: CGSize(width: 760, height: 480))
+        if let bitmap = image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)) {
+            XCTAssertGreaterThan(distinctColorCount(in: bitmap), 8, "cloud correction settings drew")
+        }
+        assertSnapshot(image,
+            named: WiltedSnapshotContract.shellName(kind: "settings-correction-cloud", appearance: .light),
+            testName: "testCloudCorrectionSettingsPixels")
+        await model.close()
+    }
+
     func testAdsProvidersScrolledSettingsPixels() async {
         await captureSettingsSection(.providers, kind: "settings-tab-ads-providers-scrolled",
             testName: "testAdsProvidersScrolledSettingsPixels")

@@ -633,6 +633,7 @@ final class WiltedMacModel {
         let fixtureSuite = usesFixtureMode ? Self.fixturePreferencesSuiteName() : nil
         fixturePreferencesSuite = fixtureSuite
         self.preferences = fixtureSuite.map { Self.fixturePreferences(suiteName: $0) } ?? preferences
+        Self.bootstrapTranscriptCorrectionPreferences(self.preferences)
         headlineToastPreferenceState = WiltedMacHeadlineToastPreferenceState(preferences: self.preferences)
         // Read before the fixture install below, which builds its deferral's
         // policy snapshot from these settings; the rest of the stored

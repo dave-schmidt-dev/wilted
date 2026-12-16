@@ -73,6 +73,7 @@ extension PodcastPreparationPipeline {
         // The same one-attempt-deep rule as `prepare`.
         if attempt == nil { try? await store.clearPreparationJournal(for: requestID) }
         let writes = JournalWrites()
+        let correctionAttempt = TranscriptCorrectionAttempt()
         let report = reporter(writes: writes, episodeID: episodeID, requestID: requestID, attempt: attempt,
                               onStatus: onStatus, onJournaled: onJournaled)
         let fingerprint = Self.semanticFingerprintResolution
@@ -170,9 +171,9 @@ extension PodcastPreparationPipeline {
             let run = try await runPreparationWorker(
                 episode: episode, audioURL: staged.url, preparedURL: preparedURL,
                 sourceHash: staged.contentHash, policy: policy,
-                route: route, deferral: nil, onStatus: report)
+                route: route, deferral: nil, correctionAttempt: correctionAttempt,
+                allowsCorrectionOverlap: false, onStatus: report)
             var payload = run.payload
-            await correctTranscriptBeforeCommit(&payload, episode: episode, onStatus: report)
             if payload.droppedCueCount > 0 {
                 let totalCues = payload.cues.count + payload.droppedCueCount
                 report(PodcastPreparationProgress(
@@ -194,6 +195,8 @@ extension PodcastPreparationPipeline {
                 await recordUnchanged(summary, provenanceOf: stagedRevision)
                 return .keptExisting(summary)
             }
+            try await correctTranscriptBeforeCommit(
+                &payload, episode: episode, attempt: correctionAttempt, onStatus: report)
             let result = try await commitAgain(payload, episode: episode, staged: staged,
                                                stagedRevision: stagedRevision, old: old, kept: kept,
                                                exact: exact, policy: policy,
@@ -211,9 +214,13 @@ extension PodcastPreparationPipeline {
             await onJournaled()
             return .prepared(result)
         } catch let refused as PrepareAgainRefused {
+            await correctionAttempt.cancel()
+            await correctionAttempt.awaitLocalCleanup()
             await recordUnchanged(refused.reason.message, provenanceOf: old.revision)
             return .refused(refused.reason)
         } catch {
+            await correctionAttempt.cancel()
+            await correctionAttempt.awaitLocalCleanup()
             await writes.drain()
             await journalTerminal(episodeID: episodeID, requestID: requestID, attempt: attempt, error: error,
                                   revisionID: nil, fingerprint: fingerprint, sourceRevisionID: stagedRevisionID,

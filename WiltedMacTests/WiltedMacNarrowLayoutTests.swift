@@ -497,9 +497,8 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
     }
 
     private func recognizedPlayerLines<V: View>(
-        _ view: V, size: CGSize
+        _ view: V, size: CGSize, pixelScale: Int = 2, readEnglish: Bool = false
     ) throws -> [(text: String, top: CGFloat)] {
-        let pixelScale = 2
         let hostingView = NSHostingView(
             rootView: view.environment(\.colorScheme, .light)
                 .frame(width: size.width, height: size.height, alignment: .topLeading))
@@ -514,11 +513,24 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
         hostingView.cacheDisplay(in: hostingView.bounds, to: bitmap)
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
+        request.usesLanguageCorrection = readEnglish
+        if readEnglish { request.recognitionLanguages = ["en-US"] }
         request.minimumTextHeight = 0.004
         try VNImageRequestHandler(cgImage: try XCTUnwrap(bitmap.cgImage)).perform([request])
-        return (request.results ?? []).compactMap { observation in
-            observation.topCandidates(1).first.map { ($0.string, 1 - observation.boundingBox.maxY) }
+        let boxes = (request.results ?? []).compactMap { observation in
+            observation.topCandidates(1).first.map { (text: $0.string, rect: observation.boundingBox) }
+        }
+        // Vision sometimes separates the elapsed and total times. Read neighboring boxes
+        // left to right only when they share a baseline and are less than a text height apart.
+        return boxes.map { left in
+            guard left.text.hasSuffix(" of") else { return (left.text, 1 - left.rect.maxY) }
+            let height = left.rect.height * size.height
+            let neighbor = boxes.filter {
+                let gap = ($0.rect.minX - left.rect.maxX) * size.width
+                return gap >= 0 && gap < height && abs($0.rect.midY - left.rect.midY) * size.height < height / 3
+            }.min { $0.rect.minX < $1.rect.minX }
+            let text = left.text + (neighbor.map { " " + $0.text } ?? "")
+            return (text, 1 - left.rect.maxY)
         }.sorted { $0.1 < $1.1 }
     }
 
@@ -553,14 +565,15 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
                                        - WiltedMacLarderLayout.dividerWidth,
                                    "\(available.name) reserves the rail and split divider")
                     let lines = try recognizedPlayerLines(
-                        bar(model, scale: available.scale), size: CGSize(width: available.width, height: 260))
+                        bar(model, scale: available.scale), size: CGSize(width: available.width, height: 260),
+                        pixelScale: 3, readEnglish: true)
                     if navigation == .larder { larderLines["\(link != nil)-\(available.name)"] = lines }
                     var expected = ["of 30:00", "Transcript", "Notes"]
                     if navigation != .larder { expected.append("Larder") }
                     for text in expected {
                         XCTAssertTrue(
                             lines.contains { $0.text.contains(text) },
-                            "\(text) is drawn at \(available.name) (page: \(link != nil), \(navigation.rawValue))")
+                            "\(text) is drawn at \(available.name) (page: \(link != nil), \(navigation.rawValue)); OCR: \(lines.map(\.text))")
                     }
                 }
             }

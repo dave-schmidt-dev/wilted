@@ -97,8 +97,8 @@ final class WiltedMacAdFindingSettings {
     }
 
     func confirmationNotSentMessage(for show: Show) -> String {
-        if labeller.keptBackFeedIDs.contains(show.feedID) { return "Ad finding is off for this show" }
-        return "Not selected when this list opened"
+        if labeller.keptBackFeedIDs.contains(show.feedID) { return "Excluded from ad finding only" }
+        return "Not selected for ad finding when this list opened"
     }
 
     /// Confirms the eligible shows previewed when the owner enabled the global switch.

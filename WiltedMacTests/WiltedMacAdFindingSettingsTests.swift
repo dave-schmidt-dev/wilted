@@ -142,6 +142,7 @@ final class WiltedMacAdFindingSettingsTests: XCTestCase {
         XCTAssertTrue(model.isConfirming, "a show in both stored lists does not count as confirmed")
         XCTAssertEqual(model.sheetSentShows.map(\.feedID), ["feed-a"])
         XCTAssertEqual(model.sheetNotSentShows.map(\.feedID), ["feed-k"], "a kept-back show starts as not sent")
+        XCTAssertEqual(model.confirmationNotSentMessage(for: keptBack), "Excluded from ad finding only")
 
         model.confirm()
         XCTAssertEqual(route(to: publicShow, preferences: preferences, keyStore: keyStore), .remote)
@@ -217,6 +218,7 @@ final class WiltedMacAdFindingSettingsTests: XCTestCase {
         let otherHeading = try XCTUnwrap(
             texts.firstIndex { $0.contains("Other shows") }, "not sent heading missing: \(texts)")
         let sheetText = texts.joined(separator: " ")
+        XCTAssertTrue(sheetText.contains("Show exclusions apply to ad finding only."), sheetText)
         XCTAssertTrue(sheetText.contains("For shows you add later, turn on ad finding in Show settings."),
                       sheetText)
         let source = try WiltedMacHeadless.viewSource("WiltedMacAdFindingSettingsView.swift")
@@ -297,6 +299,7 @@ final class WiltedMacAdFindingSettingsTests: XCTestCase {
         ).joined(separator: " ")
 
         XCTAssertTrue(text.contains("1 of 2 podcasts selected for ad finding"), text)
+        XCTAssertTrue(text.contains("Show exclusions apply to ad finding only."), text)
         XCTAssertTrue(text.range(of: #"\bA[l1]{2} shows\b"#, options: .regularExpression) != nil, text)
     }
 
@@ -326,10 +329,12 @@ final class WiltedMacAdFindingSettingsTests: XCTestCase {
         model.providers.setModel("gpt-4o")
         model.adFinding.setOnlineFinding(true)
         model.adFinding.confirm()
-        let onText = try WiltedMacHeadless.recognizedText(
+        // Keep the full width, but frame just this card for Vision so it can
+        // distinguish the leading zero from a letter even on an empty account.
+        let onText = try WiltedMacHeadless.recognizedLines(
             WiltedMacAdFindingSettingsView(model: model, board: WiltedMacFeedPolicyBoard(model: model)),
-            size: CGSize(width: 900, height: 1_200)
-        ).joined(separator: " ")
+            size: CGSize(width: 900, height: 420), readEnglish: true
+        ).map(\.text).joined(separator: " ")
         XCTAssertTrue(onText.contains("0 of 0 podcasts selected for ad finding"), onText)
         // OCR can read the l in "All" as 1.
         XCTAssertTrue(onText.contains("shows"), onText)

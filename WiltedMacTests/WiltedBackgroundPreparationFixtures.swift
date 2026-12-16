@@ -62,10 +62,14 @@ actor WiltedBackgroundNoOpPreparationRunner: PodcastPipelineRunning {
     private(set) var invocations = 0
     private(set) var stageCounts: [String: Int] = [:]
     private let directory: URL
+    private let mismatchFirstCut: Bool
 
     private var stopStage: String?
     private var revokeAccess: URL?
-    init(directory: URL) { self.directory = directory }
+    init(directory: URL, mismatchFirstCut: Bool = false) {
+        self.directory = directory
+        self.mismatchFirstCut = mismatchFirstCut
+    }
 
     func stopWhenReturning(stage: String, revokingAt flag: URL? = nil) {
         stopStage = stage
@@ -100,6 +104,11 @@ actor WiltedBackgroundNoOpPreparationRunner: PodcastPipelineRunning {
             return try JSONSerialization.data(withJSONObject: [
                 "ok": true, "protocolVersion": 2, "adStage": "transcript", "timing": "aligned",
                 "durationSeconds": 10.0, "labellerCuesPath": cuesURL.path, "labellerCuesDigest": digest,
+            ] as [String: Any])
+        }
+        if stage == "cut", mismatchFirstCut, stageCounts[stage] == 1 {
+            return try JSONSerialization.data(withJSONObject: [
+                "ok": false, "code": "labelled-cues-mismatch", "message": "fixture digest mismatch",
             ] as [String: Any])
         }
         let audioPath = try XCTUnwrap(fields["audioPath"] as? String)
@@ -143,10 +152,12 @@ actor WiltedBackgroundFakeLabeller: LabellerSending {
     enum Outcome: Sendable {
         case empty
         case rateLimited
+        case succeedsThenRateLimited
     }
 
     private let outcome: Outcome
     private(set) var requestCount = 0
+    private(set) var adRequestCount = 0
 
     init(outcome: Outcome) { self.outcome = outcome }
 
@@ -156,15 +167,25 @@ actor WiltedBackgroundFakeLabeller: LabellerSending {
         onProgress: @escaping @Sendable (LabellerProgress) -> Void
     ) async throws -> LabellerResponse {
         requestCount += 1
+        let isCorrection = request.prompt.hasPrefix("You correct spelling errors in an automatic")
+        if !isCorrection { adRequestCount += 1 }
         onRequestStarted()
         switch outcome {
         case .empty:
-            return LabellerResponse(
-                text: #"{"breaks":[],"replace":[{"from":"Published","to":"Publisht","rule":"a","why":"fixture"}]}"#,
-                usage: LabellerUsage()
-            )
+            let reply = isCorrection
+                ? #"{"replace":[{"from":"Published","to":"Publisht","rule":"a","why":"fixture"}],"unsure":[]}"#
+                : #"{"breaks":[]}"#
+            return LabellerResponse(text: reply, usage: LabellerUsage())
         case .rateLimited:
             throw LabellerFailure.rateLimited(retryAfter: 30)
+        case .succeedsThenRateLimited:
+            if isCorrection {
+                return LabellerResponse(
+                    text: #"{"replace":[{"from":"Published","to":"Publisht","rule":"a","why":"fixture"}],"unsure":[]}"#,
+                    usage: LabellerUsage())
+            }
+            guard adRequestCount == 1 else { throw LabellerFailure.rateLimited(retryAfter: 30) }
+            return LabellerResponse(text: #"{"breaks":[]}"#, usage: LabellerUsage())
         }
     }
 }

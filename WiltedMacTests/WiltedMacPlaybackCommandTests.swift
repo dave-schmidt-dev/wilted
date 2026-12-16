@@ -24,21 +24,18 @@ final class WiltedMacPlaybackCommandTests: XCTestCase {
                 ("compact", AnyView(WiltedMacCompactPlayer(model: model)), CGSize(width: 700, height: 300)),
                 ("full-player", AnyView(WiltedMacFullWindowPlayer(model: model, presentation: .constant(.transcript), onSelect: { _ in }, onCollapse: { _ in })), CGSize(width: 1100, height: 700))
             ] {
-                let text = try WiltedMacHeadless.recognizedText(view, size: size).joined(separator: " ")
+                let bitmap = try WiltedMacHeadless.render(view, size: size)
+                let text = try WiltedMacHeadless.recognizedLines(in: bitmap, readEnglish: true)
+                    .map(\.text).joined(separator: " ")
                 if pending {
                     XCTAssertFalse(text.contains("Opening"), text)
-                    let idleText = text.replacingOccurrences(of: "Nothing is plavinc", with: "Nothing is playing")
-                    XCTAssertTrue(idleText.contains("Nothing is playing"), text)
+                    XCTAssertTrue(text.contains("Nothing is playing"), text)
                 } else if !model.hasCurrentPlayback {
-                    // Vision reads the full-player's small idle label as "plavinc";
-                    // the retained bitmap spells "playing". Normalize only that complete label.
-                    let idleText = text.replacingOccurrences(of: "Nothing is plavinc", with: "Nothing is playing")
-                    XCTAssertTrue(idleText.contains("Nothing is playing"), text)
+                    XCTAssertTrue(text.contains("Nothing is playing"), text)
                 }
                 else if model.canRetryPlayback { XCTAssertTrue(text.contains("Retry playback"), text) }
                 else { XCTAssertTrue(text.contains(episode.title), text) }
                 // The dark render only fed an attachment, never an assertion, so only the light one is kept.
-                let bitmap = try WiltedMacHeadless.render(view, size: size)
                 let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])), uniformTypeIdentifier: "public.png")
                 attachment.name = "formats-opening-\(name)-\(suffix)-light"; attachment.lifetime = .keepAlways; add(attachment)
             }
