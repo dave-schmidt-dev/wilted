@@ -104,7 +104,7 @@ struct TranscriptCorrectionTests {
         let fast = Task<[TranscriptCorrection.Replacement]?, Never> { [] }
         let stages = OSAllocatedUnfairLock<[String]>(initialState: [])
         let result = await PodcastPreparationPipeline.awaitTranscriptCorrections(
-            plan: .init(prompt: "p"), first: slow, second: fast, limit: .milliseconds(50),
+            plan: .init(prompt: "p", setting: .init(provider: .opencodeGoKey, modelID: "m", level: "low")), first: slow, second: fast, limit: .milliseconds(50),
             onStatus: { progress in stages.withLock { $0.append(progress.stage) } })
         #expect(result.0 == nil)
         #expect(result.1 == [])
@@ -186,8 +186,4 @@ struct TranscriptCorrectionTests {
         #expect(!noted.contains(String(repeating: "n", count: TranscriptCorrection.maximumShowNotesCharacters + 1)))
     }
 
-    @Test func theCorrectionModelAndLevelAreFixed() {
-        #expect(TranscriptCorrection.modelID == "deepseek-v4.1-flash")
-        #expect(TranscriptCorrection.level == "low")
-    }
 }

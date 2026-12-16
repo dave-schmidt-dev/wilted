@@ -39,6 +39,8 @@ extension PodcastPreparationPipeline {
         var audioLoudnessSkippedReason: String? = nil
         /// Breaks the cut stage left audible.
         var labelledLeftIn: [LabelledLeftInBreak] = []
+        /// Set once the transcript correction ran on this payload, so no episode is corrected twice.
+        var transcriptCorrected = false
     }
 
     /// - Parameters:

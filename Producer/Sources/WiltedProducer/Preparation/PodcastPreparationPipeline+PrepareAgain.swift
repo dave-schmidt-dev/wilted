@@ -171,7 +171,8 @@ extension PodcastPreparationPipeline {
                 episode: episode, audioURL: staged.url, preparedURL: preparedURL,
                 sourceHash: staged.contentHash, policy: policy,
                 route: route, deferral: nil, onStatus: report)
-            let payload = run.payload
+            var payload = run.payload
+            await correctTranscriptBeforeCommit(&payload, episode: episode, onStatus: report)
             if payload.droppedCueCount > 0 {
                 let totalCues = payload.cues.count + payload.droppedCueCount
                 report(PodcastPreparationProgress(

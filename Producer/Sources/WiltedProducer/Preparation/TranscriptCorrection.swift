@@ -7,11 +7,6 @@ import WiltedDomain
 /// Pure only: no I/O, no clock, no provider. The pipeline decides when a
 /// correction runs and owns every failure; nothing here can throw.
 enum TranscriptCorrection {
-    /// The model the correction pass always uses, independent of the owner's
-    /// ad-labeller model and level.
-    static let modelID = "deepseek-v4.1-flash"
-    /// The reasoning level the correction pass always uses.
-    static let level = "low"
     /// How many characters of the show notes the prompt may carry.
     static let maximumShowNotesCharacters = 4_000
     /// How long a finished cut waits for the two correction replies before publishing uncorrected.

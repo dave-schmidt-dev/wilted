@@ -360,7 +360,7 @@ extension PodcastPreparationPipeline {
         // Two identical correction requests, started before the label request so
         // they overlap it and the cut call. They are awaited only after the cut
         // returns its payload, and neither can fail the run.
-        let correction = Self.transcriptCorrectionPlan(episode: episode, cues: cues, provider: episodeProvider)
+        let correction = Self.transcriptCorrectionPlan(episode: episode, cues: cues, services: services)
         let sender = services.sender
         let correctionTaskA = Task { await Self.sendTranscriptCorrection(correction, sender: sender) }
         let correctionTaskB = Task { await Self.sendTranscriptCorrection(correction, sender: sender) }
