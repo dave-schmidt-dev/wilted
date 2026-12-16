@@ -4,10 +4,17 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-15
+
+### Added
+
+- On Mac, **Settings → Ads & Providers → Providers → Name and spelling correction** controls a check for each newly prepared or re-prepared podcast transcript. The check is on by default, even with ad finding off. Each attempt sends two requests containing the transcript to the selected provider. Falling back to the original audio can start another pair. Wilted applies only matching suggestions that pass its checks. You can change the correction model and thinking level without changing ad finding.
+
+## [0.14.0] - 2026-12-15
+
 ### Added
 
 - On iPhone, losing a confirmed car audio output during active playback pauses at the saved position. A later request from the same car can resume only that exact unfinished downloaded item. Explicit remote Play and paused Toggle wait for route settling, then use normal playback on a stable non-car output when no CarPlay scene is connected. Conditional Shortcut and interruption-hint requests remain silent without the matching car. Head units that do not send Play can use the optional silent **Resume Interrupted Car Playback** Shortcuts action. Wilted creates no automation.
-- In **Settings → Ads & Providers → Providers**, the chosen provider's row gains a **Name and spelling correction** block with its own switch, model and thinking level per provider, shown as the choice that would run now (DeepSeek V4.1 Flash at Low on OpenCode by default, the ad-finding model and level elsewhere). Editing it never changes the ad-finding settings, the remembered provider check, or any existing episode.
 
 ## [0.13.1] - 2026-12-15
 

@@ -31,8 +31,25 @@ final class WiltedBackgroundPreparationTests: XCTestCase {
     }
 
     func testSavedOffPeakEpisodeRunsOnceAndRemainsCompleteAfterRestart() async throws {
-        let fixture = try await makeFixture(labellerOutcome: .empty)
+        try await checkSavedOffPeakEpisode(transcriptCorrection: false)
+    }
+
+    func testSavedOffPeakEpisodeRunsDefaultTranscriptCorrectionOnceAndRemainsCompleteAfterRestart() async throws {
+        try await checkSavedOffPeakEpisode(transcriptCorrection: true)
+    }
+
+    private func checkSavedOffPeakEpisode(transcriptCorrection: Bool) async throws {
+        let fixture = try await makeFixture(
+            labellerOutcome: .empty, transcriptCorrection: transcriptCorrection
+        )
         addTeardownBlock { [model = fixture.model] in await model.close() }
+        let services = try XCTUnwrap(fixture.labellingServices)
+        let labellingDefaults = services.preferences.preferences
+        let correctionKey = TranscriptCorrectionPreferences.keyPrefix + "enabled"
+        let hasSavedCorrectionSwitch = labellingDefaults.object(forKey: correctionKey) != nil
+        let correctionEnabled = TranscriptCorrectionPreferences(preferences: labellingDefaults).isEnabled
+        XCTAssertEqual(hasSavedCorrectionSwitch, !transcriptCorrection)
+        XCTAssertEqual(correctionEnabled, transcriptCorrection)
         let session = WiltedBackgroundSession(directory: fixture.directory, enabled: { true })
 
         guard case let .offPeak(window) = fixture.processing else { return XCTFail("Expected Off-peak") }
@@ -62,17 +79,40 @@ final class WiltedBackgroundPreparationTests: XCTestCase {
         let workerStages = await fixture.runner.stageCounts
         XCTAssertEqual(workerStages["transcript"], 1)
         XCTAssertEqual(workerStages["cut"], 1)
+        let expectedSends = transcriptCorrection ? 3 : 1
+        let expectedCorrections = transcriptCorrection ? 2 : 0
         let labelRequestCount = await fixture.labeller?.requestCount
-        XCTAssertEqual(labelRequestCount, 1, "the episode sends exactly one fake label request")
+        XCTAssertEqual(labelRequestCount, expectedSends, "the episode sends the exact expected provider requests")
+        let adRequestCount = services.counter.count
+        XCTAssertEqual(adRequestCount, 1, "the episode records exactly one ad call")
+        XCTAssertEqual((labelRequestCount ?? 0) - adRequestCount, expectedCorrections)
+        let storedReady = try await fixture.store.readyRevision(for: fixture.episodeID)
+        let ready = try XCTUnwrap(storedReady)
+        let storedTranscripts = try await fixture.store.transcripts(
+            for: [fixture.episodeID: ready.revisionID]
+        )
+        XCTAssertEqual(
+            storedTranscripts[fixture.episodeID]?.text,
+            transcriptCorrection ? "Publisht fixture transcript." : "Published fixture transcript."
+        )
+        let journal = try await fixture.store.preparationJournal(
+            for: PodcastPreparationPipeline.requestID(for: fixture.episodeID)
+        )
+        let correctionEntry = journal.first { $0.status.step == "transcript.correct.complete" }
+        if transcriptCorrection {
+            XCTAssertEqual(correctionEntry?.status.evidence?.fields["replies"], "2")
+            XCTAssertEqual(correctionEntry?.status.evidence?.fields["applied"], "1")
+        } else {
+            XCTAssertNil(correctionEntry)
+        }
         let events = try session.history.load()
         XCTAssertEqual(events.count, 1)
         let eventReasons = events.map { "\($0.outcome.rawValue)/\($0.reason?.rawValue ?? "none")" }
         XCTAssertEqual(events.first?.outcome, .completed, "terminal history outcome/reason: \(eventReasons)")
         XCTAssertTrue(events.first?.afterQuit == true)
 
-        let restartedServices = try XCTUnwrap(fixture.labellingServices)
-        let restartedLabellingFactory: @Sendable () -> PodcastLabellingServices = { [restartedServices] in
-            restartedServices
+        let restartedLabellingFactory: @Sendable () -> PodcastLabellingServices = { [services] in
+            services
         }
         let restarted = WiltedMacModel(
             arguments: [], stateDirectoryOverride: fixture.directory,
@@ -87,6 +127,15 @@ final class WiltedBackgroundPreparationTests: XCTestCase {
         try await restarted.runOffPeakOpening(fixture.now, session: restartedSession, now: { fixture.now })
         let restartedInvocationCount = await fixture.runner.invocations
         XCTAssertEqual(restartedInvocationCount, 2, "a completed ticket is not called again after restart")
+        let restartedRequestCount = await fixture.labeller?.requestCount
+        XCTAssertEqual(restartedRequestCount, expectedSends, "a completed ticket sends no more provider requests after restart")
+        let restartedAdCount = services.counter.count
+        XCTAssertEqual(restartedAdCount, 1)
+        let restartedTicket = try await fixture.store.workTicket(
+            kind: .podcastPreparation, subjectID: fixture.episodeID.rawValue
+        )
+        XCTAssertEqual(restartedTicket?.state, .succeeded)
+        XCTAssertEqual(restartedTicket?.attemptCount, 1)
         XCTAssertEqual(try restartedSession.history.load().count, 1)
     }
 
@@ -115,6 +164,7 @@ final class WiltedBackgroundPreparationTests: XCTestCase {
 
     func testStopWhileTranscriptWorkerReturnsPreventsPaidRequest() async throws {
         try await checkWorkerStop(stage: "transcript", requests: 0)
+        try await checkWorkerStop(stage: "transcript", requests: 0, transcriptCorrection: true)
     }
 
     func testStopWhileFinalWorkerReturnsPreventsSavingItsResult() async throws {
@@ -123,12 +173,23 @@ final class WiltedBackgroundPreparationTests: XCTestCase {
 
     func testRevocationBeforeTheNextPollPreventsBothAdSubmissionAndSaving() async throws {
         try await checkWorkerStop(stage: "transcript", requests: 0, revoke: true)
+        try await checkWorkerStop(stage: "transcript", requests: 0, revoke: true, transcriptCorrection: true)
         try await checkWorkerStop(stage: "cut", requests: 1, revoke: true)
     }
 
-    private func checkWorkerStop(stage: String, requests: Int, revoke: Bool = false) async throws {
-        let fixture = try await makeFixture(labellerOutcome: .empty)
+    private func checkWorkerStop(
+        stage: String, requests: Int, revoke: Bool = false, transcriptCorrection: Bool = false
+    ) async throws {
+        let fixture = try await makeFixture(
+            labellerOutcome: .empty, transcriptCorrection: transcriptCorrection
+        )
         addTeardownBlock { [model = fixture.model] in await model.close() }
+        if transcriptCorrection {
+            let services = try XCTUnwrap(fixture.labellingServices)
+            let correctionKey = TranscriptCorrectionPreferences.keyPrefix + "enabled"
+            let hasSavedSwitch = services.preferences.preferences.object(forKey: correctionKey) != nil
+            XCTAssertFalse(hasSavedSwitch)
+        }
         let revoked = fixture.directory.appendingPathComponent("test-access-revoked")
         await fixture.runner.stopWhenReturning(stage: stage, revokingAt: revoke ? revoked : nil)
         let session = WiltedBackgroundSession(directory: fixture.directory) {
@@ -138,6 +199,8 @@ final class WiltedBackgroundPreparationTests: XCTestCase {
 
         let sent = await fixture.labeller?.requestCount
         XCTAssertEqual(sent, requests)
+        let adCount = fixture.labellingServices?.counter.count
+        XCTAssertEqual(adCount, requests)
         let ticket = try await fixture.store.workTicket(
             kind: .podcastPreparation, subjectID: fixture.episodeID.rawValue
         )
@@ -324,7 +387,8 @@ final class WiltedBackgroundPreparationTests: XCTestCase {
         ticketHasPolicy: Bool = true,
         savedSequence: Int? = nil,
         notBefore: Date? = nil,
-        labellerOutcome: WiltedBackgroundFakeLabeller.Outcome? = nil
+        labellerOutcome: WiltedBackgroundFakeLabeller.Outcome? = nil,
+        transcriptCorrection: Bool = false
     ) async throws -> Fixture {
         let directory = wiltedTemporaryDirectory("background-preparation")
         let store = try LocalLibraryStore(url: directory.appendingPathComponent("library.sqlite"))
@@ -346,10 +410,13 @@ final class WiltedBackgroundPreparationTests: XCTestCase {
             let labellerPreferences = AdLabellerPreferences(preferences: defaults)
             labellerPreferences.isEnabled = true
             labellerPreferences.setConfirmed(feedID: feedID.rawValue, true)
+            if !transcriptCorrection {
+                TranscriptCorrectionPreferences(preferences: defaults).isEnabled = false
+            }
             let sender = WiltedBackgroundFakeLabeller(outcome: labellerOutcome)
             let services = PodcastLabellingServices(
                 preferences: labellerPreferences,
-                counter: LabellerRequestCounter(preferences: defaults),
+                counter: LabellerRequestCounter(preferences: defaults, now: { now }),
                 keyStore: InMemoryLabellerKeyStore(key: "fixture-only-label-key"), sender: sender
             )
             labeller = sender

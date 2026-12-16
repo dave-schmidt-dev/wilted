@@ -159,7 +159,10 @@ actor WiltedBackgroundFakeLabeller: LabellerSending {
         onRequestStarted()
         switch outcome {
         case .empty:
-            return LabellerResponse(text: #"{"breaks":[]}"#, usage: LabellerUsage())
+            return LabellerResponse(
+                text: #"{"breaks":[],"replace":[{"from":"Published","to":"Publisht","rule":"a","why":"fixture"}]}"#,
+                usage: LabellerUsage()
+            )
         case .rateLimited:
             throw LabellerFailure.rateLimited(retryAfter: 30)
         }

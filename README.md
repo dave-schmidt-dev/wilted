@@ -193,7 +193,11 @@ The former `wilted-old` directory was deleted on 2026-09-16 once everything stil
 
 ## Transcript correction
 
-Every prepared episode whose transcript has cues is corrected as part of transcription, on the provider chosen for ad finding. The correction sends two identical requests and applies only the fixes both replies agree on and the correction guard accepts. A request that fails, or a reply that has not arrived within 240 seconds after the worker returns, publishes the transcript uncorrected; the correction never fails a run. Correction requests are not counted against the daily cap, and nothing about the correction joins the preparation policy digest, so changing its settings offers no existing episode for Prepare Again. The default correction model on the OpenCode providers is DeepSeek V4.1 Flash at the low thinking level; every other provider defaults to its own ad-finding model and level.
+On the Mac, **Settings → Ads & Providers → Providers → Name and spelling correction** is on by default. When the switch is on and a provider is available, Wilted checks every episode with timed text during preparation and Prepare Again. The switch applies to all shows, including ad-free shows. Turning off ad finding or excluding a show from ad finding leaves correction on. Turn off **Correct names and spellings in transcripts** to stop correction requests for future preparations.
+
+Each attempt sends two requests to the selected ad-finding provider. Both include the transcript, episode title and up to 4,000 characters of show notes. A failed ad check can send one pair before Wilted falls back to the original audio and sends another. Retrying a deferred preparation can start a fresh pair each time. These requests are outside the daily ad-finding cap. OpenCode defaults to DeepSeek V4.1 Flash at Low. Other providers default to their ad-finding model and thinking level.
+
+Wilted applies only changes both replies agree on and its spelling checks accept. If replies are still outstanding 240 seconds after the worker returns, Wilted asks the provider to stop and waits for cancellation to finish. A missing or unusable reply leaves the original text in place. Changes to the correction settings leave existing episodes and their preparation policy digests untouched.
 
 ## Python preparation runtime
 
