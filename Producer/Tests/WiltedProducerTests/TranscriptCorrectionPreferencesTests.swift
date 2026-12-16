@@ -83,6 +83,18 @@ struct TranscriptCorrectionPreferencesTests {
         }
     }
 
+    @Test func supportedLevelsComeFromTheCatalogAndUnlistedModelsAcceptAny() {
+        isolated { _, _, _ in
+            #expect(TranscriptCorrectionPreferences.supportedLevels(of: "deepseek-v4-pro", for: .opencodeGoKey)
+                == ["default", "low", "high", "max"])
+            #expect(TranscriptCorrectionPreferences.supportedLevels(of: "claude-haiku-5-5", for: .anthropicKey)
+                == ["low", "medium", "high"])
+            // A model the catalog does not list is typed in and accepts any level.
+            #expect(TranscriptCorrectionPreferences.supportedLevels(of: "any/typed-id", for: .openRouterKey) == nil)
+            #expect(TranscriptCorrectionPreferences.supportedLevels(of: "not-a-model", for: .opencodeGoKey) == nil)
+        }
+    }
+
     @Test func switchedOffResolvesToNothing() {
         isolated { _, adLabeller, correction in
             correction.isEnabled = false

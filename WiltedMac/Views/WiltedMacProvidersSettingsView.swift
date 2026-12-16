@@ -6,9 +6,14 @@ import WiltedProducer
 struct WiltedMacProvidersSettingsView: View {
     private let appModel: WiltedMacModel
     @Environment(\.colorScheme) private var colorScheme
+    @State private var transcriptCorrection: WiltedMacTranscriptCorrectionSettings
 
     init(model appModel: WiltedMacModel) {
         self.appModel = appModel
+        _transcriptCorrection = State(initialValue: WiltedMacTranscriptCorrectionSettings(
+            preferences: appModel.preferences,
+            providers: appModel.providers
+        ))
     }
 
     private var providers: WiltedMacProviderSettings {
@@ -18,7 +23,7 @@ struct WiltedMacProvidersSettingsView: View {
     private var help: WiltedMacHelpContent {
         WiltedMacHelpContent(
             title: "Providers",
-            text: "Subscription tools use their own sign-in. Checking a saved key sends a short test message to that provider."
+            text: "Subscription tools use their own sign-in. Checking a saved key sends a short test message to that provider. Name and spelling correction asks the chosen provider twice per episode and keeps only fixes both answers agree on."
         )
     }
 
@@ -42,7 +47,9 @@ struct WiltedMacProvidersSettingsView: View {
 
                 ForEach(rows.filter { !$0.provider.requiresSavedKey }) { row in
                     WiltedMacProviderRow(
-                        providers: providers, row: row,
+                        providers: providers,
+                        transcriptCorrection: transcriptCorrection,
+                        row: row,
                         lastEpisodeReply: appModel.providerEpisodeReplies[row.provider]
                     )
                 }
@@ -54,7 +61,9 @@ struct WiltedMacProvidersSettingsView: View {
 
                 ForEach(rows.filter { $0.provider.requiresSavedKey }) { row in
                     WiltedMacProviderRow(
-                        providers: providers, row: row,
+                        providers: providers,
+                        transcriptCorrection: transcriptCorrection,
+                        row: row,
                         lastEpisodeReply: appModel.providerEpisodeReplies[row.provider]
                     )
                 }
@@ -68,6 +77,7 @@ struct WiltedMacProvidersSettingsView: View {
 /// A provider's readiness, check action and (where applicable) key controls.
 private struct WiltedMacProviderRow: View {
     let providers: WiltedMacProviderSettings
+    let transcriptCorrection: WiltedMacTranscriptCorrectionSettings
     let row: WiltedMacProviderSettings.Row
     let lastEpisodeReply: WiltedMacProviderEpisodeReply?
     @Environment(\.colorScheme) private var colorScheme
@@ -140,6 +150,9 @@ private struct WiltedMacProviderRow: View {
             if row.provider.requiresSavedKey { keyControls }
             if row.isChosen {
                 WiltedMacAdFindingModelSection(providers: providers)
+                    .padding(.leading, WiltedTheme.Spacing.large)
+                    .padding(.top, WiltedTheme.Spacing.xSmall)
+                WiltedMacTranscriptCorrectionSection(correction: transcriptCorrection)
                     .padding(.leading, WiltedTheme.Spacing.large)
                     .padding(.top, WiltedTheme.Spacing.xSmall)
             }

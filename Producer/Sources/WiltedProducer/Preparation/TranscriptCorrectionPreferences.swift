@@ -93,8 +93,9 @@ public struct TranscriptCorrectionPreferences: @unchecked Sendable {
         return catalog.isEmpty || catalog.contains { $0.id == model }
     }
 
-    /// The levels a catalog model supports; nil for a typed model id, which accepts any.
-    private static func supportedLevels(of model: String, for provider: AdLabellerProvider) -> [String]? {
+    /// The levels a catalog model supports; nil for a model the catalog does not
+    /// list, which accepts any level. Settings screens use this to offer choices.
+    public static func supportedLevels(of model: String, for provider: AdLabellerProvider) -> [String]? {
         AdLabellerModelCatalog.modelsByProvider[provider]?.first { $0.id == model }?.supportedLevels
     }
 
