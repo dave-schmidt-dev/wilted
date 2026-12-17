@@ -125,7 +125,8 @@ final class WiltedMacPlaybackJourneyTests: XCTestCase {
                 try XCTUnwrap(model.episodes.first { $0.id == episode.id }),
                 position: 1, count: 1, showsGroupName: false),
             size: CGSize(width: 760, height: 150)).joined(separator: " ")
-        XCTAssertTrue(larderText.contains("Saved 7 min: 5 of ads, 2 of pauses"), larderText)
+        XCTAssertTrue(larderText.contains("Saved 7 min"), larderText)
+        XCTAssertFalse(larderText.contains("of ads"), "the Larder row keeps the breakdown for its tooltip: \(larderText)")
         let playerText = try WiltedMacHeadless.recognizedText(WiltedMacFullWindowPlayer(
             model: model, presentation: .constant(.transcript), onSelect: { _ in }, onCollapse: { _ in }))
             .joined(separator: " ")
