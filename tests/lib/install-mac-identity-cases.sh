@@ -129,9 +129,22 @@ mkdir -p "$running_app/Contents/MacOS"
 ln -s /bin/sleep "$running_app/Contents/MacOS/Running"
 /usr/libexec/PlistBuddy -c 'Add :CFBundleIdentifier string com.example.wilted-install-test' \
     "$running_app/Contents/Info.plist" >/dev/null
+# Waits (up to 5 s) until the forked shell has exec'd the fixture executable, so a
+# loaded host cannot make a check see the shell instead of the copy.
+wait_for_running_exec() {
+    local pid="$1" attempt
+    for ((attempt = 0; attempt < 50; attempt++)); do
+        [[ "$(ps -p "$pid" -o comm= 2>/dev/null)" == */Running.app/Contents/MacOS/Running ]] && return 0
+        sleep 0.1
+    done
+    local status=0
+    wait "$pid" 2>/dev/null || status=$?
+    fail "fixture copy $pid did not start within 5 s (ps: $(ps -p "$pid" -o stat=,comm= 2>&1 | tr -s ' '), exit $status)"
+}
+
 "$running_app/Contents/MacOS/Running" 30 &
 running_pid=$!
-sleep 0.3
+wait_for_running_exec "$running_pid"
 found="$(wilted_running_bundle_pids 'com.example.wilted-install-test')"
 unrelated="$(wilted_running_bundle_pids 'com.example.wilted-install-test.nobody')"
 kill "$running_pid" 2>/dev/null || true
@@ -149,7 +162,7 @@ fi
 #     times the wait out; one that exits ends it early.
 "$running_app/Contents/MacOS/Running" 30 &
 running_pid=$!
-sleep 0.3
+wait_for_running_exec "$running_pid"
 if wilted_wait_for_bundle_exit 'com.example.wilted-install-test' 1; then
     fail 'wait reported exit while the copy was still running'
 else
@@ -163,3 +176,20 @@ else
     fail 'wait did not notice the copy exiting'
 fi
 wait "$running_pid" 2>/dev/null || true
+
+# 11b. A copy that exits between the process list and its verification is gone,
+#      not an error. Before this, a wait that listed a copy just before it
+#      exited failed instead of seeing the exit (seen under host load).
+"$running_app/Contents/MacOS/Running" 30 &
+exited_pid=$!
+wait_for_running_exec "$exited_pid"
+kill "$exited_pid" 2>/dev/null || true
+wait "$exited_pid" 2>/dev/null || true
+verify_status=0
+wilted_verify_gui_process "$exited_pid" 'com.example.wilted-install-test' \
+    "$running_app/Contents/MacOS/Running" || verify_status=$?
+if [[ "$verify_status" == 1 ]]; then
+    pass 'a copy that already exited verifies as gone'
+else
+    fail "a copy that already exited verified as $verify_status, expected 1 (gone)"
+fi

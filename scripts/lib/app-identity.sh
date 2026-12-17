@@ -342,7 +342,10 @@ wilted_verify_gui_process() {
     local pid="$1" identifier="$2" expected_path="${3:-}" clock_app="${4:-}"
     local path app executable_name actual_identifier arguments
     local canonical_app canonical_clock_app confirmed_executable recheck_path
-    path="$(ps -p "$pid" -o comm= 2>/dev/null)" || return 2
+    # A process can exit between the caller's process list and these checks. `ps -p`
+    # then prints nothing and fails: that is "gone" (1), not an error. Empty output
+    # from a successful `ps` still fails closed below.
+    path="$(ps -p "$pid" -o comm= 2>/dev/null)" || { [[ -z "$path" ]] && return 1; return 2; }
     [[ -n "$path" ]] || return 1
     [[ "$path" == *.app/Contents/MacOS/* ]] || return 2
     [[ -z "$expected_path" || "$path" == "$expected_path" ]] || return 2
@@ -351,7 +354,7 @@ wilted_verify_gui_process() {
     [[ -n "$executable_name" && "$executable_name" != */* ]] || return 2
     actual_identifier="$(wilted_bundle_identifier "$app")"
     [[ "$actual_identifier" == "$identifier" ]] || return 2
-    arguments="$(ps -p "$pid" -o args= 2>/dev/null)" || return 2
+    arguments="$(ps -p "$pid" -o args= 2>/dev/null)" || { [[ -z "$arguments" ]] && return 1; return 2; }
     [[ -n "$arguments" ]] || return 2
     if [[ "$arguments" == *--wilted-background* ]]; then
         if [[ "$executable_name" == 'Wilted' && ( "$arguments" == "$path --wilted-background-work" || "$arguments" == 'Wilted --wilted-background-work' ) ]]; then
@@ -365,7 +368,7 @@ wilted_verify_gui_process() {
             confirmed_executable="$canonical_app/Contents/MacOS/Wilted"
             if [[ "$arguments" == 'Wilted --wilted-background-clock' || "$arguments" == "$path --wilted-background-clock" || "$arguments" == "$confirmed_executable --wilted-background-clock" ]]; then
                 wilted_background_agent_contract_valid "$canonical_app" || return 2
-                recheck_path="$(ps -p "$pid" -o comm= 2>/dev/null)" || return 2
+                recheck_path="$(ps -p "$pid" -o comm= 2>/dev/null)" || { [[ -z "$recheck_path" ]] && return 1; return 2; }
                 [[ -n "$recheck_path" ]] || return 1
                 [[ "$recheck_path" == "$path" ]] || return 2
                 return 4
