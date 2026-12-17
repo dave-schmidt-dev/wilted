@@ -112,7 +112,8 @@ extension WiltedPixelSnapshotTests {
             .larderRow(book, position: 1, count: 1, showsGroupName: false)
         let shown = try WiltedMacHeadless.recognizedText(row, size: CGSize(width: 760, height: 110))
             .joined(separator: " ")
-        XCTAssertTrue(shown.contains("Saved 7 min: 5 of ads, 2 of pauses"), shown)
+        XCTAssertTrue(shown.contains("Saved 7 min"), shown)
+        XCTAssertFalse(shown.contains("of ads"), "the narrow row keeps the breakdown for its tooltip: \(shown)")
     }
 
     /// The player while a book plays: the chapter under the playhead and the previous and next steps.

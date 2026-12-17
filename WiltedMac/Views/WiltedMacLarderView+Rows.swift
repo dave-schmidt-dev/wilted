@@ -92,7 +92,8 @@ extension WiltedMacLarderView {
                 }
                 WiltedMacSavedTimeLine(
                     text: episode.preparationStamp?.timeSavedSummary,
-                    identifier: "wilted-larder-time-saved-\(episode.id)"
+                    identifier: "wilted-larder-time-saved-\(episode.id)",
+                    compact: true
                 )
                 // Shown whatever the row is doing, so a flagged episode that is already
                 // downloading or preparing still offers its two answers.

@@ -7,6 +7,8 @@ All notable changes to this project are documented in this file.
 ### Changed
 
 - When a spoken report or queued story fails to get its voice audio, the Mac log now records the speech helper's error code, its cause and how it exited, instead of only "synthesisFailed". Story text and file paths are never logged.
+- A morning report's transcript now reads as paragraphs: a blank line between the greeting, weather and stories, and one line per forecast period and story. Reports built before this stay as one block.
+- A Larder row now shows only the total time saved, such as "Saved 13 min 43 sec", so it no longer gets cut off. Hover over it for the split between ads and pauses. The player still shows the full line.
 
 ## [0.16.0] - 2026-12-16
 

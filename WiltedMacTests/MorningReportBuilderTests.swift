@@ -116,7 +116,7 @@ final class MorningReportBuilderTests: XCTestCase {
             date: date, calendar: Calendar(identifier: .gregorian), forecast: nil,
             headlines: [MorningReportStory(title: "A single important story", sourceTitles: ["Daily News"])],
             hasNewsFeeds: true)
-        XCTAssertTrue(one.contains("The top stories. A single important story."), one)
+        XCTAssertTrue(one.contains("\n\nThe top stories.\nA single important story."), one)
         XCTAssertFalse(one.contains("First,"), one)
         XCTAssertFalse(one.contains("From Daily News"), one)
 
@@ -129,9 +129,30 @@ final class MorningReportBuilderTests: XCTestCase {
             ],
             hasNewsFeeds: true)
         XCTAssertTrue(three.contains(
-            "The top stories. First, Markets rally worldwide. From Alpha and Beta. "
-                + "Next, Scientists discover a new species. From Gamma. "
+            "The top stories.\nFirst, Markets rally worldwide. From Alpha and Beta.\n"
+                + "Next, Scientists discover a new species. From Gamma.\n"
                 + "Finally, Coastal cities prepare for storms. From Delta."), three)
+    }
+
+    func testScriptSavesSectionsAsParagraphsWithOneLinePerPeriodAndStory() {
+        let text = MorningReportBuilder.script(
+            date: Date(timeIntervalSince1970: 1_800_000_000), calendar: Calendar(identifier: .gregorian),
+            forecast: [
+                MorningReportForecastPeriod(name: "Today", text: "Sunny, with a high near 40."),
+                MorningReportForecastPeriod(name: "Tonight", text: "Clear, with a low around 25."),
+            ],
+            headlines: [
+                MorningReportStory(title: "Markets rally worldwide", sourceTitles: ["Alpha"]),
+                MorningReportStory(title: "Storms move east", sourceTitles: ["Beta"]),
+            ],
+            hasNewsFeeds: true)
+        let paragraphs = text.components(separatedBy: "\n\n")
+        XCTAssertEqual(paragraphs.count, 3, text)
+        XCTAssertTrue(paragraphs[0].hasPrefix("Good morning. Here is your report for "), text)
+        XCTAssertFalse(paragraphs[0].contains("\n"), text)
+        XCTAssertEqual(paragraphs[1], "The weather.\nToday: Sunny, with a high near 40.\nTonight: Clear, with a low around 25.")
+        XCTAssertEqual(paragraphs[2],
+            "The top stories.\nFirst, Markets rally worldwide. From Alpha.\nFinally, Storms move east. From Beta.")
     }
 
     func testSelectedVoiceRendersAndIdentifiesTheSavedReport() async throws {

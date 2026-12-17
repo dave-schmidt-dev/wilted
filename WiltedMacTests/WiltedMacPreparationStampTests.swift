@@ -135,6 +135,13 @@ final class WiltedMacPreparationStampTests: XCTestCase {
         }
     }
 
+    func testCompactSavedTimeLineKeepsOnlyTheTotal() {
+        XCTAssertEqual(WiltedMacSavedTimeLine.total(of: "Saved 13 min 43 sec: 12 min 6 sec of ads, 1 min 37 sec of pauses"),
+                       "Saved 13 min 43 sec")
+        XCTAssertEqual(WiltedMacSavedTimeLine.total(of: "Saved 7 min: 5 of ads, 2 of pauses"), "Saved 7 min")
+        XCTAssertEqual(WiltedMacSavedTimeLine.total(of: "Saved 40 sec"), "Saved 40 sec")
+    }
+
     func testFailedRunWithoutStampSaysBuildNotRecorded() throws {
         let itemID = try makeItemID()
         let revisionID = try makeRevisionID("7")

@@ -112,7 +112,9 @@ struct MorningReportBuilder: Sendable {
 
     // MARK: Script
 
-    /// The text to speak. Pure, so length rules are testable without audio.
+    /// The text to speak, also saved as the report's transcript. Pure, so length rules are testable
+    /// without audio. Sections are separated by a blank line and each forecast period and story
+    /// gets its own line, so the transcript reads as paragraphs; the voice treats line breaks as spaces.
     static func script(
         date: Date, calendar: Calendar, forecast: [MorningReportForecastPeriod]?, headlines: [MorningReportStory],
         hasNewsFeeds: Bool, weatherMissing: String = "the forecast is not available"
@@ -130,7 +132,7 @@ struct MorningReportBuilder: Sendable {
         }
         var parts = ["Good morning. Here is your report for \(dayText(date, calendar: calendar))."]
         if let forecast, !forecast.isEmpty {
-            parts.append("The weather. " + forecast.map { "\($0.name): \($0.text)" }.joined(separator: " "))
+            parts.append("The weather.\n" + forecast.map { "\($0.name): \($0.text)" }.joined(separator: "\n"))
         } else {
             parts.append("The weather is not included, because \(weatherMissing).")
         }
@@ -147,9 +149,9 @@ struct MorningReportBuilder: Sendable {
                 let sourceSentence = sources.isEmpty ? "" : " From \(sources.joined(separator: " and "))."
                 return "\(lead), \(title)\(sourceSentence)"
             }
-            parts.append("The top stories. " + stories.joined(separator: " "))
+            parts.append("The top stories.\n" + stories.joined(separator: "\n"))
         }
-        return String(parts.joined(separator: " ").prefix(maximumScriptCharacters))
+        return String(parts.joined(separator: "\n\n").prefix(maximumScriptCharacters))
     }
 
     /// Estimated speaking time of `text` in seconds.
