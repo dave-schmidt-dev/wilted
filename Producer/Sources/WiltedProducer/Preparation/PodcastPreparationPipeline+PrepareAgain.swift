@@ -74,6 +74,7 @@ extension PodcastPreparationPipeline {
         if attempt == nil { try? await store.clearPreparationJournal(for: requestID) }
         let writes = JournalWrites()
         let correctionAttempt = TranscriptCorrectionAttempt()
+        var correctionSummaryReported = false
         let report = reporter(writes: writes, episodeID: episodeID, requestID: requestID, attempt: attempt,
                               onStatus: onStatus, onJournaled: onJournaled)
         let fingerprint = Self.semanticFingerprintResolution
@@ -197,6 +198,7 @@ extension PodcastPreparationPipeline {
             }
             try await correctTranscriptBeforeCommit(
                 &payload, episode: episode, attempt: correctionAttempt, onStatus: report)
+            correctionSummaryReported = true
             let result = try await commitAgain(payload, episode: episode, staged: staged,
                                                stagedRevision: stagedRevision, old: old, kept: kept,
                                                exact: exact, policy: policy,
@@ -216,11 +218,15 @@ extension PodcastPreparationPipeline {
         } catch let refused as PrepareAgainRefused {
             await correctionAttempt.cancel()
             await correctionAttempt.awaitLocalCleanup()
+            await reportInterruptedTranscriptCorrectionIfNeeded(
+                attempt: correctionAttempt, alreadyReported: correctionSummaryReported, onStatus: report)
             await recordUnchanged(refused.reason.message, provenanceOf: old.revision)
             return .refused(refused.reason)
         } catch {
             await correctionAttempt.cancel()
             await correctionAttempt.awaitLocalCleanup()
+            await reportInterruptedTranscriptCorrectionIfNeeded(
+                attempt: correctionAttempt, alreadyReported: correctionSummaryReported, onStatus: report)
             await writes.drain()
             await journalTerminal(episodeID: episodeID, requestID: requestID, attempt: attempt, error: error,
                                   revisionID: nil, fingerprint: fingerprint, sourceRevisionID: stagedRevisionID,

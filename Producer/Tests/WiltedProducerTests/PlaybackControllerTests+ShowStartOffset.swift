@@ -109,6 +109,7 @@ extension PlaybackControllerTests {
         XCTAssertEqual(controller.playbackRate, 1.75, "the outgoing episode's own choice still applies to it")
         backend.finish(successfully: true)
         await waitUntil { controller.itemID == second.episodeID }
+        await drainCompletionHandlers(controller)
 
         XCTAssertEqual(requestedFeeds.last, second.feedID)
         XCTAssertEqual(controller.playbackRate, 1.25, "automatic advance resolves the destination show")

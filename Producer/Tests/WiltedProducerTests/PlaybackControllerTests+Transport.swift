@@ -467,6 +467,10 @@ extension PlaybackControllerTests {
         backend.finish(generation: restartedGeneration, successfully: true)
         backend.finish(generation: restartedGeneration, successfully: true)
         await waitUntil { controller.itemID == second.revision.itemID }
+        // Loading the successor precedes the durable queue update. Keep the store alive through both.
+        await drainCompletionHandlers(controller)
+        let committedQueue = try await store.podcastQueueState()
+        XCTAssertEqual(committedQueue.currentEpisodeID, second.revision.itemID)
         XCTAssertEqual(controller.itemID, second.revision.itemID)
         XCTAssertEqual(backend.loadCount, 3, "the restarted run may advance only once")
     }

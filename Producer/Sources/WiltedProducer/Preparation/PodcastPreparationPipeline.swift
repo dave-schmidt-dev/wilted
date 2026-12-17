@@ -187,6 +187,18 @@ public actor PodcastPreparationPipeline {
     let transcriptCorrectionPreferences: TranscriptCorrectionPreferences?
     let transcriptCorrectionSenderFactory: PodcastTranscriptCorrectionSenderFactory?
     let transcriptCorrectionLocalConfiguration: TranscriptSummaryService.Configuration?
+    /// Per-pipeline test seam for the cloud correction wait only. Nil keeps the
+    /// unchanged four-minute policy; local correction never uses this override.
+    private var transcriptCorrectionCloudWaitOverride: Duration?
+
+    var transcriptCorrectionCloudWait: Duration {
+        transcriptCorrectionCloudWaitOverride ?? TranscriptCorrection.waitAfterCut
+    }
+
+    /// Narrows the cloud wait in tests without changing any global policy.
+    func setTranscriptCorrectionCloudWaitForTesting(_ wait: Duration?) {
+        transcriptCorrectionCloudWaitOverride = wait
+    }
 
     public init(
         store: LocalLibraryStore,
@@ -255,6 +267,7 @@ public actor PodcastPreparationPipeline {
         }
         let writes = JournalWrites()
         let correctionAttempt = TranscriptCorrectionAttempt()
+        var correctionSummaryReported = false
         let report = reporter(writes: writes, episodeID: episodeID, requestID: requestID, attempt: attempt,
                               onStatus: onStatus, onJournaled: onJournaled)
 
@@ -302,6 +315,7 @@ public actor PodcastPreparationPipeline {
             var payload = run.payload
             try await correctTranscriptBeforeCommit(
                 &payload, episode: episode, attempt: correctionAttempt, onStatus: report)
+            correctionSummaryReported = true
             if payload.droppedCueCount > 0 {
                 let totalCues = payload.cues.count + payload.droppedCueCount
                 report(PodcastPreparationProgress(
@@ -334,6 +348,8 @@ public actor PodcastPreparationPipeline {
             // The ticket is deferred and its generation stays open: no terminal row.
             await correctionAttempt.cancel()
             await correctionAttempt.awaitLocalCleanup()
+            await reportInterruptedTranscriptCorrectionIfNeeded(
+                attempt: correctionAttempt, alreadyReported: correctionSummaryReported, onStatus: report)
             await writes.drain()
             await onJournaled()
             throw waiting
@@ -341,6 +357,8 @@ public actor PodcastPreparationPipeline {
             let failedAt = now()
             await correctionAttempt.cancel()
             await correctionAttempt.awaitLocalCleanup()
+            await reportInterruptedTranscriptCorrectionIfNeeded(
+                attempt: correctionAttempt, alreadyReported: correctionSummaryReported, onStatus: report)
             await writes.drain()
             if !Task.isCancelled, attempt != nil,
                !replacesReadyAudio,

@@ -15,6 +15,8 @@ public struct LabellerRequest: Sendable {
     public var reasoningLevel: String
     /// The operation this request serves. Provider checks use a one-token cap and omit reasoning options.
     public var purpose: Purpose
+    /// Optional correction-only observer; nil for every other request.
+    var observer: LabellerRequestObserver?
 
     public init(
         prompt: String,
@@ -26,6 +28,7 @@ public struct LabellerRequest: Sendable {
         self.modelID = modelID
         self.reasoningLevel = reasoningLevel
         self.purpose = purpose
+        self.observer = nil
     }
 
     /// A one-token check can exhaust its budget before emitting visible text.

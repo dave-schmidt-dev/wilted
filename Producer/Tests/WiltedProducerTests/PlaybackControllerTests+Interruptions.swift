@@ -288,6 +288,7 @@ extension PlaybackControllerTests {
         rig.speaker.finishSpeaking()
         XCTAssertEqual(rig.backend.playCount, playsBeforeHeadlines)
         await waitUntil { rig.controller.itemID == successorID }
+        await drainCompletionHandlers(rig.controller)
         XCTAssertEqual(rig.controller.itemID, successorID)
         XCTAssertTrue(rig.backend.isPlaying)
     }
@@ -309,6 +310,7 @@ extension PlaybackControllerTests {
 
         rig.backend.completionHandler?(rig.backend.loadedGeneration, true)
         await waitUntil { rig.controller.itemID == successorID }
+        await drainCompletionHandlers(rig.controller)
         XCTAssertEqual(rig.controller.itemID, successorID, "natural completion loads the queued successor")
         XCTAssertTrue(rig.backend.isPlaying, "the successor starts automatically")
     }
@@ -331,6 +333,7 @@ extension PlaybackControllerTests {
 
         rig.speaker.finishSpeaking()
         await waitUntil { rig.controller.itemID == successorID }
+        await drainCompletionHandlers(rig.controller)
         XCTAssertEqual(rig.controller.itemID, successorID)
         XCTAssertEqual(completions, 1, "the finished episode is completed exactly once")
     }
@@ -392,6 +395,7 @@ extension PlaybackControllerTests {
         rig.speaker.finishSpeaking()
         rig.backend.completionHandler?(rig.backend.loadedGeneration, true)
         await waitUntil { rig.controller.itemID == successorID }
+        await drainCompletionHandlers(rig.controller)
 
         XCTAssertEqual(completions, 1, "the synthetic final-frame finish owns the later decoder callback")
     }
@@ -418,6 +422,7 @@ extension PlaybackControllerTests {
 
         rig.backend.completionHandler?(rig.backend.loadedGeneration, true)
         await waitUntil { rig.controller.itemID == successorID }
+        await drainCompletionHandlers(rig.controller)
         XCTAssertEqual(completions, 1, "the reloaded run's real end remains armed")
     }
 
@@ -448,6 +453,7 @@ extension PlaybackControllerTests {
         XCTAssertEqual(rig.backend.currentTime, heldPosition, accuracy: 0.0001)
         rig.backend.completionHandler?(rig.backend.loadedGeneration, true)
         await waitUntil { rig.controller.itemID == successorID }
+        await drainCompletionHandlers(rig.controller)
         XCTAssertEqual(completions, 1, "Play arms a new run without completing the superseded EOF")
     }
 
@@ -467,6 +473,7 @@ extension PlaybackControllerTests {
 
         rig.backend.completionHandler?(rig.backend.loadedGeneration, true)
         await waitUntil { rig.controller.itemID == successorID }
+        await drainCompletionHandlers(rig.controller)
         XCTAssertEqual(rig.controller.itemID, successorID, "natural completion loads the queued successor")
     }
 

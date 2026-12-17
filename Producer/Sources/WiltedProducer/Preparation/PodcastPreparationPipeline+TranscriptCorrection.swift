@@ -48,7 +48,7 @@ extension PodcastPreparationPipeline {
         guard case .cloud(let current) = correctionSelection(
             episode: episode, cues: cues, buildSender: false
         ), current.metadata == plan.metadata else { return }
-        _ = await attempt.startCloud(
+        _ = await attempt.startObservedCloud(
             cueTexts: cues.map(\.text), metadata: plan.metadata,
             first: correctionRequest(plan: plan, episode: episode, episodeID: episode.itemID, cues: cues, onStatus: onStatus),
             second: correctionRequest(plan: plan, episode: episode, episodeID: episode.itemID, cues: cues, onStatus: onStatus))
@@ -63,6 +63,7 @@ extension PodcastPreparationPipeline {
         onStatus: @escaping @Sendable (PodcastPreparationProgress) -> Void
     ) async throws {
         guard !payload.transcriptCorrected else { return }
+        let cloudWait = transcriptCorrectionCloudWait
         guard !payload.cues.isEmpty else {
             let hadAttempt = await attempt.hasStarted()
             let result: TranscriptCorrectionAttempt.Outcome?
@@ -79,7 +80,8 @@ extension PodcastPreparationPipeline {
                 onStatus: onStatus, reason: "The final transcript has no retained cues",
                 metadata: result?.metadata ?? selection.metadata,
                 requestStarts: result?.requestStarts ?? 0,
-                replies: result.map { Self.usableReplies(in: $0) } ?? 0)
+                replies: result.map { Self.usableReplies(in: $0) } ?? 0,
+                outcome: result)
             return
         }
         let cues = payload.cues.enumerated().map {
@@ -99,7 +101,7 @@ extension PodcastPreparationPipeline {
             Self.reportTranscriptCorrectionSkipped(
                 onStatus: onStatus, reason: "Correction was disabled before results could be applied",
                 metadata: result.metadata, requestStarts: result.requestStarts,
-                replies: Self.usableReplies(in: result))
+                replies: Self.usableReplies(in: result), outcome: result)
             return
         }
 
@@ -112,7 +114,7 @@ extension PodcastPreparationPipeline {
                 Self.reportTranscriptCorrectionSkipped(
                     onStatus: onStatus, reason: "The retained transcript is too large for correction",
                     metadata: result.metadata ?? selection.metadata, requestStarts: result.requestStarts,
-                    replies: Self.usableReplies(in: result))
+                    replies: Self.usableReplies(in: result), outcome: result)
             } else {
                 Self.reportTranscriptCorrectionSkipped(
                     onStatus: onStatus, reason: "The retained transcript is too large for correction",
@@ -135,7 +137,8 @@ extension PodcastPreparationPipeline {
                     : reason
                 Self.reportTranscriptCorrectionSkipped(
                     onStatus: onStatus, reason: detail, metadata: result.metadata ?? metadata,
-                    requestStarts: result.requestStarts, replies: Self.usableReplies(in: result))
+                    requestStarts: result.requestStarts, replies: Self.usableReplies(in: result),
+                    outcome: result)
             } else {
                 Self.reportTranscriptCorrectionSkipped(
                     onStatus: onStatus, reason: reason, metadata: metadata, requestStarts: 0, replies: 0)
@@ -160,7 +163,7 @@ extension PodcastPreparationPipeline {
                     Self.reportTranscriptCorrectionSkipped(
                         onStatus: onStatus, reason: "The correction destination changed while waiting",
                         metadata: result.metadata ?? metadata, requestStarts: result.requestStarts,
-                        replies: Self.usableReplies(in: result))
+                        replies: Self.usableReplies(in: result), outcome: result)
                     return
                 }
                 payload.transcriptCorrected = true
@@ -168,7 +171,7 @@ extension PodcastPreparationPipeline {
                     Self.reportTranscriptCorrectionSkipped(
                         onStatus: onStatus, reason: "The correction destination changed during the attempt",
                         metadata: result.metadata ?? metadata, requestStarts: result.requestStarts,
-                        replies: Self.usableReplies(in: result))
+                        replies: Self.usableReplies(in: result), outcome: result)
                     return
                 }
                 Self.applyTranscriptCorrections(result, cues: cues, to: &payload, onStatus: onStatus)
@@ -205,7 +208,7 @@ extension PodcastPreparationPipeline {
                 Self.reportTranscriptCorrectionSkipped(
                     onStatus: onStatus, reason: "The correction destination changed while waiting",
                     metadata: result.metadata ?? metadata, requestStarts: result.requestStarts,
-                    replies: Self.usableReplies(in: result))
+                    replies: Self.usableReplies(in: result), outcome: result)
                 return
             }
             payload.transcriptCorrected = true
@@ -216,7 +219,7 @@ extension PodcastPreparationPipeline {
                 let previous = await attempt.currentMetadata()
                 let result: TranscriptCorrectionAttempt.Outcome
                 if previous == plan.metadata {
-                    result = await attempt.wait(limit: TranscriptCorrection.waitAfterCut, onStatus: onStatus)
+                    result = await attempt.wait(limit: cloudWait, onStatus: onStatus)
                 } else {
                     await attempt.cancel()
                     result = await attempt.wait(limit: .zero, onStatus: onStatus)
@@ -227,7 +230,7 @@ extension PodcastPreparationPipeline {
                     Self.reportTranscriptCorrectionSkipped(
                         onStatus: onStatus, reason: "The correction destination changed during the attempt",
                         metadata: result.metadata ?? plan.metadata, requestStarts: result.requestStarts,
-                        replies: Self.usableReplies(in: result))
+                        replies: Self.usableReplies(in: result), outcome: result)
                     return
                 }
                 guard try await correctionRouteStillMatches(
@@ -237,7 +240,7 @@ extension PodcastPreparationPipeline {
                     Self.reportTranscriptCorrectionSkipped(
                         onStatus: onStatus, reason: "The correction destination changed while waiting",
                         metadata: result.metadata ?? plan.metadata, requestStarts: result.requestStarts,
-                        replies: Self.usableReplies(in: result))
+                        replies: Self.usableReplies(in: result), outcome: result)
                     return
                 }
                 payload.transcriptCorrected = true
@@ -253,11 +256,11 @@ extension PodcastPreparationPipeline {
                     metadata: plan.metadata, requestStarts: 0, replies: 0)
                 return
             }
-            _ = await attempt.startCloud(
+            _ = await attempt.startObservedCloud(
                 cueTexts: cueTexts, metadata: plan.metadata,
                 first: correctionRequest(plan: plan, episode: episode, episodeID: episode.itemID, cues: cues, onStatus: onStatus),
                 second: correctionRequest(plan: plan, episode: episode, episodeID: episode.itemID, cues: cues, onStatus: onStatus))
-            let result = await attempt.wait(limit: TranscriptCorrection.waitAfterCut, onStatus: onStatus)
+            let result = await attempt.wait(limit: cloudWait, onStatus: onStatus)
             try Task.checkCancellation()
             guard try await correctionRouteStillMatches(
                 episode: episode, cues: cues, metadata: plan.metadata
@@ -266,7 +269,7 @@ extension PodcastPreparationPipeline {
                 Self.reportTranscriptCorrectionSkipped(
                     onStatus: onStatus, reason: "The correction destination changed while waiting",
                     metadata: result.metadata ?? plan.metadata, requestStarts: result.requestStarts,
-                    replies: Self.usableReplies(in: result))
+                    replies: Self.usableReplies(in: result), outcome: result)
                 return
             }
             payload.transcriptCorrected = true
@@ -380,13 +383,13 @@ extension PodcastPreparationPipeline {
         episodeID: ItemID,
         cues: [LabellerCue],
         onStatus: @escaping @Sendable (PodcastPreparationProgress) -> Void
-    ) -> TranscriptCorrectionAttempt.CloudRequest {
+    ) -> TranscriptCorrectionAttempt.ObservedCloudRequest {
         guard let sender = plan.sender else {
             return { _ in
                 .init(replacements: nil, failureReason: "No provider-bound correction sender is configured")
             }
         }
-        return { markStarted in
+        return { context in
             do {
                 try Task.checkCancellation()
                 try await self.requireCorrectionAdmission(for: episodeID)
@@ -396,26 +399,38 @@ extension PodcastPreparationPipeline {
                     return .init(replacements: nil, failureReason: "The correction destination changed before sending")
                 }
                 try Task.checkCancellation()
+                var request = LabellerRequest(prompt: plan.prompt, modelID: plan.setting.modelID,
+                                              reasoningLevel: plan.setting.level)
+                request.observer = context.observer
                 let response = try await sender.send(
-                    LabellerRequest(prompt: plan.prompt, modelID: plan.setting.modelID,
-                                    reasoningLevel: plan.setting.level),
+                    request,
                     onRequestStarted: {
-                        let starts = markStarted()
+                        let starts = context.markStarted()
+                        guard starts > 0 else { return }
                         onStatus(PodcastPreparationProgress(
                             stage: "transcript.correct.request", detail: "A correction request started",
                             evidence: Self.correctionEvidence(
                                 applied: 0, held: 0, refused: 0, replies: 0, requestStarts: starts,
                                 metadata: plan.metadata)))
                     },
-                    onProgress: { _ in })
+                    onProgress: { progress in context.onProgressBytes(progress.bytesReceived) })
                 guard let parsed = TranscriptCorrection.parse(reply: response.text) else {
-                    return .init(replacements: nil, failureReason: "The provider returned an unusable correction reply")
+                    return .init(replacements: nil,
+                                 failureReason: "The provider returned an unusable correction reply",
+                                 requestOutcome: .invalid)
                 }
-                return .init(replacements: parsed, failureReason: nil)
+                return .init(replacements: parsed, failureReason: nil, requestOutcome: .usable)
             } catch {
-                return .init(replacements: nil, failureReason: Self.safeCorrectionFailure(error))
+                return .init(replacements: nil, failureReason: Self.safeCorrectionFailure(error),
+                             requestOutcome: Self.correctionFailureOutcome(error))
             }
         }
+    }
+
+    private static func correctionFailureOutcome(_ error: any Error) -> TranscriptCorrectionRequestOutcome? {
+        if error is CancellationError { return .cancelled }
+        guard let failure = error as? LabellerFailure else { return nil }
+        return TranscriptCorrectionRequestOutcome(failure)
     }
 
     private static func correctionInputFits(_ cues: [LabellerCue]) -> Bool {
@@ -452,7 +467,8 @@ extension PodcastPreparationPipeline {
             }
             reportTranscriptCorrectionSkipped(
                 onStatus: onStatus, reason: reason, metadata: result.metadata,
-                requestStarts: result.requestStarts, replies: usableReplies(in: result))
+                requestStarts: result.requestStarts, replies: usableReplies(in: result),
+                outcome: result)
             return
         }
         guard let first = result.first, let second = result.second else {
@@ -460,13 +476,15 @@ extension PodcastPreparationPipeline {
             let providerReason = result.failureReasons.first.map { ": \($0)" } ?? ""
             reportTranscriptCorrectionSkipped(
                 onStatus: onStatus, reason: "Only \(usable) of 2 correction replies were usable\(providerReason)",
-                metadata: result.metadata, requestStarts: result.requestStarts, replies: usable)
+                metadata: result.metadata, requestStarts: result.requestStarts, replies: usable,
+                outcome: result)
             return
         }
         guard !payload.cues.isEmpty, payload.text != nil else {
             reportTranscriptCorrectionSkipped(
                 onStatus: onStatus, reason: "The worker retained no transcript text to correct",
-                metadata: result.metadata, requestStarts: result.requestStarts, replies: 2)
+                metadata: result.metadata, requestStarts: result.requestStarts, replies: 2,
+                outcome: result)
             return
         }
         let retainedText = payload.cues.map(\.text).joined(separator: "\n")
@@ -484,10 +502,29 @@ extension PodcastPreparationPipeline {
         onStatus(PodcastPreparationProgress(
             stage: "transcript.correct.complete",
             detail: "\(applied) fixes applied, \(held) held",
-            evidence: correctionEvidence(
+            evidence: correctionResultEvidence(
                 applied: applied, held: held, refused: refused, replies: 2,
                 requestStarts: result.requestStarts,
-                metadata: result.metadata ?? .init(destination: "unavailable", provider: nil, modelID: nil, level: nil))))
+                metadata: result.metadata ?? .init(destination: "unavailable", provider: nil, modelID: nil, level: nil),
+                outcome: result)))
+    }
+
+    /// Reports one skipped correction with the attempt's frozen evidence when a
+    /// run is interrupted before any complete or skipped summary was emitted.
+    func reportInterruptedTranscriptCorrectionIfNeeded(
+        attempt: TranscriptCorrectionAttempt,
+        alreadyReported: Bool,
+        onStatus: @escaping @Sendable (PodcastPreparationProgress) -> Void
+    ) async {
+        guard !alreadyReported, let outcome = await attempt.finishedOutcome(),
+              outcome.requestStarts > 0 else { return }
+        Self.reportTranscriptCorrectionSkipped(
+            onStatus: onStatus,
+            reason: "Correction was interrupted before results could be applied",
+            metadata: outcome.metadata,
+            requestStarts: outcome.requestStarts,
+            replies: Self.usableReplies(in: outcome),
+            outcome: outcome)
     }
 
     private static func reportTranscriptCorrectionSkipped(
@@ -495,22 +532,51 @@ extension PodcastPreparationPipeline {
         reason: String,
         metadata: TranscriptCorrectionAttempt.Metadata?,
         requestStarts: Int,
-        replies: Int
+        replies: Int,
+        outcome: TranscriptCorrectionAttempt.Outcome? = nil
     ) {
         let safeReason = String(reason.prefix(200))
         onStatus(PodcastPreparationProgress(
             stage: "transcript.correct.skipped",
             detail: safeReason,
-            evidence: correctionEvidence(
+            evidence: correctionResultEvidence(
                 applied: 0, held: 0, refused: 0, replies: replies,
                 requestStarts: requestStarts,
-                metadata: metadata ?? .init(destination: "unavailable", provider: nil, modelID: nil, level: nil))))
+                metadata: metadata ?? .init(destination: "unavailable", provider: nil, modelID: nil, level: nil),
+                outcome: outcome)))
     }
 
-    private static func correctionEvidence(
+    private static func correctionResultEvidence(
+        applied: Int, held: Int, refused: Int, replies: Int, requestStarts: Int,
+        metadata: TranscriptCorrectionAttempt.Metadata,
+        outcome: TranscriptCorrectionAttempt.Outcome?
+    ) -> PreparationEvidence? {
+        var fields = correctionFields(
+            applied: applied, held: held, refused: refused, replies: replies,
+            requestStarts: requestStarts, metadata: metadata)
+        let baseline = try? PreparationEvidence(kind: "transcript-correction", fields: fields)
+        if let diagnostics = outcome?.diagnostics {
+            for (key, value) in diagnostics.requestFields { fields[key] = value }
+        }
+        fields["endReason"] = endReason(outcome?.end)
+        return (try? PreparationEvidence(kind: "transcript-correction", fields: fields)) ?? baseline
+    }
+
+    private static func endReason(_ end: TranscriptCorrectionAttempt.Outcome.End?) -> String {
+        guard let end else { return "not-started" }
+        return switch end {
+        case .replies: "replies"
+        case .deadline: "deadline"
+        case .cancelled: "cancelled"
+        case .staleInput: "stale-input"
+        case .settingsChanged: "settings-changed"
+        }
+    }
+
+    private static func correctionFields(
         applied: Int, held: Int, refused: Int, replies: Int, requestStarts: Int,
         metadata: TranscriptCorrectionAttempt.Metadata
-    ) -> PreparationEvidence? {
+    ) -> [String: String] {
         var fields = [
             "applied": String(applied),
             "held": String(held),
@@ -523,7 +589,17 @@ extension PodcastPreparationPipeline {
         if let provider = metadata.provider { fields["provider"] = provider }
         if let modelID = metadata.modelID { fields["modelID"] = modelID }
         if let level = metadata.level { fields["level"] = level }
-        return try? PreparationEvidence(kind: "transcript-correction", fields: fields)
+        return fields
+    }
+
+    private static func correctionEvidence(
+        applied: Int, held: Int, refused: Int, replies: Int, requestStarts: Int,
+        metadata: TranscriptCorrectionAttempt.Metadata
+    ) -> PreparationEvidence? {
+        try? PreparationEvidence(
+            kind: "transcript-correction",
+            fields: correctionFields(applied: applied, held: held, refused: refused,
+                                     replies: replies, requestStarts: requestStarts, metadata: metadata))
     }
 
     private static func safeCorrectionFailure(_ error: any Error) -> String {

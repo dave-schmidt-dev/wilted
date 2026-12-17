@@ -173,16 +173,22 @@ public struct OpenCodeCLILabellerSender: LabellerSending {
             throw LabellerFailure.temporary
         }
         let environment = Self.environment(homeDirectory: homeDirectory, realHomeDirectory: realHomeDirectory)
+        let observer = request.observer
         let child = OpenCodeChild(
             executableURL: executableURL, arguments: Self.arguments(for: request),
             environment: environment, directory: work, input: Data(request.prompt.utf8),
-            timeLimit: timeLimit, maximumOutputBytes: Self.maximumOutputBytes)
+            timeLimit: timeLimit, maximumOutputBytes: Self.maximumOutputBytes,
+            onOutputBytes: observer?.onOutputBytes)
         onRequestStarted()
         let outcome = await withTaskCancellationHandler {
-            await child.run()
+            observer?.onMonitoringStarted()
+            return await child.run()
         } onCancel: {
             child.settle(.cancelled)
         }
+        // Report the typed outcome before parsing and cleanup; the final
+        // progress replay below is never treated as fresh output activity.
+        observer?.onProcessOutcome(outcome)
         let parsed = Self.parse(output: child.output)
         if let sessionID = parsed.sessionID, outcome != .launchFailed {
             let deletion = OpenCodeChild(
@@ -236,6 +242,7 @@ final class OpenCodeChild: @unchecked Sendable {
     private let input: Data?
     private let timeLimit: Duration
     private let maximumOutputBytes: Int
+    private let onOutputBytes: (@Sendable (Int) -> Void)?
     private let lock = NSLock()
     private var buffer = Data()
     private var exitStatus: Int32?
@@ -245,7 +252,8 @@ final class OpenCodeChild: @unchecked Sendable {
     private var deadline: DispatchWorkItem?
 
     init(executableURL: URL, arguments: [String], environment: [String: String], directory: URL,
-         input: Data?, timeLimit: Duration, maximumOutputBytes: Int) {
+         input: Data?, timeLimit: Duration, maximumOutputBytes: Int,
+         onOutputBytes: (@Sendable (Int) -> Void)? = nil) {
         process.executableURL = executableURL
         process.arguments = arguments
         process.environment = environment
@@ -253,6 +261,7 @@ final class OpenCodeChild: @unchecked Sendable {
         self.input = input
         self.timeLimit = timeLimit
         self.maximumOutputBytes = maximumOutputBytes
+        self.onOutputBytes = onOutputBytes
     }
 
     /// Everything read from standard output so far.
@@ -276,11 +285,13 @@ final class OpenCodeChild: @unchecked Sendable {
         if maximumOutputBytes > 0 {
             outputPipe.fileHandleForReading.readabilityHandler = { [self] handle in
                 let chunk = handle.availableData
-                let status = lock.withLock { () -> (over: Bool, done: Bool, code: Int32?) in
-                    if chunk.isEmpty { reachedEnd = true; return (false, true, exitStatus) }
+                let status = lock.withLock { () -> (over: Bool, done: Bool, code: Int32?, total: Int?) in
+                    if chunk.isEmpty { reachedEnd = true; return (false, true, exitStatus, nil) }
                     buffer.append(chunk)
-                    return (buffer.count > maximumOutputBytes, false, nil)
+                    return (buffer.count > maximumOutputBytes, false, nil, buffer.count)
                 }
+                // Never call the observer under the lock.
+                if let total = status.total { onOutputBytes?(total) }
                 if chunk.isEmpty { handle.readabilityHandler = nil }
                 if status.over { settle(.overflow) } else if status.done, let code = status.code { settle(.exited(code)) }
             }

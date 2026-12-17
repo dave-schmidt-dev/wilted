@@ -13,6 +13,18 @@ actor TranscriptCorrectionAttempt {
     struct Reply: Sendable {
         let replacements: [TranscriptCorrection.Replacement]?
         let failureReason: String?
+        /// Typed reply category carried to the attempt's accepted diagnostics.
+        let requestOutcome: TranscriptCorrectionRequestOutcome?
+
+        init(
+            replacements: [TranscriptCorrection.Replacement]?,
+            failureReason: String?,
+            requestOutcome: TranscriptCorrectionRequestOutcome? = nil
+        ) {
+            self.replacements = replacements
+            self.failureReason = failureReason
+            self.requestOutcome = requestOutcome
+        }
     }
 
     struct Outcome: Sendable {
@@ -23,11 +35,31 @@ actor TranscriptCorrectionAttempt {
         let second: [TranscriptCorrection.Replacement]?
         let requestStarts: Int
         let failureReasons: [String]
+        let diagnostics: TranscriptCorrectionDiagnostics.Snapshot
+
+        init(
+            end: End,
+            metadata: Metadata?,
+            first: [TranscriptCorrection.Replacement]?,
+            second: [TranscriptCorrection.Replacement]?,
+            requestStarts: Int,
+            failureReasons: [String],
+            diagnostics: TranscriptCorrectionDiagnostics.Snapshot = .empty
+        ) {
+            self.end = end
+            self.metadata = metadata
+            self.first = first
+            self.second = second
+            self.requestStarts = requestStarts
+            self.failureReasons = failureReasons
+            self.diagnostics = diagnostics
+        }
     }
 
     enum Start: Equatable, Sendable { case started, reused, staleInput, settingsChanged, cancelled }
 
     typealias CloudRequest = @Sendable (@escaping @Sendable () -> Int) async -> Reply
+    typealias ObservedCloudRequest = @Sendable (TranscriptCorrectionRequestContext) async -> Reply
     typealias LocalRequest = @Sendable () async -> (first: [TranscriptCorrection.Replacement]?, second: [TranscriptCorrection.Replacement]?, failureReason: String?)
 
     private enum State {
@@ -45,7 +77,7 @@ actor TranscriptCorrectionAttempt {
     private var continuation: CheckedContinuation<Outcome, Never>?
     private var deadlineTask: Task<Void, Never>?
     private var cutoff: ContinuousClock.Instant?
-    private let requestStarts = TranscriptCorrectionRequestStartCounter()
+    private let diagnostics = TranscriptCorrectionDiagnostics()
 
     /// Starts both cloud sends once. Matching retries reuse this pair; changed
     /// cue text or settings close it and never start a second pair.
@@ -54,13 +86,36 @@ actor TranscriptCorrectionAttempt {
         first: @escaping CloudRequest,
         second: @escaping CloudRequest
     ) -> Start {
+        startObservedCloud(cueTexts: cueTexts, metadata: metadata,
+                           first: { await first($0.markStarted) },
+                           second: { await second($0.markStarted) })
+    }
+
+    /// Starts both cloud sends with attempt-local diagnostics and a per-request
+    /// observer bound to each sender slot's actual start ordinal.
+    func startObservedCloud(
+        cueTexts: [String], metadata: Metadata,
+        first: @escaping ObservedCloudRequest,
+        second: @escaping ObservedCloudRequest
+    ) -> Start {
         let start = begin(cueTexts: cueTexts, metadata: metadata)
         guard start == .started else { return start }
         let senders = [first, second]
         cloudTasks = senders.enumerated().map { index, send in
-            Task {
+            let context = TranscriptCorrectionRequestContext(
+                markStarted: { [diagnostics] in diagnostics.markStarted(index: index) },
+                observer: LabellerRequestObserver(
+                    onOutputBytes: { [diagnostics] in diagnostics.recordOutput(index: index, bytes: $0) },
+                    onProcessOutcome: { [diagnostics] in
+                        diagnostics.recordProcessOutcome(index: index, outcome: $0)
+                    },
+                    onMonitoringStarted: { [diagnostics] in
+                        diagnostics.recordMonitoringStarted(index: index)
+                    }),
+                onProgressBytes: { [diagnostics] in diagnostics.recordProgress(index: index, bytes: $0) })
+            return Task {
                 guard !Task.isCancelled else { return }
-                let reply = await send { [requestStarts] in requestStarts.record() }
+                let reply = await send(context)
                 self.finish(reply, at: index)
             }
         }
@@ -127,17 +182,29 @@ actor TranscriptCorrectionAttempt {
     func cancel() {
         // Stop can reach the actor before the admitted work gets its first turn.
         if case .idle = state {
+            let snapshot = diagnostics.freeze()
             state = .finished(Outcome(end: .cancelled, metadata: nil, first: nil, second: nil,
-                                      requestStarts: 0, failureReasons: []))
+                                      requestStarts: snapshot.requestCount, failureReasons: [],
+                                      diagnostics: snapshot))
             return
         }
         guard case .running = state else { return }
+        // Freeze first so cancellation-driven callbacks cannot change the evidence.
+        let snapshot = diagnostics.freeze()
         cloudTasks.forEach { $0.cancel() }
         localTask?.cancel()
         finish(Outcome(end: .cancelled, metadata: planMetadata,
                        first: replies[0]?.replacements, second: replies[1]?.replacements,
-                       requestStarts: requestStarts.value,
-                       failureReasons: replies.values.compactMap(\.failureReason)))
+                       requestStarts: snapshot.requestCount,
+                       failureReasons: replies.values.compactMap(\.failureReason),
+                       diagnostics: snapshot))
+    }
+
+    /// The frozen outcome once the attempt has finished, for interrupted runs
+    /// that must still report their one skipped summary.
+    func finishedOutcome() -> Outcome? {
+        if case .finished(let outcome) = state { return outcome }
+        return nil
     }
 
     /// Local worker cancellation must be reaped by the runner before the caller
@@ -204,12 +271,15 @@ actor TranscriptCorrectionAttempt {
         guard case .running = state else { return }
         if let cutoff, ContinuousClock.now >= cutoff { expire(); return }
         replies[index] = reply
+        diagnostics.recordAcceptedReply(index: index, outcome: reply.requestOutcome)
         guard replies[0] != nil, replies[1] != nil else { return }
+        let snapshot = diagnostics.freeze()
         finish(Outcome(
             end: .replies, metadata: planMetadata,
             first: replies[0]?.replacements, second: replies[1]?.replacements,
-            requestStarts: requestStarts.value,
-            failureReasons: replies.values.compactMap(\.failureReason)
+            requestStarts: snapshot.requestCount,
+            failureReasons: replies.values.compactMap(\.failureReason),
+            diagnostics: snapshot
         ))
     }
 
@@ -218,34 +288,43 @@ actor TranscriptCorrectionAttempt {
     ) {
         guard case .running = state else { return }
         if let cutoff, ContinuousClock.now >= cutoff { expire(); return }
+        let snapshot = diagnostics.freeze()
         finish(Outcome(end: .replies, metadata: planMetadata, first: result.first, second: result.second,
-                       requestStarts: 0, failureReasons: result.failureReason.map { [$0] } ?? []))
+                       requestStarts: snapshot.requestCount,
+                       failureReasons: result.failureReason.map { [$0] } ?? [],
+                       diagnostics: snapshot))
     }
 
     private func expire() {
         guard case .running = state else { return }
+        let snapshot = diagnostics.freeze()
         cloudTasks.forEach { $0.cancel() }
         localTask?.cancel()
         finish(Outcome(end: .deadline, metadata: planMetadata,
                        first: replies[0]?.replacements, second: replies[1]?.replacements,
-                       requestStarts: requestStarts.value,
-                       failureReasons: replies.values.compactMap(\.failureReason)))
+                       requestStarts: snapshot.requestCount,
+                       failureReasons: replies.values.compactMap(\.failureReason),
+                       diagnostics: snapshot))
     }
 
     private func invalidateForChangedInput() {
+        let snapshot = diagnostics.freeze()
         cloudTasks.forEach { $0.cancel() }
         localTask?.cancel()
         let outcome = Outcome(end: .staleInput, metadata: planMetadata, first: nil, second: nil,
-                              requestStarts: requestStarts.value, failureReasons: [])
+                              requestStarts: snapshot.requestCount, failureReasons: [],
+                              diagnostics: snapshot)
         if case .running = state { finish(outcome) }
         else { state = .finished(outcome) }
     }
 
     private func invalidateForChangedSettings() {
+        let snapshot = diagnostics.freeze()
         cloudTasks.forEach { $0.cancel() }
         localTask?.cancel()
         let outcome = Outcome(end: .settingsChanged, metadata: planMetadata, first: nil, second: nil,
-                              requestStarts: requestStarts.value, failureReasons: [])
+                              requestStarts: snapshot.requestCount, failureReasons: [],
+                              diagnostics: snapshot)
         if case .running = state { finish(outcome) }
         else { state = .finished(outcome) }
     }
@@ -259,19 +338,4 @@ actor TranscriptCorrectionAttempt {
         continuation?.resume(returning: outcome)
         continuation = nil
     }
-}
-
-private final class TranscriptCorrectionRequestStartCounter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var starts = 0
-
-    @discardableResult
-    func record() -> Int {
-        lock.withLock {
-            starts += 1
-            return starts
-        }
-    }
-
-    var value: Int { lock.withLock { starts } }
 }

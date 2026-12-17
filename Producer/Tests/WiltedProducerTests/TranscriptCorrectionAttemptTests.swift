@@ -46,6 +46,41 @@ struct TranscriptCorrectionAttemptTests {
         }
     }
 
+    private actor StartGate {
+        private var opened = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+
+        func wait() async {
+            if opened { return }
+            await withCheckedContinuation { waiters.append($0) }
+        }
+
+        func open() {
+            opened = true
+            let pending = waiters
+            waiters = []
+            pending.forEach { $0.resume() }
+        }
+    }
+
+    private actor ContextRecorder {
+        private var contexts: [TranscriptCorrectionRequestContext] = []
+        private var returned = 0
+
+        func record(_ context: TranscriptCorrectionRequestContext) { contexts.append(context) }
+        func count() -> Int { contexts.count }
+        func returnedCount() -> Int { returned }
+        func markReturned() { returned += 1 }
+
+        func emitOutput(_ bytes: Int) {
+            for context in contexts { context.observer.onOutputBytes(bytes) }
+        }
+
+        func emitOutcome(_ outcome: OpenCodeChildOutcome) {
+            for context in contexts { context.observer.onProcessOutcome(outcome) }
+        }
+    }
+
     private final class Counter: @unchecked Sendable {
         private let lock = NSLock()
         private var value = 0
@@ -164,6 +199,105 @@ struct TranscriptCorrectionAttemptTests {
 
         #expect(cloudWork.count == 0)
         #expect(localWork.count == 0)
+    }
+
+    @Test func reversedStartsBindOrdinalToTheirSenderIndex() async {
+        let attempt = TranscriptCorrectionAttempt()
+        let gate = StartGate()
+        let ordinals = OSAllocatedUnfairLock<[Int: Int]>(initialState: [:])
+        let started = await attempt.startCloud(
+            cueTexts: ["source"], metadata: metadata,
+            first: { markStarted in
+                await gate.wait()
+                let ordinal = markStarted()
+                ordinals.withLock { $0[0] = ordinal }
+                return .init(replacements: [], failureReason: "invalid", requestOutcome: .invalid)
+            },
+            second: { markStarted in
+                let ordinal = markStarted()
+                ordinals.withLock { $0[1] = ordinal }
+                return .init(replacements: [], failureReason: nil, requestOutcome: .usable)
+            })
+        #expect(started == .started)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ordinals.withLock({ $0[1] == nil }), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(ordinals.withLock { $0[1] } == 1)
+        await gate.open()
+        let outcome = await attempt.wait(limit: .seconds(1)) { _ in }
+        #expect(outcome.end == .replies)
+        #expect(ordinals.withLock { $0[0] } == 2)
+        #expect(outcome.requestStarts == 2)
+        #expect(outcome.diagnostics.requests.map(\.ordinal) == [1, 2])
+        #expect(outcome.diagnostics.requestFields["request1"]?.contains("outcome=usable") == true)
+        #expect(outcome.diagnostics.requestFields["request2"]?.contains("outcome=invalid") == true)
+    }
+
+    @Test func noPhantomRowsWhenSendersFailBeforeStarting() async {
+        let attempt = TranscriptCorrectionAttempt()
+        let reply = TranscriptCorrectionAttempt.Reply(
+            replacements: nil, failureReason: "admission failed", requestOutcome: .temporary)
+        let started = await attempt.startObservedCloud(
+            cueTexts: ["source"], metadata: metadata,
+            first: { _ in reply }, second: { _ in reply })
+        #expect(started == .started)
+        let outcome = await attempt.wait(limit: .seconds(1)) { _ in }
+        #expect(outcome.end == .replies)
+        #expect(outcome.requestStarts == 0)
+        #expect(outcome.diagnostics.requests.isEmpty)
+        #expect(outcome.diagnostics.requestFields.isEmpty)
+    }
+
+    @Test func cancellationFreezesBeforeLateActivityAndLateReplies() async {
+        let attempt = TranscriptCorrectionAttempt()
+        let gate = StartGate()
+        let recorder = ContextRecorder()
+        let started = await attempt.startObservedCloud(
+            cueTexts: ["source"], metadata: metadata,
+            first: { context in
+                _ = context.markStarted()
+                context.observer.onOutputBytes(12)
+                await recorder.record(context)
+                await gate.wait()
+                await recorder.markReturned()
+                return .init(replacements: [], failureReason: "late", requestOutcome: .temporary)
+            },
+            second: { context in
+                _ = context.markStarted()
+                context.observer.onOutputBytes(24)
+                await recorder.record(context)
+                await gate.wait()
+                await recorder.markReturned()
+                return .init(replacements: [], failureReason: "late", requestOutcome: .temporary)
+            })
+        #expect(started == .started)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if await recorder.count() >= 2 { break }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await recorder.count() == 2)
+        await attempt.cancel()
+        let frozen = await attempt.finishedOutcome()
+        #expect(frozen?.end == .cancelled)
+        #expect(frozen?.requestStarts == 2)
+        let before = frozen?.diagnostics
+        #expect(before?.requests.compactMap(\.byteCount).sorted() == [12, 24])
+        await recorder.emitOutput(999)
+        await recorder.emitOutcome(.exited(0))
+        await gate.open()
+        let returnDeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < returnDeadline {
+            if await recorder.returnedCount() >= 2 { break }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await recorder.returnedCount() == 2)
+        let after = await attempt.finishedOutcome()?.diagnostics
+        #expect(after == before)
+        #expect(after?.requestFields == before?.requestFields)
+        #expect(after?.requestFields["request1"]?.contains("outcome=pending") == true)
+        #expect(after?.requestFields["request1"]?.contains("transport=unknown") == true)
     }
 
     @Test func correctionWaitIsRegisteredAsAStableJournalHeartbeat() async {

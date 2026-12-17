@@ -20,11 +20,14 @@ struct OpenCodeCLILabellerSenderTests {
         func recordedText(_ name: String) -> String { String(decoding: recorded(name), as: UTF8.self) }
 
         /// Writes the fake tool: records its call, prints `body`, exits with `status`.
-        init(output: String = "", status: Int = 0, extra: String = "") throws {
+        init(output: String = "", status: Int = 0, extra: String = "", holdAfterOutput: Bool = false) throws {
             directory = OwnedTestTemp.root.appendingPathComponent("opencode-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try output.write(to: directory.appendingPathComponent("canned.jsonl"), atomically: true, encoding: .utf8)
             let d = directory.path
+            let hold = holdAfterOutput
+                ? "while [ ! -f '\(d)/release' ]; do sleep 0.02; done"
+                : ""
             let source = """
                 #!/bin/sh
                 if [ "$1" = "session" ]; then echo "$@" >> '\(d)/session-args'; exit 0; fi
@@ -35,11 +38,18 @@ struct OpenCodeCLILabellerSenderTests {
                 \(extra)
                 cat > '\(d)/stdin'
                 cat '\(d)/canned.jsonl'
+                \(hold)
                 exit \(status)
                 """
             try source.write(to: script, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
         }
+
+        func release() {
+            try? Data().write(to: directory.appendingPathComponent("release"))
+        }
+
+        var sessionArgsURL: URL { directory.appendingPathComponent("session-args") }
 
         func sender(timeLimit: Duration = .seconds(30)) -> OpenCodeCLILabellerSender {
             OpenCodeCLILabellerSender(
@@ -59,10 +69,21 @@ struct OpenCodeCLILabellerSenderTests {
         func report(_ item: LabellerProgress) { lock.withLock { seen.append(item) } }
     }
 
+    private final class LockedBox<Value>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: Value
+        init(_ value: Value) { self.value = value }
+        func withLock<T>(_ body: (inout Value) -> T) -> T { lock.withLock { body(&self.value) } }
+        var current: Value { lock.withLock { value } }
+    }
+
     private func run(_ sender: OpenCodeCLILabellerSender, prompt: String = "hello", model: String = "deepseek-v4.1-flash",
-                     level: String = "low", counter: Counter = Counter()) async throws -> LabellerResponse {
-        try await sender.send(
-            LabellerRequest(prompt: prompt, modelID: model, reasoningLevel: level),
+                     level: String = "low", counter: Counter = Counter(),
+                     observer: LabellerRequestObserver? = nil) async throws -> LabellerResponse {
+        var request = LabellerRequest(prompt: prompt, modelID: model, reasoningLevel: level)
+        request.observer = observer
+        return try await sender.send(
+            request,
             onRequestStarted: { counter.start() }, onProgress: { counter.report($0) })
     }
 
@@ -101,6 +122,138 @@ struct OpenCodeCLILabellerSenderTests {
         #expect(config == OpenCodeCLILabellerSender.agentConfiguration)
         #expect(fixture.recordedText("session-args").trimmingCharacters(in: .whitespacesAndNewlines)
             == "session delete ses_abc123")
+    }
+
+    @Test func observerSeesLiveStdoutBeforeExitAndOutcomeBeforeCleanup() async throws {
+        let fixture = try Fixture(output: Self.textLines, holdAfterOutput: true)
+        let outputs = LockedBox<[Int]>([])
+        let outcomes = LockedBox<[OpenCodeChildOutcome]>([])
+        let order = LockedBox<[String]>([])
+        let released = LockedBox(false)
+        let outputBeforeRelease = LockedBox<[Bool]>([])
+        let sessionAtOutcome = LockedBox<[Bool]>([])
+        let sessionURL = fixture.sessionArgsURL
+        let observer = LabellerRequestObserver(
+            onOutputBytes: { bytes in
+                outputBeforeRelease.withLock { $0.append(!released.current) }
+                order.withLock { $0.append("output") }
+                // Publish only after all callback assertions have been recorded.
+                outputs.withLock { $0.append(bytes) }
+            },
+            onProcessOutcome: { outcome in
+                outcomes.withLock { $0.append(outcome) }
+                order.withLock { $0.append("outcome") }
+                sessionAtOutcome.withLock { $0.append(FileManager.default.fileExists(atPath: sessionURL.path)) }
+            })
+        let counter = Counter()
+        let sender = fixture.sender(timeLimit: .seconds(10))
+        let task = Task { try await run(sender, counter: counter, observer: observer) }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while outputs.current.isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(!outputs.current.isEmpty, "output is observed while the child is still running")
+        #expect(outcomes.current.isEmpty, "the child has not exited while held")
+        released.withLock { $0 = true }
+        fixture.release()
+        let response = try await task.value
+        #expect(response.text == #"{"breaks":[]}"#)
+        let expectedBytes = Data(Self.textLines.utf8).count
+        #expect(outputs.current.last == expectedBytes)
+        #expect(outputs.current.allSatisfy { $0 > 0 && $0 <= expectedBytes })
+        #expect(outcomes.current == [.exited(0)])
+        #expect(order.current.last == "outcome")
+        #expect(order.current.filter { $0 == "output" }.count == outputs.current.count)
+        #expect(outputBeforeRelease.current.allSatisfy { $0 })
+        #expect(sessionAtOutcome.current == [false])
+        #expect(fixture.recordedText("session-args").contains("session delete ses_abc123"))
+        #expect(counter.progress.count == 1)
+        #expect(counter.progress.last?.bytesReceived == expectedBytes)
+    }
+
+    @Test func observerReportsNonzeroExitBeforeTypedErrorWithoutDisclosingMessage() async throws {
+        let line = #"{"type":"error","error":{"type":"auth.failed","message":"SECRET provider text"}}"#
+        let fixture = try Fixture(output: line, status: 1)
+        let outputs = LockedBox<[Int]>([])
+        let outcomes = LockedBox<[OpenCodeChildOutcome]>([])
+        let observer = LabellerRequestObserver(
+            onOutputBytes: { bytes in outputs.withLock { $0.append(bytes) } },
+            onProcessOutcome: { outcome in outcomes.withLock { $0.append(outcome) } })
+        let counter = Counter()
+        var thrown: (any Error)?
+        do { _ = try await run(fixture.sender(), counter: counter, observer: observer) } catch { thrown = error }
+        #expect(thrown as? LabellerFailure == .keyRejected)
+        #expect(outcomes.current == [.exited(1)])
+        #expect(outputs.current.last == Data(line.utf8).count)
+        #expect(counter.progress.last?.failure?.errorType == "auth.failed")
+        #expect(!String(describing: thrown as Any).contains("SECRET"))
+        #expect(!String(describing: counter.progress).contains("SECRET"))
+    }
+
+    @Test func observerReportsSilenceAsZeroOutputWithZeroExit() async throws {
+        let fixture = try Fixture(output: "", status: 0)
+        let outputs = LockedBox<[Int]>([])
+        let outcomes = LockedBox<[OpenCodeChildOutcome]>([])
+        let observer = LabellerRequestObserver(
+            onOutputBytes: { bytes in outputs.withLock { $0.append(bytes) } },
+            onProcessOutcome: { outcome in outcomes.withLock { $0.append(outcome) } })
+        await #expect(throws: LabellerFailure.unusableAnswer) {
+            try await run(fixture.sender(), observer: observer)
+        }
+        #expect(outputs.current.isEmpty)
+        #expect(outcomes.current == [.exited(0)])
+    }
+
+    @Test func silentMonitoredChildAtCutoffHasKnownZeroAndNoOutputTimes() async throws {
+        let fixture = try Fixture(output: "", status: 0, holdAfterOutput: true)
+        defer { fixture.release() }
+        let diagnostics = TranscriptCorrectionDiagnostics()
+        let monitoringStarts = LockedBox(0)
+        var request = LabellerRequest(prompt: "hello", modelID: "deepseek-v4.1-flash", reasoningLevel: "low")
+        request.observer = LabellerRequestObserver(
+            onOutputBytes: { diagnostics.recordOutput(index: 0, bytes: $0) },
+            onProcessOutcome: { diagnostics.recordProcessOutcome(index: 0, outcome: $0) },
+            onMonitoringStarted: {
+                diagnostics.recordMonitoringStarted(index: 0)
+                monitoringStarts.withLock { $0 += 1 }
+            })
+        let task = Task {
+            try await fixture.sender(timeLimit: .seconds(10)).send(
+                request,
+                onRequestStarted: { _ = diagnostics.markStarted(index: 0) },
+                onProgress: { diagnostics.recordProgress(index: 0, bytes: $0.bytesReceived) })
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while fixture.recorded("ran").isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(!fixture.recorded("ran").isEmpty, "the silent fake child is running at cutoff")
+        #expect(monitoringStarts.current == 1)
+        let frozen = diagnostics.freeze()
+        let requestFields = try #require(frozen.requestFields["request1"])
+        #expect(requestFields.contains("outcome=pending"))
+        #expect(requestFields.contains("bytes=0"))
+        #expect(requestFields.contains("first=unknown"))
+        #expect(requestFields.contains("last=unknown"))
+        #expect(requestFields.contains("transport=unknown"))
+
+        fixture.release()
+        await #expect(throws: LabellerFailure.unusableAnswer) { try await task.value }
+        #expect(diagnostics.freeze() == frozen)
+    }
+
+    @Test func observerReportsInvalidReplyTextOutputWithZeroExit() async throws {
+        let line = #"{"type":"text","part":{"sessionID":"ses_q1","text":"not a correction"}}"#
+        let fixture = try Fixture(output: line)
+        let outputs = LockedBox<[Int]>([])
+        let outcomes = LockedBox<[OpenCodeChildOutcome]>([])
+        let observer = LabellerRequestObserver(
+            onOutputBytes: { bytes in outputs.withLock { $0.append(bytes) } },
+            onProcessOutcome: { outcome in outcomes.withLock { $0.append(outcome) } })
+        let response = try await run(fixture.sender(), observer: observer)
+        #expect(response.text == "not a correction")
+        #expect(outputs.current.last == Data(line.utf8).count)
+        #expect(outcomes.current == [.exited(0)])
     }
 
     @Test func errorEventMapsToModelUnavailableWithoutKeepingTheMessage() async throws {
@@ -168,15 +321,29 @@ struct OpenCodeCLILabellerSenderTests {
             executableURL: directory.appendingPathComponent("nope"), homeDirectory: directory.appendingPathComponent("home"),
             realHomeDirectory: directory)
         let counter = Counter()
-        await #expect(throws: LabellerFailure.temporary) { try await run(sender, counter: counter) }
+        let outcomes = LockedBox<[OpenCodeChildOutcome]>([])
+        let observer = LabellerRequestObserver(
+            onOutputBytes: { _ in },
+            onProcessOutcome: { outcome in outcomes.withLock { $0.append(outcome) } })
+        await #expect(throws: LabellerFailure.temporary) {
+            try await run(sender, counter: counter, observer: observer)
+        }
         #expect(counter.started == 1)
+        #expect(outcomes.current == [.launchFailed])
         #expect(!OpenCodeCLILabellerSender.isAvailable(executableURL: directory.appendingPathComponent("nope")))
     }
 
     @Test func timeLimitKillsTheChildPromptly() async throws {
         let fixture = try Fixture(extra: "sleep 60")
         let started = ContinuousClock.now
-        await #expect(throws: LabellerFailure.temporary) { try await run(fixture.sender(timeLimit: .milliseconds(50))) }
+        let outcomes = LockedBox<[OpenCodeChildOutcome]>([])
+        let observer = LabellerRequestObserver(
+            onOutputBytes: { _ in },
+            onProcessOutcome: { outcome in outcomes.withLock { $0.append(outcome) } })
+        await #expect(throws: LabellerFailure.temporary) {
+            try await run(fixture.sender(timeLimit: .milliseconds(50)), observer: observer)
+        }
+        #expect(outcomes.current == [.timedOut])
         #expect(ContinuousClock.now - started < .seconds(5))
     }
 
@@ -184,7 +351,11 @@ struct OpenCodeCLILabellerSenderTests {
         let fixture = try Fixture(extra: "sleep 60")
         let sender = fixture.sender()
         let started = ContinuousClock.now
-        let task = Task { try await run(sender) }
+        let outcomes = LockedBox<[OpenCodeChildOutcome]>([])
+        let observer = LabellerRequestObserver(
+            onOutputBytes: { _ in },
+            onProcessOutcome: { outcome in outcomes.withLock { $0.append(outcome) } })
+        let task = Task { try await run(sender, observer: observer) }
         // Cancel once the fake tool has really started (it records `ran` first), not after a fixed wait.
         let deadline = ContinuousClock.now + .seconds(10)
         while fixture.recorded("ran").isEmpty, ContinuousClock.now < deadline {
@@ -193,6 +364,7 @@ struct OpenCodeCLILabellerSenderTests {
         #expect(!fixture.recorded("ran").isEmpty, "the child started before the cancel")
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(outcomes.current == [.cancelled])
         #expect(ContinuousClock.now - started < .seconds(5))
     }
 
