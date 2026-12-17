@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import stat
@@ -167,13 +168,15 @@ def test_cli_reports_errors_without_disclosing_article_text_or_paths(tmp_path: P
         "synthesize", "--text-file", str(page), "--output", str(tmp_path / "voice.m4a"),
         "--voice-id", "kokoro-af-heart",
     ]
-    for contents in [None, b"\xff"]:
+    for contents, cause in [(None, "FileNotFoundError"), (b"\xff", "UnicodeDecodeError")]:
         if contents is not None:
             page.write_bytes(contents)
         result = subprocess.run([sys.executable, "-m", "wilted.article_voice", *argv],
                                 capture_output=True, text=True, timeout=10, check=False)
         assert result.returncode == 3
-        assert result.stdout.strip() == '{"event":"error","code":"invalid_article_text"}'
+        expected = {"event": "error", "code": "invalid_article_text", "detail": cause}
+        assert json.loads(result.stdout) == expected
+        assert str(tmp_path) not in result.stdout
         assert not result.stderr
 
     page.write_text("Secret article body", encoding="utf-8")
@@ -303,7 +306,7 @@ def test_requested_loudness_failure_does_not_publish_audio(tmp_path: Path) -> No
         path.write_bytes(b"M4A!" + b"\x00" * 80)
         return 24_000, 1_000
 
-    with pytest.raises(ArticleVoiceError, match="loudness_normalization_failed"):
+    with pytest.raises(ArticleVoiceError, match="loudness_normalization_failed") as failure:
         synthesize(
             "Short bulletin",
             "kokoro-af-heart",
@@ -315,6 +318,36 @@ def test_requested_loudness_failure_does_not_publish_audio(tmp_path: Path) -> No
         )
 
     assert output.read_bytes() == b"previous complete audio"
+    assert failure.value.detail == "loudness-measure-failed"
+
+
+def test_cli_error_names_the_cause_without_message_text(monkeypatch, tmp_path: Path, capsys) -> None:
+    page = tmp_path / "story.txt"
+    page.write_text("Secret article body", encoding="utf-8")
+    argv = ["synthesize", "--voice-id", "kokoro-af-heart", "--text-file", str(page),
+            "--output", str(tmp_path / "voice.m4a")]
+
+    def daemon_failure(*_args, **_kwargs):
+        raise ArticleVoiceError("synthesis_failed") from RuntimeError(f"Secret article body at {tmp_path}")
+
+    monkeypatch.setattr(article_voice, "synthesize", daemon_failure)
+    assert article_voice.main(argv) == 3
+    assert capsys.readouterr().out.strip() == '{"event":"error","code":"synthesis_failed","detail":"RuntimeError"}'
+
+    def unplanned(*_args, **_kwargs):
+        raise KeyError(f"Secret article body at {tmp_path}")
+
+    monkeypatch.setattr(article_voice, "synthesize", unplanned)
+    assert article_voice.main(argv) == 3
+    assert capsys.readouterr().out.strip() == '{"event":"error","code":"unexpected","detail":"KeyError"}'
+
+
+def test_loudness_reason_is_reduced_to_a_bounded_identifier() -> None:
+    error = ArticleVoiceError("loudness_normalization_failed", detail="bad reason: /Users/x/a b" + "z" * 200)
+    detail = article_voice._failure_detail(error)
+    assert detail is not None and len(detail) <= 64
+    assert "/" not in detail and " " not in detail and ":" not in detail
+    assert article_voice._failure_detail(ArticleVoiceError("invalid_audio")) is None
 
 
 _EXPECTED_VOICES = {

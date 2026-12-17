@@ -44,9 +44,29 @@ _active_encoder: subprocess.Popen[bytes] | None = None
 class ArticleVoiceError(Exception):
     """A safe, user-facing narration failure code."""
 
-    def __init__(self, code: str):
+    def __init__(self, code: str, detail: str | None = None):
         super().__init__(code)
         self.code = code
+        self.detail = detail
+
+
+_DETAIL_LIMIT = 64
+
+
+def _safe_detail(value: str | None) -> str | None:
+    """Reduce a cause to a short identifier: never message text, paths, or article words."""
+    if not value:
+        return None
+    cleaned = "".join(ch for ch in value if ch.isascii() and (ch.isalnum() or ch in "_.-"))
+    return cleaned[:_DETAIL_LIMIT] or None
+
+
+def _failure_detail(error: ArticleVoiceError) -> str | None:
+    """The safe cause of a failure: an explicit detail, else the chained exception's class name."""
+    if error.detail:
+        return _safe_detail(error.detail)
+    cause = error.__cause__
+    return _safe_detail(type(cause).__name__) if cause is not None else None
 
 
 def voice_availability(voice_id: str) -> bool:
@@ -211,13 +231,13 @@ def synthesize(
             normalized_path = Path(normalized_name)
             normalized_path.unlink()
             try:
-                metrics, _reason = normalizer(temporary_path, normalized_path)
+                metrics, reason = normalizer(temporary_path, normalized_path)
             except BaseException:
                 normalized_path.unlink(missing_ok=True)
                 raise
             if metrics is None or not normalized_path.is_file():
                 normalized_path.unlink(missing_ok=True)
-                raise ArticleVoiceError("loudness_normalization_failed")
+                raise ArticleVoiceError("loudness_normalization_failed", detail=reason)
             os.chmod(normalized_path, 0o600)
             temporary_path.unlink()
             temporary_path = normalized_path
@@ -301,7 +321,12 @@ def main(argv: Iterable[str] | None = None) -> int:
         _emit("complete", sampleRate=sample_rate, durationMilliseconds=duration_ms)
         return 0
     except ArticleVoiceError as error:
-        _emit("error", code=error.code)
+        detail = _failure_detail(error)
+        _emit("error", code=error.code, **({"detail": detail} if detail else {}))
+        return 3
+    except Exception as error:
+        # An unplanned failure still reports a code and its class name instead of a bare traceback.
+        _emit("error", code="unexpected", detail=_safe_detail(type(error).__name__))
         return 3
 
 

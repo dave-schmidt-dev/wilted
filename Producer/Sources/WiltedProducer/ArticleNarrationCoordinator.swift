@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import OSLog
 import WiltedLibrary
 
 /// Kokoro voices the narration worker may render. The raw values must match
@@ -473,6 +474,11 @@ public struct ArticleNarrationCoordinator: Sendable {
                       let sampleRate = event["sampleRate"] as? Double, sampleRate > 0,
                       let duration = event["durationMilliseconds"] as? Double, duration > 0 else {
                     let code = event?["code"] as? String
+                    Self.synthesisLog.error("""
+                        speech helper failed: \(Self.synthesisFailureSummary(
+                            event: event, exitedNormally: process.terminationReason == .exit,
+                            status: process.terminationStatus), privacy: .public)
+                        """)
                     switch code {
                     case "missing_voice": throw ArticleNarrationError.voiceUnavailable
                     case "missing_model": throw ArticleNarrationError.modelUnavailable
@@ -492,6 +498,25 @@ public struct ArticleNarrationCoordinator: Sendable {
         } onCancel: {
             processBox.cancel()
         }
+    }
+
+    private static let synthesisLog = Logger(subsystem: "com.zerodelta.wilted", category: "Narration")
+
+    /// One log-safe line for a failed helper run: its error code, its cause's class name, and how
+    /// it exited. Values are reduced to short identifiers so no story text or path reaches the log.
+    static func synthesisFailureSummary(event: [String: Any]?, exitedNormally: Bool, status: Int32) -> String {
+        func identifier(_ value: Any?) -> String {
+            guard let text = value as? String else { return "none" }
+            let kept = text.unicodeScalars.filter {
+                $0.isASCII && (CharacterSet.alphanumerics.contains($0) || "_.-".unicodeScalars.contains($0))
+            }
+            let cleaned = String(String.UnicodeScalarView(kept.prefix(64)))
+            return cleaned.isEmpty ? "none" : cleaned
+        }
+        let kind = event?["event"] as? String
+        let code = kind == "error" ? identifier(event?["code"]) : (kind == nil ? "no-result" : "incomplete-result")
+        let exit = exitedNormally ? "exit \(status)" : "signal \(status)"
+        return "code=\(code) detail=\(identifier(event?["detail"])) \(exit)"
     }
 
     private static func sha256(_ data: Data) -> String {

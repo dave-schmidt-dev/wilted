@@ -155,3 +155,29 @@ struct ArticleNarrationCoordinatorTests {
         #expect(!FileManager.default.fileExists(atPath: output.path))
     }
 }
+
+@Suite("Narration failure log line")
+struct ArticleNarrationFailureSummaryTests {
+    @Test func reportsTheHelpersCodeAndCause() {
+        let summary = ArticleNarrationCoordinator.synthesisFailureSummary(
+            event: ["event": "error", "code": "loudness_normalization_failed", "detail": "loudness-measure-failed"],
+            exitedNormally: true, status: 3)
+        #expect(summary == "code=loudness_normalization_failed detail=loudness-measure-failed exit 3")
+    }
+
+    @Test func namesACrashOrSilentExit() {
+        #expect(ArticleNarrationCoordinator.synthesisFailureSummary(event: nil, exitedNormally: false, status: 11)
+            == "code=no-result detail=none signal 11")
+        #expect(ArticleNarrationCoordinator.synthesisFailureSummary(
+            event: ["event": "complete"], exitedNormally: true, status: 0)
+            == "code=incomplete-result detail=none exit 0")
+    }
+
+    @Test func neverCarriesStoryTextOrPaths() {
+        let summary = ArticleNarrationCoordinator.synthesisFailureSummary(
+            event: ["event": "error", "code": "synthesis_failed", "detail": "Secret story /Users/x/a.txt: boom"],
+            exitedNormally: true, status: 3)
+        #expect(!summary.contains("/") && !summary.contains(" story") && !summary.contains(":"))
+        #expect(summary.hasPrefix("code=synthesis_failed detail=Secretstory"))
+    }
+}

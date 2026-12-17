@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- When a spoken report or queued story fails to get its voice audio, the Mac log now records the speech helper's error code, its cause and how it exited, instead of only "synthesisFailed". Story text and file paths are never logged.
+
 ## [0.16.0] - 2026-12-16
 
 ### Added
