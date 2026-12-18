@@ -174,7 +174,10 @@ extension PodcastPreparationPipeline {
                         replies: Self.usableReplies(in: result), outcome: result)
                     return
                 }
-                Self.applyTranscriptCorrections(result, cues: cues, to: &payload, onStatus: onStatus)
+                Self.applyTranscriptCorrections(result, cues: cues, to: &payload, onStatus: onStatus) { content in
+                    TranscriptCorrectionReviewLog(libraryURL: store.url)
+                        .append(content, episode: episode)
+                }
                 return
             }
             guard case .local(let currentMetadata) = correctionSelection(
@@ -212,7 +215,10 @@ extension PodcastPreparationPipeline {
                 return
             }
             payload.transcriptCorrected = true
-            Self.applyTranscriptCorrections(result, cues: cues, to: &payload, onStatus: onStatus)
+            Self.applyTranscriptCorrections(result, cues: cues, to: &payload, onStatus: onStatus) { content in
+                TranscriptCorrectionReviewLog(libraryURL: store.url)
+                    .append(content, episode: episode)
+            }
         case .cloud(let plan):
             try await requireCorrectionAdmission(for: episode.itemID)
             if hadAttempt {
@@ -244,7 +250,10 @@ extension PodcastPreparationPipeline {
                     return
                 }
                 payload.transcriptCorrected = true
-                Self.applyTranscriptCorrections(result, cues: cues, to: &payload, onStatus: onStatus)
+                Self.applyTranscriptCorrections(result, cues: cues, to: &payload, onStatus: onStatus) { content in
+                    TranscriptCorrectionReviewLog(libraryURL: store.url)
+                        .append(content, episode: episode)
+                }
                 return
             }
             guard case .cloud(let current) = correctionSelection(
@@ -273,7 +282,10 @@ extension PodcastPreparationPipeline {
                 return
             }
             payload.transcriptCorrected = true
-            Self.applyTranscriptCorrections(result, cues: cues, to: &payload, onStatus: onStatus)
+            Self.applyTranscriptCorrections(result, cues: cues, to: &payload, onStatus: onStatus) { content in
+                TranscriptCorrectionReviewLog(libraryURL: store.url)
+                    .append(content, episode: episode)
+            }
         }
     }
 
@@ -453,7 +465,8 @@ extension PodcastPreparationPipeline {
         _ result: TranscriptCorrectionAttempt.Outcome,
         cues: [LabellerCue],
         to payload: inout WorkerPayload,
-        onStatus: @escaping @Sendable (PodcastPreparationProgress) -> Void
+        onStatus: @escaping @Sendable (PodcastPreparationProgress) -> Void,
+        record: (TranscriptCorrectionReview.Content) -> Void
     ) {
         payload.transcriptCorrected = true
         guard result.end == .replies else {
@@ -499,6 +512,9 @@ extension PodcastPreparationPipeline {
             }
         }
         let applied = TranscriptCorrection.apply(accepted, cues: &payload.cues, text: &payload.text)
+        record(TranscriptCorrectionReview.content(
+            metadata: result.metadata, first: first, second: second, text: retainedText,
+            applied: applied, held: held, refused: refused))
         onStatus(PodcastPreparationProgress(
             stage: "transcript.correct.complete",
             detail: "\(applied) fixes applied, \(held) held",

@@ -201,7 +201,7 @@ Correction runs on new preparations and **Prepare Again** with timed cues, inclu
 
 Local mode needs the external preparation runtime, bundled worker, shared speech-service lock, and repaired Gemma 4 E4B model listed under **Settings → Library & Sync → Tools & Models → Transcript summary model**. It downloads nothing and never falls back to cloud. Loading it evicts resident speech models, which reload on the next speech request. Two seeded passes process batches within 32,768 tokens. Missing models or incomplete output leave text unchanged.
 
-Wilted waits up to four minutes for correction after the audio worker finishes. It applies only changes that both replies agree on and the final captions support. A failure or timeout preserves the original text. Stopping preparation also stops correction. Edits preserve cue timing. Before downgrading to 0.15.0 (build 44), turn correction off and stop or finish preparation. Build 45 also disables the legacy correction switch.
+Wilted waits up to four minutes for correction after the audio worker finishes. It applies only changes that both replies agree on and the final captions support. A failure or timeout preserves the original text. Stopping preparation also stops correction. Edits preserve cue timing. Each correction that reaches two usable replies also appends an owner-only local review record to `<library>.transcript-corrections/YYYY-MM.jsonl` beside the library listing every suggestion's text and outcome (including held ones) for the owner to review; it is never synced or uploaded and only the six newest months are kept. Before downgrading to 0.15.0 (build 44), turn correction off and stop or finish preparation. Build 45 also disables the legacy correction switch.
 
 ## Python preparation runtime
 

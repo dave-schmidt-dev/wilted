@@ -225,46 +225,24 @@ enum TranscriptCorrection {
     /// did not settle.
     static func agreeingCandidates(_ first: [Replacement], _ second: [Replacement])
         -> (candidates: [Replacement], held: Int) {
-        guard first.count <= maximumReplacementsPerReply,
-              second.count <= maximumReplacementsPerReply else {
-            return ([], first.count + second.count)
-        }
-        var targetsBySource: [String: Set<String>] = [:]
-        var taintedSources: Set<String> = []
-        var firstSet: Set<OperandPair> = []
-        var secondSet: Set<OperandPair> = []
-
-        func record(_ pair: Replacement, into bucket: inout Set<OperandPair>) {
-            if let normalized = normalizedOperandPair(pair) {
-                bucket.insert(normalized)
-                targetsBySource[normalized.from, default: []].insert(normalized.to)
-            } else if isBoundedOperand(pair.from) {
-                let trimmedFrom = pair.from.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmedFrom.isEmpty { taintedSources.insert(trimmedFrom) }
-            }
-        }
-
-        for pair in first { record(pair, into: &firstSet) }
-        for pair in second { record(pair, into: &secondSet) }
-
+        let classification = classify(first, second)
         var candidates: [Replacement] = []
         var seen: Set<OperandPair> = []
         var held = 0
-        func admit(_ pair: Replacement, against other: Set<OperandPair>) {
-            guard let normalized = normalizedOperandPair(pair),
-                  !taintedSources.contains(normalized.from),
-                  targetsBySource[normalized.from]?.count == 1,
-                  other.contains(normalized) else {
-                held += 1
-                return
-            }
-            if seen.insert(normalized).inserted {
-                candidates.append(Replacement(
-                    from: normalized.from, to: normalized.to, rule: pair.rule, why: pair.why))
+        func admit(_ pairs: [Replacement], _ outcomes: [EntryOutcome]) {
+            for (pair, outcome) in zip(pairs, outcomes) {
+                guard outcome == .agreed, let normalized = normalizedOperandPair(pair) else {
+                    held += 1
+                    continue
+                }
+                if seen.insert(normalized).inserted {
+                    candidates.append(Replacement(
+                        from: normalized.from, to: normalized.to, rule: pair.rule, why: pair.why))
+                }
             }
         }
-        for pair in first { admit(pair, against: secondSet) }
-        for pair in second { admit(pair, against: firstSet) }
+        admit(first, classification.first)
+        admit(second, classification.second)
         return (candidates, held)
     }
 
