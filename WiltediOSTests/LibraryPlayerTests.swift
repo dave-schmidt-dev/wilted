@@ -2,6 +2,7 @@ import Foundation
 import WiltedDomain
 import WiltedLibrary
 import WiltedPlayback
+import AVFoundation
 import XCTest
 @testable import WiltediOS
 
@@ -152,6 +153,28 @@ final class LibraryPlayerTests: XCTestCase {
             engine: engine, session: session, nowPlaying: nowPlaying, remoteCommands: remote,
             sessionEvents: events, tickInterval: tick, engineStopGrace: engineStopGrace)
         return Rig(player: player, engine: engine, session: session, nowPlaying: nowPlaying, remote: remote, events: events)
+    }
+
+    /// The live adapter's observers hold it weakly. Built inline, as the production player does,
+    /// it must still deliver a real system interruption and its resume hint (2026-12-18 car drive:
+    /// Maps prompts paused playback and nothing resumed).
+    func testTheLiveSessionAdapterKeepsDeliveringInterruptionsAfterSetup() async {
+        let engine = PlayerFakeEngine()
+        let player = LibraryPlayer(
+            engine: engine, session: PlayerFakeSession(), nowPlaying: PlayerFakeNowPlaying(),
+            remoteCommands: PlayerFakeRemote(), sessionEvents: AVAudioSessionEvents(),
+            tickInterval: .seconds(3600))
+        XCTAssertTrue(player.start(item, at: 120))
+        let center = NotificationCenter.default
+        center.post(name: AVAudioSession.interruptionNotification, object: nil, userInfo: [
+            AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
+        await waitUntil { player.status == .paused }
+        center.post(name: AVAudioSession.interruptionNotification, object: nil, userInfo: [
+            AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
+            AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue])
+        await waitUntil { player.status == .playing }
+        XCTAssertTrue(engine.isPlaying, "the resume hint restarts playback")
+        player.stop(reason: .explicitStop)
     }
 
     func testUnloadJournalRecordsBoundedStopAndInvalidationReasons() throws {

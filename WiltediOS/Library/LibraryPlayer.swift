@@ -196,6 +196,9 @@ final class LibraryPlayer: ObservableObject {
     let session: any ListenerAudioSession
     private let nowPlaying: any ListenerNowPlaying
     let remoteCommands: any LibraryRemoteCommands
+    /// Held for the player's life: the live adapter's notification observers capture it weakly,
+    /// so an unretained adapter silently drops every interruption and route change.
+    private let sessionEvents: any LibrarySessionEvents
     /// True once the system command handlers are registered; they stay registered with nothing loaded.
     var remoteCommandsInstalled = false
     /// Where a play or play/pause command goes when nothing is loaded. Set by the runtime, which knows the library.
@@ -260,6 +263,7 @@ final class LibraryPlayer: ObservableObject {
         self.session = session
         self.nowPlaying = nowPlaying
         self.remoteCommands = remoteCommands
+        self.sessionEvents = sessionEvents
         self.tickInterval = tickInterval
         self.engineStopGrace = engineStopGrace
         self.remoteSeekSleep = remoteSeekSleep

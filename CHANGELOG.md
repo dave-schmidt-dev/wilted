@@ -11,6 +11,7 @@ All notable changes to this project are documented in this file.
 ### Fixed
 
 - A morning report finished just before a pause or handoff, or played outside the queue, no longer stays in the Larder as played with no Mark completed button. Launch also clears any finished report left there.
+- On iPhone, playback paused by a Maps prompt or another interruption resumes on its own again. Since 0.14.0 the iPhone ignored every system interruption and route-change notice, so it never got the signal to resume.
 
 ## [0.16.1] - 2026-12-17
 
