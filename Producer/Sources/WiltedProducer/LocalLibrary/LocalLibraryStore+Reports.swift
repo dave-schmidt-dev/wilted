@@ -134,6 +134,22 @@ extension LocalLibraryStore {
         try removePodcastQueueEpisode(itemID)
         return true
     }
+
+    /// Takes every completed morning report out of the queue, for launch, when nothing is
+    /// playing yet. Returns how many queue rows were removed.
+    @discardableResult
+    public func dequeueFinishedMorningReports() throws -> Int {
+        let context = ModelContext(container)
+        let reports = Set(try context.fetch(FetchDescriptor<LocalLibrarySchemaV17Models.AudiobookRecord>())
+            .filter { $0.sourceFormat == Self.reportSourceFormat }.map(\.id))
+        let completed = Set(try context.fetch(FetchDescriptor<LocalLibrarySchemaV21Models.PlaybackRecord>())
+            .filter(\.completed).map(\.itemID))
+        let finished = try podcastQueueState().episodeIDs.filter {
+            reports.contains($0.rawValue) && completed.contains($0.rawValue)
+        }
+        for itemID in finished { try removePodcastQueueEpisode(itemID) }
+        return finished.count
+    }
 }
 
 /// Encodes a synthesized report as mono AAC at the speech rate.

@@ -650,9 +650,11 @@ public final class PlaybackController {
             guard completedIsPodcastEpisode, let state, state.currentEpisodeID == completedItemID else {
                 // An article, or an episode played outside the queue (loaded with `load`, even when
                 // it is also the queue's current item). Nothing advances, so this is the only
-                // notice that the audio stopped.
+                // notice that the audio stopped. A finished report played this way still
+                // leaves the queue.
                 naturalCompletion?()
                 playbackDidFinishHandler?()
+                _ = try? await store.dequeueFinishedMorningReport(completedItemID)
                 return
             }
             guard automaticPodcastQueueAdvancePredicate?(completedItemID) ?? true else {

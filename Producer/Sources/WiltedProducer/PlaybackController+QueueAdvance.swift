@@ -30,7 +30,12 @@ extension PlaybackController {
             guard generation == loadedBackendGeneration, itemID == completedItemID else { return }
             guard let next = found, next != completedItemID, !skipped.contains(next),
                   !Self.precedes(next, completedIndex, in: order) else { break }
-            guard startsIf() else { return }
+            guard startsIf() else {
+                // Held at the end (a pause or handoff): nothing starts, but a
+                // finished report still leaves the queue, as when nothing follows.
+                _ = try? await store.dequeueFinishedMorningReport(completedItemID)
+                return
+            }
             switch await loadAdvance(to: next, from: completedItemID, generation: generation, startsIf: startsIf) {
             case .settled: return
             case .unavailable: lastMediaFailure = next

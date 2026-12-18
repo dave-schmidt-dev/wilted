@@ -176,6 +176,13 @@ extension WiltedMacModel {
                     "preparation scratch cleanup failed: \(LogSafeError.describe(error), privacy: .public)"
                 )
             }
+            // A report finished on a path that kept its queue row would stay in
+            // the Larder as played, with no Mark completed button to clear it.
+            do { _ = try await configuredStore.dequeueFinishedMorningReports() } catch {
+                Self.reclaimLog.warning(
+                    "finished report cleanup failed: \(LogSafeError.describe(error), privacy: .public)"
+                )
+            }
             var storageSweepErrors: [String] = []
             do {
                 let report = try await reclaimStorage(

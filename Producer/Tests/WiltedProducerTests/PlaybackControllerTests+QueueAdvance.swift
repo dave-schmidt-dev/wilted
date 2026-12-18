@@ -141,6 +141,37 @@ extension PlaybackControllerTests {
         }
     }
 
+    /// A pause or handoff right after a report ends drops the advance, but the
+    /// finished report still leaves the queue instead of staying in the Larder.
+    func testAFinishedMorningReportHeldAtItsEndStillLeavesTheQueue() async throws {
+        let path = storeURL(); let root = path.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let store = try LocalLibraryStore(url: path)
+        let reportID = try LocalLibraryStore.reportItemID(script: "script", day: "December 18")
+        let stored = try await queueRevision(index: 73, root: root, store: store, itemID: reportID)
+        _ = try await store.saveMorningReport(MorningReportSave(
+            itemID: reportID, revision: stored.revision, mediaURL: stored.mediaURL,
+            title: "Morning report, December 18", createdAt: Date()))
+        let follower = try await queueRevision(index: 74, root: root, store: store).revision.itemID
+        try await store.replacePodcastQueue(try PodcastQueueState(
+            episodeIDs: [reportID, follower], currentEpisodeID: reportID))
+        let backend = FakeBackend()
+        let controller = PlaybackController(store: store, backend: backend)
+        await controller.restorePodcastQueue()
+        try controller.play()
+        backend.finish(successfully: true)
+        try await controller.pause()
+        for _ in 0..<300 where try await store.podcastQueueState().episodeIDs != [follower] {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await drainCompletionHandlers(controller)
+        let queued = try await store.podcastQueueState().episodeIDs
+        XCTAssertEqual(queued, [follower], "the finished report left the queue")
+        XCTAssertEqual(controller.itemID, reportID, "the advance is still dropped")
+        XCTAssertFalse(backend.isPlaying)
+    }
+
     private func advanceRig(
         _ indices: [Int], current: Int = 0, root: URL, store: LocalLibraryStore
     ) async throws -> ([ItemID], FakeBackend, PlaybackController, AdvanceLog) {
