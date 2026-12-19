@@ -78,6 +78,59 @@ final class WiltedWindowLedgerTests: XCTestCase {
         XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
     }
 
+    func testLegacyRecordDecodesAndReopeningKeepsReadinessModeEpisodeAndCost() throws {
+        let directory = wiltedTemporaryDirectory("window-ledger-legacy-record")
+        let opening = base
+        let legacy: [String: Any] = [
+            "opening": opening.timeIntervalSinceReferenceDate,
+            "transcriptionMode": "cloud",
+            "readinessSummary": "Speech service ready",
+            "episodes": [[
+                "itemID": "item-a", "title": "Earlier episode", "outcome": "prepared",
+                "transcriptionSeconds": 42.0, "cloudExecutionSeconds": 35.0, "estimatedUSD": 0.25,
+            ]],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: [legacy], options: [.sortedKeys])
+        try WiltedBackgroundFile.write(
+            data, to: directory.appendingPathComponent(WiltedWindowLedger.fileName)
+        )
+
+        let ledger = WiltedWindowLedger(directory: directory)
+        _ = try ledger.open(
+            opening: opening, now: opening.addingTimeInterval(10), transcriptionMode: .cloud,
+            expectedMemberIDs: ["item-a", "item-b"], windowEndsAt: opening.addingTimeInterval(3_600)
+        )
+
+        let record = try XCTUnwrap(try ledger.current(opening: opening))
+        XCTAssertEqual(record.transcriptionMode, .cloud)
+        XCTAssertEqual(record.readinessSummary, "Speech service ready")
+        XCTAssertEqual(record.expectedMembers, ["item-a", "item-b"])
+        XCTAssertEqual(record.windowEndsAt, opening.addingTimeInterval(3_600))
+        let episode = try XCTUnwrap(record.episodes.first)
+        XCTAssertEqual(episode.title, "Earlier episode")
+        XCTAssertEqual(episode.transcriptionSeconds, 42)
+        XCTAssertEqual(episode.cloudExecutionSeconds, 35)
+        XCTAssertEqual(episode.estimatedUSD, 0.25)
+    }
+
+    func testEpisodeTitleDropsControlsAndStaysWithinTheStoredLimit() throws {
+        let ledger = WiltedWindowLedger(directory: wiltedTemporaryDirectory("window-ledger-title"))
+        let opening = base
+        let title = "  Episode\nTitle  " + String(repeating: "x", count: 250)
+        try ledger.recordEpisode(
+            opening: opening,
+            episode: .init(itemID: "item-a", title: title, finishedAt: opening, outcome: .prepared),
+            now: opening
+        )
+
+        let storedTitle = try XCTUnwrap(try ledger.current(opening: opening)?.episodes.first?.title)
+        XCTAssertEqual(storedTitle.count, WiltedWindowLedger.maximumTitleCharacters)
+        XCTAssertTrue(storedTitle.hasPrefix("EpisodeTitle"))
+        XCTAssertFalse(storedTitle.unicodeScalars.contains(where: {
+            CharacterSet.controlCharacters.contains($0)
+        }))
+    }
+
     func testRelaunchMidWindowAppendsToSameRecord() throws {
         let directory = wiltedTemporaryDirectory("window-ledger-relaunch")
         let opening = base
@@ -114,6 +167,341 @@ final class WiltedWindowLedgerTests: XCTestCase {
         XCTAssertEqual(record.closedAt, closedAt)
         XCTAssertEqual(record.episodes.map(\.itemID), ["item-a", "item-b"])
         XCTAssertEqual(record.episodes.map(\.outcome), [.prepared, .failed])
+    }
+
+    func testSealedMembershipPersistsSoAFreshWriterClosesOnTheLastMember() throws {
+        let directory = wiltedTemporaryDirectory("window-ledger-sealed-members")
+        let opening = base
+        let admitting = WiltedWindowLedger(directory: directory)
+        _ = try admitting.open(
+            opening: opening, now: opening, expectedMemberIDs: ["item-a", "item-b"],
+            windowEndsAt: opening.addingTimeInterval(3_600)
+        )
+        try admitting.recordEpisode(
+            opening: opening,
+            episode: .init(
+                itemID: "item-a", title: "First episode",
+                startedAt: opening.addingTimeInterval(10), finishedAt: opening.addingTimeInterval(40),
+                outcome: .prepared, transcriptionSeconds: 22
+            ),
+            now: opening.addingTimeInterval(40)
+        )
+        XCTAssertNil(
+            try admitting.current(opening: opening)?.closedAt,
+            "the window stays open while a sealed member is still missing"
+        )
+
+        // A different instance, as another process or a relaunched writer, records the last member.
+        let fresh = WiltedWindowLedger(directory: directory)
+        let closed = try fresh.recordEpisode(
+            opening: opening,
+            episode: .init(
+                itemID: "item-b", title: "Second episode",
+                startedAt: opening.addingTimeInterval(45), finishedAt: opening.addingTimeInterval(80),
+                outcome: .failed, failureReason: "workerTimedOut", transcriptionSeconds: 4
+            ),
+            now: opening.addingTimeInterval(80)
+        )
+        XCTAssertEqual(
+            closed.closedAt, opening.addingTimeInterval(80),
+            "the last distinct terminal member closes the window in the same atomic write"
+        )
+        let record = try XCTUnwrap(try fresh.load().first)
+        XCTAssertEqual(record.episodes.count, 2)
+        XCTAssertEqual(record.expectedMembers, ["item-a", "item-b"])
+        XCTAssertEqual(record.windowEndsAt, opening.addingTimeInterval(3_600))
+    }
+
+    func testUnknownMembershipNeverAutoClosesAndAnEmptySealClosesAtOnce() throws {
+        let directory = wiltedTemporaryDirectory("window-ledger-unknown-membership")
+        let opening = base
+        let ledger = WiltedWindowLedger(directory: directory)
+        _ = try ledger.open(opening: opening, now: opening)
+        try ledger.recordEpisode(
+            opening: opening,
+            episode: .init(
+                itemID: "item-a", title: "First episode", finishedAt: opening, outcome: .prepared
+            ),
+            now: opening
+        )
+        XCTAssertNil(
+            try ledger.current(opening: opening)?.closedAt,
+            "a window whose membership was never sealed never closes on its own"
+        )
+        XCTAssertNil(
+            try ledger.closeIfComplete(opening: opening, at: opening),
+            "closeIfComplete refuses a window without sealed membership"
+        )
+
+        let emptyDirectory = wiltedTemporaryDirectory("window-ledger-empty-seal")
+        let emptyLedger = WiltedWindowLedger(directory: emptyDirectory)
+        _ = try emptyLedger.open(opening: opening, now: opening, expectedMemberIDs: [])
+        let closed = try emptyLedger.closeIfComplete(opening: opening, at: opening)
+        XCTAssertEqual(closed?.closedAt, opening, "an empty sealed day closes at once")
+    }
+
+    func testExpectedMembershipCannotConsumeTheLedgerByteLimit() throws {
+        let ledger = WiltedWindowLedger(directory: wiltedTemporaryDirectory("window-ledger-large-members"))
+        let memberIDs = (0..<1_000).map { index -> String in
+            let suffix = String(index)
+            return String(repeating: "x", count: 256 - suffix.count) + suffix
+        }
+
+        XCTAssertThrowsError(
+            try ledger.open(opening: base, now: base, expectedMemberIDs: memberIDs)
+        ) { error in
+            XCTAssertEqual(error as? WiltedWindowLedger.LedgerError, .invalidRecord)
+        }
+        XCTAssertNil(try ledger.current(opening: base), "an oversized seal writes no ledger record")
+    }
+
+    func testInterruptedSealedWindowIsReconciledOnTheNextGenuineOpening() throws {
+        let directory = wiltedTemporaryDirectory("window-ledger-reconcile-next-opening")
+        let ledger = WiltedWindowLedger(directory: directory)
+        let firstOpening = base
+        let firstEnd = firstOpening.addingTimeInterval(3_600)
+        _ = try ledger.open(
+            opening: firstOpening, now: firstOpening, expectedMemberIDs: ["item-a", "item-b"],
+            windowEndsAt: firstEnd
+        )
+        try ledger.recordEpisode(
+            opening: firstOpening,
+            episode: .init(
+                itemID: "item-a", title: "First episode",
+                startedAt: firstOpening.addingTimeInterval(10), finishedAt: firstOpening.addingTimeInterval(40),
+                outcome: .prepared, transcriptionSeconds: 22
+            ),
+            now: firstOpening.addingTimeInterval(40)
+        )
+        XCTAssertNil(try ledger.current(opening: firstOpening)?.closedAt)
+
+        // The next day's genuine opening retires the interrupted window.
+        let nextOpening = firstOpening.addingTimeInterval(86_400)
+        _ = try ledger.open(
+            opening: nextOpening, now: nextOpening, expectedMemberIDs: [],
+            windowEndsAt: nextOpening.addingTimeInterval(3_600)
+        )
+
+        let reconciled = try XCTUnwrap(try ledger.current(opening: firstOpening))
+        XCTAssertEqual(reconciled.closedAt, firstEnd, "the accurate window end closes the record")
+        let missing = try XCTUnwrap(reconciled.episodes.first { $0.itemID == "item-b" })
+        XCTAssertEqual(missing.outcome, .skipped)
+        XCTAssertEqual(missing.failureReason, "not-started")
+        XCTAssertNil(missing.startedAt)
+        XCTAssertEqual(missing.finishedAt, firstEnd)
+        let prepared = try XCTUnwrap(reconciled.episodes.first { $0.itemID == "item-a" })
+        XCTAssertEqual(prepared.outcome, .prepared, "the recorded result is kept, never rewritten")
+        XCTAssertEqual(prepared.transcriptionSeconds, 22)
+        XCTAssertNil(try ledger.current(opening: nextOpening)?.closedAt, "the new opening is untouched")
+    }
+
+    func testSupersededSealedWindowIsRetiredEvenBeforeItsRecordedEnd() throws {
+        let directory = wiltedTemporaryDirectory("window-ledger-reconcile-superseded")
+        let ledger = WiltedWindowLedger(directory: directory)
+        let firstOpening = base
+        // The saved window was changed mid-flight, so its recorded end is still far ahead.
+        _ = try ledger.open(
+            opening: firstOpening, now: firstOpening, expectedMemberIDs: ["item-a", "item-b"],
+            windowEndsAt: firstOpening.addingTimeInterval(7 * 86_400)
+        )
+        try ledger.recordEpisode(
+            opening: firstOpening,
+            episode: .init(itemID: "item-a", title: "First episode", finishedAt: firstOpening, outcome: .skipped),
+            now: firstOpening
+        )
+        XCTAssertNil(try ledger.current(opening: firstOpening)?.closedAt)
+
+        let nextOpening = firstOpening.addingTimeInterval(86_400)
+        _ = try ledger.open(opening: nextOpening, now: nextOpening)
+        let reconciled = try XCTUnwrap(try ledger.current(opening: firstOpening))
+        XCTAssertEqual(reconciled.closedAt, nextOpening, "a superseded window closes at the newer opening")
+        XCTAssertEqual(
+            reconciled.episodes.first { $0.itemID == "item-b" }?.outcome, .skipped,
+            "the member that never ran gets a typed outcome"
+        )
+    }
+
+    func testFutureOpeningCheckDoesNotSupersedeUntilThatOpeningIsGenuine() throws {
+        let ledger = WiltedWindowLedger(directory: wiltedTemporaryDirectory("window-ledger-future-opening"))
+        let firstOpening = base
+        let firstEnd = firstOpening.addingTimeInterval(7 * 86_400)
+        let futureOpening = firstOpening.addingTimeInterval(86_400)
+        _ = try ledger.open(
+            opening: firstOpening, now: firstOpening,
+            expectedMemberIDs: ["item-a"], windowEndsAt: firstEnd
+        )
+
+        _ = try ledger.open(
+            opening: futureOpening, now: firstOpening.addingTimeInterval(3_600)
+        )
+        XCTAssertNil(
+            try ledger.current(opening: firstOpening)?.closedAt,
+            "a future readiness check cannot retire the current record"
+        )
+
+        _ = try ledger.open(opening: futureOpening, now: futureOpening)
+        XCTAssertEqual(
+            try ledger.current(opening: firstOpening)?.closedAt, futureOpening,
+            "the genuine later opening retires the interrupted record"
+        )
+    }
+
+    func testWindowEndUsesTheCalendarCloseAcrossADaylightSavingJump() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let window = try XCTUnwrap(WiltedAutomationOffPeakWindow(
+            start: try XCTUnwrap(WiltedAutomationLocalTime(hour: 1, minute: 30)),
+            end: try XCTUnwrap(WiltedAutomationLocalTime(hour: 3, minute: 30))
+        ))
+        let opening = try XCTUnwrap(calendar.date(from: DateComponents(
+            year: 2026, month: 3, day: 8, hour: 1, minute: 30
+        )))
+        let expectedEnd = try XCTUnwrap(calendar.date(from: DateComponents(
+            year: 2026, month: 3, day: 8, hour: 3, minute: 30
+        )))
+
+        XCTAssertEqual(
+            WiltedOffPeakWindowWriters.windowEnd(opening: opening, window: window, calendar: calendar),
+            expectedEnd,
+            "the scheduled local end is one elapsed hour after the opening across the DST jump"
+        )
+    }
+
+    func testExpiredSealedWindowKeepsALateActualResultAndClosesAtItsWindowEnd() throws {
+        let directory = wiltedTemporaryDirectory("window-ledger-reconcile-late-result")
+        let ledger = WiltedWindowLedger(directory: directory)
+        let opening = base
+        let end = opening.addingTimeInterval(3_600)
+        _ = try ledger.open(
+            opening: opening, now: opening, expectedMemberIDs: ["item-a", "item-b"], windowEndsAt: end
+        )
+        try ledger.recordEpisode(
+            opening: opening,
+            episode: .init(
+                itemID: "item-a", title: "First episode", finishedAt: opening.addingTimeInterval(120),
+                outcome: .prepared
+            ),
+            now: opening.addingTimeInterval(120)
+        )
+        XCTAssertNil(try ledger.current(opening: opening)?.closedAt)
+
+        // Long past the window's end, a late result for the second member arrives.
+        let late = opening.addingTimeInterval(7_200)
+        let record = try ledger.recordEpisode(
+            opening: opening,
+            episode: .init(
+                itemID: "item-b", title: "Second episode",
+                startedAt: opening.addingTimeInterval(600), finishedAt: late,
+                outcome: .failed, failureReason: "workerTimedOut"
+            ),
+            now: late
+        )
+        XCTAssertEqual(record.closedAt, end, "the record closes at its accurate window end, not at the late write")
+        let stored = try XCTUnwrap(try ledger.current(opening: opening))
+        XCTAssertEqual(stored.episodes.count, 2)
+        let second = try XCTUnwrap(stored.episodes.first { $0.itemID == "item-b" })
+        XCTAssertEqual(second.outcome, .failed, "the actual late result is kept, not a fabricated skip")
+        XCTAssertEqual(second.failureReason, "workerTimedOut")
+    }
+
+    func testCloseIfCompleteDurablySavesEarlierExpiryReconciliationBeforeReturning() throws {
+        let directory = wiltedTemporaryDirectory("window-ledger-close-reconcile")
+        let ledger = WiltedWindowLedger(directory: directory)
+        let opening = base
+        let end = opening.addingTimeInterval(3_600)
+        _ = try ledger.open(
+            opening: opening, now: opening, expectedMemberIDs: ["item-a"], windowEndsAt: end
+        )
+
+        XCTAssertNil(
+            try ledger.closeIfComplete(opening: opening, at: end.addingTimeInterval(1)),
+            "expiry reconciliation closes the record without claiming a complete member result"
+        )
+
+        let record = try XCTUnwrap(try ledger.current(opening: opening))
+        XCTAssertEqual(record.closedAt, end)
+        XCTAssertEqual(record.episodes.map(\.itemID), ["item-a"])
+        XCTAssertEqual(record.episodes.first?.outcome, .skipped)
+        XCTAssertEqual(record.episodes.first?.failureReason, "not-started")
+    }
+
+    func testDuplicateAndLateResultsKeepOneRowPerMember() throws {
+        let directory = wiltedTemporaryDirectory("window-ledger-duplicate-results")
+        let ledger = WiltedWindowLedger(directory: directory)
+        let opening = base
+        _ = try ledger.open(
+            opening: opening, now: opening, expectedMemberIDs: ["item-a"],
+            windowEndsAt: opening.addingTimeInterval(3_600)
+        )
+        let first = try ledger.recordEpisode(
+            opening: opening,
+            episode: .init(
+                itemID: "item-a", title: "Only episode",
+                startedAt: opening.addingTimeInterval(10), finishedAt: opening.addingTimeInterval(40),
+                outcome: .prepared, transcriptionSeconds: 22
+            ),
+            now: opening.addingTimeInterval(40)
+        )
+        XCTAssertEqual(first.closedAt, opening.addingTimeInterval(40))
+
+        // A duplicate result replaces the row; the window never closes twice.
+        let duplicate = try ledger.recordEpisode(
+            opening: opening,
+            episode: .init(
+                itemID: "item-a", title: "Only episode",
+                startedAt: opening.addingTimeInterval(10), finishedAt: opening.addingTimeInterval(50),
+                outcome: .failed, failureReason: "workerTimedOut", transcriptionSeconds: 30
+            ),
+            now: opening.addingTimeInterval(50)
+        )
+        XCTAssertEqual(duplicate.closedAt, opening.addingTimeInterval(40), "a late result never re-closes or reopens the window")
+
+        let stored = try XCTUnwrap(try ledger.current(opening: opening))
+        XCTAssertEqual(stored.episodes.count, 1, "one member keeps exactly one row")
+        XCTAssertEqual(stored.episodes.first?.outcome, .failed, "the newest result wins")
+    }
+
+    func testWritersAdmitOnceAndAnyWriterClosesOnTheLastMember() async throws {
+        let directory = wiltedTemporaryDirectory("window-ledger-writers-seam")
+        let opening = base
+        await WiltedOffPeakWindowWriters.admit(
+            directory: directory, opening: opening, now: opening,
+            memberIDs: ["item-a", "item-b"], windowEndsAt: opening.addingTimeInterval(3_600)
+        )
+        await WiltedOffPeakWindowWriters.recordEpisode(
+            directory: directory, opening: opening, itemID: "item-a", title: "First episode",
+            startedAt: opening.addingTimeInterval(10), finishedAt: opening.addingTimeInterval(40),
+            outcome: .prepared, transcriptionSeconds: 22
+        )
+        await WiltedOffPeakWindowWriters.recordEpisode(
+            directory: directory, opening: opening, itemID: "item-b", title: "Second episode",
+            startedAt: opening.addingTimeInterval(45), finishedAt: opening.addingTimeInterval(80),
+            outcome: .prepared, transcriptionSeconds: 30
+        )
+
+        let ledger = WiltedWindowLedger(directory: directory)
+        let record = try XCTUnwrap(try ledger.current(opening: opening))
+        XCTAssertEqual(record.closedAt, opening.addingTimeInterval(80))
+        XCTAssertEqual(record.expectedMembers, ["item-a", "item-b"])
+        XCTAssertEqual(record.episodes.map(\.itemID).sorted(), ["item-a", "item-b"])
+    }
+
+    func testOldRecordsKeepTheirSealedMembershipUntilRetentionPrunesThem() throws {
+        let ledger = WiltedWindowLedger(directory: wiltedTemporaryDirectory("window-ledger-old-members"))
+        let old = base
+        _ = try ledger.open(
+            opening: old, now: old, expectedMemberIDs: ["item-a"],
+            windowEndsAt: old.addingTimeInterval(3_600)
+        )
+        try ledger.recordEpisode(
+            opening: old,
+            episode: .init(itemID: "item-a", title: "Old", finishedAt: old, outcome: .prepared),
+            now: old
+        )
+        // Fifteen days later, a new opening prunes the old record by retention.
+        let recent = old.addingTimeInterval(15 * 24 * 60 * 60)
+        _ = try ledger.open(opening: recent, now: recent)
+        XCTAssertEqual(try ledger.load().map(\.opening), [recent])
     }
 
     func testOldOrExcessRecordsArePrunedAndCorruptFileIsReplaced() throws {

@@ -29,7 +29,19 @@ final class WiltedRecentWindowsViewTests: XCTestCase {
     func testKnownReasonCodesShowPlainWordsAndUnknownCodesShowAsRecorded() {
         XCTAssertEqual(WiltedRecentWindowsPresentation.reasonLabel("not-admitted"), "Not accepted for this window")
         XCTAssertEqual(WiltedRecentWindowsPresentation.reasonLabel("closing"), "Wilted was quitting")
-        XCTAssertEqual(WiltedRecentWindowsPresentation.reasonLabel("workerTimedOut"), "workerTimedOut")
+        XCTAssertEqual(WiltedRecentWindowsPresentation.reasonLabel("held"), "Held in the queue")
+        XCTAssertEqual(WiltedRecentWindowsPresentation.reasonLabel("withdrawn"), "Removed from the queue")
+        XCTAssertEqual(WiltedRecentWindowsPresentation.reasonLabel("yielded"), "Paused while Wilted was open")
+        XCTAssertEqual(
+            WiltedRecentWindowsPresentation.reasonLabel("workerTimedOut"),
+            "Worker timed out",
+            "the known worker timeout shows plain, properly spaced words"
+        )
+        XCTAssertEqual(
+            WiltedRecentWindowsPresentation.reasonLabel("workerFailed:odd"),
+            "workerFailed:odd",
+            "an unknown code is shown exactly as recorded"
+        )
     }
 
     func testNineStoredWindowsPresentAsExactlyTheNewestSeven() {
@@ -130,7 +142,7 @@ final class WiltedRecentWindowsViewTests: XCTestCase {
         XCTAssertEqual(failedRow.title, "Failed episode")
         XCTAssertEqual(failedRow.outcomeLabel, "Failed")
         XCTAssertTrue(failedRow.isFailure)
-        XCTAssertEqual(failedRow.failureReason, "workerTimedOut")
+        XCTAssertEqual(failedRow.failureReason, "Worker timed out")
         XCTAssertNotNil(failedRow.timeLabel)
 
         let preparedRow = try XCTUnwrap(row.episodes.first { $0.id.contains("prepared-episode") })

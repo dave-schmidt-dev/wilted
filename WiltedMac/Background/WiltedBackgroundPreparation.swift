@@ -36,10 +36,30 @@ extension WiltedMacModel {
         let event = WiltedBackgroundHistory.Event(
             kind: .episode, title: episode.title, startedAt: now(), outcome: .running, afterQuit: true
         )
-        guard !session.shouldYield,
-              !hasDeferredPreparationWithdrawal(episode.id, sequence: sequence),
-              !automaticWorkIsHeld(episode.id),
-              await backgroundCandidateIsCurrent(candidate, store: store, at: now()) else {
+        // Each way a candidate does not run keeps its own typed reason, so the
+        // Recent windows list can say what actually happened.
+        guard !session.shouldYield else {
+            await recordBackgroundWindowOutcome(
+                candidate: candidate, startedAt: nil, finishedAt: now(),
+                outcome: .skipped, reason: "yielded"
+            )
+            return
+        }
+        guard !hasDeferredPreparationWithdrawal(episode.id, sequence: sequence) else {
+            await recordBackgroundWindowOutcome(
+                candidate: candidate, startedAt: nil, finishedAt: now(),
+                outcome: .skipped, reason: "withdrawn"
+            )
+            return
+        }
+        guard !automaticWorkIsHeld(episode.id) else {
+            await recordBackgroundWindowOutcome(
+                candidate: candidate, startedAt: nil, finishedAt: now(),
+                outcome: .skipped, reason: "held"
+            )
+            return
+        }
+        guard await backgroundCandidateIsCurrent(candidate, store: store, at: now()) else {
             await recordBackgroundWindowOutcome(
                 candidate: candidate, startedAt: nil, finishedAt: now(),
                 outcome: .skipped, reason: "not-current"

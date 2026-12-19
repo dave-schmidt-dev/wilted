@@ -89,11 +89,26 @@ struct WiltedWindowReadiness: Sendable {
         }
     }
 
-    /// Live progress, reported as each check starts and finishes.
+    /// Live progress, reported as each check starts and finishes. `sequence`
+    /// is the Tracker's monotone ordering token, so updates that reach the
+    /// main actor out of order can be applied newest-first; it is transport
+    /// metadata and takes no part in equality.
     struct Progress: Equatable, Sendable {
         let total: Int
         let completed: Int
         let running: [String]
+        let sequence: Int
+
+        init(total: Int, completed: Int, running: [String], sequence: Int = 0) {
+            self.total = total
+            self.completed = completed
+            self.running = running
+            self.sequence = sequence
+        }
+
+        static func == (lhs: Progress, rhs: Progress) -> Bool {
+            lhs.total == rhs.total && lhs.completed == rhs.completed && lhs.running == rhs.running
+        }
     }
 
     let checkTimeout: Duration
@@ -121,10 +136,10 @@ struct WiltedWindowReadiness: Sendable {
     ) async -> Result {
         let started = clock()
         let tracker = Tracker(total: checks.count, report: progress)
-        let limit = min(checkTimeout, totalTimeout)
         let results = await withTaskGroup(of: (Int, CheckResult).self) { group in
             for (index, check) in checks.enumerated() {
                 group.addTask {
+                    let limit = self.remainingBudget(from: started)
                     tracker.started(check.title)
                     let outcome = await self.race(check, limit: limit)
                     tracker.finished(check.title)
@@ -141,9 +156,24 @@ struct WiltedWindowReadiness: Sendable {
         return Result(binding: binding, startedAt: started, finishedAt: clock(), checks: results)
     }
 
+    /// The check's own time limit, capped by whatever is left of the run's
+    /// total budget measured from the shared start, so a probe that starts
+    /// late cannot extend the run past `totalTimeout`.
+    private func remainingBudget(from started: Date) -> Duration {
+        let elapsed = max(0, clock().timeIntervalSince(started))
+        let remaining = totalTimeout - Duration.seconds(elapsed)
+        return min(checkTimeout, max(remaining, .zero))
+    }
+
     /// The check races its own time limit. The loser is cancelled and
     /// abandoned, so a check that ignores cancellation cannot hold the run.
     private func race(_ check: Check, limit: Duration) async -> Outcome {
+        guard limit > .zero else {
+            return .failed(
+                "\(check.title) did not answer within 0 seconds.",
+                fix: "Check again from Settings > Preparing. If it keeps stalling, restart Wilted."
+            )
+        }
         let gate = OutcomeRace()
         let sleep = self.sleep
         return await withTaskCancellationHandler {
@@ -165,12 +195,19 @@ struct WiltedWindowReadiness: Sendable {
     }
 
     /// A digest of everything that changes what readiness means for a window.
-    static func configDigest(mode: Mode, settings: WiltedAutomationSettings, labeller: String? = nil) -> String {
+    /// The after-Quit preference is part of it, because it changes what the
+    /// helper check reports; flipping it must rerun the checks.
+    static func configDigest(
+        mode: Mode,
+        settings: WiltedAutomationSettings,
+        labeller: String? = nil,
+        afterQuitEnabled: Bool = false
+    ) -> String {
         let lines = [
             "mode=\(mode.rawValue)", "model=\(settings.transcriptionModel.rawValue)",
             "precision=\(settings.transcriptionPrecision.rawValue)",
             "transcript=\(settings.transcriptPolicy.rawValue)", "ads=\(settings.removeAds)",
-            "labeller=\(labeller ?? "")",
+            "labeller=\(labeller ?? "")", "afterQuit=\(afterQuitEnabled)",
         ]
         return SHA256.hash(data: Data(lines.joined(separator: "\n").utf8))
             .map { String(format: "%02x", $0) }.joined()
@@ -251,6 +288,7 @@ private final class Tracker: @unchecked Sendable {
     private let report: @Sendable (WiltedWindowReadiness.Progress) -> Void
     private var running: [String] = []
     private var completed = 0
+    private var sequence = 0
 
     init(total: Int, report: @escaping @Sendable (WiltedWindowReadiness.Progress) -> Void) {
         self.total = total
@@ -269,13 +307,18 @@ private final class Tracker: @unchecked Sendable {
         }
     }
 
-    /// Reports under the lock so updates reach the callback in order. The
+    /// Reports under the lock so updates reach the callback in order, each
+    /// carrying the next monotone sequence number, so two updates with the
+    /// same completed count can still be ordered by the receiver. The
     /// callback must be quick.
     private func update(_ change: () -> Void) {
         lock.lock()
         defer { lock.unlock() }
         change()
-        report(WiltedWindowReadiness.Progress(total: total, completed: completed, running: running))
+        sequence += 1
+        report(WiltedWindowReadiness.Progress(
+            total: total, completed: completed, running: running, sequence: sequence
+        ))
     }
 }
 
@@ -289,6 +332,8 @@ final class WiltedWindowReadinessProgress {
     private(set) var runningTitles: [String] = []
     private(set) var lastResult: WiltedWindowReadiness.Result?
 
+    private var lastSequence = 0
+
     var statusText: String? {
         isRunning ? "Checking readiness: \(completed) of \(total) done" : nil
     }
@@ -298,10 +343,15 @@ final class WiltedWindowReadinessProgress {
         self.total = total
         completed = 0
         runningTitles = []
+        lastSequence = 0
     }
 
+    /// Applies only updates at or after the newest sequence seen, so an update
+    /// with the same completed count that reaches the main actor out of order
+    /// never rolls a newer running list back.
     func apply(_ progress: WiltedWindowReadiness.Progress) {
-        guard isRunning, progress.completed >= completed else { return }
+        guard isRunning, progress.completed >= completed, progress.sequence >= lastSequence else { return }
+        lastSequence = progress.sequence
         completed = progress.completed
         runningTitles = progress.running
     }
@@ -313,12 +363,41 @@ final class WiltedWindowReadinessProgress {
     }
 }
 
-/// The newest results, kept so the other process and the opening can reuse a
-/// result that still matches. It never holds the lock while checks run.
+/// Manual results remain visible when Preparing reopens. Scheduled results
+/// can be reused by both processes; a short locked claim prevents duplicate
+/// app/helper probes without holding the lock while checks run.
 struct WiltedWindowReadinessStore: Sendable {
     static let fileName = "off-peak-readiness.json"
     static let maximumResults = 8
     private let file: WiltedLockedFile
+
+    enum ResultSource: String, Codable, Equatable, Sendable {
+        case scheduled
+        case manual
+        case legacy
+    }
+
+    enum Claim: Sendable {
+        case stored(WiltedWindowReadiness.Result)
+        case claimed
+        case inProgress
+    }
+
+    private struct StoredResult: Codable, Sendable {
+        let result: WiltedWindowReadiness.Result
+        let source: ResultSource
+    }
+
+    private struct RunClaim: Codable, Equatable, Sendable {
+        let binding: WiltedWindowReadiness.Binding
+        let owner: String
+        let expiresAt: Date
+    }
+
+    private struct Snapshot: Codable, Sendable {
+        var results: [StoredResult] = []
+        var claims: [RunClaim] = []
+    }
 
     init(directory: URL) {
         file = WiltedLockedFile(
@@ -329,29 +408,110 @@ struct WiltedWindowReadinessStore: Sendable {
 
     func matching(_ binding: WiltedWindowReadiness.Binding) async throws -> WiltedWindowReadiness.Result? {
         try await file.perform { file in
-            try file.withLock { Self.read(file).first { $0.binding.matches(binding) } }
-        }
-    }
-
-    func save(_ result: WiltedWindowReadiness.Result) async throws {
-        try await file.perform { file in
             try file.withLock {
-                var results = Self.read(file).filter { !$0.binding.matches(result.binding) }
-                results.insert(result, at: 0)
-                results = Array(results.prefix(Self.maximumResults))
-                let encoder = JSONEncoder()
-                encoder.outputFormatting = [.sortedKeys]
-                try file.write(try encoder.encode(results))
+                Self.read(file).results
+                    .filter { $0.result.binding.matches(binding) }
+                    .max { lhs, rhs in
+                        if lhs.result.startedAt != rhs.result.startedAt {
+                            return lhs.result.startedAt < rhs.result.startedAt
+                        }
+                        return lhs.result.finishedAt < rhs.result.finishedAt
+                    }?.result
             }
         }
     }
 
-    /// A damaged file reads as empty and the next save replaces it.
-    private static func read(_ file: WiltedLockedFile) -> [WiltedWindowReadiness.Result] {
-        guard let data = try? file.read(),
-              let results = try? JSONDecoder().decode([WiltedWindowReadiness.Result].self, from: data)
-        else { return [] }
-        return results
+    func claim(
+        _ binding: WiltedWindowReadiness.Binding,
+        owner: String,
+        now: Date,
+        lease: TimeInterval
+    ) async throws -> Claim {
+        try await file.perform { file in
+            try file.withLock {
+                var snapshot = Self.read(file)
+                let matching = snapshot.results.filter { $0.result.binding.matches(binding) }
+                let manualStartedAt = matching
+                    .filter { $0.source == .manual }
+                    .map(\.result.startedAt)
+                    .max()
+                let stored = matching
+                    .filter { $0.source == .scheduled }
+                    .map(\.result)
+                    .filter { result in
+                        guard let manualStartedAt else { return true }
+                        return result.startedAt > manualStartedAt
+                    }
+                    .max { $0.startedAt < $1.startedAt }
+                if let stored {
+                    return .stored(stored)
+                }
+                let oldCount = snapshot.claims.count
+                snapshot.claims.removeAll { $0.expiresAt <= now }
+                if snapshot.claims.contains(where: { $0.binding.matches(binding) }) {
+                    if oldCount != snapshot.claims.count { try Self.write(snapshot, to: file) }
+                    return .inProgress
+                }
+                snapshot.claims.append(RunClaim(
+                    binding: binding,
+                    owner: owner,
+                    expiresAt: now.addingTimeInterval(lease)
+                ))
+                try Self.write(snapshot, to: file)
+                return .claimed
+            }
+        }
+    }
+
+    func save(
+        _ result: WiltedWindowReadiness.Result,
+        source: ResultSource = .scheduled,
+        releasing owner: String? = nil
+    ) async throws {
+        try await file.perform { file in
+            try file.withLock {
+                var snapshot = Self.read(file)
+                snapshot.results.removeAll {
+                    guard $0.result.binding.matches(result.binding) else { return false }
+                    if $0.source == source { return true }
+                    return source == .manual && $0.source == .scheduled
+                        && $0.result.startedAt <= result.startedAt
+                }
+                snapshot.results.insert(StoredResult(result: result, source: source), at: 0)
+                snapshot.results = Array(snapshot.results.prefix(Self.maximumResults))
+                if let owner { snapshot.claims.removeAll { $0.owner == owner } }
+                try Self.write(snapshot, to: file)
+            }
+        }
+    }
+
+    func release(owner: String) async {
+        _ = try? await file.perform { file in
+            try file.withLock {
+                var snapshot = Self.read(file)
+                let oldCount = snapshot.claims.count
+                snapshot.claims.removeAll { $0.owner == owner }
+                if oldCount != snapshot.claims.count { try Self.write(snapshot, to: file) }
+            }
+        }
+    }
+
+    /// A damaged file reads as empty; older arrays remain visible as results
+    /// but are never treated as a fresh scheduled probe.
+    private static func read(_ file: WiltedLockedFile) -> Snapshot {
+        guard let data = try? file.read() else { return Snapshot() }
+        let decoder = JSONDecoder()
+        if let snapshot = try? decoder.decode(Snapshot.self, from: data) { return snapshot }
+        if let oldResults = try? decoder.decode([WiltedWindowReadiness.Result].self, from: data) {
+            return Snapshot(results: oldResults.map { StoredResult(result: $0, source: .legacy) })
+        }
+        return Snapshot()
+    }
+
+    private static func write(_ snapshot: Snapshot, to file: WiltedLockedFile) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        try file.write(try encoder.encode(snapshot))
     }
 }
 
@@ -362,6 +522,9 @@ struct WiltedWindowReadinessStore: Sendable {
 final class WiltedWindowReadinessCoordinator {
     typealias Mode = WiltedWindowReadiness.Mode
     typealias CheckFactory = @MainActor (Mode, WiltedAutomationSettings) -> [WiltedWindowReadiness.Check]
+    private static let claimLease: TimeInterval = 100
+    private static let claimWaitLimit: Duration = .seconds(120)
+    private static let claimPollInterval: Duration = .milliseconds(50)
 
     let progress = WiltedWindowReadinessProgress()
     private let directory: URL
@@ -370,7 +533,10 @@ final class WiltedWindowReadinessCoordinator {
     private let makeChecks: CheckFactory
     private let modeFor: @MainActor (WiltedAutomationSettings) -> Mode
     private let digestFor: @MainActor (Mode, WiltedAutomationSettings) -> String
-    private var flights: [String: Task<WiltedWindowReadiness.Result?, Never>] = [:]
+    /// Posts the one-per-failure alert for scheduled checks in either process.
+    let notifier: WiltedReadinessNotifier?
+    private var scheduledFlights: [String: Task<WiltedWindowReadiness.Result?, Never>] = [:]
+    private var manualFlights: [String: Task<WiltedWindowReadiness.Result?, Never>] = [:]
 
     init(
         directory: URL,
@@ -379,7 +545,8 @@ final class WiltedWindowReadinessCoordinator {
         mode: @escaping @MainActor (WiltedAutomationSettings) -> Mode = { _ in .local },
         digest: @escaping @MainActor (Mode, WiltedAutomationSettings) -> String = {
             WiltedWindowReadiness.configDigest(mode: $0, settings: $1)
-        }
+        },
+        notifier: WiltedReadinessNotifier? = nil
     ) {
         self.directory = directory
         self.engine = engine
@@ -387,6 +554,7 @@ final class WiltedWindowReadinessCoordinator {
         self.makeChecks = makeChecks
         self.modeFor = mode
         self.digestFor = digest
+        self.notifier = notifier
     }
 
     func binding(opening: Date, settings: WiltedAutomationSettings) -> WiltedWindowReadiness.Binding {
@@ -395,11 +563,33 @@ final class WiltedWindowReadinessCoordinator {
     }
 
     /// The pre-window run. A matching stored result is kept, so the app and
-    /// the helper do not both run it. Nil means the run was cancelled.
+    /// the helper do not both run it, and the scheduled alert is decided
+    /// from whichever result the schedule used. Nil means the run was
+    /// cancelled.
     func runBeforeWindow(
         opening: Date, settings: WiltedAutomationSettings, now: Date
     ) async -> WiltedWindowReadiness.Result? {
-        await resolve(binding(opening: opening, settings: settings), settings: settings)
+        let result = await resolve(binding(opening: opening, settings: settings), settings: settings)
+        if let result { await notifier?.scheduledCheckDidFinish(result) }
+        return result
+    }
+
+    /// Check now always reruns the probes and saves the result for Settings to
+    /// restore. It never posts, and scheduled checks do not reuse manual runs.
+    func refreshNow(
+        opening: Date, settings: WiltedAutomationSettings
+    ) async -> WiltedWindowReadiness.Result? {
+        let binding = binding(opening: opening, settings: settings)
+        if let running = manualFlights[binding.key] { return await running.value }
+        return await startFlight(binding, settings: settings, source: .manual, owner: nil)
+    }
+
+    /// The newest stored result that still matches this opening, mode and
+    /// configuration, so the Preparing page restores it on reopen.
+    func storedResult(
+        opening: Date, settings: WiltedAutomationSettings
+    ) async -> WiltedWindowReadiness.Result? {
+        try? await store.matching(binding(opening: opening, settings: settings))
     }
 
     /// At the opening: reuse the stored result only when it matches this
@@ -423,31 +613,69 @@ final class WiltedWindowReadinessCoordinator {
         } catch {
             WiltedWindowLedger.logger.error("window readiness attach failed")
         }
+        // A check missed until the opening still alerts: the schedule asked
+        // for this run, not the reader's hand.
+        await notifier?.scheduledCheckDidFinish(result)
         return result
     }
 
     /// Cancels any running check. A cancelled run stores nothing.
     func cancelAll() {
-        flights.values.forEach { $0.cancel() }
+        scheduledFlights.values.forEach { $0.cancel() }
+        manualFlights.values.forEach { $0.cancel() }
     }
 
     private func resolve(
         _ binding: WiltedWindowReadiness.Binding, settings: WiltedAutomationSettings
     ) async -> WiltedWindowReadiness.Result? {
-        if let stored = try? await store.matching(binding) { return stored }
-        if let running = flights[binding.key] { return await running.value }
+        if let running = scheduledFlights[binding.key] { return await running.value }
+        let owner = UUID().uuidString
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: Self.claimWaitLimit)
+        while clock.now < deadline {
+            guard !Task.isCancelled else { return nil }
+            do {
+                switch try await store.claim(binding, owner: owner, now: Date(), lease: Self.claimLease) {
+                case let .stored(result):
+                    return result
+                case .claimed:
+                    return await startFlight(binding, settings: settings, source: .scheduled, owner: owner)
+                case .inProgress:
+                    try await Task.sleep(for: Self.claimPollInterval)
+                }
+            } catch is CancellationError {
+                return nil
+            } catch {
+                WiltedWindowLedger.logger.error("window readiness claim failed")
+                return nil
+            }
+        }
+        WiltedWindowLedger.logger.error("window readiness claim timed out")
+        return nil
+    }
+
+    /// One run for one binding and source. Manual results are saved for Settings
+    /// to restore, but scheduled checks never reuse them.
+    private func startFlight(
+        _ binding: WiltedWindowReadiness.Binding,
+        settings: WiltedAutomationSettings,
+        source: WiltedWindowReadinessStore.ResultSource,
+        owner: String?
+    ) async -> WiltedWindowReadiness.Result? {
         let task = Task { @MainActor [self] () -> WiltedWindowReadiness.Result? in
             let progress = self.progress
-            let checks = makeChecks(binding.mode, settings)
+            let checks = self.makeChecks(binding.mode, settings)
             progress.begin(total: checks.count)
-            let result = await engine.run(checks, binding: binding) { update in
+            let result = await self.engine.run(checks, binding: binding) { update in
                 Task { @MainActor in progress.apply(update) }
             }
             guard !Task.isCancelled else {
                 progress.finish(nil)
+                if let owner { await self.store.release(owner: owner) }
                 return nil
             }
-            do { try await store.save(result) } catch {
+            do { try await self.store.save(result, source: source, releasing: owner) } catch {
+                if let owner { await self.store.release(owner: owner) }
                 WiltedWindowLedger.logger.error("window readiness save failed")
             }
             progress.finish(result)
@@ -457,9 +685,19 @@ final class WiltedWindowReadinessCoordinator {
             )
             return result
         }
-        flights[binding.key] = task
+        switch source {
+        case .scheduled, .legacy:
+            scheduledFlights[binding.key] = task
+        case .manual:
+            manualFlights[binding.key] = task
+        }
         let result = await task.value
-        flights[binding.key] = nil
+        switch source {
+        case .scheduled, .legacy:
+            scheduledFlights[binding.key] = nil
+        case .manual:
+            manualFlights[binding.key] = nil
+        }
         return result
     }
 }

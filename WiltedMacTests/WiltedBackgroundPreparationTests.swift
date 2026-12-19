@@ -433,6 +433,81 @@ final class WiltedBackgroundPreparationTests: XCTestCase {
         XCTAssertEqual(preparedInvocationCount, 0)
     }
 
+    func testSkippedWindowOutcomesDistinguishYieldedWithdrawalHeldAndNotCurrent() async throws {
+        let yielded = try await recordedSkipReason(
+            makeSession: { WiltedBackgroundSession(directory: $0, enabled: { false }) },
+            mutate: { _, _ in }
+        )
+        XCTAssertEqual(yielded?.outcome, .skipped)
+        XCTAssertEqual(yielded?.failureReason, "yielded")
+
+        let withdrawn = try await recordedSkipReason(
+            makeSession: { WiltedBackgroundSession(directory: $0, enabled: { true }) },
+            mutate: { model, candidate in
+                model.setDeferredPreparationWithdrawal(
+                    candidate.episode.id, sequence: candidate.ticket.requestSequence, pending: true
+                )
+            }
+        )
+        XCTAssertEqual(withdrawn?.outcome, .skipped)
+        XCTAssertEqual(withdrawn?.failureReason, "withdrawn")
+
+        let held = try await recordedSkipReason(
+            makeSession: { WiltedBackgroundSession(directory: $0, enabled: { true }) },
+            mutate: { model, candidate in
+                model.possibleDuplicateHeldIDs = [candidate.episode.id]
+            }
+        )
+        XCTAssertEqual(held?.outcome, .skipped)
+        XCTAssertEqual(held?.failureReason, "held")
+
+        let notCurrent = try await recordedSkipReason(
+            makeSession: { WiltedBackgroundSession(directory: $0, enabled: { true }) },
+            mutate: { model, _ in
+                let current = model.automationSettings
+                model.setAutomationSettings(WiltedAutomationSettings(
+                    refreshPolicy: current.refreshPolicy, downloadPolicy: current.downloadPolicy,
+                    processingPolicy: .manual, transcriptPolicy: current.transcriptPolicy,
+                    removeAds: current.removeAds
+                ))
+            }
+        )
+        XCTAssertEqual(notCurrent?.outcome, .skipped)
+        XCTAssertEqual(notCurrent?.failureReason, "not-current")
+    }
+
+    /// Runs one admitted candidate directly and returns the window-record
+    /// episode its skip path wrote, so each reason stays distinguishable.
+    private func recordedSkipReason(
+        makeSession: (URL) -> WiltedBackgroundSession,
+        mutate: (WiltedMacModel, WiltedBackgroundPreparationCandidate) -> Void
+    ) async throws -> WiltedWindowRecord.Episode? {
+        let fixture = try await makeFixture(labellerOutcome: .empty)
+        addTeardownBlock { [model = fixture.model] in await model.close() }
+        guard case let .offPeak(window) = fixture.processing else {
+            XCTFail("Expected the saved Off-peak policy")
+            return nil
+        }
+        let admitting = WiltedBackgroundSession(directory: fixture.directory, enabled: { true })
+        let candidates = try await fixture.model.savedOffPeakPreparationCandidates(
+            in: fixture.store, opening: fixture.now, window: window,
+            session: admitting, now: fixture.now, members: nil
+        )
+        guard let candidate = candidates.first else {
+            XCTFail("the fixture must admit one candidate")
+            return nil
+        }
+        mutate(fixture.model, candidate)
+        let session = makeSession(fixture.directory)
+        try await fixture.model.runBackgroundPreparation(
+            candidate,
+            pipeline: try XCTUnwrap(fixture.model.podcastPreparationPipeline),
+            store: fixture.store, session: session, now: { fixture.now }
+        )
+        let record = try WiltedWindowLedger(directory: fixture.directory).current(opening: fixture.now)
+        return record?.episodes.first { $0.itemID == fixture.episodeID.rawValue }
+    }
+
     private func correctionSenderFactory(
         for sender: any LabellerSending
     ) -> PodcastTranscriptCorrectionSenderFactory {

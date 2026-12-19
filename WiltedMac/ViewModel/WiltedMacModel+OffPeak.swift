@@ -136,7 +136,8 @@ extension WiltedMacModel {
         if let members = batch.members {
             await WiltedOffPeakWindowWriters.admit(
                 directory: directory, opening: opening, now: now(),
-                memberIDs: members.map(\.episodeID)
+                memberIDs: members.map(\.episodeID),
+                windowEndsAt: WiltedOffPeakWindowWriters.windowEnd(opening: opening, window: window)
             )
             // Reopening after an empty check has no work and no new history.
             guard !members.isEmpty else { return }
@@ -158,7 +159,8 @@ extension WiltedMacModel {
             }) else { return }
             await WiltedOffPeakWindowWriters.admit(
                 directory: directory, opening: opening, now: sealedAt,
-                memberIDs: members.map(\.episodeID)
+                memberIDs: members.map(\.episodeID),
+                windowEndsAt: WiltedOffPeakWindowWriters.windowEnd(opening: opening, window: window)
             )
             if members.isEmpty {
                 try recordEmptyOffPeakOpening(opening, afterQuit: session != nil)

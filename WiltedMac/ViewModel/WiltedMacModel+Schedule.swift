@@ -70,6 +70,14 @@ final class WiltedMacScheduleController {
         injectedReadiness?.progress ?? productionReadiness?.progress
     }
 
+    /// The coordinator behind the Preparing page's Next window card. Check
+    /// now and the restored stored result share the scheduled checks' one
+    /// engine, live progress and alert opt-in; nil where no probe may run.
+    var preparingReadiness: WiltedWindowReadinessCoordinator? {
+        guard let model else { return nil }
+        return readiness(for: model)
+    }
+
     var pendingOpeningForTesting: Date? { pendingOpening }
 
     func start() {
@@ -248,7 +256,9 @@ extension WiltedMacModel {
 // MARK: - Production readiness wiring
 
 extension WiltedWindowReadinessCoordinator {
-    /// The live coordinator for the app and the after-Quit helper. Cloud
+    /// The live coordinator for the app and the after-Quit helper. Both
+    /// processes deliver the scheduled failure alert through the notifier;
+    /// only the app's Preparing toggle ever asks for permission. Cloud
     /// checks join `WiltedWindowReadiness.checks(for:probes:cloud:)` in 4.2.
     static func production(
         directory: URL, preferences: UserDefaults, assets: WiltedManagedAssets? = nil
@@ -264,9 +274,11 @@ extension WiltedWindowReadinessCoordinator {
             },
             digest: { mode, settings in
                 WiltedWindowReadiness.configDigest(
-                    mode: mode, settings: settings, labeller: labeller.provider.rawValue
+                    mode: mode, settings: settings, labeller: labeller.provider.rawValue,
+                    afterQuitEnabled: WiltedBackgroundService.isEnabled(preferences: preferences)
                 )
-            }
+            },
+            notifier: WiltedReadinessNotifier(directory: directory)
         )
     }
 }

@@ -43,16 +43,27 @@ struct WiltedWindowRecord: Codable, Equatable, Sendable {
     var transcriptionMode: TranscriptionMode
     var readinessSummary: String?
     var episodes: [Episode]
+    /// The sealed membership of the opening, persisted so any writer -- another
+    /// process, a relaunched writer or a late callback -- can close the record
+    /// when the last distinct member reports a terminal outcome. `nil` means
+    /// the membership is unknown and the window never closes on its own.
+    var expectedMembers: [String]?
+    /// The accurate end of the opening's saved Off-peak window, when it could
+    /// be confirmed against the schedule. Used to retire unfinished records.
+    var windowEndsAt: Date?
 
     init(
         opening: Date, closedAt: Date? = nil, transcriptionMode: TranscriptionMode = .local,
-        readinessSummary: String? = nil, episodes: [Episode] = []
+        readinessSummary: String? = nil, episodes: [Episode] = [],
+        expectedMembers: [String]? = nil, windowEndsAt: Date? = nil
     ) {
         self.opening = opening
         self.closedAt = closedAt
         self.transcriptionMode = transcriptionMode
         self.readinessSummary = readinessSummary
         self.episodes = episodes
+        self.expectedMembers = expectedMembers
+        self.windowEndsAt = windowEndsAt
     }
 }
 
@@ -75,6 +86,11 @@ struct WiltedWindowLedger: Sendable {
     static let maximumTitleCharacters = 200
     static let maximumFailureReasonCharacters = 120
     static let maximumReadinessSummaryCharacters = 512
+    static let maximumEpisodes = 4_096
+    static let maximumExpectedMembers = 4_096
+    /// Leave room under the existing file cap for the window metadata and
+    /// at least the latest reported episode, even at maximum membership.
+    private static let maximumExpectedMembersBytes = 192 * 1024
     static let logger = Logger(subsystem: "com.zerodelta.wilted.mac", category: "Window")
 
     let directory: URL
@@ -94,30 +110,41 @@ struct WiltedWindowLedger: Sendable {
         try await file.perform { _ in try operation(self) }
     }
 
-    /// Creates or resumes the record for one opening.
+    /// Creates or resumes the record for one opening. A genuine opening also
+    /// retires older unfinished sealed windows (see `reconcile`).
     @discardableResult
     func open(
         opening: Date,
         now: Date = Date(),
         transcriptionMode: TranscriptionMode = .local,
-        readinessSummary: String? = nil
+        readinessSummary: String? = nil,
+        expectedMemberIDs: [String]? = nil,
+        windowEndsAt: Date? = nil
     ) throws -> Record {
-        guard Self.isFinite(opening), Self.isFinite(now) else {
+        guard Self.isFinite(opening), Self.isFinite(now),
+              windowEndsAt.map(Self.isFinite) ?? true else {
             throw LedgerError.invalidRecord
         }
         let summary = readinessSummary.flatMap(Self.sanitizedSummary)
+        let expected = try expectedMemberIDs.map(Self.validatedMembers)
         let result = try file.withLock { () -> (Record, Bool) in
             var records = try readRecordsForUpdate()
+            // A future readiness check is not a genuine opening and cannot
+            // supersede an unfinished record.
+            _ = Self.reconcile(&records, now: now, currentOpening: opening <= now ? opening : nil)
             if let index = records.firstIndex(where: { Self.sameOpening($0.opening, opening) }) {
                 records[index].transcriptionMode = transcriptionMode
                 if let summary { records[index].readinessSummary = summary }
+                if let expected { records[index].expectedMembers = expected }
+                if let windowEndsAt { records[index].windowEndsAt = windowEndsAt }
                 let record = records[index]
                 try persist(&records, now: now)
                 return (record, false)
             }
             let record = Record(
                 opening: opening, closedAt: nil, transcriptionMode: transcriptionMode,
-                readinessSummary: summary, episodes: []
+                readinessSummary: summary, episodes: [],
+                expectedMembers: expected, windowEndsAt: windowEndsAt
             )
             records.append(record)
             try persist(&records, now: now)
@@ -135,15 +162,16 @@ struct WiltedWindowLedger: Sendable {
         return result.0
     }
 
-    /// Adds or updates one episode's terminal outcome, optionally closing the
-    /// window in the same atomic write once every expected item is present.
+    /// Adds or updates one episode's terminal outcome. Once the record's own
+    /// persisted sealed membership is fully present, the window closes in the
+    /// same atomic write, whichever process wrote the last member.
     @discardableResult
     func recordEpisode(
         opening: Date,
         episode: Episode,
         now: Date = Date(),
-        closeWhenAllPresent: [String]? = nil,
-        closeAt: Date? = nil
+        closeAt: Date? = nil,
+        sealedBatchLedger: WiltedOffPeakLedger? = nil
     ) throws -> Record {
         let sanitized = try Self.sanitized(episode)
         guard Self.isFinite(opening), Self.isFinite(now),
@@ -152,6 +180,12 @@ struct WiltedWindowLedger: Sendable {
         }
         let result = try file.withLock { () -> (Record, Bool) in
             var records = try readRecordsForUpdate()
+            _ = Self.restoreSealedMembership(
+                from: sealedBatchLedger, opening: opening, records: &records
+            )
+            // Every outcome write is also a safe anchor to retire windows that
+            // are reliably past their recorded end.
+            _ = Self.reconcile(&records, now: now, currentOpening: nil)
             let index: Int
             if let existing = records.firstIndex(where: { Self.sameOpening($0.opening, opening) }) {
                 index = existing
@@ -167,7 +201,7 @@ struct WiltedWindowLedger: Sendable {
                 records[index].episodes.append(sanitized)
             }
             var closedNow = false
-            if records[index].closedAt == nil, let expected = closeWhenAllPresent {
+            if records[index].closedAt == nil, let expected = records[index].expectedMembers {
                 let present = Set(records[index].episodes.map(\.itemID))
                 if expected.allSatisfy(present.contains) {
                     records[index].closedAt = closeAt ?? now
@@ -211,23 +245,34 @@ struct WiltedWindowLedger: Sendable {
         return record
     }
 
-    /// Closes only when the record exists, is still open, and every expected
-    /// item has a terminal episode.
+    /// Closes only when the record exists, is still open, has a persisted
+    /// sealed membership, and every sealed member has a terminal episode.
     @discardableResult
     func closeIfComplete(
         opening: Date,
-        expectedItemIDs: [String],
-        at date: Date = Date()
+        at date: Date = Date(),
+        sealedBatchLedger: WiltedOffPeakLedger? = nil
     ) throws -> Record? {
         guard Self.isFinite(opening), Self.isFinite(date) else {
             throw LedgerError.invalidRecord
         }
         let result = try file.withLock { () -> (Record?, Bool) in
             var records = try readRecordsForUpdate()
+            let restored = Self.restoreSealedMembership(
+                from: sealedBatchLedger, opening: opening, records: &records
+            )
+            let reconciled = Self.reconcile(&records, now: date, currentOpening: nil)
             guard let index = records.firstIndex(where: { Self.sameOpening($0.opening, opening) }),
-                  records[index].closedAt == nil else { return (nil, false) }
+                  records[index].closedAt == nil,
+                  let expected = records[index].expectedMembers else {
+                if restored || reconciled { try persist(&records, now: date) }
+                return (nil, false)
+            }
             let present = Set(records[index].episodes.map(\.itemID))
-            guard expectedItemIDs.allSatisfy(present.contains) else { return (nil, false) }
+            guard expected.allSatisfy(present.contains) else {
+                if restored || reconciled { try persist(&records, now: date) }
+                return (nil, false)
+            }
             records[index].closedAt = date
             let record = records[index]
             try persist(&records, now: date)
@@ -237,6 +282,112 @@ struct WiltedWindowLedger: Sendable {
             logClosed(opening: opening, at: date, episodes: record.episodes.count)
         }
         return result.0
+    }
+
+    /// Retires unfinished sealed windows that can no longer run: those left
+    /// behind by a newer genuine opening, and those reliably past their
+    /// recorded window end. Members that never started get a typed skipped
+    /// outcome and the missing rows are closed at the accurate window end when
+    /// it is known. Recorded results are never rewritten, no preparation is
+    /// fabricated, no work is replayed, and the still-current opening -- whose
+    /// transfers may be active -- is never touched.
+    private static func reconcile(
+        _ records: inout [Record], now: Date, currentOpening: Date?
+    ) -> Bool {
+        var changed = false
+        for index in records.indices {
+            let record = records[index]
+            guard record.closedAt == nil, let expected = record.expectedMembers else { continue }
+            if let currentOpening, sameOpening(record.opening, currentOpening) { continue }
+            let superseded = currentOpening.map { record.opening < $0 } ?? false
+            let expired = record.windowEndsAt.map { now >= $0 } ?? false
+            guard superseded || expired else { continue }
+            let present = Set(record.episodes.map(\.itemID))
+            let closedAt = record.windowEndsAt.map { min($0, now) } ?? now
+            for memberID in expected where !present.contains(memberID) {
+                guard records[index].episodes.count < maximumEpisodes else { break }
+                records[index].episodes.append(Episode(
+                    itemID: memberID, title: "", startedAt: nil, finishedAt: closedAt,
+                    outcome: .skipped, failureReason: "not-started"
+                ))
+            }
+            records[index].closedAt = closedAt
+            changed = true
+        }
+        return changed
+    }
+
+    /// Restores a missing seal from the immutable batch while this ledger
+    /// already holds the shared flock, preserving the existing record details.
+    private static func restoreSealedMembership(
+        from batchLedger: WiltedOffPeakLedger?, opening: Date, records: inout [Record]
+    ) -> Bool {
+        guard let batchLedger else { return false }
+        do {
+            guard let sealed = try batchLedger.sealedBatchWhileLocked(for: opening),
+                  sealed.opening == opening, let members = sealed.members else { return false }
+            let expected = try validatedMembers(members.map(\.episodeID))
+            let windowEndsAt = WiltedOffPeakWindowWriters.windowEnd(
+                opening: opening, window: sealed.window
+            )
+            if let index = records.firstIndex(where: { sameOpening($0.opening, opening) }) {
+                guard records[index].closedAt == nil else { return false }
+                var changed = false
+                if let stored = records[index].expectedMembers {
+                    guard stored == expected else { return false }
+                } else {
+                    records[index].expectedMembers = expected
+                    changed = true
+                }
+                if records[index].windowEndsAt == nil, let windowEndsAt {
+                    records[index].windowEndsAt = windowEndsAt
+                    changed = true
+                }
+                return changed
+            } else {
+                records.append(Record(
+                    opening: opening, expectedMembers: expected, windowEndsAt: windowEndsAt
+                ))
+            }
+            return true
+        } catch {
+            logger.error("sealed batch membership recovery failed")
+            return false
+        }
+    }
+
+    /// Returns the bounded, validated sealed membership in caller order.
+    private static func validatedMembers(_ memberIDs: [String]) throws -> [String] {
+        guard memberIDs.count <= maximumExpectedMembers else { throw LedgerError.invalidRecord }
+        var unique: [String] = []
+        var seen = Set<String>()
+        for memberID in memberIDs {
+            guard validMemberID(memberID) else { throw LedgerError.invalidRecord }
+            if seen.insert(memberID).inserted { unique.append(memberID) }
+        }
+        guard memberPayloadIsBounded(unique) else { throw LedgerError.invalidRecord }
+        return unique
+    }
+
+    private static func validMemberIDs(_ memberIDs: [String]) -> Bool {
+        guard memberIDs.count <= maximumExpectedMembers, memberPayloadIsBounded(memberIDs) else { return false }
+        var seen = Set<String>()
+        return memberIDs.allSatisfy { validMemberID($0) && seen.insert($0).inserted }
+    }
+
+    private static func memberPayloadIsBounded(_ memberIDs: [String]) -> Bool {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(memberIDs) else { return false }
+        return data.count <= maximumExpectedMembersBytes
+    }
+
+    private static func validMemberID(_ memberID: String) -> Bool {
+        !memberID.isEmpty
+            && memberID.count <= maximumItemIDCharacters
+            && !memberID.unicodeScalars.contains(where: {
+                CharacterSet.controlCharacters.contains($0)
+            })
     }
 
     /// Returns the newest records first. A missing file is an empty history.
@@ -330,8 +481,10 @@ struct WiltedWindowLedger: Sendable {
     private static func valid(_ record: Record) -> Bool {
         guard isFinite(record.opening),
               record.closedAt.map(isFinite) ?? true,
+              record.windowEndsAt.map(isFinite) ?? true,
               (record.readinessSummary?.count ?? 0) <= maximumReadinessSummaryCharacters,
-              record.episodes.count <= 4_096 else { return false }
+              record.expectedMembers.map(validMemberIDs) ?? true,
+              record.episodes.count <= maximumEpisodes else { return false }
         var seen = Set<String>()
         for episode in record.episodes {
             guard !episode.itemID.isEmpty,
@@ -410,30 +563,26 @@ struct WiltedWindowLedger: Sendable {
     }
 }
 
-/// Coordinates the foreground and after-Quit writers into one window record,
-/// remembering the sealed member list so the last terminal outcome closes it.
+/// Coordinates the foreground and after-Quit writers into one window record.
+/// The sealed member list is persisted in the record itself, so the last
+/// terminal outcome closes the window from any process without shared state.
 @MainActor
 enum WiltedOffPeakWindowWriters {
-    private static var expectedMembers: [String: [String]] = [:]
-
-    private static func key(directory: URL, opening: Date) -> String {
-        "\(directory.standardizedFileURL.path)|\(opening.timeIntervalSinceReferenceDate)"
-    }
-
     static func admit(
         directory: URL,
         opening: Date,
         now: Date,
         memberIDs: [String],
+        windowEndsAt: Date? = nil,
         readinessSummary: String? = nil
     ) async {
-        expectedMembers[key(directory: directory, opening: opening)] = memberIDs
         let ledger = WiltedWindowLedger(directory: directory)
         do {
             _ = try await ledger.perform {
                 try $0.open(
                     opening: opening, now: now, transcriptionMode: .local,
-                    readinessSummary: readinessSummary
+                    readinessSummary: readinessSummary,
+                    expectedMemberIDs: memberIDs, windowEndsAt: windowEndsAt
                 )
             }
         } catch {
@@ -462,13 +611,13 @@ enum WiltedOffPeakWindowWriters {
             transcriptionSeconds: transcriptionSeconds,
             cloudExecutionSeconds: cloudExecutionSeconds, estimatedUSD: estimatedUSD
         )
-        let expected = expectedMembers[key(directory: directory, opening: opening)]
         let ledger = WiltedWindowLedger(directory: directory)
+        let batchLedger = WiltedOffPeakLedger(directory: directory)
         do {
             _ = try await ledger.perform {
                 try $0.recordEpisode(
-                    opening: opening, episode: episode, now: finishedAt,
-                    closeWhenAllPresent: expected, closeAt: finishedAt
+                    opening: opening, episode: episode, now: finishedAt, closeAt: finishedAt,
+                    sealedBatchLedger: batchLedger
                 )
             }
         } catch {
@@ -477,15 +626,53 @@ enum WiltedOffPeakWindowWriters {
     }
 
     static func closeIfComplete(directory: URL, opening: Date, at date: Date) async {
-        let key = key(directory: directory, opening: opening)
-        guard let expected = expectedMembers[key] else { return }
         let ledger = WiltedWindowLedger(directory: directory)
+        let batchLedger = WiltedOffPeakLedger(directory: directory)
         do {
             _ = try await ledger.perform {
-                try $0.closeIfComplete(opening: opening, expectedItemIDs: expected, at: date)
+                try $0.closeIfComplete(
+                    opening: opening, at: date, sealedBatchLedger: batchLedger
+                )
             }
         } catch {
             WiltedWindowLedger.logger.error("window record close failed")
         }
+    }
+
+    /// Returns the saved window's local closing instant using the scheduler's
+    /// calendar rules, including daylight-saving transitions.
+    nonisolated static func windowEnd(
+        opening: Date, window: WiltedAutomationOffPeakWindow, calendar: Calendar = .current
+    ) -> Date? {
+        let startMinute = window.start.hour * 60 + window.start.minute
+        let endMinute = window.end.hour * 60 + window.end.minute
+        let openingDay = calendar.startOfDay(for: opening)
+        let closingDay: Date
+        if endMinute < startMinute {
+            guard let nextDay = calendar.date(byAdding: .day, value: 1, to: openingDay) else { return nil }
+            closingDay = nextDay
+        } else {
+            closingDay = openingDay
+        }
+
+        var components = DateComponents()
+        components.hour = window.end.hour
+        components.minute = window.end.minute
+        components.second = 0
+        components.nanosecond = 0
+        let searchStart = closingDay.addingTimeInterval(-1)
+        guard let candidate = calendar.nextDate(
+            after: searchStart,
+            matching: components,
+            matchingPolicy: .nextTime,
+            repeatedTimePolicy: .first,
+            direction: .forward
+        ), calendar.isDate(candidate, inSameDayAs: closingDay) else { return nil }
+
+        guard WiltedOffPeakSchedule.currentOpening(for: window, at: candidate, calendar: calendar) != opening,
+              WiltedOffPeakSchedule.currentOpening(
+                for: window, at: candidate.addingTimeInterval(-1), calendar: calendar
+              ) == opening else { return nil }
+        return candidate
     }
 }

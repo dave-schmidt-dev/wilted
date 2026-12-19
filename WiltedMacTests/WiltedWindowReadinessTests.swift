@@ -97,6 +97,113 @@ final class WiltedWindowReadinessTests: XCTestCase {
         XCTAssertEqual(all.map(\.completed), all.map(\.completed).sorted(), "progress never moves backwards")
     }
 
+    func testEngineProgressCarriesMonotoneSequenceNumbers() async throws {
+        let updates = Log<Readiness.Progress>()
+        _ = await Readiness().run(
+            Readiness.checks(for: .local, probes: fakeProbes(CheckCounter())),
+            binding: makeBinding(mode: .local), progress: { updates.add($0) }
+        )
+
+        let sequences = updates.values.map(\.sequence)
+        XCTAssertEqual(sequences.first, 0, "the initial report carries sequence zero")
+        XCTAssertEqual(sequences, sequences.sorted(), "sequences are monotone")
+        XCTAssertEqual(Set(sequences).count, sequences.count, "no two updates share a sequence number")
+    }
+
+    func testProgressApplyKeepsTheNewestUpdateWhenEqualCountsArriveOutOfOrder() {
+        let progress = WiltedWindowReadinessProgress()
+        progress.begin(total: 2)
+        progress.apply(.init(total: 2, completed: 0, running: ["Second", "First"], sequence: 2))
+        progress.apply(.init(total: 2, completed: 0, running: ["First"], sequence: 1))
+
+        XCTAssertEqual(
+            progress.runningTitles, ["Second", "First"],
+            "an older update with the same completed count never rolls the running list back"
+        )
+
+        progress.apply(.init(total: 2, completed: 1, running: [], sequence: 3))
+        XCTAssertEqual(progress.completed, 1)
+        progress.apply(.init(total: 2, completed: 0, running: ["First"], sequence: 2))
+        XCTAssertEqual(progress.completed, 1, "a stale update never moves completed backwards")
+        progress.apply(.init(total: 2, completed: 0, running: ["First"], sequence: 4))
+        XCTAssertEqual(progress.completed, 1, "a newer update still cannot reduce the completed count")
+    }
+
+    func testACheckNeverGetsMoreThanTheTotalBudget() async throws {
+        let requested = Log<Duration>()
+        let stableClock = LateClock(
+            base: Date(timeIntervalSince1970: 1_800_000_000), offset: 0
+        )
+        let engine = Readiness(
+            checkTimeout: .seconds(100), totalTimeout: .seconds(90),
+            sleep: { duration in
+                requested.add(duration)
+                try await Task.sleep(for: .milliseconds(20))
+            },
+            clock: { stableClock.read() }
+        )
+        let hung = Readiness.Check(id: "hung", title: "Hung check") {
+            try? await Task.sleep(for: .seconds(30))
+            return .ready()
+        }
+
+        _ = await engine.run([hung], binding: makeBinding(mode: .local))
+
+        XCTAssertEqual(requested.values, [.seconds(90)], "the run's 90 s total caps each check")
+    }
+
+    func testALateProbeKeepsTheFractionalBudgetLeftFromTheSharedRunStart() async throws {
+        let requested = Log<Duration>()
+        let lateClock = LateClock(
+            base: Date(timeIntervalSince1970: 1_800_000_000), offset: 80.5
+        )
+        let engine = Readiness(
+            sleep: { duration in
+                requested.add(duration)
+                try await Task.sleep(for: .milliseconds(20))
+            },
+            clock: { lateClock.read() }
+        )
+        let hung = Readiness.Check(id: "hung", title: "Hung check") {
+            try? await Task.sleep(for: .seconds(30))
+            return .ready()
+        }
+
+        let result = await engine.run([hung], binding: makeBinding(mode: .local))
+
+        XCTAssertEqual(
+            requested.values, [.seconds(9.5)],
+            "a probe starting 80.5 s into the run keeps only the fractional budget left"
+        )
+        XCTAssertEqual(result.startedAt, lateClock.base, "the run's start is the shared clock reading")
+    }
+
+    func testAProbeStartingPastTheTotalBudgetFailsWithoutStartingIt() async throws {
+        let requested = Log<Duration>()
+        let started = Log<String>()
+        let lateClock = LateClock(
+            base: Date(timeIntervalSince1970: 1_800_000_000), offset: 120
+        )
+        let engine = Readiness(
+            sleep: { duration in
+                requested.add(duration)
+                try await Task.sleep(for: .milliseconds(20))
+            },
+            clock: { lateClock.read() }
+        )
+        let expired = Readiness.Check(id: "expired", title: "Expired check") {
+            started.add("ran")
+            return .ready()
+        }
+
+        let result = await engine.run([expired], binding: makeBinding(mode: .local))
+
+        XCTAssertTrue(requested.values.isEmpty, "an expired probe starts no timer")
+        XCTAssertTrue(started.values.isEmpty, "an expired check cannot win a zero-duration race")
+        XCTAssertEqual(result.checks.first?.status, .failed)
+        XCTAssertEqual(result.checks.first?.reason, "Expired check did not answer within 0 seconds.")
+    }
+
     func testStoredResultMatchesOnlyItsOpeningModeAndConfiguration() async throws {
         let store = WiltedWindowReadinessStore(directory: wiltedTemporaryDirectory("readiness-store"))
         let binding = makeBinding(mode: .local)
@@ -126,6 +233,18 @@ final class WiltedWindowReadinessTests: XCTestCase {
             mode: .local, settings: base.settingTranscriptionModel(.cohere2BQ4)
         ))
         XCTAssertNotEqual(digest, Readiness.configDigest(mode: .local, settings: base, labeller: "codexCLI"))
+    }
+
+    func testDigestBindsTheAfterQuitPreferenceBecauseItChangesTheHelperCheck() {
+        let base = makeSettings(window: nil)
+        let off = Readiness.configDigest(mode: .local, settings: base, afterQuitEnabled: false)
+
+        XCTAssertEqual(off, Readiness.configDigest(mode: .local, settings: base))
+        XCTAssertNotEqual(
+            off,
+            Readiness.configDigest(mode: .local, settings: base, afterQuitEnabled: true),
+            "flipping the after-Quit preference must invalidate a stored result"
+        )
     }
 
     func testOpeningReusesAMatchingResultAndAttachesItToTheWindowRecord() async throws {
@@ -471,6 +590,27 @@ private final class ReleaseGate: @unchecked Sendable {
 
     func wait() async { for await _ in stream {} }
     func release() { continuation.finish() }
+}
+
+/// A clock whose every call after the first is `offset` seconds later than
+/// the base, so a test can place a probe late in a run deterministically.
+private final class LateClock: @unchecked Sendable {
+    let base: Date
+    private let offset: TimeInterval
+    private let lock = NSLock()
+    private var calls = 0
+
+    init(base: Date, offset: TimeInterval) {
+        self.base = base
+        self.offset = offset
+    }
+
+    func read() -> Date {
+        lock.lock()
+        defer { lock.unlock() }
+        calls += 1
+        return calls == 1 ? base : base.addingTimeInterval(offset)
+    }
 }
 
 @MainActor

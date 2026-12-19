@@ -136,7 +136,9 @@ enum WiltedRecentWindowsPresentation {
         case "superseded": "Replaced by a newer request"
         case "ticket-unavailable": "Preparation request was missing"
         case "waiting-for-retry": "Will retry later"
+        case "workerTimedOut": "Worker timed out"
         case "withdrawn": "Removed from the queue"
+        case "yielded": "Paused while Wilted was open"
         default: code
         }
     }

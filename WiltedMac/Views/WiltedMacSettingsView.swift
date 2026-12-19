@@ -304,6 +304,7 @@ struct WiltedMacSettingsView: View {
             + "Low-priority processing gives other apps more CPU time starting with the next preparation. It leaves playback unchanged. "
             + "Run after quitting Wilted lets downloaded episodes and Daily reports follow their saved schedules while you’re logged in and this Mac is awake. Approve Wilted in Login Items if prompted. Recent activity stays here even when you turn the switch off. "
             + "Recent windows lists the last seven Off-peak openings; open one to see each episode's outcome, time, and failure reason. "
+            + "Wilted checks readiness 30 minutes before each Off-peak opening. Alerts are optional and reset after readiness recovers. "
             + "Level voices brings quiet and loud voices closer together, adds preparation time for new episodes, and lets you choose a different setting for each show. "
             + "Transcript source: Best available prefers a feed transcript and uses local speech-to-text if needed or for ad checks. "
             + "Always transcribe makes a local transcript timed to each episode's audio. "
@@ -341,6 +342,7 @@ struct WiltedMacSettingsView: View {
                     .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("wilted-automation-off-peak-explanation")
+                WiltedWindowReadinessView(model: model)
                 WiltedRecentWindowsView(model: model)
             }
 

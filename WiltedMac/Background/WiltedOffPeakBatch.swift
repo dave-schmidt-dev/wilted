@@ -130,6 +130,16 @@ struct WiltedOffPeakLedger: Sendable {
         throw LedgerError.lockUnavailable
     }
 
+    /// Reads a sealed batch while the caller holds the shared
+    /// `off-peak-batch.lock`. This deliberately does not acquire another lock.
+    func sealedBatchWhileLocked(for opening: Date, calendar: Calendar = .current) throws -> WiltedOffPeakBatch? {
+        guard opening.timeIntervalSinceReferenceDate.isFinite,
+              let record = try readRecord(calendar: calendar),
+              record.batch.opening == opening,
+              record.batch.members != nil else { return nil }
+        return record.batch
+    }
+
     /// Only a real alarm can retire a damaged day. A read or launch never
     /// changes the record, and recovery never replays uncertain work.
     func signalAtAlarm(
