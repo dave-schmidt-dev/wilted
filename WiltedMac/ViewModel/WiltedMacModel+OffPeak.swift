@@ -20,6 +20,30 @@ private enum WiltedOffPeakOpeningFlights {
     static var keys: Set<String> = []
 }
 
+/// Bound foreground/background episode identity for window outcome writes.
+struct WiltedOffPeakEpisodeRecord: Sendable {
+    let directory: URL
+    let opening: Date?
+    let itemID: String
+    let title: String
+
+    @MainActor
+    func finish(
+        _ outcome: WiltedWindowRecord.Outcome,
+        startedAt: Date? = nil,
+        reason: String? = nil,
+        finishedAt: Date,
+        transcriptionSeconds: Double? = nil
+    ) async {
+        guard let opening else { return }
+        await WiltedOffPeakWindowWriters.recordEpisode(
+            directory: directory, opening: opening, itemID: itemID, title: title,
+            startedAt: startedAt, finishedAt: finishedAt, outcome: outcome,
+            failureReason: reason, transcriptionSeconds: transcriptionSeconds
+        )
+    }
+}
+
 extension WiltedMacModel {
     private static let offPeakLog = Logger(subsystem: "com.zerodelta.wilted.mac", category: "OffPeak")
 
@@ -106,9 +130,14 @@ extension WiltedMacModel {
         guard let batch = try await ledger.perform({ try $0.current(window: window, now: readAt) }),
               batch.opening == opening, !isClosingTemporaryState, session?.shouldYield != true,
               openingIsCurrent(opening, window: window, at: now()) else { return }
+        let directory = libraryURL.deletingLastPathComponent()
 
         let candidates: [WiltedBackgroundPreparationCandidate]
         if let members = batch.members {
+            await WiltedOffPeakWindowWriters.admit(
+                directory: directory, opening: opening, now: now(),
+                memberIDs: members.map(\.episodeID)
+            )
             // Reopening after an empty check has no work and no new history.
             guard !members.isEmpty else { return }
             candidates = try await savedOffPeakPreparationCandidates(
@@ -127,6 +156,10 @@ extension WiltedMacModel {
             guard try await ledger.perform({
                 try $0.seal(opening: opening, window: window, members: members, now: sealedAt)
             }) else { return }
+            await WiltedOffPeakWindowWriters.admit(
+                directory: directory, opening: opening, now: sealedAt,
+                memberIDs: members.map(\.episodeID)
+            )
             if members.isEmpty {
                 try recordEmptyOffPeakOpening(opening, afterQuit: session != nil)
                 return
@@ -148,13 +181,23 @@ extension WiltedMacModel {
                     session: session, now: now
                 )
             }
+            await WiltedOffPeakWindowWriters.closeIfComplete(
+                directory: directory, opening: opening, at: now()
+            )
             return
         }
 
         for candidate in candidates {
             guard !isClosingTemporaryState,
                   openingIsCurrent(opening, window: window, at: now()) else { break }
-            if await automaticWorkIsHeldFresh(candidate.episode.id) { continue }
+            if await automaticWorkIsHeldFresh(candidate.episode.id) {
+                await Self.recordOffPeakWindowOutcome(
+                    directory: directory, opening: opening, itemID: candidate.episode.id,
+                    title: candidate.episode.title, startedAt: nil, finishedAt: now(),
+                    outcome: .skipped, reason: "held"
+                )
+                continue
+            }
             adoptAdmittedPreparation(sequence: candidate.ticket.requestSequence, for: candidate.episode.id)
             let episode = episodes.first(where: { $0.id == candidate.episode.id }) ?? candidate.episode
             let dispatch = WiltedOffPeakDispatchContext(
@@ -170,11 +213,19 @@ extension WiltedMacModel {
                     episode.id, leaveQueue: false, preservePreference: true
                 )
             } else {
+                await Self.recordOffPeakWindowOutcome(
+                    directory: directory, opening: opening, itemID: episode.id,
+                    title: episode.title, startedAt: nil, finishedAt: now(),
+                    outcome: .skipped, reason: "not-started"
+                )
                 preparationQueue.enter(WiltedMacWaitingPreparation(
                     id: episode.id, title: episode.title, source: episode.feedTitle
                 ))
             }
         }
+        await WiltedOffPeakWindowWriters.closeIfComplete(
+            directory: directory, opening: opening, at: now()
+        )
     }
 
     func openingIsCurrent(
@@ -203,6 +254,25 @@ extension WiltedMacModel {
             return false
         }
         return true
+    }
+
+    nonisolated static func recordOffPeakWindowOutcome(
+        directory: URL,
+        opening: Date?,
+        itemID: String,
+        title: String,
+        startedAt: Date?,
+        finishedAt: Date,
+        outcome: WiltedWindowRecord.Outcome,
+        reason: String? = nil,
+        transcriptionSeconds: Double? = nil
+    ) async {
+        guard let opening else { return }
+        await WiltedOffPeakWindowWriters.recordEpisode(
+            directory: directory, opening: opening, itemID: itemID, title: title,
+            startedAt: startedAt, finishedAt: finishedAt, outcome: outcome,
+            failureReason: reason, transcriptionSeconds: transcriptionSeconds
+        )
     }
 
     private func recordEmptyOffPeakOpening(_ opening: Date, afterQuit: Bool) throws {

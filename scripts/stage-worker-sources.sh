@@ -73,6 +73,7 @@ done
 worker_sources=(
   Producer/Workers/wilted_pipeline.py
   Producer/Workers/wilted_worker/__init__.py
+  Producer/Workers/wilted_worker/cloud_transcript.py
   Producer/Workers/wilted_worker/cohere_timing.py
   Producer/Workers/wilted_worker/constants.py
   Producer/Workers/wilted_worker/cue_timing.py

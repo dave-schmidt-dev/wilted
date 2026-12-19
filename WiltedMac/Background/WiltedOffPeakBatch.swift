@@ -139,8 +139,9 @@ struct WiltedOffPeakLedger: Sendable {
         afterQuit: Bool,
         calendar: Calendar = .current
     ) async throws -> WiltedOffPeakBatch? {
+        let batch: WiltedOffPeakBatch?
         do {
-            return try await perform { ledger in
+            batch = try await perform { ledger in
                 try ledger.signal(
                     opening: opening, window: window, now: now, calendar: calendar,
                     recoverForAlarmAfterQuit: afterQuit
@@ -152,6 +153,14 @@ struct WiltedOffPeakLedger: Sendable {
             }
             throw error
         }
+        if let batch {
+            // Batch admission also opens the matching window record for the
+            // after-Quit path; the batch lock is already released here.
+            _ = try? await WiltedWindowLedger(directory: directory).perform {
+                try $0.open(opening: batch.opening, now: now, transcriptionMode: .local)
+            }
+        }
+        return batch
     }
 
     private func recordSkipped(
@@ -196,7 +205,7 @@ struct WiltedOffPeakLedger: Sendable {
         calendar: Calendar = .current,
         recoverForAlarmAfterQuit: Bool? = nil
     ) throws -> WiltedOffPeakBatch? {
-        return try withLock {
+        let batch: WiltedOffPeakBatch? = try withLock {
             let previous: PersistedBatch?
             do {
                 previous = try readRecord(calendar: calendar)
@@ -238,6 +247,7 @@ struct WiltedOffPeakLedger: Sendable {
             try write(PersistedBatch(batch: batch, calendar: calendar), calendar: calendar)
             return batch
         }
+        return batch
     }
 
     /// Seals one exact pending opening. `[]` permanently records an empty day.
@@ -251,7 +261,7 @@ struct WiltedOffPeakLedger: Sendable {
     ) throws -> Bool {
         guard Self.validMembers(members) else { return false }
 
-        return try withLock {
+        let sealed: Bool = try withLock {
             guard let pending = try readRecord(calendar: calendar), pending.batch.opening == opening,
                   pending.batch.window == window, pending.batch.members == nil,
                   let storedCalendar = pending.calendar(basedOn: calendar),
@@ -265,6 +275,11 @@ struct WiltedOffPeakLedger: Sendable {
             ), calendar: calendar)
             return true
         }
+        if sealed, members.isEmpty {
+            // An empty sealed opening closes its window record at once.
+            _ = try? WiltedWindowLedger(directory: directory).close(opening: opening, at: now)
+        }
+        return sealed
     }
 
     private var fileURL: URL { directory.appendingPathComponent(Self.fileName) }

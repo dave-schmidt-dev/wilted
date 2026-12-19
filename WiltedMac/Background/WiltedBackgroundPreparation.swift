@@ -39,7 +39,13 @@ extension WiltedMacModel {
         guard !session.shouldYield,
               !hasDeferredPreparationWithdrawal(episode.id, sequence: sequence),
               !automaticWorkIsHeld(episode.id),
-              await backgroundCandidateIsCurrent(candidate, store: store, at: now()) else { return }
+              await backgroundCandidateIsCurrent(candidate, store: store, at: now()) else {
+            await recordBackgroundWindowOutcome(
+                candidate: candidate, startedAt: nil, finishedAt: now(),
+                outcome: .skipped, reason: "not-current"
+            )
+            return
+        }
         try session.begin(event, episodeID: episode.id, sequence: sequence, attempt: expectedAttempt)
         let claimed: WorkTicket?
         do {
@@ -53,11 +59,19 @@ extension WiltedMacModel {
             )
         } catch {
             try session.finish(terminal(event, .failed, reason: .changedOwner, at: now()))
+            await recordBackgroundWindowOutcome(
+                candidate: candidate, startedAt: event.startedAt, finishedAt: now(),
+                outcome: .failed, reason: "changed-owner"
+            )
             throw error
         }
         guard let claimed, claimed.requestSequence == sequence, claimed.attemptCount == expectedAttempt,
               claimed.state == .running else {
             try session.finish(terminal(event, .skipped, reason: .withdrawn, at: now()))
+            await recordBackgroundWindowOutcome(
+                candidate: candidate, startedAt: nil, finishedAt: now(),
+                outcome: .skipped, reason: "withdrawn"
+            )
             return
         }
 
@@ -69,6 +83,10 @@ extension WiltedMacModel {
             let outcome = try await Self.recoverBackgroundEpisode(run, stopped: true, in: store)
             let reason: WiltedBackgroundHistory.Reason = session.isEnabled() ? .stoppedByUser : .disabled
             try session.finish(terminal(event, outcome, reason: reason, at: now()))
+            await recordBackgroundWindowOutcome(
+                candidate: candidate, startedAt: event.startedAt, finishedAt: now(),
+                outcome: outcome == .completed ? .prepared : .abandoned, reason: reason.rawValue
+            )
             return
         }
 
@@ -93,29 +111,75 @@ extension WiltedMacModel {
             } else {
                 nil
             }
-            try session.finish(terminal(event, eventOutcome, reason: reason, at: now()))
+            let finishedAt = now()
+            try session.finish(terminal(event, eventOutcome, reason: reason, at: finishedAt))
+            await recordBackgroundWindowOutcome(
+                candidate: candidate, startedAt: event.startedAt, finishedAt: finishedAt,
+                outcome: outcome == .completed ? .prepared : .abandoned,
+                reason: outcome == .completed ? nil : reason?.rawValue,
+                transcriptionSeconds: outcome == .completed
+                    ? max(0, finishedAt.timeIntervalSince(event.startedAt)) : nil
+            )
         } catch {
             let stopped = session.stopRequested(for: event.id)
             let outcome = try await Self.recoverBackgroundEpisode(run, stopped: stopped, in: store)
             let result: WiltedBackgroundHistory.Outcome
             let reason: WiltedBackgroundHistory.Reason?
+            let windowOutcome: WiltedWindowRecord.Outcome
+            let windowReason: String?
             if outcome == .completed {
                 result = .completed
                 reason = nil
+                windowOutcome = .prepared
+                windowReason = nil
             } else if outcome == .stopped {
                 result = .stopped
                 reason = session.isEnabled() ? .stoppedByUser : .disabled
+                windowOutcome = .abandoned
+                windowReason = reason?.rawValue
             } else if (error as? PodcastPreparationError)?.isLabellerWaiting == true
                         || (error as? PodcastPreparationError) == .workerStartupWaiting {
                 result = .waiting
                 reason = .waitingForRetry
+                windowOutcome = .skipped
+                windowReason = reason?.rawValue
             } else {
                 result = .failed
                 reason = (error as? PodcastPreparationError) == .workerStartupInterrupted
                     ? .interrupted : .processingFailed
+                windowOutcome = .failed
+                windowReason = Self.windowFailureReason(for: error)
             }
-            try session.finish(terminal(event, result, reason: reason, at: now()))
+            let finishedAt = now()
+            try session.finish(terminal(event, result, reason: reason, at: finishedAt))
+            await recordBackgroundWindowOutcome(
+                candidate: candidate, startedAt: event.startedAt, finishedAt: finishedAt,
+                outcome: windowOutcome, reason: windowReason,
+                transcriptionSeconds: windowOutcome == .failed
+                    ? max(0, finishedAt.timeIntervalSince(event.startedAt)) : nil
+            )
         }
+    }
+
+    private func recordBackgroundWindowOutcome(
+        candidate: WiltedBackgroundPreparationCandidate,
+        startedAt: Date?,
+        finishedAt: Date,
+        outcome: WiltedWindowRecord.Outcome,
+        reason: String?,
+        transcriptionSeconds: Double? = nil
+    ) async {
+        await Self.recordOffPeakWindowOutcome(
+            directory: libraryURL.deletingLastPathComponent(),
+            opening: candidate.opening,
+            itemID: candidate.episode.id,
+            title: candidate.episode.title,
+            startedAt: startedAt,
+            finishedAt: finishedAt,
+            outcome: outcome,
+            reason: reason,
+            transcriptionSeconds: transcriptionSeconds
+        )
     }
 
     private func backgroundCandidateIsCurrent(

@@ -45,6 +45,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from wilted_worker import constants as _worker_constants
+from wilted_worker import cloud_transcript as _worker_cloud_transcript
 from wilted_worker import cohere_timing as _worker_cohere_timing
 from wilted_worker import cue_timing as _worker_cue_timing
 from wilted_worker import cut_support as _worker_cut_support
@@ -57,6 +58,7 @@ from wilted_worker import silence_trim as _worker_silence_trim
 from wilted_worker import transcript_sources as _worker_transcript_sources
 from wilted_worker.constants import (
     ALIGNED_STT_CACHE_MAXIMUM_ENTRIES,
+    ALIGNED_STT_CLOUD_MODEL,
     ALIGNED_STT_COHERE_MODEL,
     ALIGNED_STT_COHERE_REVISION,
     ALIGNED_STT_INT8_MODEL,
@@ -161,7 +163,7 @@ def run(request: dict) -> dict:
             raise WorkerError(
                 "aligned-stt-model-required",
                 "audio-aligned transcription requires "
-                f"{ALIGNED_STT_MODEL}, {ALIGNED_STT_INT8_MODEL} or {ALIGNED_STT_COHERE_MODEL}",
+                f"{ALIGNED_STT_MODEL}, {ALIGNED_STT_INT8_MODEL}, {ALIGNED_STT_COHERE_MODEL} or {ALIGNED_STT_CLOUD_MODEL}",
             )
         elif requested_model == ALIGNED_STT_INT8_MODEL:
             _worker_reporting.progress("transcript.stt.model.int8", ALIGNED_STT_INT8_MODEL)
@@ -170,6 +172,8 @@ def run(request: dict) -> dict:
                 "transcript.stt.model.cohere",
                 f"{ALIGNED_STT_COHERE_MODEL}@{ALIGNED_STT_COHERE_REVISION}",
             )
+        elif requested_model == ALIGNED_STT_CLOUD_MODEL:
+            _worker_reporting.progress("transcript.stt.model.cloud", ALIGNED_STT_CLOUD_MODEL)
 
     # Every Cohere call, in every stage, must name the revision the job was admitted
     # under and it must be the pinned one; a stale or missing revision is never served.
@@ -213,6 +217,7 @@ def run(request: dict) -> dict:
             _worker_reporting.progress("transcript.published.accepted", f"{len(cues)} cues")
 
     audio_duration = None
+    cloud_report = None
     if (need_aligned or not cues) and allow_speech_to_text:
         # Honor the admitted snapshot for aligned runs too. Substituting the
         # 16-bit identity here would silently use the other precision, and its
@@ -225,15 +230,22 @@ def run(request: dict) -> dict:
         source_hash = request.get("sourceHash")
         try:
             is_cohere = aligned_model == ALIGNED_STT_COHERE_MODEL
+            is_cloud = aligned_model == ALIGNED_STT_CLOUD_MODEL
             # Cohere needs the duration on the transcript-only route too: its cue timing is checked
             # against the file before anything is cached or published.
-            audio_duration = _worker_cue_timing.probe_duration(audio_path) if (need_aligned or is_cohere) else None
+            audio_duration = _worker_cue_timing.probe_duration(audio_path) if (need_aligned or is_cohere or is_cloud) else None
             cacheable = bool(isinstance(source_hash, str) and source_hash
                              and isinstance(aligned_model, str) and aligned_model)
             if cacheable:
                 segments = _load_cached_aligned_segments(request, source_hash, aligned_model)
             fresh = segments is None
-            if fresh:
+            if is_cloud:
+                # Every route reads the saved cloud transcript; only the first stage may run the job.
+                # The cut stage never does, and no cloud request ever reaches local speech-to-text.
+                segments, cloud_report = _worker_cloud_transcript.cloud_segments(
+                    request, audio_path, source_hash, audio_duration, read_only=ad_stage == "cut")
+                fresh = False
+            elif fresh:
                 segments = _worker_transcript_sources.transcribe_with_daemon(audio_path, aligned_model)
             if is_cohere:
                 # The one gate for a Cohere reply, cached or fresh, on every route: a cue Swift cannot
@@ -248,6 +260,12 @@ def run(request: dict) -> dict:
         except Exception as error:  # noqa: BLE001 - a failed tier falls through
             segments = None
             _worker_reporting.progress("transcript.stt.failed", f"{type(error).__name__}: {error}")
+            if aligned_model == ALIGNED_STT_CLOUD_MODEL:
+                # No fallback between modes: the episode fails with the cloud reason and stays queued.
+                if isinstance(error, WorkerError):
+                    raise
+                raise WorkerError(
+                    "cloud-job-failed", f"cloud transcription failed: {type(error).__name__}: {error}") from error
             if isinstance(error, WorkerError) and (need_aligned or aligned_model == ALIGNED_STT_COHERE_MODEL):
                 raise
             if need_aligned:
@@ -272,6 +290,7 @@ def run(request: dict) -> dict:
             "durationSeconds": audio_duration,
             "labellerCuesPath": str(labeller_cues_path),
             "labellerCuesDigest": labeller_cues_digest,
+            **({"cloud": cloud_report} if cloud_report else {}),
         }
 
     output_path, ad_spans, keeps, raw_nominations, ad_audit = audio_path, [], [], [], None
@@ -393,6 +412,8 @@ def run(request: dict) -> dict:
         result["audioLoudnessSkippedReason"] = loudness_skipped
     if ad_stage == "cut":
         result["adStage"] = "cut"
+    if cloud_report is not None:
+        result["cloud"] = cloud_report
     if uncertain_warning is not None:
         result["warning"] = uncertain_warning
         result["report"]["warning"] = uncertain_warning

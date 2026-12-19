@@ -24,6 +24,7 @@ from . import reporting as _worker_reporting
 from .constants import (
     ALIGNED_STT_CACHE_MAXIMUM_ENTRIES,
     ALIGNED_STT_CACHE_SCHEMA_VERSION,
+    ALIGNED_STT_CLOUD_MODEL,
     ALIGNED_STT_COHERE_MODEL,
     ALIGNED_STT_COHERE_REVISION,
     ALIGNED_STT_MODEL,
@@ -163,6 +164,8 @@ def published_transcript_matches_audio(segments, audio_path: Path) -> bool:
 
 def _aligned_cache_directory(request: dict) -> Path | None:
     """Return this request's private aligned-STT cache directory, when keyed."""
+    if request.get("alignedTranscriptModel") == ALIGNED_STT_CLOUD_MODEL:
+        return None  # a cloud transcript lives only in cloud_transcript's durable store
     source_hash = request.get("sourceHash")
     model = request.get("alignedTranscriptModel")
     if not isinstance(source_hash, str) or not source_hash or not isinstance(model, str) or not model:
@@ -298,6 +301,8 @@ def _prune_aligned_stt_cache(cache_directory: Path) -> None:
 
 def _load_cached_aligned_segments(request: dict, source_hash: str, model: str) -> list[CachedAlignedSegment] | None:
     """Load a matching cache entry, deleting it before a fresh STT retry if bad."""
+    if model == ALIGNED_STT_CLOUD_MODEL:
+        return None
     cache_directory = _aligned_cache_directory(request)
     if cache_directory is None:
         return None
@@ -326,6 +331,8 @@ def _load_cached_aligned_segments(request: dict, source_hash: str, model: str) -
 
 def _store_cached_aligned_segments(request: dict, source_hash: str, model: str, segments) -> None:
     """Atomically persist a completed detector transcript before ad detection."""
+    if model == ALIGNED_STT_CLOUD_MODEL:
+        return
     cache_directory = _aligned_cache_directory(request)
     if cache_directory is None:
         return
@@ -422,6 +429,9 @@ def transcribe_with_daemon(audio_path: Path, model: str = ALIGNED_STT_MODEL):
     BF16 weights only for the live daemon call, and passes Cohere through
     unchanged without any cross-model fallback.
     """
+    if model == ALIGNED_STT_CLOUD_MODEL:
+        # The cloud transcript comes only from cloud_transcript; this path never runs local speech.
+        raise WorkerError("cloud-transcript-missing", "a cloud transcription is never run by the local speech service")
     from wilted import transcribe
 
     def _invoke(target_path: Path):

@@ -35,6 +35,8 @@ test_file_list="$(find "$repo_root/Producer/Workers" -maxdepth 1 -type f -name '
 test_files="$(printf '%s\n' "$test_file_list" | wc -l | tr -d '[:space:]')"
 
 python3 "$repo_root/tests/test_pipeline_suite_discovery.py"
+# The owner-run cloud transcription setup script: fake gcloud only, never a live call.
+python3 "$repo_root/tests/test_cloud_transcription_setup.py"
 
 printf '%s\n' 'stage=pipeline-worker-tests.start' >&2
 # The worker must never depend on an inherited PYTHONPATH to import cleanly;

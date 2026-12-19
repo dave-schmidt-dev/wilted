@@ -1,0 +1,30 @@
+# Cloud transcription job image. The build context is assembled by
+# tests/test-cloud-server.sh (and by the owner-run deploy step) and holds:
+#   Server/*.py, Server/speech-requirements.lock   the job and its helpers
+#   speech-wheels/                                 the pinned, hash-locked wheels
+#   model/                                         the four pinned Parakeet assets
+# The build needs no network: every package comes from the local wheel set and
+# pip refuses anything whose hash is not in the lock.
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS deps
+
+COPY speech-wheels /speech-wheels
+COPY Server/speech-requirements.lock /speech-requirements.lock
+RUN python -I -B -m pip --isolated --disable-pip-version-check install \
+    --no-index --no-cache-dir --no-compile --only-binary=:all: --require-hashes \
+    --find-links=/speech-wheels --target=/deps -r /speech-requirements.lock
+
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+
+WORKDIR /
+COPY --from=deps /deps /deps
+COPY Server/*.py /Server/
+COPY model /model
+RUN chmod -R a+rX,a-w /Server /deps /model
+ENV PYTHONPATH=/deps:/ \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    OMP_NUM_THREADS=2 \
+    OPENBLAS_NUM_THREADS=2 \
+    OMP_THREAD_LIMIT=2
+USER 65534:65534
+ENTRYPOINT ["python", "-B", "-m", "Server.transcribe_job"]

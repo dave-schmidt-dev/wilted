@@ -43,12 +43,40 @@ ALIGNED_STT_INT8_MODEL = "wilted/parakeet-tdt-0.6b-v3-int8"
 ALIGNED_STT_COHERE_MODEL = "cohere-transcribe-2.0-q4"
 ALIGNED_STT_COHERE_REVISION = "46ce3bb1af85663f7e4fdb051325b734f49a3a26"
 
+# The cloud transcription model: Parakeet 0.6B v3 int8 run as a Cloud Run job. It is a model
+# identity, not a route, so every route reads its saved transcript and none runs local speech.
+ALIGNED_STT_CLOUD_MODEL = "cloud-parakeet-0.6b-v3-int8"
+
 # The transcription models a current app may request for audio-aligned work.
 ALIGNED_STT_MODELS = (
     ALIGNED_STT_MODEL,
     ALIGNED_STT_INT8_MODEL,
     ALIGNED_STT_COHERE_MODEL,
+    ALIGNED_STT_CLOUD_MODEL,
 )
+
+# The model files the cloud job must report, as pinned in Server/model.lock and
+# Server/runtime.py. A result naming other hashes did not come from the admitted model.
+CLOUD_MODEL_HASHES = {
+    "decoder.int8.onnx": "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5",
+    "encoder.int8.onnx": "1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479",
+    "joiner.int8.onnx": "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98",
+    "tokens.txt": "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+}
+
+# Measured on the spike's real execution: 2 vCPU x $0.000018 + 4 GiB x $0.000002 per second.
+CLOUD_USD_PER_EXECUTION_SECOND = 0.000044
+
+# The job refuses more audio than this (Server/transcribe_job.py MAX_AUDIO_SECONDS).
+CLOUD_MAX_AUDIO_SECONDS = 4 * 60 * 60
+
+# Task timeout = max(floor, duration / 3 + 300 s), capped.
+CLOUD_TASK_TIMEOUT_FLOOR_S = 600
+CLOUD_TASK_TIMEOUT_CAP_S = 3 * 60 * 60
+
+# A saved cloud transcript is kept this long, and the store never exceeds this many bytes.
+CLOUD_STORE_RETENTION_S = 30 * 24 * 60 * 60
+CLOUD_STORE_MAX_BYTES = 256 * 1024 * 1024
 
 # The model an app built before engine v13 still names in its removal requests.
 # The app runs this checkout's worker, so it meets the new model before it is

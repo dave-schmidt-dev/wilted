@@ -6,7 +6,7 @@ import math
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterable
 
 from Server import ffmpeg
 from Server.audio import MAX_AUDIO_SECONDS
@@ -59,12 +59,22 @@ class OfflineSpeechEngine:
     def transcribe(self, source: Path, *, media_type: str,
                    progress: Callable[[int, int, str], None] | None = None) -> SpeechTranscript:
         """Decode bounded PCM windows and preserve real recognizer timestamps."""
+        windows = ffmpeg.iter_pcm_windows(
+            source, media_type=media_type,
+            progress=lambda count: progress(count, 0, "decoding") if progress else None)
+        return self.transcribe_windows(windows, progress=progress)
+
+    def transcribe_windows(self, windows: Iterable[tuple[int, bytes]], *,
+                           progress: Callable[[int, int, str], None] | None = None) -> SpeechTranscript:
+        """Recognize ``(offset_samples, s16le 16 kHz mono PCM)`` windows in order.
+
+        Each window is decoded once and never retained, so a caller can stream
+        an input of any length without a full local copy.
+        """
         tokens: list[TimedToken] = []
         elapsed_samples = 0
         with self._lock:
-            for offset_samples, pcm in ffmpeg.iter_pcm_windows(
-                    source, media_type=media_type,
-                    progress=lambda count: progress(count, 0, "decoding") if progress else None):
+            for offset_samples, pcm in windows:
                 if len(pcm) % 2:
                     raise RuntimeRejected("invalid_pcm_alignment")
                 samples = self._numpy.frombuffer(pcm, dtype="<i2").astype(self._numpy.float32) / 32768
@@ -122,6 +132,11 @@ def _aligned_words(pieces: list[str], timestamps: list[float], duration: float) 
         value = piece.lstrip("▁ ")
         if not value:
             continue
+        # A number spoken after a word can arrive without a space marker
+        # ("the" + "2028", "a" + "50"). Digits continue a number, but a digit
+        # after a purely alphabetic word always starts a new word.
+        if not boundary and value[0].isdigit() and text.isalpha():
+            boundary = True
         next_time = starts[index + 1][1] if index + 1 < len(starts) else duration
         if boundary and text:
             flush(when)

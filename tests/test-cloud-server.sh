@@ -224,13 +224,14 @@ wilted_temp_mark_owned "$tmp_dir"
 context_dir="$tmp_dir/context"
 mkdir -p "$context_dir/Server/tests/fixtures" "$context_dir/contracts/fixtures"
 copy_context_file() {
-  local source="$1" destination="$2" relative parent current component
+  local source="$1" destination="$2" target_root="${3:-$context_dir}" relative parent current component
   local -a components
   relative="${source#"$repo_root"/}"
   case "$relative" in
     Server/*.py|Server/*-requirements.lock|Server/model.lock|Server/NOTICE|Server/pilot-template.json|\
     Server/tests/*.py|Server/tests/fixtures/authority.json|\
-    contracts/fixtures/cloud-parity.json|Server/Dockerfile|Server/Dockerfile.dockerignore) ;;
+    contracts/fixtures/cloud-parity.json|Server/Dockerfile|Server/Dockerfile.dockerignore|\
+    Server/Dockerfile.transcribe) ;;
     *) printf '%s\n' 'error: a non-allowlisted file was requested for the Docker build context.' >&2; return 4 ;;
   esac
   if [[ -L "$source" || ! -f "$source" ]]; then
@@ -247,7 +248,7 @@ copy_context_file() {
       return 4
     fi
   done
-  destination="$context_dir/$destination"
+  destination="$target_root/$destination"
   mkdir -p "$(dirname "$destination")"
   cp "$source" "$destination"
 }
@@ -316,4 +317,68 @@ if ! grep -Fq 'cloud-speech.gate.passed network=none provider=fixture' "$tmp_dir
   printf '%s\n' 'error: isolated Linux speech gate omitted its completion evidence.' >&2
   exit 1
 fi
+
+# Cloud transcription job image: built offline from the pinned wheels and model,
+# then its entrypoint module runs on the synthetic fixture against a loopback
+# fake GCS inside a container that has no network.
+transcribe_context="$tmp_dir/transcribe-context"
+mkdir -p "$transcribe_context/Server"
+stage_asset_files() {
+  local source_dir="$1" destination_dir="$2" name
+  shift 2
+  mkdir -p "$destination_dir"
+  for name in "$@"; do
+    if [[ -L "$source_dir/$name" || ! -f "$source_dir/$name" ]]; then
+      printf '%s\n' 'error: a pinned transcription asset is missing or is a symlink.' >&2
+      return 4
+    fi
+    ln "$source_dir/$name" "$destination_dir/$name" 2>/dev/null || cp "$source_dir/$name" "$destination_dir/$name"
+  done
+}
+for source_file in "$repo_root"/Server/*.py "$repo_root/Server/speech-requirements.lock"; do
+  copy_context_file "$source_file" "${source_file#"$repo_root"/}" "$transcribe_context"
+done
+copy_context_file "$repo_root/Server/Dockerfile.transcribe" Dockerfile.transcribe "$transcribe_context"
+stage_asset_files "$speech_wheel_dir" "$transcribe_context/speech-wheels" "${speech_wheel_names[@]}"
+stage_asset_files "$speech_asset_dir/model" "$transcribe_context/model" \
+  tokens.txt encoder.int8.onnx decoder.int8.onnx joiner.int8.onnx
+printf '%s\n' 'cloud-transcribe.image.begin network=none'
+set +e
+env -u BUILDX_BUILDER -u BUILDKIT_HOST DOCKER_BUILDKIT=0 \
+  docker --host "$docker_endpoint" build --pull=false --network=none --platform linux/amd64 \
+  --iidfile "$tmp_dir/cloud-transcribe.iid" \
+  -f "$transcribe_context/Dockerfile.transcribe" "$transcribe_context"
+build_status=$?
+set -e
+if [[ "$build_status" -ne 0 ]]; then
+  printf 'error: isolated cloud transcription image build failed status=%s\n' "$build_status" >&2
+  exit "$build_status"
+fi
+transcribe_image_id="$(tr -d '[:space:]' < "$tmp_dir/cloud-transcribe.iid")"
+if [[ ! "$transcribe_image_id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+  printf '%s\n' 'error: isolated cloud transcription image identity is invalid.' >&2
+  exit 1
+fi
+set +e
+docker --host "$docker_endpoint" run --rm --pull=never --platform linux/amd64 --network none --read-only \
+  --cpus=2 --memory=4g --pids-limit=64 \
+  --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges \
+  --tmpfs /work:rw,nosuid,nodev,uid=65534,gid=65534,mode=0700,size=64m \
+  --env TMPDIR=/work \
+  --mount "type=bind,src=$speech_asset_dir/sample.raw,dst=/fixture/sample.raw,readonly" \
+  --mount "type=bind,src=$repo_root/Server/tests/test_transcribe_job.py,dst=/driver/container_driver.py,readonly" \
+  --workdir / --entrypoint python "$transcribe_image_id" -B /driver/container_driver.py \
+  --container-run /fixture/sample.raw 2>&1 | tee "$tmp_dir/transcribe.log"
+transcribe_status="${PIPESTATUS[0]}"
+set -e
+if [[ "$transcribe_status" -ne 0 ]]; then
+  printf 'error: isolated cloud transcription job failed status=%s\n' "$transcribe_status" >&2
+  exit "$transcribe_status"
+fi
+if ! grep -Eq '^cloud-transcribe\.job\.passed network=none cues=[1-9][0-9]*$' "$tmp_dir/transcribe.log"; then
+  printf '%s\n' 'error: isolated cloud transcription job omitted its completion evidence.' >&2
+  exit 1
+fi
+printf '%s\n' 'cloud-server.transcribe.passed'
+
 printf '%s\n' 'cloud-server.container.passed'

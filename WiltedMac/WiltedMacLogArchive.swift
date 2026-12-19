@@ -22,6 +22,12 @@ struct WiltedMacLogArchiveEntry: Equatable, Sendable {
 
         /// Whether this entry qualifies for inclusion in the rotating archive file.
         var isArchived: Bool { self == .error || self == .fault }
+
+        /// The archive's one notice-level allowlist: the window ledger's
+        /// `Window` category. Every other notice stays out of the file.
+        func isArchived(category: String) -> Bool {
+            isArchived || (self == .notice && WiltedMacLogArchive.noticeCategories.contains(category))
+        }
     }
 
     /// One component of a log message, containing the format literal and typed argument.
@@ -154,10 +160,15 @@ enum WiltedMacLogLine: Sendable {
     /// Renders an entry to a single line `<timestamp> <level> <subsystem> <category>: <message>`.
     /// Returns nil if the entry level is not archived.
     static func render(_ entry: WiltedMacLogArchiveEntry) -> String? {
-        guard entry.level.isArchived else { return nil }
+        guard entry.level.isArchived(category: entry.category) else { return nil }
 
         let timestamp = entry.date.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
-        let levelWord = entry.level == .fault ? "fault" : "error"
+        let levelWord: String
+        switch entry.level {
+        case .fault: levelWord = "fault"
+        case .notice: levelWord = "notice"
+        default: levelWord = "error"
+        }
         let escapedSubsystem = escape(entry.subsystem)
         let escapedCategory = escape(entry.category)
 
@@ -307,6 +318,8 @@ actor WiltedMacLogArchive {
     typealias Source = @Sendable (_ since: Date?) throws -> [WiltedMacLogArchiveEntry]
 
     static let subsystemPrefix = "com.zerodelta.wilted"
+    /// Notice-level categories kept alongside error and fault entries.
+    static let noticeCategories: Set<String> = ["Window"]
     private static let logger = Logger(subsystem: "com.zerodelta.wilted.mac", category: "LogArchive")
 
     /// How far behind the newest archived entry a late-arriving entry is still written.
@@ -341,12 +354,15 @@ actor WiltedMacLogArchive {
             if let since {
                 position = store.position(date: since)
                 predicate = NSPredicate(
-                    format: "subsystem BEGINSWITH %@ AND messageType >= %d AND date >= %@",
-                    subsystemPrefix, 16, since as NSDate
+                    format: "subsystem BEGINSWITH %@ AND date >= %@ AND (messageType >= %d OR (category == %@ AND messageType >= %d))",
+                    subsystemPrefix, since as NSDate, 16, "Window", 0
                 )
             } else {
                 position = store.position(timeIntervalSinceLatestBoot: 0)
-                predicate = NSPredicate(format: "subsystem BEGINSWITH %@ AND messageType >= %d", subsystemPrefix, 16)
+                predicate = NSPredicate(
+                    format: "subsystem BEGINSWITH %@ AND (messageType >= %d OR (category == %@ AND messageType >= %d))",
+                    subsystemPrefix, 16, "Window", 0
+                )
             }
             let entries = try store.getEntries(at: position, matching: predicate)
             var result: [WiltedMacLogArchiveEntry] = []
@@ -388,7 +404,9 @@ actor WiltedMacLogArchive {
             return 0
         }
 
-        let filtered = rawEntries.filter { $0.level.isArchived && $0.subsystem.hasPrefix(Self.subsystemPrefix) }
+        let filtered = rawEntries.filter {
+            $0.level.isArchived(category: $0.category) && $0.subsystem.hasPrefix(Self.subsystemPrefix)
+        }
         let sorted = filtered.enumerated().sorted { a, b in
             a.element.date != b.element.date ? a.element.date < b.element.date : a.offset < b.offset
         }.map(\.element)
