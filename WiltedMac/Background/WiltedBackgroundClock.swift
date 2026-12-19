@@ -44,6 +44,7 @@ private final class WiltedBackgroundClockRuntime {
     private let startedAt = Date()
     private let handoff: WiltedBackgroundClockHandoff?
     private var executableWatch: WiltedBackgroundClockExecutableWatch?
+    private var readinessCoordinator: WiltedWindowReadinessCoordinator?
     private lazy var scheduleClock = WiltedScheduleClock(
         settings: { Self.currentSettings() },
         fire: { [weak self] event in await self?.handle(event) },
@@ -86,6 +87,15 @@ private final class WiltedBackgroundClockRuntime {
     private static func currentSettings() -> WiltedAutomationSettings {
         _ = UserDefaults.standard.synchronize()
         return WiltedMacModel.loadAutomationSettings(from: .standard)
+    }
+
+    private func readiness(in directory: URL) -> WiltedWindowReadinessCoordinator {
+        if let coordinator = readinessCoordinator { return coordinator }
+        let coordinator = WiltedWindowReadinessCoordinator.production(
+            directory: directory, preferences: .standard
+        )
+        readinessCoordinator = coordinator
+        return coordinator
     }
 
     private func writeReceipt(deadline: Date?, revision: UInt64) {
@@ -148,6 +158,15 @@ private final class WiltedBackgroundClockRuntime {
             return
         }
         switch event {
+        case let .preWindow(opening):
+            // The checks never touch the library, so no ownership is taken.
+            guard case let .offPeak(window) = Self.currentSettings().processingPolicy,
+                  WiltedOffPeakSchedule.nextOpening(for: window, after: Date()) == opening,
+                  WiltedBackgroundService.isEnabled(preferences: .standard) else { return }
+            _ = await readiness(in: directory).runBeforeWindow(
+                opening: opening, settings: Self.currentSettings(), now: Date()
+            )
+
         case let .offPeak(opening):
             let current = Self.currentSettings()
             guard case let .offPeak(window) = current.processingPolicy,
@@ -169,6 +188,12 @@ private final class WiltedBackgroundClockRuntime {
                 WiltedBackgroundWarning.write(.stateUnavailable, in: directory)
                 return
             }
+            // Real work exists. Reuse the pre-window result when it still
+            // matches, otherwise rerun now, and attach it to the window record.
+            _ = await readiness(in: directory).ensureForOpening(
+                opening: opening, settings: Self.currentSettings(), now: Date(),
+                isStillCurrent: { [weak self] in self?.eventIsStillValid(event, directory: directory) == true }
+            )
             await acquireAndRun(event, directory: directory)
 
         case let .report(scheduled):
@@ -209,6 +234,8 @@ private final class WiltedBackgroundClockRuntime {
     private func eventIsStillValid(_ event: WiltedScheduleClock.Event, directory: URL) -> Bool {
         guard isCurrentExecutable, afterQuitIsEnabled(in: directory) else { return false }
         switch event {
+        case .preWindow:
+            return false
         case let .offPeak(opening):
             guard case let .offPeak(window) = Self.currentSettings().processingPolicy else { return false }
             return WiltedOffPeakSchedule.currentOpening(for: window, at: Date()) == opening
@@ -288,6 +315,8 @@ private final class WiltedBackgroundClockRuntime {
             try? session.history.reconcileForegroundRuns(at: Date())
             guard eventIsStillValid(event, directory: directory), !session.shouldYield else { return }
             switch event {
+            case .preWindow:
+                break
             case let .offPeak(opening):
                 try await model.runOffPeakOpening(opening, session: session, now: { Date() })
             case .report:

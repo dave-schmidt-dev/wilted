@@ -100,6 +100,7 @@ final class WiltedBackgroundClockTests: XCTestCase {
             settings: { current }, fire: { event in
                 fired.append(event)
                 switch event {
+                case .preWindow: break
                 case .offPeak:
                     entered.open()
                     await release.wait()
@@ -135,6 +136,7 @@ final class WiltedBackgroundClockTests: XCTestCase {
             fire: { event in
                 fired.append(event)
                 switch event {
+                case .preWindow: break
                 case .offPeak:
                     offPeakStarted.open()
                     await releaseOffPeak.wait()

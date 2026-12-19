@@ -33,6 +33,8 @@ final class WiltedBackgroundClockHandoff {
         switch event {
         case .offPeak: parkedOpening = event
         case .report: parkedReport = event
+        // The readiness check never needs the library, so it is never blocked.
+        case .preWindow: return
         }
         guard !isWaiting else { return }
         isWaiting = true

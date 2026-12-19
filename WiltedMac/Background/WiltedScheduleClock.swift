@@ -54,9 +54,14 @@ private final class WiltedWallScheduleTimer: WiltedScheduleClockTimer {
 @MainActor
 final class WiltedScheduleClock {
     enum Event: Hashable, Sendable {
+        /// The readiness check, due `preWindowLead` before an Off-peak opening.
+        case preWindow(opening: Date)
         case offPeak(opening: Date)
         case report(scheduled: Date)
     }
+
+    /// How long before an Off-peak opening the readiness check runs.
+    static let preWindowLead: TimeInterval = 30 * 60
 
     static let settingsChangedNotification = Notification.Name("com.zerodelta.wilted.schedule-settings-changed")
     static let reportGrace: TimeInterval = MorningReportSchedule.missedRunWindow
@@ -79,6 +84,11 @@ final class WiltedScheduleClock {
     private var currentEvent: Event?
     private var armedOffPeakOpening: Date?
     private var armedReportDate: Date?
+    /// A second alarm, so the pre-window check never moves `nextDeadline`.
+    /// Nil disables the check, which keeps older callers unchanged.
+    private let preWindowTimer: (any WiltedScheduleClockTimer)?
+    private var armedPreWindow: (opening: Date, fireAt: Date)?
+    private var lastPreWindowOpening: Date?
 
     private(set) var nextDeadline: Date?
     private(set) var nextEventDescription: String?
@@ -92,6 +102,7 @@ final class WiltedScheduleClock {
         self.fire = fire
         self.now = { Date() }
         self.timer = WiltedWallScheduleTimer()
+        self.preWindowTimer = WiltedWallScheduleTimer()
         self.notificationCenter = .default
         self.workspaceNotificationCenter = NSWorkspace.shared.notificationCenter
         self.deadlineDidChange = deadlineDidChange
@@ -105,12 +116,14 @@ final class WiltedScheduleClock {
         timer: any WiltedScheduleClockTimer,
         notificationCenter: NotificationCenter = .default,
         workspaceNotificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
-        deadlineDidChange: @escaping @MainActor (Date?, UInt64) -> Void = { _, _ in }
+        deadlineDidChange: @escaping @MainActor (Date?, UInt64) -> Void = { _, _ in },
+        preWindowTimer: (any WiltedScheduleClockTimer)? = nil
     ) {
         self.settings = settings
         self.fire = fire
         self.now = now
         self.timer = timer
+        self.preWindowTimer = preWindowTimer
         self.notificationCenter = notificationCenter
         self.workspaceNotificationCenter = workspaceNotificationCenter
         self.deadlineDidChange = deadlineDidChange
@@ -138,6 +151,7 @@ final class WiltedScheduleClock {
         started = false
         generation &+= 1
         timer.cancel()
+        cancelPreWindow()
         armedOffPeakOpening = nil
         armedReportDate = nil
         pendingEvents.removeAll()
@@ -209,6 +223,9 @@ final class WiltedScheduleClock {
         // grace window and follow the current local clock.
         var events = armedEventsDue(at: date)
         events.append(contentsOf: startupReportIfDue(at: date))
+        if let armedPreWindow, date >= armedPreWindow.fireAt, date < armedPreWindow.opening {
+            events.append(.preWindow(opening: armedPreWindow.opening))
+        }
         invalidateArmedTimer()
         if events.isEmpty { rearm(after: date) }
         else { deliver(ordered(events)) }
@@ -217,7 +234,8 @@ final class WiltedScheduleClock {
     private func wokeFromSleep() {
         guard started else { return }
         let date = now()
-        let events = armedEventsDue(at: date) + startupReportIfDue(at: date)
+        // A check missed during sleep still runs while the opening is ahead.
+        let events = armedEventsDue(at: date) + startupReportIfDue(at: date) + preWindowIfDue(at: date)
         invalidateArmedTimer()
         if events.isEmpty { rearm(after: date) }
         else { deliver(ordered(events)) }
@@ -230,7 +248,46 @@ final class WiltedScheduleClock {
            date >= opening, date < opening.addingTimeInterval(60) {
             events.append(.offPeak(opening: opening))
         }
+        events.append(contentsOf: preWindowIfDue(at: date))
         return ordered(events)
+    }
+
+    /// The readiness check for the next opening, once its lead has begun and
+    /// before the opening itself. Each opening is delivered at most once.
+    private func preWindowIfDue(at date: Date) -> [Event] {
+        guard preWindowTimer != nil, case let .offPeak(window) = settings().processingPolicy,
+              let opening = WiltedOffPeakSchedule.nextOpening(for: window, after: date),
+              date >= opening.addingTimeInterval(-Self.preWindowLead),
+              lastPreWindowOpening != opening else { return [] }
+        return [.preWindow(opening: opening)]
+    }
+
+    private func cancelPreWindow() {
+        preWindowTimer?.cancel()
+        armedPreWindow = nil
+    }
+
+    /// Arms only a future lead time. Wake and launch deliver a missed one.
+    private func rearmPreWindow(after date: Date) {
+        cancelPreWindow()
+        guard let preWindowTimer, case let .offPeak(window) = settings().processingPolicy,
+              let opening = WiltedOffPeakSchedule.nextOpening(for: window, after: date),
+              lastPreWindowOpening != opening else { return }
+        let fireAt = opening.addingTimeInterval(-Self.preWindowLead)
+        guard fireAt > date else { return }
+        armedPreWindow = (opening, fireAt)
+        let scheduledGeneration = generation
+        preWindowTimer.arm(at: fireAt) { [weak self] in
+            guard let self, self.started, self.generation == scheduledGeneration else { return }
+            self.preWindowTimerDelivered()
+        }
+    }
+
+    private func preWindowTimerDelivered() {
+        guard let armed = armedPreWindow, now() >= armed.fireAt else { return }
+        armedPreWindow = nil
+        lastPreWindowOpening = armed.opening
+        enqueue([.preWindow(opening: armed.opening)])
     }
 
     private func startupReportIfDue(at date: Date) -> [Event] {
@@ -263,6 +320,7 @@ final class WiltedScheduleClock {
 
     private func rearm(after date: Date) {
         guard started else { return }
+        rearmPreWindow(after: date)
         let current = settings()
         armedOffPeakOpening = nil
         armedReportDate = nil
@@ -312,6 +370,7 @@ final class WiltedScheduleClock {
 
     private func deliver(_ events: [Event]) {
         guard started else { return }
+        for case let .preWindow(opening) in events { lastPreWindowOpening = opening }
         timer.cancel()
         // Arm the next independent deadline before starting any work. When
         // callbacks finish, leave a concurrent timer delivery undisturbed.
@@ -361,6 +420,7 @@ final class WiltedScheduleClock {
 
     private func eventKey(_ event: Event) -> String {
         switch event {
+        case .preWindow: "preWindow"
         case .offPeak: "offPeak"
         case .report: "report"
         }
@@ -369,13 +429,15 @@ final class WiltedScheduleClock {
     private func ordered(_ events: [Event]) -> [Event] {
         var seen: Set<Event> = []
         let uniqueEvents = events.filter { seen.insert($0).inserted }
-        return uniqueEvents.sorted { left, right in
-            switch (left, right) {
-            case (.offPeak, .report): true
-            case (.report, .offPeak): false
-            default: false
+        // The check precedes its opening; the report follows both.
+        func rank(_ event: Event) -> Int {
+            switch event {
+            case .preWindow: 0
+            case .offPeak: 1
+            case .report: 2
             }
         }
+        return uniqueEvents.sorted { rank($0) < rank($1) }
     }
 
     private func publishDeadline(_ deadline: Date?, event: String?) {
@@ -388,6 +450,7 @@ final class WiltedScheduleClock {
     private func invalidateArmedTimer() {
         generation &+= 1
         timer.cancel()
+        cancelPreWindow()
         armedOffPeakOpening = nil
         armedReportDate = nil
     }
