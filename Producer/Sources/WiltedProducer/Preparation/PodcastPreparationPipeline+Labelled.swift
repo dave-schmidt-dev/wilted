@@ -197,6 +197,7 @@ extension PodcastPreparationPipeline {
             transcriptionModel: policy.transcriptionModel,
             transcriptionPrecision: policy.transcriptionPrecision,
             transcriptionModelRevision: policy.transcriptionModelRevision,
+            cloudTranscription: policy.cloudTranscription,
             removeAds: false,
             removeSelfPromotion: policy.removeSelfPromotion,
             evenOutVoiceLoudness: policy.evenOutVoiceLoudness && !keepingOriginal)

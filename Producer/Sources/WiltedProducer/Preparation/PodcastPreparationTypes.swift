@@ -359,10 +359,13 @@ public enum PodcastTranscriptPolicy: String, Codable, Equatable, Sendable {
 public enum PodcastTranscriptionModel: String, Codable, Equatable, Sendable, CaseIterable {
     case parakeet
     case cohere2BQ4
+    case cloud = "cloud-parakeet-0.6b-v3-int8"
 
     public static let cohere2BQ4ModelID = "cohere-transcribe-2.0-q4"
     public static let cohere2BQ4Revision = "46ce3bb1af85663f7e4fdb051325b734f49a3a26"
     public static let cohere2BQ4Repository = "nativ-community/cohere-transcribe-2.0-4bit"
+    /// The cloud job's Parakeet 0.6B int8 identity, shared with the worker.
+    public static let cloudModelID = "cloud-parakeet-0.6b-v3-int8"
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.singleValueContainer()
@@ -406,10 +409,14 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
     /// The Parakeet precision chosen when this job was admitted. Ignored when
     /// `transcriptionModel` is `.cohere2BQ4`, which is fixed Q4.
     public let transcriptionPrecision: PodcastTranscriptionPrecision
-    /// The pinned model revision recorded when a Cohere job was admitted; nil for
-    /// Parakeet. Stored with the snapshot so a job that waits across an upgrade
-    /// that moves the pin is refused instead of mixing revisions between stages.
+    /// The pinned model revision recorded when a job was admitted; nil for
+    /// Parakeet. Cohere records its pinned revision and Cloud records the
+    /// configured image digest, so a job waits under the exact model it was
+    /// admitted with and is refused instead of mixing revisions between stages.
     public let transcriptionModelRevision: String?
+    /// The validated Google Cloud job configuration admitted with a Cloud job.
+    /// Nil for local models; a Cloud job without it fails closed.
+    public let cloudTranscription: PodcastCloudTranscriptionConfig?
     /// The model name a saved JOB snapshot carried that this build does not know (a newer build
     /// wrote it). Nil for every snapshot this build can run. A snapshot with a value here is
     /// refused before any cache read or worker start; it is never read as Parakeet.
@@ -436,6 +443,7 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
         transcriptionModel: PodcastTranscriptionModel,
         transcriptionPrecision: PodcastTranscriptionPrecision,
         transcriptionModelRevision: String?,
+        cloudTranscription: PodcastCloudTranscriptionConfig?,
         removeAds: Bool,
         removeSelfPromotion: Bool = false,
         evenOutVoiceLoudness: Bool = false
@@ -443,20 +451,26 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
         self.transcriptPolicy = transcriptPolicy
         self.transcriptionModel = transcriptionModel
         self.transcriptionPrecision = transcriptionPrecision
-        // Parakeet carries no revision whatever is passed; Cohere keeps exactly what it was given.
-        self.transcriptionModelRevision = transcriptionModel == .cohere2BQ4 ? transcriptionModelRevision : nil
+        // Parakeet carries no revision whatever is passed; Cohere and Cloud keep exactly
+        // what they were given, and only Cloud carries its job configuration.
+        self.transcriptionModelRevision =
+            transcriptionModel == .cloud ? transcriptionModelRevision
+            : transcriptionModel == .cohere2BQ4 ? transcriptionModelRevision : nil
+        self.cloudTranscription = transcriptionModel == .cloud ? cloudTranscription : nil
         self.unrecognizedTranscriptionModel = nil
         self.removeAds = removeAds
         self.removeSelfPromotion = removeSelfPromotion
         self.evenOutVoiceLoudness = evenOutVoiceLoudness
     }
 
-    /// Admission: a new job records the pin this build serves (Cohere) or none (Parakeet).
-    /// This is the only place the current pin enters a snapshot.
+    /// Admission: a new job records the pin this build serves (Cohere), the
+    /// configured image digest (Cloud), or none (Parakeet). This is the only
+    /// place the current pins enter a snapshot.
     public init(
         transcriptPolicy: PodcastTranscriptPolicy,
         transcriptionModel: PodcastTranscriptionModel = .parakeet,
         transcriptionPrecision: PodcastTranscriptionPrecision = .sixteenBit,
+        cloudTranscription: PodcastCloudTranscriptionConfig? = nil,
         removeAds: Bool,
         removeSelfPromotion: Bool = false,
         evenOutVoiceLoudness: Bool = false
@@ -465,7 +479,9 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
             transcriptPolicy: transcriptPolicy, transcriptionModel: transcriptionModel,
             transcriptionPrecision: transcriptionPrecision,
             transcriptionModelRevision: transcriptionModel == .cohere2BQ4
-                ? PodcastTranscriptionModel.cohere2BQ4Revision : nil,
+                ? PodcastTranscriptionModel.cohere2BQ4Revision
+                : transcriptionModel == .cloud ? cloudTranscription?.imageDigest : nil,
+            cloudTranscription: cloudTranscription,
             removeAds: removeAds, removeSelfPromotion: removeSelfPromotion,
             evenOutVoiceLoudness: evenOutVoiceLoudness)
     }
@@ -475,21 +491,29 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
         switch transcriptionModel {
         case .parakeet: transcriptionPrecision.alignedTranscriptModel
         case .cohere2BQ4: PodcastTranscriptionModel.cohere2BQ4ModelID
+        case .cloud: PodcastTranscriptionModel.cloudModelID
         }
     }
 
     /// Whether the revision recorded at admission is the one this build serves.
-    /// Parakeet has no recorded revision and is always current.
+    /// Parakeet has no recorded revision and is always current; an unknown
+    /// model or a Cloud job without its admitted configuration is not.
     public var transcriptionRevisionIsCurrent: Bool {
+        if unrecognizedTranscriptionModel != nil { return false }
         switch transcriptionModel {
-        case .parakeet: true
-        case .cohere2BQ4: transcriptionModelRevision == PodcastTranscriptionModel.cohere2BQ4Revision
+        case .parakeet: return true
+        case .cohere2BQ4: return transcriptionModelRevision == PodcastTranscriptionModel.cohere2BQ4Revision
+        case .cloud:
+            guard let revision = transcriptionModelRevision,
+                  let cloudTranscription,
+                  cloudTranscription.matchesAdmitted(revision: revision) else { return false }
+            return true
         }
     }
 
     private enum CodingKeys: String, CodingKey {
         case transcriptPolicy, transcriptionModel, transcriptionPrecision, transcriptionModelRevision, removeAds,
-             removeSelfPromotion, evenOutVoiceLoudness
+             removeSelfPromotion, evenOutVoiceLoudness, cloudTranscription
     }
 
     /// Snapshots stored before an option existed carry no key and read as the
@@ -510,12 +534,19 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
         }
         transcriptionPrecision = (try? container.decodeIfPresent(
             PodcastTranscriptionPrecision.self, forKey: .transcriptionPrecision)) ?? .sixteenBit
-        // A Cohere snapshot with no readable revision keeps nil, which is never current.
-        if transcriptionModel == .cohere2BQ4 || unrecognizedTranscriptionModel != nil {
+        // A Cohere or Cloud snapshot with no readable revision keeps nil, which is never current.
+        if transcriptionModel == .cohere2BQ4 || transcriptionModel == .cloud
+            || unrecognizedTranscriptionModel != nil {
             transcriptionModelRevision = try? container.decodeIfPresent(
                 String.self, forKey: .transcriptionModelRevision)
         } else {
             transcriptionModelRevision = nil
+        }
+        if transcriptionModel == .cloud {
+            cloudTranscription = try? container.decodeIfPresent(
+                PodcastCloudTranscriptionConfig.self, forKey: .cloudTranscription)
+        } else {
+            cloudTranscription = nil
         }
         removeAds = try container.decode(Bool.self, forKey: .removeAds)
         removeSelfPromotion = try container.decodeIfPresent(Bool.self, forKey: .removeSelfPromotion) ?? false
@@ -535,6 +566,9 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
         }
         if let transcriptionModelRevision {
             try container.encode(transcriptionModelRevision, forKey: .transcriptionModelRevision)
+        }
+        if transcriptionModel == .cloud, let cloudTranscription {
+            try container.encode(cloudTranscription, forKey: .cloudTranscription)
         }
         if transcriptionPrecision != .sixteenBit {
             try container.encode(transcriptionPrecision, forKey: .transcriptionPrecision)

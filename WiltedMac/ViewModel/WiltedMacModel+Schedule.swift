@@ -338,6 +338,8 @@ extension WiltedWindowReadiness.Probes {
                         return .failed("The Cohere model is not ready: \(status).",
                                        fix: "Install it with \(WiltedManagedAssets.cohereInstallCommand), then check again.")
                     }
+                case .cloud:
+                    return .ready("Google Cloud transcription is checked in Settings > Preparing.")
                 }
                 return .ready()
             },

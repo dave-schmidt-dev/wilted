@@ -374,24 +374,39 @@ struct WiltedMacSettingsView: View {
                     .accessibilityIdentifier("wilted-automation-transcript-explanation")
             }
 
-            Picker("Transcription precision", selection: transcriptionPrecisionBinding) {
-                ForEach(WiltedAutomationTranscriptionPrecision.allCases, id: \.self) { precision in
-                    Text(precision.settingsControlLabel).tag(precision)
+            transcriptionLocationControls
+            if isCloudTranscriptionSelected {
+                cloudTranscriptionStatus
+            } else {
+                Picker("Transcription model", selection: localTranscriptionModelBinding) {
+                    ForEach(WiltedAutomationTranscriptionModel.localCases) { option in
+                        Text(option.settingsControlLabel).tag(option)
+                    }
                 }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("wilted-automation-transcription-model")
+                Picker("Transcription precision", selection: transcriptionPrecisionBinding) {
+                    ForEach(WiltedAutomationTranscriptionPrecision.allCases, id: \.self) { precision in
+                        Text(precision.settingsControlLabel).tag(precision)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("wilted-automation-transcription-precision")
+                Text(WiltedAutomationTranscriptionPrecision.listenerNote)
+                    .wiltedFont(.utility)
+                    .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("wilted-automation-transcription-precision-explanation")
+                Button("Manage transcription model…") {
+                    model.settingsSection = .toolsAndModels
+                }
+                .help("Open Tools & Models to download or remove Wilted's transcription model.")
+                .accessibilityHint("Opens Tools & Models in Library & Sync")
+                .accessibilityIdentifier("wilted-automation-manage-transcription-model")
             }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("wilted-automation-transcription-precision")
-            Text(WiltedAutomationTranscriptionPrecision.listenerNote)
-                .wiltedFont(.utility)
-                .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("wilted-automation-transcription-precision-explanation")
-            Button("Manage transcription model…") {
-                model.settingsSection = .toolsAndModels
+            if !model.isCloudTranscriptionAvailable {
+                cloudSetupHint
             }
-            .help("Open Tools & Models to download or remove Wilted's transcription model.")
-            .accessibilityHint("Opens Tools & Models in Library & Sync")
-            .accessibilityIdentifier("wilted-automation-manage-transcription-model")
 
             WiltedBackgroundSettingsView(model: model)
         }
@@ -433,6 +448,29 @@ struct WiltedMacSettingsView: View {
         Text(title)
             .wiltedFont(.utility)
             .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+    }
+
+    @ViewBuilder var cloudTranscriptionStatus: some View {
+        if model.isCloudTranscriptionAvailable {
+            Text("Episodes are transcribed with Parakeet in Google Cloud.")
+                .wiltedFont(.utility)
+                .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("wilted-automation-cloud-transcription-status")
+        }
+    }
+
+    var cloudSetupHint: some View {
+        VStack(alignment: .leading, spacing: WiltedTheme.Spacing.xSmall) {
+            Text("Google Cloud transcription is not set up. Run:")
+            Text(PodcastCloudTranscriptionConfig.setupCommand)
+                .textSelection(.enabled)
+                .accessibilityIdentifier("wilted-automation-cloud-transcription-setup-command")
+        }
+        .wiltedFont(.utility)
+        .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("wilted-automation-cloud-transcription-setup")
     }
 
     /// The library publisher's card, or its not-running state when no engine is selected.

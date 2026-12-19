@@ -50,6 +50,7 @@ extension WiltedMacModel {
         from settings: WiltedAutomationSettings,
         transcriptionModel: WiltedAutomationTranscriptionModel? = nil,
         transcriptionPrecision: WiltedAutomationTranscriptionPrecision? = nil,
+        cloudConfigURL: URL? = nil,
         removeAds: Bool? = nil,
         removeSelfPromotion: Bool = false,
         evenOutVoiceLoudness: Bool? = nil
@@ -60,10 +61,18 @@ extension WiltedMacModel {
         case .alwaysTranscribe: transcriptPolicy = .alwaysTranscribe
         case .noLocalSTT: transcriptPolicy = .noLocalSTT
         }
+        let chosenModel = transcriptionModel ?? settings.transcriptionModel
+        let cloudTranscription: PodcastCloudTranscriptionConfig?
+        if chosenModel.isCloud, let cloudConfigURL {
+            cloudTranscription = PodcastCloudTranscriptionConfig.load(from: cloudConfigURL)
+        } else {
+            cloudTranscription = nil
+        }
         return PodcastPreparationPolicySnapshot(
             transcriptPolicy: transcriptPolicy,
-            transcriptionModel: (transcriptionModel ?? settings.transcriptionModel).podcastModel,
+            transcriptionModel: chosenModel.podcastModel,
             transcriptionPrecision: (transcriptionPrecision ?? settings.transcriptionPrecision).podcastPrecision,
+            cloudTranscription: cloudTranscription,
             removeAds: removeAds ?? settings.removeAds,
             removeSelfPromotion: removeSelfPromotion,
             evenOutVoiceLoudness: evenOutVoiceLoudness ?? settings.levelVoices
@@ -72,12 +81,14 @@ extension WiltedMacModel {
 
     /// The same mapping, with the feed's ad-free and own-promotion choices read from `preferences`.
     static func preparationPolicySnapshot(
-        from settings: WiltedAutomationSettings, feedID: String?, preferences: UserDefaults
+        from settings: WiltedAutomationSettings, feedID: String?, preferences: UserDefaults,
+        cloudConfigURL: URL? = nil
     ) -> PodcastPreparationPolicySnapshot {
         // An ad-free show is left uncut, so self-promotion removal has nothing to do.
         let adFree = WiltedMacAdFreeFeedPreference(preferences: preferences).isAdFree(feedID: feedID)
         return preparationPolicySnapshot(
             from: settings,
+            cloudConfigURL: cloudConfigURL,
             removeAds: adFree ? false : nil,
             removeSelfPromotion: adFree
                 ? false
@@ -89,7 +100,9 @@ extension WiltedMacModel {
 
     /// The snapshot an episode is admitted with: today's settings and its feed's choice.
     func preparationPolicySnapshot(for episode: WiltedMacEpisode) -> PodcastPreparationPolicySnapshot {
-        Self.preparationPolicySnapshot(from: automationSettings, feedID: episode.feedID, preferences: preferences)
+        Self.preparationPolicySnapshot(
+            from: automationSettings, feedID: episode.feedID, preferences: preferences,
+            cloudConfigURL: cloudTranscriptionConfigURL)
     }
 }
 #endif

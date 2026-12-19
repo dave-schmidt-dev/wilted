@@ -12,13 +12,21 @@ import WiltedProducer
 enum WiltedAutomationTranscriptionModel: String, Equatable, Hashable, Sendable, Codable, CaseIterable, Identifiable {
     case parakeet
     case cohere2BQ4
+    case cloud = "cloud-parakeet-0.6b-v3-int8"
 
     var id: String { rawValue }
+
+    static let localCases: [WiltedAutomationTranscriptionModel] = [.parakeet, .cohere2BQ4]
+
+    var isCloud: Bool { self == .cloud }
+
+    var location: WiltedTranscriptionLocation { isCloud ? .googleCloud : .onThisMac }
 
     var settingsControlLabel: String {
         switch self {
         case .parakeet: "Parakeet 0.6B"
         case .cohere2BQ4: "Cohere 2B Q4"
+        case .cloud: "Google Cloud"
         }
     }
 
@@ -28,6 +36,8 @@ enum WiltedAutomationTranscriptionModel: String, Equatable, Hashable, Sendable, 
             "Recommended for limited RAM or lower resource use."
         case .cohere2BQ4:
             "Higher accuracy in our speech benchmark. Uses more memory."
+        case .cloud:
+            "Transcribes with Parakeet in Google Cloud."
         }
     }
 
@@ -50,12 +60,28 @@ enum WiltedAutomationTranscriptionModel: String, Equatable, Hashable, Sendable, 
     }
 }
 
+/// Where future podcast preparations transcribe speech: locally or in Google Cloud.
+enum WiltedTranscriptionLocation: String, Equatable, Hashable, Sendable, CaseIterable, Identifiable {
+    case onThisMac
+    case googleCloud
+
+    var id: String { rawValue }
+
+    var settingsControlLabel: String {
+        switch self {
+        case .onThisMac: "On this Mac"
+        case .googleCloud: "Google Cloud"
+        }
+    }
+}
+
 #if canImport(WiltedProducer)
 extension WiltedAutomationTranscriptionModel {
     var podcastModel: PodcastTranscriptionModel {
         switch self {
         case .parakeet: .parakeet
         case .cohere2BQ4: .cohere2BQ4
+        case .cloud: .cloud
         }
     }
 }

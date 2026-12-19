@@ -388,6 +388,40 @@ final class WiltedMacToolsModelsTests: XCTestCase {
         XCTAssertEqual(model.automationSettings.transcriptionModel, .cohere2BQ4)
     }
 
+    /// A Google Cloud choice made while a Cohere check is pending supersedes it.
+    func testALateCohereCheckNeverOverwritesANewerCloudChoice() async throws {
+        let daemon = DaemonCapabilities("installed")
+        let assets = WiltedManagedAssets(
+            paths: fixturePaths(root: wiltedTemporaryDirectory("selection-cloud-race-assets")),
+            transfer: UnusedTransfer(), daemonStatusReader: daemon.reader
+        )
+        let root = wiltedTemporaryDirectory("selection-cloud-race")
+        let config: [String: Any] = [
+            "version": 1, "project": "wilted-test-project", "region": "us-central1",
+            "bucket": "wilted-transcription-wilted-test-project", "repository": "wilted-transcription",
+            "job": "wilted-transcription",
+            "serviceAccount": "wilted-transcription@wilted-test-project.iam.gserviceaccount.com",
+            "imageDigest": "sha256:" + String(repeating: "b", count: 64),
+        ]
+        let configURL = root.appendingPathComponent(PodcastCloudTranscriptionConfig.fileName)
+        try JSONSerialization.data(withJSONObject: config).write(to: configURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configURL.path)
+        let model = WiltedMacModel(
+            arguments: [], stateDirectoryOverride: root, preferences: WiltedMacTestPreferences.ephemeral())
+        XCTAssertTrue(model.isCloudTranscriptionAvailable)
+
+        let before = daemon.gatedReads
+        daemon.holdNextRead()
+        let late = Task { @MainActor in await model.selectTranscriptionModel(.cohere2BQ4, managedAssets: assets) }
+        for _ in 0..<500 where daemon.gatedReads == before { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(daemon.gatedReads, before + 1, "the Cohere check is in flight")
+        await model.selectTranscriptionModel(.cloud, managedAssets: assets)
+        daemon.release()
+        await late.value
+        XCTAssertEqual(model.automationSettings.transcriptionModel, .cloud,
+                       "the older Cohere request must not persist over the newer Cloud choice")
+    }
+
     /// An installed read that a newer Check again has superseded must not authorize the switch.
     func testASupersededInstalledReadNeverAuthorizesTheCohereSwitch() async throws {
         let daemon = DaemonCapabilities("installed")

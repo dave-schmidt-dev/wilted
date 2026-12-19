@@ -37,7 +37,7 @@ struct WiltedMacToolsModelsView: View {
     private var transcriptionModelCard: some View {
         WiltedSettingsCard(title: "Transcription model") {
             VStack(alignment: .leading, spacing: WiltedTheme.Spacing.medium) {
-                ForEach(Array(WiltedAutomationTranscriptionModel.allCases.enumerated()), id: \.element.id) { index, option in
+                ForEach(Array(WiltedAutomationTranscriptionModel.localCases.enumerated()), id: \.element.id) { index, option in
                     if index > 0 { Divider() }
                     transcriptionModelOptionRow(option)
                 }
@@ -306,7 +306,7 @@ struct WiltedMacToolsModelsView: View {
         switch option {
         case .parakeet:
             "Active · \(model.automationSettings.transcriptionPrecision.settingsControlLabel)"
-        case .cohere2BQ4:
+        case .cohere2BQ4, .cloud:
             "Active"
         }
     }
@@ -315,7 +315,7 @@ struct WiltedMacToolsModelsView: View {
         switch option {
         case .parakeet:
             "\(option.settingsControlLabel), \(model.automationSettings.transcriptionPrecision.settingsControlLabel)"
-        case .cohere2BQ4:
+        case .cohere2BQ4, .cloud:
             option.settingsControlLabel
         }
     }

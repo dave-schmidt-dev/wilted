@@ -155,19 +155,14 @@ extension WiltedMacModel {
     ) -> @Sendable (ItemID, URL) -> (current: String, alternateVoiceLevel: String)? {
         let settings = automationSettings
         let preferences = preferences
+        let cloudConfigURL = cloudTranscriptionConfigURL
         let knownFeedIDs = Set(feedIDs ?? subscriptions.map(\.id))
         let labeller = AdLabellerPreferences(preferences: preferences)
         let hasKey = adFinding.hasKey
         let policies = Dictionary(knownFeedIDs.map { id -> (String, (String, String)) in
-            let policy = Self.preparationPolicySnapshot(from: settings, feedID: id, preferences: preferences)
-            let alternate = PodcastPreparationPolicySnapshot(
-                transcriptPolicy: policy.transcriptPolicy,
-                transcriptionModel: policy.transcriptionModel,
-                transcriptionPrecision: policy.transcriptionPrecision,
-                transcriptionModelRevision: policy.transcriptionModelRevision, removeAds: policy.removeAds,
-                removeSelfPromotion: policy.removeSelfPromotion,
-                evenOutVoiceLoudness: !policy.evenOutVoiceLoudness
-            )
+            let policy = Self.preparationPolicySnapshot(
+                from: settings, feedID: id, preferences: preferences, cloudConfigURL: cloudConfigURL)
+            let alternate = Self.prepareAgainAlternateVoiceLevelPolicy(policy)
             func digest(_ value: PodcastPreparationPolicySnapshot) -> String {
                 LabelledPolicyDigestInForce.digest(
                     policy: value, input: RemoteLabellingInput(feedID: id, removeAds: value.removeAds),
@@ -182,16 +177,36 @@ extension WiltedMacModel {
         }
     }
 
+    /// The ad-removal-off and alternate-loudness snapshot rebuilds keep the
+    /// admitted model, revision and Cloud configuration instead of reading
+    /// today's setting or dropping fields this build no longer treats as local.
+    nonisolated static func prepareAgainAlternateVoiceLevelPolicy(
+        _ policy: PodcastPreparationPolicySnapshot
+    ) -> PodcastPreparationPolicySnapshot {
+        PodcastPreparationPolicySnapshot(
+            transcriptPolicy: policy.transcriptPolicy,
+            transcriptionModel: policy.transcriptionModel,
+            transcriptionPrecision: policy.transcriptionPrecision,
+            transcriptionModelRevision: policy.transcriptionModelRevision,
+            cloudTranscription: policy.cloudTranscription,
+            removeAds: policy.removeAds,
+            removeSelfPromotion: policy.removeSelfPromotion,
+            evenOutVoiceLoudness: !policy.evenOutVoiceLoudness
+        )
+    }
+
     /// Builds the digest-in-force lookup from policy snapshots and the labeller
     /// preferences. The closure runs on the store's actor and touches no model state.
     func labelledDigestInForceLookup(feedIDs: [String]? = nil) -> @Sendable (ItemID, URL) -> String? {
         let settings = automationSettings
+        let cloudConfigURL = cloudTranscriptionConfigURL
         let labeller = AdLabellerPreferences(preferences: preferences)
         let hasKey = adFinding.hasKey
         let knownFeedIDs = feedIDs ?? subscriptions.map(\.id)
         let policies = Dictionary(
             knownFeedIDs.map {
-                ($0, Self.preparationPolicySnapshot(from: settings, feedID: $0, preferences: preferences))
+                ($0, Self.preparationPolicySnapshot(
+                    from: settings, feedID: $0, preferences: preferences, cloudConfigURL: cloudConfigURL))
             },
             uniquingKeysWith: { first, _ in first }
         )

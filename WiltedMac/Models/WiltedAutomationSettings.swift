@@ -331,7 +331,8 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
     let downloadPolicy: WiltedAutomationDownloadPolicy
     let processingPolicy: WiltedAutomationProcessingPolicy
     let transcriptPolicy: WiltedAutomationTranscriptPolicy
-    /// Which local speech-to-text model new preparations request.
+    /// Where and with which model new preparations transcribe speech. `.cloud`
+    /// means Google Cloud; the other cases run on this Mac.
     let transcriptionModel: WiltedAutomationTranscriptionModel
     /// The local Parakeet precision new preparations request. Kept in the
     /// admitted policy snapshot, so a queued job keeps the choice it started

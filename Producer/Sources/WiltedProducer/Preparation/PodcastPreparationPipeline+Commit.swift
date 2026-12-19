@@ -170,6 +170,11 @@ extension PodcastPreparationPipeline {
             let marker = "transcriptionModel:\(PodcastTranscriptionModel.cohere2BQ4ModelID):"
                 + (policy.transcriptionModelRevision ?? "")
             hasher.update(data: Data([0]) + Data(marker.utf8))
+        case .cloud:
+            // Cloud is a distinct model identity and binds the admitted image digest.
+            let marker = "transcriptionModel:\(PodcastTranscriptionModel.cloudModelID):"
+                + (policy.transcriptionModelRevision ?? "")
+            hasher.update(data: Data([0]) + Data(marker.utf8))
         }
         if policy.removeSelfPromotion { hasher.update(data: Data([0]) + Data("removeSelfPromotion".utf8)) }
         if policy.evenOutVoiceLoudness { hasher.update(data: Data([0]) + Data("evenOutVoiceLoudness".utf8)) }

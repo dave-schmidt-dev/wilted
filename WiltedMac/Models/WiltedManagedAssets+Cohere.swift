@@ -178,6 +178,9 @@ extension WiltedManagedAssets {
             case .daemonUpdateRequired: return .cohereUnavailable(.daemonUpdateRequired)
             case .daemonUnreachable: return .cohereUnavailable(.daemonUnreachable)
             }
+        case .cloud:
+            // Cloud is chosen in Settings > Preparing, not in this local model list.
+            return .ready
         }
     }
 }

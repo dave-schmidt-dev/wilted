@@ -13,7 +13,8 @@ extension PodcastPreparationPipelineTests {
     ) -> PodcastPreparationPolicySnapshot {
         PodcastPreparationPolicySnapshot(
             transcriptPolicy: .bestAvailable, transcriptionModel: .cohere2BQ4,
-            transcriptionPrecision: .sixteenBit, transcriptionModelRevision: revision, removeAds: removeAds)
+            transcriptionPrecision: .sixteenBit, transcriptionModelRevision: revision, cloudTranscription: nil,
+            removeAds: removeAds)
     }
 
     /// A saved Cohere snapshot that carries no revision, exactly as a stored legacy record decodes.

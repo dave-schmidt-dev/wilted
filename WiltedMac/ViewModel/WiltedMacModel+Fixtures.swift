@@ -241,7 +241,9 @@ extension WiltedMacModel {
             deferredAutomaticPreparations = [DeferredAutomaticPreparation(
                 episodeID: episodeID.rawValue,
                 processingPolicy: deferredPolicy,
-                policySnapshot: Self.preparationPolicySnapshot(from: automationSettings, feedID: feedID.rawValue, preferences: preferences)
+                policySnapshot: Self.preparationPolicySnapshot(
+                    from: automationSettings, feedID: feedID.rawValue, preferences: preferences,
+                    cloudConfigURL: cloudTranscriptionConfigURL)
             )]
             preparationQueue.enter(WiltedMacWaitingPreparation(
                 id: episodeID.rawValue, title: episode.title, source: feed.title

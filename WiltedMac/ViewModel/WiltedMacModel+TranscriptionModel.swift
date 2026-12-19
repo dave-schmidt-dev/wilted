@@ -1,17 +1,42 @@
 import Foundation
+import WiltedProducer
 
 extension WiltedMacModel {
+    /// The owner config written by `scripts/cloud-transcription.py`, beside the
+    /// library. In production that is `~/Library/Application Support/Wilted`;
+    /// tests inject a temporary state directory through the model.
+    var cloudTranscriptionConfigURL: URL {
+        libraryURL.deletingLastPathComponent()
+            .appendingPathComponent(PodcastCloudTranscriptionConfig.fileName, isDirectory: false)
+    }
+
+    var cloudTranscriptionConfiguration: PodcastCloudTranscriptionConfig? {
+        PodcastCloudTranscriptionConfig.load(from: cloudTranscriptionConfigURL)
+    }
+
+    var isCloudTranscriptionAvailable: Bool {
+        cloudTranscriptionConfiguration != nil
+    }
+
     /// Selects the transcription model for future podcast preparations.
     ///
     /// Cohere 2B Q4 is installed outside Wilted. It is selectable only when the speech
     /// daemon reports it installed; any other state refuses the choice and keeps the
     /// previous selection. Each switch re-reads the daemon, and commits only while it is still
-    /// the newest choice.
+    /// the newest choice. Google Cloud is selectable only with a valid owner config.
     @MainActor
     func selectTranscriptionModel(
         _ choice: WiltedAutomationTranscriptionModel,
         managedAssets assetsOverride: WiltedManagedAssets? = nil
     ) async {
+        if choice == .cloud {
+            guard isCloudTranscriptionAvailable else { return }
+            transcriptionSelectionGeneration &+= 1
+            if automationSettings.transcriptionModel != .cloud {
+                updateAutomationSettings { $0.settingTranscriptionModel(.cloud) }
+            }
+            return
+        }
         let assets = assetsOverride ?? managedAssets
         // Taken before any suspension: the newest choice owns the selection.
         transcriptionSelectionGeneration &+= 1
@@ -30,6 +55,8 @@ extension WiltedMacModel {
             if automationSettings.transcriptionModel != .cohere2BQ4 {
                 updateAutomationSettings { $0.settingTranscriptionModel(.cohere2BQ4) }
             }
+        case .cloud:
+            return
         }
     }
 

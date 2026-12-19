@@ -69,7 +69,10 @@ class SettingsInventory(unittest.TestCase):
         # Expand the view declarations reached by each arm of the section switch.
         parts = dict(re.findall(r'case \.(\w+):\n(.*?)(?=\n        (?:case |\}))', layout, re.S))
         declarations = dict(re.findall(r'var (\w+): some View \{\n(.*?)(?=\n    \})', settings, re.S))
-        declarations = {name: body for name, body in declarations.items() if name.endswith("Card")}
+        declarations = {name: body for name, body in declarations.items()
+                        if name.endswith("Card") or name in ("cloudTranscriptionStatus", "cloudSetupHint")}
+        location = source("WiltedMacSettingsView+TranscriptionLocation")
+        declarations["transcriptionLocationControls"] = location.split("var transcriptionLocationControls: some View {", 1)[1]
         declarations["WiltedMacLibrarySyncCard"] = source("WiltedMacLibrarySyncCard").split("struct WiltedMacLibrarySyncCard: View {", 1)[1]
         for name in ("WiltedMacAdFindingSettingsView", "WiltedMacReportsCard", "WiltedMacHeadlineHistoryDisclosure",
                      "WiltedMacHeadlineSourceSheet", "WiltedMacAdFeedbackCard",
@@ -268,6 +271,12 @@ INVENTORY = {
         'wilted-background-settings',
         'wilted-automation-transcript-policy',
         'wilted-automation-transcript-explanation',
+        'wilted-automation-transcription-location',
+        'wilted-automation-transcription-location-\\(location.rawValue)',
+        'wilted-automation-cloud-transcription-status',
+        'wilted-automation-cloud-transcription-setup',
+        'wilted-automation-cloud-transcription-setup-command',
+        'wilted-automation-transcription-model',
         'wilted-automation-transcription-precision',
         'wilted-automation-transcription-precision-explanation',
         'wilted-automation-manage-transcription-model',
