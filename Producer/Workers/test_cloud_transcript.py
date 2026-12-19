@@ -5,12 +5,14 @@ command, and the local speech module is replaced by one that fails the test if c
 """
 from __future__ import annotations
 
+import ast
 import contextlib
 import io
 import json
 import os
 import shutil
 import tempfile
+import time
 import unittest
 import wave
 from contextlib import redirect_stderr
@@ -28,10 +30,21 @@ from wilted_worker.constants import (
     CLOUD_STORE_RETENTION_S,
 )
 from wilted_worker.reporting import WorkerError
-from worker_test_fake_gcloud import BUCKET, IMAGE_DIGEST, FakeGcloud
+from worker_test_fake_gcloud import BUCKET, IMAGE_DIGEST, FakeGcloud, MODEL_HASHES
 from worker_test_support import REPO_ROOT, install_fake_wilted, synthetic_render, wp
 
 AUDIO_SECONDS = 90.0
+
+
+def pinned_runtime_hashes(path: Path) -> dict:
+    """MODEL_SHA256 read from ``Server/runtime.py`` by AST, so no test imports the server."""
+    for node in reversed(ast.parse(path.read_text(encoding="utf-8")).body):
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)) or node.value is None:
+            continue
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        if any(isinstance(target, ast.Name) and target.id == "MODEL_SHA256" for target in targets):
+            return ast.literal_eval(node.value)
+    raise AssertionError("Server/runtime.py no longer pins MODEL_SHA256")
 
 
 def fake_pcm(_audio, scratch):
@@ -185,11 +198,15 @@ class RouteTests(CloudTestCase):
             request, "sha256:source-one", ALIGNED_STT_CLOUD_MODEL))
         self.local_stt.assert_not_called()
 
-    def test_model_is_admitted_and_pinned_to_the_server_lock(self):
+    def test_model_is_admitted_and_pinned_to_the_server_lock_and_runtime(self):
         self.assertIn(ALIGNED_STT_CLOUD_MODEL, ALIGNED_STT_MODELS)
         lock = REPO_ROOT / "Server" / "model.lock"
-        if lock.exists():
-            self.assertEqual(CLOUD_MODEL_HASHES, json.loads(lock.read_text())["files"])
+        runtime = REPO_ROOT / "Server" / "runtime.py"
+        self.assertTrue(lock.is_file(), "Server/model.lock must ship with the repo fixtures")
+        self.assertTrue(runtime.is_file(), "Server/runtime.py must ship with the repo fixtures")
+        self.assertEqual(CLOUD_MODEL_HASHES, json.loads(lock.read_text())["files"])
+        self.assertEqual(CLOUD_MODEL_HASHES, pinned_runtime_hashes(runtime))
+        self.assertEqual(MODEL_HASHES, CLOUD_MODEL_HASHES, "the fake must share the pinned hashes")
 
 
 class FailureTests(CloudTestCase):
@@ -332,13 +349,161 @@ class StoreTests(CloudTestCase):
                 store.save(f"sha256:{index}", IMAGE_DIGEST, self.segments(), {})
                 newest = max(self.stored_files(), key=lambda p: p.stat().st_mtime)
                 os.utime(newest, (1_000_000 + index, 1_000_000 + index))
-            (self.store / ".cloud-stray.tmp").write_text("x")
+            stale = self.store / ".cloud-crashed.tmp"
+            stale.write_text("x")
+            os.utime(stale, (1_000_100 - ct.CLOUD_STORE_TEMP_STALE_S - 5,) * 2)
+            fresh = self.store / ".cloud-inflight.tmp"
+            fresh.write_text("x")
             size = max(path.stat().st_size for path in self.stored_files())
             with mock.patch.object(ct, "CLOUD_STORE_MAX_BYTES", size * 2):
                 store.prune()
         self.assertEqual(len(self.stored_files()), 2)
         self.assertIsNone(ct.TranscriptStore(self.store).load("sha256:0", IMAGE_DIGEST))
-        self.assertEqual(sorted(p.name for p in self.store.iterdir() if p.suffix != ".json"), [])
+        self.assertFalse(stale.exists(), "a temporary from a dead save is reclaimed")
+        self.assertEqual(sorted(p.name for p in self.store.iterdir() if p.suffix != ".json"),
+                         [fresh.name], "a concurrent save's fresh temporary is kept")
+
+    def test_prune_touches_only_this_stores_own_names(self):
+        store = ct.TranscriptStore(self.store)
+        store.save("sha256:one", IMAGE_DIGEST, self.segments(), {})
+        (record,) = self.stored_files()
+        target = self.directory / "someone-elses.json"
+        target.write_text("unrelated")
+        for name, body in {"notes.txt": "unrelated", "almost-a-record.json": "unrelated",
+                           "A" * 64 + ".json": "unrelated"}.items():
+            (self.store / name).write_text(body)
+        expired = self.store / ("b" * 64 + ".json")
+        expired.write_text("old record")
+        os.utime(expired, (time.time() - CLOUD_STORE_RETENTION_S - 60,) * 2)
+        subdirectory = self.store / ("c" * 64 + ".json")
+        subdirectory.mkdir()
+        linked = self.store / ("d" * 64 + ".json")
+        linked.symlink_to(target)
+        fresh = self.store / ".cloud-inflight.tmp"
+        fresh.write_text("in flight")
+        stale = self.store / ".cloud-crashed.tmp"
+        stale.write_text("crashed")
+        os.utime(stale, (time.time() - ct.CLOUD_STORE_TEMP_STALE_S - 60,) * 2)
+        store.prune()
+        survivors = (record, self.store / "notes.txt", self.store / "almost-a-record.json",
+                     self.store / ("A" * 64 + ".json"), subdirectory, linked, target, fresh)
+        for survivor in survivors:
+            with self.subTest(name=survivor.name):
+                self.assertTrue(survivor.exists(), "prune must never touch an unowned name")
+        self.assertTrue(linked.is_symlink(), "the link itself is never removed")
+        self.assertEqual(target.read_text(), "unrelated", "the link target is never touched")
+        self.assertFalse(expired.exists(), "an expired owned record is pruned")
+        self.assertFalse(stale.exists(), "a stale owned temporary is pruned")
+
+    def test_a_symlinked_store_directory_fails_closed_for_reads_and_prunes(self):
+        store = ct.TranscriptStore(self.store)
+        store.save("sha256:one", IMAGE_DIGEST, self.segments(), {})
+        linked_store = self.directory / "linked-store"
+        linked_store.symlink_to(self.store, target_is_directory=True)
+        with self.assertRaises(WorkerError) as raised:
+            ct.TranscriptStore(linked_store).load("sha256:one", IMAGE_DIGEST)
+        self.assertEqual(raised.exception.code, "cloud-store-unavailable")
+        with mock.patch.object(ct, "CLOUD_STORE_MAX_BYTES", 1):
+            ct.TranscriptStore(linked_store).prune()
+        self.assertEqual(len(self.stored_files()), 1, "prune through a linked store touches nothing")
+
+    def test_a_symlinked_record_fails_closed_without_following_the_link(self):
+        target = self.directory / "someone-elses.json"
+        target.write_text("unrelated transcript")
+        store = ct.TranscriptStore(self.store)
+        store.save("sha256:one", IMAGE_DIGEST, self.segments(), {})
+        (record,) = self.stored_files()
+        record.unlink()
+        record.symlink_to(target)
+        with self.assertRaises(WorkerError) as raised:
+            store.load("sha256:one", IMAGE_DIGEST)
+        self.assertEqual(raised.exception.code, "cloud-store-unavailable")
+        self.assertTrue(record.is_symlink(), "the link itself is neither followed nor removed")
+        self.assertEqual(target.read_text(), "unrelated transcript")
+        with mock.patch.object(ct, "CLOUD_STORE_MAX_BYTES", 1):
+            store.prune()
+        self.assertTrue(record.is_symlink(), "an over-budget prune still skips the link")
+
+    def test_over_budget_eviction_deletes_only_owned_records(self):
+        store = ct.TranscriptStore(self.store)
+        store.save("sha256:one", IMAGE_DIGEST, self.segments(), {})
+        (record,) = self.stored_files()
+        unowned = self.store / "large-unowned.json"
+        unowned.write_text("x" * 1000)
+        with mock.patch.object(ct, "CLOUD_STORE_MAX_BYTES", 1):
+            store.prune()
+        self.assertFalse(record.exists())
+        self.assertTrue(unowned.exists())
+
+    def test_prune_stays_in_the_opened_directory_during_a_swap(self):
+        store = ct.TranscriptStore(self.store)
+        store.save("sha256:one", IMAGE_DIGEST, self.segments(), {})
+        (record,) = self.stored_files()
+        other = self.directory / "unrelated"
+        other.mkdir()
+        sentinel = other / record.name
+        sentinel.write_text("preserve me")
+        original = self.directory / "renamed"
+        listdir = os.listdir
+
+        def swap_during_listing(directory):
+            names = listdir(directory)
+            self.store.rename(original)
+            self.store.symlink_to(other, target_is_directory=True)
+            return names
+
+        with mock.patch.object(os, "listdir", side_effect=swap_during_listing), \
+                mock.patch.object(ct, "CLOUD_STORE_MAX_BYTES", 1):
+            store.prune()
+        self.assertEqual(sentinel.read_text(), "preserve me")
+        self.assertFalse((original / record.name).exists())
+
+    def test_prune_recognizes_a_real_save_temporary(self):
+        store = ct.TranscriptStore(self.store)
+        with mock.patch.object(os, "replace", wraps=os.replace) as replace:
+            store.save("sha256:one", IMAGE_DIGEST, self.segments(), {})
+        temporary = self.store / replace.call_args.args[0]
+        temporary.write_text("in flight")
+        store.prune()
+        self.assertTrue(temporary.exists())
+        os.utime(temporary, (time.time() - ct.CLOUD_STORE_TEMP_STALE_S - 1,) * 2)
+        store.prune()
+        self.assertFalse(temporary.exists())
+
+    def test_a_deletion_failure_is_survived_and_the_budget_stays_honest(self):
+        store = ct.TranscriptStore(self.store)
+        with mock.patch.object(ct, "_clock", return_value=1_000_100.0):
+            for index in range(3):
+                store.save(f"sha256:{index}", IMAGE_DIGEST, self.segments(), {})
+                newest = max(self.stored_files(), key=lambda p: p.stat().st_mtime)
+                os.utime(newest, (1_000_000 + index, 1_000_000 + index))
+        ordered = sorted(self.stored_files(), key=lambda p: p.stat().st_mtime)
+        real_unlink = os.unlink
+
+        def fail_oldest(path, *, dir_fd):
+            if path == ordered[0].name:
+                raise PermissionError("simulated busy file")
+            real_unlink(path, dir_fd=dir_fd)
+
+        with mock.patch.object(ct, "_clock", return_value=1_000_100.0), \
+                mock.patch.object(ct, "CLOUD_STORE_MAX_BYTES", ordered[0].stat().st_size * 2), \
+                mock.patch.object(os, "unlink", side_effect=fail_oldest) as removed:
+            store.prune()
+        self.assertEqual([call.args[0] for call in removed.call_args_list], [p.name for p in ordered[:2]])
+        self.assertTrue(ordered[0].exists(), "a record whose deletion failed is kept")
+        self.assertFalse(ordered[1].exists())
+        self.assertTrue(ordered[2].exists())
+
+    def test_a_transient_read_error_never_unlinks_a_valid_record_or_admits_a_paid_retry(self):
+        self.run_request(self.request())
+        (record,) = self.stored_files()
+        calls = len(self.fake.calls())
+        with mock.patch.object(ct.TranscriptStore, "_read_record", side_effect=PermissionError(13, "Denied")):
+            with self.assertRaises(WorkerError) as raised:
+                self.run_request(self.request())
+        self.assertEqual(raised.exception.code, "cloud-store-unavailable")
+        self.assertEqual(self.stored_files(), [record], "a transient read must not unlink a valid record")
+        self.assertEqual(len(self.fake.calls()), calls, "a transient read must not admit a paid retry")
 
     def test_second_preparation_reuses_the_store_without_a_new_job(self):
         self.run_request(self.request())

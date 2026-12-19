@@ -6,7 +6,7 @@ the job with ``<id> <sha256> <bytes> <seconds>``, read ``out/<id>.json``, all th
 may run the job, the cut stage only reads (``cloud-transcript-missing`` without it). Nothing
 here runs local speech-to-text or falls back to another mode. Typed reasons: ``cloud-auth``,
 ``cloud-image-changed``, ``cloud-job-failed``, ``cloud-timeout``, ``cloud-result-invalid``,
-``cloud-too-long``.
+``cloud-too-long``, ``cloud-store-unavailable``.
 """
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -51,12 +52,18 @@ MAX_RESULT_BYTES = 16 * 1024 * 1024
 POLL_SECONDS = 15.0
 DECODE_TIMEOUT_S, TRANSFER_TIMEOUT_S, CALL_TIMEOUT_S, CANCEL_TIMEOUT_S = 1800.0, 3600.0, 60.0, 30.0
 EXECUTION_GRACE_S, MAX_POLL_FAILURES, HEARTBEAT_S = 300.0, 3, 15.0
+# A `.cloud-*.tmp` save temporary older than this is left by a save that died; a fresh
+# one belongs to a save still running and is never touched.
+CLOUD_STORE_TEMP_STALE_S = 24 * 60 * 60
+_TEMP_PREFIX, _TEMP_SUFFIX = ".cloud-", ".tmp"
+_STORE_OPEN_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 _PROJECT = re.compile(r"[a-z][a-z0-9:.-]{4,60}\Z")
 _NAME = re.compile(r"[a-z][a-z0-9-]{0,62}\Z")
 _BUCKET = re.compile(r"[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]\Z")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _IMAGE_DIGEST = re.compile(r"@(sha256:[0-9a-f]{64})\Z")
+_RECORD_NAME = re.compile(r"[0-9a-f]{64}\.json")
 _TIME = re.compile(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d+))?Z\Z")
 _AUTH = re.compile(
     r"reauthenticat|gcloud auth|active account|unauthenticated|invalid_grant|"
@@ -182,6 +189,14 @@ def _require_storable(segments: list[CachedAlignedSegment], total: float | None)
     if text_bytes > SWIFT_TRANSCRIPT_TEXT_MAX_UTF8_BYTES or encoded > SWIFT_TRANSCRIPT_CUES_MAX_ENCODED_BYTES:
         raise bad("is larger than Swift stores")
 
+def _remove_file(directory: int, name: str) -> bool:
+    """Unlink one owned store file; true only when it went, so the budget stays honest."""
+    try:
+        os.unlink(name, dir_fd=directory)
+    except OSError:
+        return False
+    return True
+
 class TranscriptStore:
     """Durable segments per source hash + model + image digest, 30 days, size bounded."""
 
@@ -192,10 +207,21 @@ class TranscriptStore:
         key = f"{STORE_SCHEMA}\0{source_hash}\0{ALIGNED_STT_CLOUD_MODEL}\0{digest}"
         return self.directory / f"{hashlib.sha256(key.encode()).hexdigest()}.json"
 
+    @staticmethod
+    def _read_record(directory: int, name: str) -> dict:
+        """Refuse links or special files at the actual open."""
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError("not a regular transcript")
+            return json.load(handle)
+
     def load(self, source_hash: str, digest: str) -> list[CachedAlignedSegment] | None:
-        path = self._path(source_hash, digest)
+        name = self._path(source_hash, digest).name
+        directory = None
         try:
-            record = json.loads(path.read_text(encoding="utf-8"))
+            directory = os.open(self.directory, _STORE_OPEN_FLAGS)
+            record = self._read_record(directory, name)
             if (record["schema"] != STORE_SCHEMA or record["sourceHash"] != source_hash
                     or record["model"] != ALIGNED_STT_CLOUD_MODEL or record["imageDigest"] != digest
                     or _clock() - float(record["savedAt"]) > CLOUD_STORE_RETENTION_S):
@@ -204,12 +230,19 @@ class TranscriptStore:
             _require_storable(segments, None)
             return segments
         except FileNotFoundError:
-            return None
-        except (OSError, ValueError, KeyError, TypeError, WorkerError):
-            with contextlib.suppress(OSError):
-                path.unlink()
+            return None  # a missing record is a cache miss
+        except OSError as error:
+            # A transient read must never drop a valid record nor admit a paid retry.
+            raise _fail("cloud-store-unavailable",
+                        "the saved cloud transcript could not be read") from error
+        except (ValueError, KeyError, TypeError, WorkerError):
+            if directory is not None:
+                _remove_file(directory, name)
             _worker_reporting.progress("cloud.store.invalid", "discarded an unusable saved cloud transcript")
             return None
+        finally:
+            if directory is not None:
+                os.close(directory)
 
     def save(self, source_hash: str, digest: str, segments: list[CachedAlignedSegment], execution: dict) -> None:
         record = {
@@ -217,40 +250,64 @@ class TranscriptStore:
             "imageDigest": digest, "savedAt": _clock(), "execution": execution,
             "segments": [{"text": s.text, "start_s": s.start_s, "end_s": s.end_s} for s in segments],
         }
-        if self.directory.is_symlink():
-            raise _fail("cloud-result-invalid", "the cloud transcript store is a symbolic link")
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        descriptor, temporary = tempfile.mkstemp(dir=self.directory, prefix=".cloud-", suffix=".tmp")
+        temporary = f"{_TEMP_PREFIX}{uuid.uuid4().hex}{_TEMP_SUFFIX}"
+        directory = os.open(self.directory, _STORE_OPEN_FLAGS)
         try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                json.dump(record, handle, separators=(",", ":"), allow_nan=False)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, self._path(source_hash, digest))
-        except BaseException:
+            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+            try:
+                with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                    json.dump(record, handle, separators=(",", ":"), allow_nan=False)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temporary, self._path(source_hash, digest).name, src_dir_fd=directory, dst_dir_fd=directory)
+            except BaseException:
+                _remove_file(directory, temporary)
+                raise
             with contextlib.suppress(OSError):
-                os.unlink(temporary)
-            raise
-        self.prune()
+                self._prune_open_directory(directory)
+        finally:
+            os.close(directory)
 
     def prune(self) -> None:
-        """Drop expired and stray files, then the oldest entries past the size bound."""
-        entries = []
+        """Drop expired records and stale save temporaries, then the oldest records past the bound.
+
+        Only names this store owns are ever removed: regular records named exactly 64
+        lowercase hex digits plus ``.json``, and ``.cloud-*.tmp`` temporaries from a save
+        that died. Another file, a subdirectory, a symbolic link or its target, and a fresh
+        concurrent temporary are left alone; one entry's error stops only that entry.
+        """
         with contextlib.suppress(OSError):
-            for entry in self.directory.iterdir():
-                stat = entry.lstat()
-                if not entry.name.endswith(".json") or entry.is_symlink() \
-                        or _clock() - stat.st_mtime > CLOUD_STORE_RETENTION_S:
-                    entry.unlink()
-                else:
-                    entries.append((stat.st_mtime, stat.st_size, entry))
+            directory = os.open(self.directory, _STORE_OPEN_FLAGS)
+            try:
+                self._prune_open_directory(directory)
+            finally:
+                os.close(directory)
+
+    @staticmethod
+    def _prune_open_directory(directory: int) -> None:
+        """Keep every operation relative to the same directory, even if it moves."""
+        now, entries = _clock(), []
+        for name in os.listdir(directory):
+            try:
+                info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            except OSError:
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            if name.startswith(_TEMP_PREFIX) and name.endswith(_TEMP_SUFFIX):
+                if now - info.st_mtime > CLOUD_STORE_TEMP_STALE_S:
+                    _remove_file(directory, name)
+            elif _RECORD_NAME.fullmatch(name):
+                if now - info.st_mtime > CLOUD_STORE_RETENTION_S and _remove_file(directory, name):
+                    continue
+                entries.append((info.st_mtime, info.st_size, name))
         total = sum(size for _, size, _ in entries)
         for _, size, entry in sorted(entries):
             if total <= CLOUD_STORE_MAX_BYTES:
                 break
-            with contextlib.suppress(OSError):
-                entry.unlink()
-            total -= size
+            if _remove_file(directory, entry):
+                total -= size
 
 def _segments_from_rows(rows: object) -> list[CachedAlignedSegment]:
     segments = []
@@ -494,6 +551,9 @@ def cloud_segments(request: dict, audio_path: Path, source_hash: str, audio_dura
         raise _fail("cloud-transcript-missing", "no saved cloud transcript for this episode; run the transcript stage first")
     work_dir = Path(request.get("workDir") or tempfile.gettempdir()) / "wilted-pipeline"
     segments, report = _run_job(_Gcloud(config), audio_path, audio_duration, work_dir)
-    store.save(source_hash, config.image_digest, segments, report)
+    try:
+        store.save(source_hash, config.image_digest, segments, report)
+    except OSError as error:
+        raise _fail("cloud-store-unavailable", "the cloud transcript could not be saved") from error
     _worker_reporting.progress("cloud.transcript.saved", f"{len(segments)} segments")
     return segments, report
