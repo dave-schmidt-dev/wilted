@@ -35,7 +35,7 @@ final class AutomaticWorkGateEnumerationTests: XCTestCase {
         "WiltedMacModel+Downloads.swift|prepareEpisode": 1,
         "WiltedMacModel+LarderBulkWork.swift|prepareDeferredEpisodeNow": 1,
         // Retry from the activity list.
-        "WiltedMacModel+Preparation.swift|prepareEpisode": 1,
+        "WiltedMacModel+PreparationDispatch.swift|prepareEpisode": 1,
         "WiltedMacModel+PrepareAgain.swift|prepareEpisode": 1,
         // Retry and Download again from a row.
         "WiltedMacModel+Subscriptions.swift|downloadEpisode": 2,
