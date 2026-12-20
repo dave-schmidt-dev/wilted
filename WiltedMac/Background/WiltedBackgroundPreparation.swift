@@ -111,17 +111,28 @@ extension WiltedMacModel {
         }
 
         session.progress("Preparing", for: event.id)
+        var cloudReport: WiltedCloudExecutionReport?
         do {
             let itemID = try ItemID(rawValue: episode.id)
             let guardForRun = BackgroundPreparationGuard(
                 episodeID: itemID, attempt: attempt, stopRequested: session.cancellationCheck(for: event.id)
             )
-            let result = try await BackgroundPreparationGuard.$current.withValue(guardForRun) {
-                try await runBackgroundPipeline(
-                    pipeline, episodeID: itemID, policy: candidate.policy,
-                    attempt: attempt, session: session, eventID: event.id, store: store
-                )
+            // The same admission check the app's own runs pass, before any Cloud work.
+            let cloudReservation = try await admitCloudSpend(
+                policy: candidate.policy, episode: episode, opening: candidate.opening, now: now())
+            let result: PodcastPreparationResult
+            do {
+                result = try await BackgroundPreparationGuard.$current.withValue(guardForRun) {
+                    try await runBackgroundPipeline(
+                        pipeline, episodeID: itemID, policy: candidate.policy,
+                        attempt: attempt, session: session, eventID: event.id, store: store
+                    )
+                }
+            } catch {
+                cloudReport = await concludeCloudSpend(cloudReservation, episode: episode, attempt: attempt)
+                throw error
             }
+            cloudReport = await concludeCloudSpend(cloudReservation, episode: episode, attempt: attempt)
             let outcome = try await Self.recoverBackgroundEpisode(run, stopped: false, in: store)
             let eventOutcome: WiltedBackgroundHistory.Outcome = outcome == .completed ? .completed : .interrupted
             let reason: WiltedBackgroundHistory.Reason? = if outcome != .completed {
@@ -138,7 +149,8 @@ extension WiltedMacModel {
                 outcome: outcome == .completed ? .prepared : .abandoned,
                 reason: outcome == .completed ? nil : reason?.rawValue,
                 transcriptionSeconds: outcome == .completed
-                    ? max(0, finishedAt.timeIntervalSince(event.startedAt)) : nil
+                    ? max(0, finishedAt.timeIntervalSince(event.startedAt)) : nil,
+                cloud: cloudReport
             )
         } catch {
             let stopped = session.stopRequested(for: event.id)
@@ -176,7 +188,8 @@ extension WiltedMacModel {
                 candidate: candidate, startedAt: event.startedAt, finishedAt: finishedAt,
                 outcome: windowOutcome, reason: windowReason,
                 transcriptionSeconds: windowOutcome == .failed
-                    ? max(0, finishedAt.timeIntervalSince(event.startedAt)) : nil
+                    ? max(0, finishedAt.timeIntervalSince(event.startedAt)) : nil,
+                cloud: cloudReport
             )
         }
     }
@@ -187,8 +200,19 @@ extension WiltedMacModel {
         finishedAt: Date,
         outcome: WiltedWindowRecord.Outcome,
         reason: String?,
-        transcriptionSeconds: Double? = nil
+        transcriptionSeconds: Double? = nil,
+        cloud: WiltedCloudExecutionReport? = nil
     ) async {
+        if let cloud {
+            await WiltedOffPeakWindowWriters.recordEpisode(
+                directory: libraryURL.deletingLastPathComponent(), opening: candidate.opening,
+                itemID: candidate.episode.id, title: candidate.episode.title,
+                startedAt: startedAt, finishedAt: finishedAt, outcome: outcome, failureReason: reason,
+                transcriptionSeconds: transcriptionSeconds, cloudExecutionSeconds: cloud.seconds,
+                estimatedUSD: WiltedCloudPricing.settledUSD(seconds: cloud.seconds)
+            )
+            return
+        }
         await Self.recordOffPeakWindowOutcome(
             directory: libraryURL.deletingLastPathComponent(),
             opening: candidate.opening,

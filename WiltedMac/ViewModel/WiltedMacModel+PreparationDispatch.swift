@@ -197,6 +197,13 @@ extension WiltedMacModel {
         if (error as? PodcastPreparationError) == .workerStartupInterrupted {
             return "Preparation worker could not start"
         }
+        if let refusal = error as? WiltedCloudSpendRefusal {
+            switch refusal.kind {
+            case .windowCap, .rollingCap: return "Cloud spending limit reached"
+            case .imageChanged: return "Cloud image changed"
+            case .ledgerUnavailable: return "Cloud spending could not be checked"
+            }
+        }
         if let guidance = cohereFailureGuidance(for: error) { return guidance }
         guard let code = (error as? ProducerError)?.code else { return "Preparation failed" }
         switch code {
@@ -213,6 +220,7 @@ extension WiltedMacModel {
     /// The bounded, typed cause stored with a failed window episode. No raw
     /// error message or path reaches the window record.
     nonisolated static func windowFailureReason(for error: any Error) -> String {
+        if let refusal = error as? WiltedCloudSpendRefusal { return refusal.reason }
         if let prep = error as? PodcastPreparationError {
             switch prep {
             case .episodeNotDownloaded: return "episodeNotDownloaded"
@@ -349,3 +357,68 @@ extension WiltedMacModel {
 
 #endif
 }
+
+#if canImport(WiltedProducer)
+// MARK: - Cloud spend admission
+
+extension WiltedMacModel {
+    /// The one admission check every Cloud preparation passes, whichever path
+    /// started it: the off-peak window, Immediate, manual Prepare or Prepare
+    /// Again. A Local policy returns nil and is untouched. A Cloud policy
+    /// reserves its worst-case cost under both spending limits or throws a
+    /// `WiltedCloudSpendRefusal`; the refusal inside a window is also recorded
+    /// in the window record.
+    func admitCloudSpend(
+        policy: PodcastPreparationPolicySnapshot, episode: WiltedMacEpisode, opening: Date?, now: Date = Date()
+    ) async throws -> WiltedCloudSpendReservation? {
+        guard policy.transcriptionModel == .cloud else { return nil }
+        return try await WiltedCloudSpendAdmission.admit(
+            directory: libraryURL.deletingLastPathComponent(), episodeID: episode.id, title: episode.title,
+            windowOpening: opening, duration: episode.sourceDurationSeconds ?? episode.durationSeconds,
+            caps: Self.loadAutomationSettings(from: preferences).cloudSpendCaps,
+            admittedImageDigest: policy.cloudTranscription?.imageDigest,
+            currentImageDigest: cloudTranscriptionConfiguration?.imageDigest, now: now
+        )
+    }
+
+    /// Settles (or releases) a Cloud reservation from the run's journal once the
+    /// run has ended, however it ended. It runs detached so a cancelled run
+    /// still settles. Returns the worker's execution report when there was one.
+    func concludeCloudSpend(
+        _ reservation: WiltedCloudSpendReservation?, episode: WiltedMacEpisode, attempt: PreparationAttemptIdentity
+    ) async -> WiltedCloudExecutionReport? {
+        guard let reservation, let store, let itemID = try? ItemID(rawValue: episode.id) else { return nil }
+        let directory = libraryURL.deletingLastPathComponent()
+        return await Task.detached {
+            // A journal that cannot be read keeps the worst case; an empty one
+            // proves the run never started a Cloud job.
+            let entries = try? await store.preparationJournal(
+                for: PodcastPreparationPipeline.requestID(for: itemID), attempt: attempt)
+            let progress = entries?.map { (stage: $0.status.step ?? "", detail: $0.status.detail) }
+            return await WiltedCloudSpendAdmission.conclude(reservation, directory: directory, progress: progress)
+        }.value
+    }
+}
+
+extension WiltedOffPeakEpisodeRecord {
+    /// Finishes the episode in its window record and carries a Cloud job's
+    /// execution seconds and estimated cost when the worker reported them.
+    @MainActor
+    func finish(
+        _ outcome: WiltedWindowRecord.Outcome, startedAt: Date? = nil, reason: String? = nil,
+        finishedAt: Date, transcriptionSeconds: Double? = nil, cloud: WiltedCloudExecutionReport?
+    ) async {
+        guard let cloud, let opening else {
+            await finish(outcome, startedAt: startedAt, reason: reason, finishedAt: finishedAt,
+                         transcriptionSeconds: transcriptionSeconds)
+            return
+        }
+        await WiltedOffPeakWindowWriters.recordEpisode(
+            directory: directory, opening: opening, itemID: itemID, title: title,
+            startedAt: startedAt, finishedAt: finishedAt, outcome: outcome, failureReason: reason,
+            transcriptionSeconds: transcriptionSeconds, cloudExecutionSeconds: cloud.seconds,
+            estimatedUSD: WiltedCloudPricing.settledUSD(seconds: cloud.seconds)
+        )
+    }
+}
+#endif

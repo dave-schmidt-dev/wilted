@@ -180,6 +180,16 @@ extension WiltedManagedAssets {
             }
         case .cloud:
             // Cloud is chosen in Settings > Preparing, not in this local model list.
+            // It is available only while the owner config is valid; whether the
+            // account, job and bucket work is answered by the Cloud readiness checks.
+            let config = paths.applicationSupport
+                .appending(path: "Wilted/\(PodcastCloudTranscriptionConfig.fileName)", directoryHint: .notDirectory)
+            guard PodcastCloudTranscriptionConfig.load(from: config) != nil else {
+                return .failed(
+                    message: "Google Cloud is not set up. Run \(PodcastCloudTranscriptionConfig.setupCommand).",
+                    downloadBytes: nil
+                )
+            }
             return .ready
         }
     }

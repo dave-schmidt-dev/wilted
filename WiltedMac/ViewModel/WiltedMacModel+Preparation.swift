@@ -370,6 +370,7 @@ extension WiltedMacModel {
                 try? JSONDecoder().decode(PodcastPreparationPolicySnapshot.self, from: $0)
             } ?? policySnapshot
             let runStartedAt = Date()
+            var cloudReport: WiltedCloudExecutionReport?
             do {
                 guard let self else {
                     Self.recordForegroundAutomaticOutcome(foregroundHistory, .interrupted, reason: .interrupted)
@@ -377,19 +378,29 @@ extension WiltedMacModel {
                     return
                 }
                 try Task.checkCancellation()
-                let summary = try await self.runPreparation(
-                    pipeline: pipeline, itemID: itemID, episode: episode,
-                    policy: runPolicySnapshot, attempt: attempt, again: again,
-                    replacesReadyAudio: preservesReady,
-                    deferStartupInterruption: self.startupInterruptionDeferral(
-                        for: episode, scheduled: automaticOffPeak,
-                        attempt: attempt, ticket: acknowledgedTicket))
+                // Every path that runs a Cloud job passes this one check first.
+                let cloudReservation = try await self.admitCloudSpend(
+                    policy: runPolicySnapshot, episode: episode, opening: offPeakDispatch?.opening)
+                let summary: String
+                do {
+                    summary = try await self.runPreparation(
+                        pipeline: pipeline, itemID: itemID, episode: episode,
+                        policy: runPolicySnapshot, attempt: attempt, again: again,
+                        replacesReadyAudio: preservesReady,
+                        deferStartupInterruption: self.startupInterruptionDeferral(
+                            for: episode, scheduled: automaticOffPeak,
+                            attempt: attempt, ticket: acknowledgedTicket))
+                } catch {
+                    cloudReport = await self.concludeCloudSpend(cloudReservation, episode: episode, attempt: attempt)
+                    throw error
+                }
+                cloudReport = await self.concludeCloudSpend(cloudReservation, episode: episode, attempt: attempt)
                 await self.finishSuccessfulPreparation(
                     episode: episode, itemID: itemID, summary: summary,
                     requestSequence: requestSequence, attempt: attempt)
                 Self.recordForegroundAutomaticOutcome(foregroundHistory, .completed, reason: nil)
                 let finishedAt = Date()
-                await windowRecord.finish(.prepared, startedAt: runStartedAt, finishedAt: finishedAt, transcriptionSeconds: max(0, finishedAt.timeIntervalSince(runStartedAt)))
+                await windowRecord.finish(.prepared, startedAt: runStartedAt, finishedAt: finishedAt, transcriptionSeconds: max(0, finishedAt.timeIntervalSince(runStartedAt)), cloud: cloudReport)
             } catch is CancellationError {
                 self?.finishCancelledPreparationAttempt(episode.id, attempt: attempt, again: preservesReady)
                 await self?.recordWorkTicketTransition(
@@ -397,7 +408,7 @@ extension WiltedMacModel {
                     requestSequence: requestSequence, state: .cancelled, expectedAttempt: attempt, requiresAttempt: true
                 )
                 Self.recordForegroundAutomaticOutcome(foregroundHistory, .stopped, reason: .cancelled)
-                await windowRecord.finish(.abandoned, startedAt: runStartedAt, reason: "cancelled", finishedAt: Date())
+                await windowRecord.finish(.abandoned, startedAt: runStartedAt, reason: "cancelled", finishedAt: Date(), cloud: cloudReport)
             } catch let waiting as PodcastPreparationError where waiting.isLabellerWaiting {
                 // The store already holds the deferred ticket; a targeted
                 // deadline resumes this exact non-Off-peak request.
@@ -406,20 +417,20 @@ extension WiltedMacModel {
                     subjectID: episode.id, requestSequence: requestSequence
                 )
                 Self.recordForegroundAutomaticOutcome(foregroundHistory, .waiting, reason: .waitingForRetry)
-                await windowRecord.finish(.skipped, startedAt: runStartedAt, reason: "waiting-for-retry", finishedAt: Date())
+                await windowRecord.finish(.skipped, startedAt: runStartedAt, reason: "waiting-for-retry", finishedAt: Date(), cloud: cloudReport)
             } catch PodcastPreparationError.workerStartupWaiting {
                 // The pipeline has drained its journal and the store has parked this generation.
                 await self?.scheduleNonOffPeakPreparationRetry(
                     subjectID: episode.id, requestSequence: requestSequence
                 )
                 Self.recordForegroundAutomaticOutcome(foregroundHistory, .waiting, reason: .waitingForRetry)
-                await windowRecord.finish(.skipped, startedAt: runStartedAt, reason: "startup-waiting", finishedAt: Date())
+                await windowRecord.finish(.skipped, startedAt: runStartedAt, reason: "startup-waiting", finishedAt: Date(), cloud: cloudReport)
             } catch {
                 // The row shows a short cause beside Retry; the log that led
                 // to it stays with the run.
                 let startupFailure = (error as? PodcastPreparationError) == .workerStartupInterrupted
                 let failedAt = Date()
-                await windowRecord.finish(.failed, startedAt: runStartedAt, reason: startupFailure ? "workerStartupInterrupted" : Self.windowFailureReason(for: error), finishedAt: failedAt, transcriptionSeconds: max(0, failedAt.timeIntervalSince(runStartedAt)))
+                await windowRecord.finish(.failed, startedAt: runStartedAt, reason: startupFailure ? "workerStartupInterrupted" : Self.windowFailureReason(for: error), finishedAt: failedAt, transcriptionSeconds: max(0, failedAt.timeIntervalSince(runStartedAt)), cloud: cloudReport)
                 if !startupFailure {
                     self?.finishFailedPreparationAttempt(episode, attempt: attempt, error: error, again: preservesReady)
                 }

@@ -167,7 +167,7 @@ struct WiltedOffPeakLedger: Sendable {
             // Batch admission also opens the matching window record for the
             // after-Quit path; the batch lock is already released here.
             _ = try? await WiltedWindowLedger(directory: directory).perform {
-                try $0.open(opening: batch.opening, now: now, transcriptionMode: .local)
+                try $0.open(opening: batch.opening, now: now)
             }
         }
         return batch

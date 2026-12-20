@@ -258,24 +258,41 @@ extension WiltedMacModel {
 extension WiltedWindowReadinessCoordinator {
     /// The live coordinator for the app and the after-Quit helper. Both
     /// processes deliver the scheduled failure alert through the notifier;
-    /// only the app's Preparing toggle ever asks for permission. Cloud
-    /// checks join `WiltedWindowReadiness.checks(for:probes:cloud:)` in 4.2.
+    /// only the app's Preparing toggle ever asks for permission. Cloud mode
+    /// adds `WiltedCloudTranscriptionChecks` to the shared checks.
     static func production(
-        directory: URL, preferences: UserDefaults, assets: WiltedManagedAssets? = nil
+        directory: URL, preferences: UserDefaults, assets: WiltedManagedAssets? = nil,
+        gcloud: WiltedGcloudRunner? = nil
     ) -> WiltedWindowReadinessCoordinator {
         let assets = assets ?? WiltedManagedAssets()
         let labeller = AdLabellerPreferences(preferences: preferences)
+        let configURL = directory.appendingPathComponent(PodcastCloudTranscriptionConfig.fileName, isDirectory: false)
+        // A unit-test host never starts the real gcloud.
+        let runner: WiltedGcloudRunner
+        if let gcloud {
+            runner = gcloud
+        } else if WiltedMacModel.hostsTests {
+            runner = { _, _ in .notInstalled }
+        } else {
+            runner = WiltedGcloudProcess.runner()
+        }
         return WiltedWindowReadinessCoordinator(
             directory: directory,
             makeChecks: { mode, settings in
-                WiltedWindowReadiness.checks(for: mode, probes: .local(
-                    settings: settings, directory: directory, assets: assets, preferences: preferences
-                ))
+                let cloud = WiltedCloudTranscriptionChecks(
+                    configURL: configURL, directory: directory, runner: runner, caps: settings.cloudSpendCaps)
+                return WiltedWindowReadiness.checks(for: mode, probes: .local(
+                    settings: settings, directory: directory, assets: assets, preferences: preferences,
+                    cloud: cloud
+                ), cloud: cloud.checks())
             },
+            mode: { $0.transcriptionModel.isCloud ? .cloud : .local },
             digest: { mode, settings in
                 WiltedWindowReadiness.configDigest(
                     mode: mode, settings: settings, labeller: labeller.provider.rawValue,
-                    afterQuitEnabled: WiltedBackgroundService.isEnabled(preferences: preferences)
+                    afterQuitEnabled: WiltedBackgroundService.isEnabled(preferences: preferences),
+                    cloudImageDigest: mode == .cloud
+                        ? PodcastCloudTranscriptionConfig.load(from: configURL)?.imageDigest : nil
                 )
             },
             notifier: WiltedReadinessNotifier(directory: directory)
@@ -288,7 +305,8 @@ extension WiltedWindowReadiness.Probes {
     @MainActor
     static func local(
         settings: WiltedAutomationSettings, directory: URL,
-        assets: WiltedManagedAssets, preferences: UserDefaults
+        assets: WiltedManagedAssets, preferences: UserDefaults,
+        cloud: WiltedCloudTranscriptionChecks? = nil
     ) -> Self {
         var reader = WiltedManagedAssets.defaultDaemonStatusReader
         if WiltedMacModel.hostsTests {
@@ -339,7 +357,11 @@ extension WiltedWindowReadiness.Probes {
                                        fix: "Install it with \(WiltedManagedAssets.cohereInstallCommand), then check again.")
                     }
                 case .cloud:
-                    return .ready("Google Cloud transcription is checked in Settings > Preparing.")
+                    // Cloud readiness is the Cloud checks, never a local model answer.
+                    guard let cloud else {
+                        return .failed("Cloud transcription is not set up.", fix: PodcastCloudTranscriptionConfig.setupCommand)
+                    }
+                    return await cloud.combinedOutcome()
                 }
                 return .ready()
             },

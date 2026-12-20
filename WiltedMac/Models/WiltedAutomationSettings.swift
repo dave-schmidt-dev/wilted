@@ -392,6 +392,11 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
     /// The listener's own words and phrases whose headlines are skipped; cleaned on every change.
     private(set) var skippedHeadlineWords: [String] = []
 
+    /// Google Cloud spending limits, in US dollars. Absent keys decode to the
+    /// defaults. Change them through `updatingCloudCaps`, which validates.
+    private(set) var cloudWindowCapUSD = WiltedCloudSpendCaps.defaultWindowUSD
+    private(set) var cloudRollingCapUSD = WiltedCloudSpendCaps.defaultRollingUSD
+
     static let skippedHeadlineWordLimit = 30
     static let skippedHeadlineWordLength = 60
     static let waitLimitRange = 10...300
@@ -437,6 +442,7 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
         case interruptionsEnabled, alertsEnabled, headlinesEnabled, waitLimitSeconds, headlineMinimumGapMinutes
         case reportEnabled, reportTime, typedLatitude, typedLongitude, nwsContact
         case skipSportsHeadlines, skippedHeadlineWords
+        case cloudWindowCapUSD, cloudRollingCapUSD
     }
 
     init(from decoder: Decoder) throws {
@@ -511,6 +517,10 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
         skipSportsHeadlines = try container.decodeIfPresent(Bool.self, forKey: .skipSportsHeadlines) ?? true
         skippedHeadlineWords = Self.cleanedWords(
             (try? container.decodeIfPresent([String].self, forKey: .skippedHeadlineWords)) ?? [])
+        cloudWindowCapUSD = Self.validCap(
+            try? container.decodeIfPresent(Double.self, forKey: .cloudWindowCapUSD), default: WiltedCloudSpendCaps.defaultWindowUSD)
+        cloudRollingCapUSD = Self.validCap(
+            try? container.decodeIfPresent(Double.self, forKey: .cloudRollingCapUSD), default: WiltedCloudSpendCaps.defaultRollingUSD)
         // Settings saved before the single-pass pipeline included this no-op
         // preference. Deliberately accept and discard it on migration.
         _ = try? container.decode(Bool.self, forKey: .legacyReadableTranscriptPass)
@@ -549,6 +559,27 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
         try container.encode(nwsContact, forKey: .nwsContact)
         try container.encode(skipSportsHeadlines, forKey: .skipSportsHeadlines)
         try container.encode(skippedHeadlineWords, forKey: .skippedHeadlineWords)
+        try container.encode(cloudWindowCapUSD, forKey: .cloudWindowCapUSD)
+        try container.encode(cloudRollingCapUSD, forKey: .cloudRollingCapUSD)
+    }
+
+    /// The Cloud spending limits as the admission check reads them.
+    var cloudSpendCaps: WiltedCloudSpendCaps {
+        WiltedCloudSpendCaps(perWindowUSD: cloudWindowCapUSD, perThirtyDaysUSD: cloudRollingCapUSD)
+    }
+
+    /// These settings with new Cloud limits. A value that is not a finite,
+    /// non-negative amount keeps the current limit.
+    func updatingCloudCaps(windowUSD: Double? = nil, rollingUSD: Double? = nil) -> Self {
+        var copy = self
+        copy.cloudWindowCapUSD = Self.validCap(windowUSD, default: cloudWindowCapUSD)
+        copy.cloudRollingCapUSD = Self.validCap(rollingUSD, default: cloudRollingCapUSD)
+        return copy
+    }
+
+    private static func validCap(_ value: Double?, default fallback: Double) -> Double {
+        guard let value, value.isFinite, value >= 0, value <= 1_000 else { return fallback }
+        return (value * 100).rounded() / 100
     }
 
     /// The typed position, rounded to 2 decimals; nil unless both halves are present and in range.

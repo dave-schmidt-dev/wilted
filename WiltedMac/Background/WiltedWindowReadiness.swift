@@ -201,14 +201,22 @@ struct WiltedWindowReadiness: Sendable {
         mode: Mode,
         settings: WiltedAutomationSettings,
         labeller: String? = nil,
-        afterQuitEnabled: Bool = false
+        afterQuitEnabled: Bool = false,
+        cloudImageDigest: String? = nil
     ) -> String {
-        let lines = [
+        var lines = [
             "mode=\(mode.rawValue)", "model=\(settings.transcriptionModel.rawValue)",
             "precision=\(settings.transcriptionPrecision.rawValue)",
             "transcript=\(settings.transcriptPolicy.rawValue)", "ads=\(settings.removeAds)",
             "labeller=\(labeller ?? "")", "afterQuit=\(afterQuitEnabled)",
         ]
+        // Cloud results are bound to the admitted image and the spending limits,
+        // so a new image or a changed limit reruns the checks. Local digests are
+        // unchanged.
+        if mode == .cloud {
+            lines.append("cloudImage=\(cloudImageDigest ?? "")")
+            lines.append("cloudCaps=\(settings.cloudWindowCapUSD)|\(settings.cloudRollingCapUSD)")
+        }
         return SHA256.hash(data: Data(lines.joined(separator: "\n").utf8))
             .map { String(format: "%02x", $0) }.joined()
     }
@@ -224,7 +232,7 @@ struct WiltedWindowReadiness: Sendable {
     }
 
     /// Local adds the speech service and model checks. Cloud skips both and
-    /// takes its own checks, which arrive with the Cloud setup.
+    /// takes the checks from `WiltedCloudTranscriptionChecks`.
     static func checks(for mode: Mode, probes: Probes, cloud: [Check] = []) -> [Check] {
         var list = [Check(id: "helper", title: "After-Quit helper", run: probes.helper)]
         if mode == .local {

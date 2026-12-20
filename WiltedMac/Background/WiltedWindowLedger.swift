@@ -111,12 +111,15 @@ struct WiltedWindowLedger: Sendable {
     }
 
     /// Creates or resumes the record for one opening. A genuine opening also
-    /// retires older unfinished sealed windows (see `reconcile`).
+    /// retires older unfinished sealed windows (see `reconcile`). A new record
+    /// is Local unless a mode is given; a resumed record keeps its mode unless
+    /// one is given, so a Cloud window is never reset to Local by a writer that
+    /// does not know the mode.
     @discardableResult
     func open(
         opening: Date,
         now: Date = Date(),
-        transcriptionMode: TranscriptionMode = .local,
+        transcriptionMode: TranscriptionMode? = nil,
         readinessSummary: String? = nil,
         expectedMemberIDs: [String]? = nil,
         windowEndsAt: Date? = nil
@@ -133,7 +136,7 @@ struct WiltedWindowLedger: Sendable {
             // supersede an unfinished record.
             _ = Self.reconcile(&records, now: now, currentOpening: opening <= now ? opening : nil)
             if let index = records.firstIndex(where: { Self.sameOpening($0.opening, opening) }) {
-                records[index].transcriptionMode = transcriptionMode
+                if let transcriptionMode { records[index].transcriptionMode = transcriptionMode }
                 if let summary { records[index].readinessSummary = summary }
                 if let expected { records[index].expectedMembers = expected }
                 if let windowEndsAt { records[index].windowEndsAt = windowEndsAt }
@@ -142,7 +145,7 @@ struct WiltedWindowLedger: Sendable {
                 return (record, false)
             }
             let record = Record(
-                opening: opening, closedAt: nil, transcriptionMode: transcriptionMode,
+                opening: opening, closedAt: nil, transcriptionMode: transcriptionMode ?? .local,
                 readinessSummary: summary, episodes: [],
                 expectedMembers: expected, windowEndsAt: windowEndsAt
             )
@@ -152,11 +155,11 @@ struct WiltedWindowLedger: Sendable {
         }
         if result.1 {
             Self.logger.notice(
-                "window opened opening=\(opening.timeIntervalSince1970, privacy: .public) mode=\(transcriptionMode.rawValue, privacy: .public)"
+                "window opened opening=\(opening.timeIntervalSince1970, privacy: .public) mode=\((transcriptionMode ?? .local).rawValue, privacy: .public)"
             )
         } else {
             Self.logger.notice(
-                "window resumed opening=\(opening.timeIntervalSince1970, privacy: .public) mode=\(transcriptionMode.rawValue, privacy: .public)"
+                "window resumed opening=\(opening.timeIntervalSince1970, privacy: .public) mode=\((transcriptionMode ?? .local).rawValue, privacy: .public)"
             )
         }
         return result.0
@@ -580,7 +583,7 @@ enum WiltedOffPeakWindowWriters {
         do {
             _ = try await ledger.perform {
                 try $0.open(
-                    opening: opening, now: now, transcriptionMode: .local,
+                    opening: opening, now: now, transcriptionMode: nil,
                     readinessSummary: readinessSummary,
                     expectedMemberIDs: memberIDs, windowEndsAt: windowEndsAt
                 )
