@@ -375,6 +375,9 @@ extension WiltedMacModel {
             // Where this run transcribes, read from the setting now that it
             // owns the slot; nil until resolved.
             var resolvedRunPolicy: PodcastPreparationPolicySnapshot?
+            // Written with the terminal outcome only for a run that started:
+            // local once resolved local, cloud only after admission succeeds.
+            var runLocation: WiltedWindowRecord.Location?
             do {
                 guard let self else {
                     Self.recordForegroundAutomaticOutcome(foregroundHistory, .interrupted, reason: .interrupted)
@@ -384,6 +387,10 @@ extension WiltedMacModel {
                 let runPolicySnapshot = try self.runPolicy(
                     resolving: admittedRunPolicy, settings: self.automationSettings)
                 resolvedRunPolicy = runPolicySnapshot
+                if runPolicySnapshot.unrecognizedTranscriptionModel == nil,
+                   runPolicySnapshot.transcriptionModel != .cloud {
+                    runLocation = .local
+                }
                 try Task.checkCancellation()
                 // Registered on the line before admission, with no suspension
                 // between: the Quit sweep cancels it, or admission refuses it.
@@ -393,6 +400,7 @@ extension WiltedMacModel {
                 // Every path that runs a Cloud job passes this one check first.
                 let cloudReservation = try await self.admitCloudSpend(
                     policy: runPolicySnapshot, episode: episode, opening: offPeakDispatch?.opening)
+                if cloudReservation != nil { runLocation = .cloud }
                 let summary: String
                 do {
                     summary = try await self.runPreparation(
@@ -412,7 +420,7 @@ extension WiltedMacModel {
                     requestSequence: requestSequence, attempt: attempt)
                 Self.recordForegroundAutomaticOutcome(foregroundHistory, .completed, reason: nil)
                 let finishedAt = Date()
-                await windowRecord.finish(.prepared, startedAt: runStartedAt, finishedAt: finishedAt, transcriptionSeconds: max(0, finishedAt.timeIntervalSince(runStartedAt)), cloud: cloudReport)
+                await windowRecord.finish(.prepared, startedAt: runStartedAt, finishedAt: finishedAt, transcriptionSeconds: max(0, finishedAt.timeIntervalSince(runStartedAt)), cloud: cloudReport, location: runLocation)
             } catch is CancellationError {
                 self?.finishCancelledPreparationAttempt(episode.id, attempt: attempt, again: preservesReady)
                 await self?.recordWorkTicketTransition(
@@ -423,7 +431,7 @@ extension WiltedMacModel {
                 // A Cloud run cancelled by Quit says so; the record is written before the app exits.
                 let cancelReason = resolvedRunPolicy?.transcriptionModel == .cloud
                     && self?.isQuitInProgress == true ? "quit" : "cancelled"
-                await windowRecord.finish(.abandoned, startedAt: runStartedAt, reason: cancelReason, finishedAt: Date(), cloud: cloudReport)
+                await windowRecord.finish(.abandoned, startedAt: runStartedAt, reason: cancelReason, finishedAt: Date(), cloud: cloudReport, location: runLocation)
             } catch let waiting as PodcastPreparationError where waiting.isLabellerWaiting {
                 // The store already holds the deferred ticket; a targeted
                 // deadline resumes this exact non-Off-peak request.
@@ -432,20 +440,20 @@ extension WiltedMacModel {
                     subjectID: episode.id, requestSequence: requestSequence
                 )
                 Self.recordForegroundAutomaticOutcome(foregroundHistory, .waiting, reason: .waitingForRetry)
-                await windowRecord.finish(.skipped, startedAt: runStartedAt, reason: "waiting-for-retry", finishedAt: Date(), cloud: cloudReport)
+                await windowRecord.finish(.skipped, startedAt: runStartedAt, reason: "waiting-for-retry", finishedAt: Date(), cloud: cloudReport, location: runLocation)
             } catch PodcastPreparationError.workerStartupWaiting {
                 // The pipeline has drained its journal and the store has parked this generation.
                 await self?.scheduleNonOffPeakPreparationRetry(
                     subjectID: episode.id, requestSequence: requestSequence
                 )
                 Self.recordForegroundAutomaticOutcome(foregroundHistory, .waiting, reason: .waitingForRetry)
-                await windowRecord.finish(.skipped, startedAt: runStartedAt, reason: "startup-waiting", finishedAt: Date(), cloud: cloudReport)
+                await windowRecord.finish(.skipped, startedAt: runStartedAt, reason: "startup-waiting", finishedAt: Date(), cloud: cloudReport, location: runLocation)
             } catch {
                 // The row shows a short cause beside Retry; the log that led
                 // to it stays with the run.
                 let startupFailure = (error as? PodcastPreparationError) == .workerStartupInterrupted
                 let failedAt = Date()
-                await windowRecord.finish(.failed, startedAt: runStartedAt, reason: startupFailure ? "workerStartupInterrupted" : Self.windowFailureReason(for: error), finishedAt: failedAt, transcriptionSeconds: max(0, failedAt.timeIntervalSince(runStartedAt)), cloud: cloudReport)
+                await windowRecord.finish(.failed, startedAt: runStartedAt, reason: startupFailure ? "workerStartupInterrupted" : Self.windowFailureReason(for: error), finishedAt: failedAt, transcriptionSeconds: max(0, failedAt.timeIntervalSince(runStartedAt)), cloud: cloudReport, location: runLocation)
                 if !startupFailure {
                     self?.finishFailedPreparationAttempt(episode, attempt: attempt, error: error, again: preservesReady)
                 }

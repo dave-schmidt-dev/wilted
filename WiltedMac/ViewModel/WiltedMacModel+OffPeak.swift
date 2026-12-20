@@ -33,13 +33,14 @@ struct WiltedOffPeakEpisodeRecord: Sendable {
         startedAt: Date? = nil,
         reason: String? = nil,
         finishedAt: Date,
-        transcriptionSeconds: Double? = nil
+        transcriptionSeconds: Double? = nil,
+        location: WiltedWindowRecord.Location? = nil
     ) async {
         guard let opening else { return }
         await WiltedOffPeakWindowWriters.recordEpisode(
             directory: directory, opening: opening, itemID: itemID, title: title,
             startedAt: startedAt, finishedAt: finishedAt, outcome: outcome,
-            failureReason: reason, transcriptionSeconds: transcriptionSeconds
+            failureReason: reason, transcriptionSeconds: transcriptionSeconds, location: location
         )
     }
 }
@@ -267,13 +268,14 @@ extension WiltedMacModel {
         finishedAt: Date,
         outcome: WiltedWindowRecord.Outcome,
         reason: String? = nil,
-        transcriptionSeconds: Double? = nil
+        transcriptionSeconds: Double? = nil,
+        location: WiltedWindowRecord.Location? = nil
     ) async {
         guard let opening else { return }
         await WiltedOffPeakWindowWriters.recordEpisode(
             directory: directory, opening: opening, itemID: itemID, title: title,
             startedAt: startedAt, finishedAt: finishedAt, outcome: outcome,
-            failureReason: reason, transcriptionSeconds: transcriptionSeconds
+            failureReason: reason, transcriptionSeconds: transcriptionSeconds, location: location
         )
     }
 

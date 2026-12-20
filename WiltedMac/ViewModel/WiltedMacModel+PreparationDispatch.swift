@@ -417,18 +417,19 @@ extension WiltedOffPeakEpisodeRecord {
     @MainActor
     func finish(
         _ outcome: WiltedWindowRecord.Outcome, startedAt: Date? = nil, reason: String? = nil,
-        finishedAt: Date, transcriptionSeconds: Double? = nil, cloud: WiltedCloudExecutionReport?
+        finishedAt: Date, transcriptionSeconds: Double? = nil, cloud: WiltedCloudExecutionReport?,
+        location: WiltedWindowRecord.Location? = nil
     ) async {
         guard let cloud, let opening else {
             await finish(outcome, startedAt: startedAt, reason: reason, finishedAt: finishedAt,
-                         transcriptionSeconds: transcriptionSeconds)
+                         transcriptionSeconds: transcriptionSeconds, location: location)
             return
         }
         await WiltedOffPeakWindowWriters.recordEpisode(
             directory: directory, opening: opening, itemID: itemID, title: title,
             startedAt: startedAt, finishedAt: finishedAt, outcome: outcome, failureReason: reason,
             transcriptionSeconds: transcriptionSeconds, cloudExecutionSeconds: cloud.seconds,
-            estimatedUSD: WiltedCloudPricing.settledUSD(seconds: cloud.seconds)
+            estimatedUSD: WiltedCloudPricing.settledUSD(seconds: cloud.seconds), location: location
         )
     }
 }

@@ -112,6 +112,9 @@ extension WiltedMacModel {
 
         session.progress("Preparing", for: event.id)
         var cloudReport: WiltedCloudExecutionReport?
+        // Written with the terminal outcome only for a run that started:
+        // local once resolved local, cloud only after admission succeeds.
+        var runLocation: WiltedWindowRecord.Location?
         do {
             let itemID = try ItemID(rawValue: episode.id)
             let guardForRun = BackgroundPreparationGuard(
@@ -123,9 +126,14 @@ extension WiltedMacModel {
             // rewritten. Cloud with no config fails here, before any spend.
             let resolvedPolicy = try runPolicy(
                 resolving: candidate.policy, settings: Self.loadAutomationSettings(from: preferences))
+            if resolvedPolicy.unrecognizedTranscriptionModel == nil,
+               resolvedPolicy.transcriptionModel != .cloud {
+                runLocation = .local
+            }
             // The same admission check the app's own runs pass, before any Cloud work.
             let cloudReservation = try await admitCloudSpend(
                 policy: resolvedPolicy, episode: episode, opening: candidate.opening, now: now())
+            if cloudReservation != nil { runLocation = .cloud }
             let result: PodcastPreparationResult
             do {
                 result = try await BackgroundPreparationGuard.$current.withValue(guardForRun) {
@@ -156,7 +164,7 @@ extension WiltedMacModel {
                 reason: outcome == .completed ? nil : reason?.rawValue,
                 transcriptionSeconds: outcome == .completed
                     ? max(0, finishedAt.timeIntervalSince(event.startedAt)) : nil,
-                cloud: cloudReport
+                cloud: cloudReport, location: runLocation
             )
         } catch {
             let stopped = session.stopRequested(for: event.id)
@@ -195,7 +203,7 @@ extension WiltedMacModel {
                 outcome: windowOutcome, reason: windowReason,
                 transcriptionSeconds: windowOutcome == .failed
                     ? max(0, finishedAt.timeIntervalSince(event.startedAt)) : nil,
-                cloud: cloudReport
+                cloud: cloudReport, location: runLocation
             )
         }
     }
@@ -207,7 +215,8 @@ extension WiltedMacModel {
         outcome: WiltedWindowRecord.Outcome,
         reason: String?,
         transcriptionSeconds: Double? = nil,
-        cloud: WiltedCloudExecutionReport? = nil
+        cloud: WiltedCloudExecutionReport? = nil,
+        location: WiltedWindowRecord.Location? = nil
     ) async {
         if let cloud {
             await WiltedOffPeakWindowWriters.recordEpisode(
@@ -215,7 +224,7 @@ extension WiltedMacModel {
                 itemID: candidate.episode.id, title: candidate.episode.title,
                 startedAt: startedAt, finishedAt: finishedAt, outcome: outcome, failureReason: reason,
                 transcriptionSeconds: transcriptionSeconds, cloudExecutionSeconds: cloud.seconds,
-                estimatedUSD: WiltedCloudPricing.settledUSD(seconds: cloud.seconds)
+                estimatedUSD: WiltedCloudPricing.settledUSD(seconds: cloud.seconds), location: location
             )
             return
         }
@@ -228,7 +237,8 @@ extension WiltedMacModel {
             finishedAt: finishedAt,
             outcome: outcome,
             reason: reason,
-            transcriptionSeconds: transcriptionSeconds
+            transcriptionSeconds: transcriptionSeconds,
+            location: location
         )
     }
 

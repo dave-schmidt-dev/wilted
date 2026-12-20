@@ -8,6 +8,17 @@ struct WiltedWindowRecord: Codable, Equatable, Sendable {
         case local
         case cloud
     }
+    /// Where one started episode transcribed. It shares the stored mode's
+    /// `local`/`cloud` values and is nil for an episode that never started.
+    typealias Location = TranscriptionMode
+    /// What the window displays: the shared location of its started episodes,
+    /// `mixed` when they differ, or the stored mode when none recorded one.
+    /// Computed only, never stored, so older builds still decode the ledger.
+    enum DisplayMode: String, Equatable, Sendable {
+        case local
+        case cloud
+        case mixed
+    }
     enum Outcome: String, Codable, Equatable, Sendable {
         case prepared, failed, skipped, abandoned
     }
@@ -21,11 +32,13 @@ struct WiltedWindowRecord: Codable, Equatable, Sendable {
         let transcriptionSeconds: Double?
         let cloudExecutionSeconds: Double?
         let estimatedUSD: Double?
+        let location: TranscriptionMode?
 
         init(
             itemID: String, title: String, startedAt: Date? = nil, finishedAt: Date? = nil,
             outcome: Outcome, failureReason: String? = nil, transcriptionSeconds: Double? = nil,
-            cloudExecutionSeconds: Double? = nil, estimatedUSD: Double? = nil
+            cloudExecutionSeconds: Double? = nil, estimatedUSD: Double? = nil,
+            location: TranscriptionMode? = nil
         ) {
             self.itemID = itemID
             self.title = title
@@ -36,6 +49,7 @@ struct WiltedWindowRecord: Codable, Equatable, Sendable {
             self.transcriptionSeconds = transcriptionSeconds
             self.cloudExecutionSeconds = cloudExecutionSeconds
             self.estimatedUSD = estimatedUSD
+            self.location = location
         }
     }
     var opening: Date
@@ -51,6 +65,16 @@ struct WiltedWindowRecord: Codable, Equatable, Sendable {
     /// The accurate end of the opening's saved Off-peak window, when it could
     /// be confirmed against the schedule. Used to retire unfinished records.
     var windowEndsAt: Date?
+
+    /// The location the window displays, computed from its started episodes.
+    var displayMode: DisplayMode {
+        let locations = episodes.compactMap(\.location)
+        if locations.contains(.local) && locations.contains(.cloud) { return .mixed }
+        if let location = locations.first {
+            return location == .cloud ? .cloud : .local
+        }
+        return transcriptionMode == .cloud ? .cloud : .local
+    }
 
     init(
         opening: Date, closedAt: Date? = nil, transcriptionMode: TranscriptionMode = .local,
@@ -153,13 +177,14 @@ struct WiltedWindowLedger: Sendable {
             try persist(&records, now: now)
             return (record, true)
         }
+        let loggedMode = transcriptionMode.map { "mode=\($0.rawValue)" } ?? "mode=kept"
         if result.1 {
             Self.logger.notice(
-                "window opened opening=\(opening.timeIntervalSince1970, privacy: .public) mode=\((transcriptionMode ?? .local).rawValue, privacy: .public)"
+                "window opened opening=\(opening.timeIntervalSince1970, privacy: .public) \(loggedMode, privacy: .public)"
             )
         } else {
             Self.logger.notice(
-                "window resumed opening=\(opening.timeIntervalSince1970, privacy: .public) mode=\((transcriptionMode ?? .local).rawValue, privacy: .public)"
+                "window resumed opening=\(opening.timeIntervalSince1970, privacy: .public) \(loggedMode, privacy: .public)"
             )
         }
         return result.0
@@ -534,7 +559,8 @@ struct WiltedWindowLedger: Sendable {
             },
             transcriptionSeconds: episode.transcriptionSeconds,
             cloudExecutionSeconds: episode.cloudExecutionSeconds,
-            estimatedUSD: episode.estimatedUSD
+            estimatedUSD: episode.estimatedUSD,
+            location: episode.location
         )
     }
 
@@ -606,13 +632,15 @@ enum WiltedOffPeakWindowWriters {
         failureReason: String? = nil,
         transcriptionSeconds: Double? = nil,
         cloudExecutionSeconds: Double? = nil,
-        estimatedUSD: Double? = nil
+        estimatedUSD: Double? = nil,
+        location: WiltedWindowRecord.Location? = nil
     ) async {
         let episode = WiltedWindowRecord.Episode(
             itemID: itemID, title: title, startedAt: startedAt, finishedAt: finishedAt,
             outcome: outcome, failureReason: failureReason,
             transcriptionSeconds: transcriptionSeconds,
-            cloudExecutionSeconds: cloudExecutionSeconds, estimatedUSD: estimatedUSD
+            cloudExecutionSeconds: cloudExecutionSeconds, estimatedUSD: estimatedUSD,
+            location: location
         )
         let ledger = WiltedWindowLedger(directory: directory)
         let batchLedger = WiltedOffPeakLedger(directory: directory)

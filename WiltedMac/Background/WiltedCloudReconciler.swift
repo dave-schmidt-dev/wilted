@@ -204,7 +204,8 @@ struct WiltedCloudReconciler: Sendable {
             directory: directory, opening: opening, itemID: entry.episodeID,
             title: existing?.title ?? "Episode", startedAt: existing?.startedAt, finishedAt: now(),
             outcome: .abandoned, failureReason: "quit",
-            cloudExecutionSeconds: seconds, estimatedUSD: seconds.map(WiltedCloudPricing.settledUSD)
+            cloudExecutionSeconds: seconds, estimatedUSD: seconds.map(WiltedCloudPricing.settledUSD),
+            location: existing?.location ?? .cloud
         )
     }
 

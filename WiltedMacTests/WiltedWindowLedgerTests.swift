@@ -103,10 +103,12 @@ final class WiltedWindowLedgerTests: XCTestCase {
 
         let record = try XCTUnwrap(try ledger.current(opening: opening))
         XCTAssertEqual(record.transcriptionMode, .cloud)
+        XCTAssertEqual(record.displayMode, .cloud)
         XCTAssertEqual(record.readinessSummary, "Speech service ready")
         XCTAssertEqual(record.expectedMembers, ["item-a", "item-b"])
         XCTAssertEqual(record.windowEndsAt, opening.addingTimeInterval(3_600))
         let episode = try XCTUnwrap(record.episodes.first)
+        XCTAssertNil(episode.location)
         XCTAssertEqual(episode.title, "Earlier episode")
         XCTAssertEqual(episode.transcriptionSeconds, 42)
         XCTAssertEqual(episode.cloudExecutionSeconds, 35)
@@ -679,6 +681,7 @@ final class WiltedWindowLedgerTests: XCTestCase {
         XCTAssertEqual(record.opening, opening)
         XCTAssertEqual(Set(record.episodes.map(\.itemID)), [first.id.rawValue, second.id.rawValue])
         XCTAssertTrue(record.episodes.allSatisfy { $0.outcome == .prepared })
+        XCTAssertTrue(record.episodes.allSatisfy { $0.location == .local })
         XCTAssertNotNil(record.closedAt, "the after-Quit writer closes the same record")
     }
 
