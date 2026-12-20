@@ -248,12 +248,19 @@ def require_field(document: Any, *path: str | int) -> Any:
     return current
 
 def parse_bucket_document(document: dict[str, Any]) -> tuple[int, int | None]:
-    """Return ``(soft_delete_seconds, delete_age_days)`` from describe JSON."""
+    """Return ``(soft_delete_seconds, delete_age_days)`` from describe JSON.
+
+    gcloud 594 nests ``retentionDurationSeconds`` and names the lifecycle
+    ``lifecycle_config``; older releases used ``retention_duration_seconds``
+    and ``lifecycle``. Both shapes are read; anything else fails closed.
+    """
     policy = require_field(document, "soft_delete_policy")
-    retention = require_field(policy, "retention_duration_seconds") if isinstance(policy, dict) else None
+    retention_key = "retentionDurationSeconds" if isinstance(policy, dict) and "retentionDurationSeconds" in policy \
+        else "retention_duration_seconds"
+    retention = require_field(policy, retention_key) if isinstance(policy, dict) else None
     if not isinstance(retention, str) or not retention.isascii() or not retention.isdigit(): raise CloudError("invalid-response", _INVALID_SHAPE_HINT)
     delete_days: int | None = None
-    lifecycle = document.get("lifecycle")
+    lifecycle = document.get("lifecycle_config", document.get("lifecycle"))
     if lifecycle is not None:
         rules = require_field(lifecycle, "rule") if isinstance(lifecycle, dict) else None
         if not isinstance(rules, list): raise CloudError("invalid-response", _INVALID_SHAPE_HINT)

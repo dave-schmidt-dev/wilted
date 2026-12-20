@@ -62,8 +62,9 @@ if args[:3] == ["storage", "buckets", "describe"]:
         raise SystemExit(0)
     document = {
         "name": "bucket",
-        "soft_delete_policy": {"retention_duration_seconds": os.environ.get("FAKE_GCLOUD_SOFT_DELETE", "0")},
-        "lifecycle": {"rule": [{"action": {"type": "Delete"}, "condition": {"age": 1}}]},
+        # The shape gcloud 594 returns (captured 2026-12-19).
+        "soft_delete_policy": {"retentionDurationSeconds": os.environ.get("FAKE_GCLOUD_SOFT_DELETE", "0")},
+        "lifecycle_config": {"rule": [{"action": {"type": "Delete"}, "condition": {"age": 1}}]},
         "access_token": os.environ.get("FAKE_GCLOUD_SECRET_JSON", "SECRET_JSON_TOKEN=should-never-print"),
     }
     if bad == "no-soft-delete":
@@ -516,6 +517,12 @@ class CloudTranscriptionSetupTests(unittest.TestCase):
 
         module = load_script()
         self.assertEqual(module.parse_push_digest(f"image: digest: {DIGEST} size: 1\n"), DIGEST)
+        rule = {"rule": [{"action": {"type": "Delete"}, "condition": {"age": 1}}]}
+        # gcloud 594 (captured 2026-12-19) and the older snake_case shape both read back.
+        self.assertEqual(module.parse_bucket_document(
+            {"soft_delete_policy": {"retentionDurationSeconds": "0"}, "lifecycle_config": rule}), (0, 1))
+        self.assertEqual(module.parse_bucket_document(
+            {"soft_delete_policy": {"retention_duration_seconds": "0"}, "lifecycle": rule}), (0, 1))
         for call in (
                 lambda: module.parse_job_image('{"spec": {}}'),
                 lambda: module.parse_image_digest('{"image_summary": {}}'),
