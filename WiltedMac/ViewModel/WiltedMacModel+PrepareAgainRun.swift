@@ -27,6 +27,9 @@ struct WiltedMacPrepareAgainRow: Equatable {
     /// Taken from the policy the run was admitted with: when ad removal is off,
     /// the preparing line says the full episode is being restored.
     var restoringFullEpisode: Bool = false
+    /// The worker is waiting for the local speech service to recover
+    /// (`speech.wait`), until it reports `transcript.stt.resume`.
+    var waitingForSpeechService: Bool = false
 
     var isRunning: Bool {
         if case .note = phase { false } else { true }
@@ -43,7 +46,8 @@ struct WiltedMacPrepareAgainRow: Equatable {
         case .downloading(let fraction):
             fraction.map { "Downloading the original · \(Int(($0 * 100).rounded()))%" } ?? "Downloading the original"
         case .preparing:
-            restoringFullEpisode ? "Restoring the full episode" : "Removing ads with the current engine"
+            if waitingForSpeechService { WiltedMacModel.speechWaitLabel }
+            else { restoringFullEpisode ? "Restoring the full episode" : "Removing ads with the current engine" }
         case .note(let text): text
         }
     }
@@ -334,6 +338,10 @@ extension WiltedMacModel {
                 // Loaded in the player since the run began: the cut is not
                 // swapped under the playhead.
                 mayReplace: { await MainActor.run { self.currentPodcastEpisodeID != episodeID } },
+                onStatus: { progress in
+                    let stage = progress.stage
+                    Task { @MainActor in self.showPrepareAgainSpeechWait(episodeID, stage: stage) }
+                },
                 onJournaled: onJournaled
             )
             switch outcome {
@@ -363,5 +371,20 @@ extension WiltedMacModel {
             // A stopped staging download is a stop, not a failure.
             throw (error as? PodcastPreparationError) == .cancelled ? CancellationError() : error
         }
+    }
+}
+
+extension WiltedMacModel {
+    /// Follows the worker's speech-service wait on a Prepare Again row: on
+    /// `speech.wait` the row says the service is not responding, and on
+    /// `transcript.stt.resume` it returns to its preparing sentence.
+    func showPrepareAgainSpeechWait(_ episodeID: String, stage: String) {
+        guard var row = prepareAgainRows[episodeID], row.isRunning else { return }
+        switch stage {
+        case "speech.wait": row.waitingForSpeechService = true
+        case "transcript.stt.resume": row.waitingForSpeechService = false
+        default: return
+        }
+        prepareAgainRows[episodeID] = row
     }
 }

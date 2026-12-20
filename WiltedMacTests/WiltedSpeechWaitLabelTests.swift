@@ -104,6 +104,22 @@ final class WiltedSpeechWaitLabelTests: XCTestCase {
         XCTAssertEqual(resumed, "Transcribing the audio…")
     }
 
+    func testPrepareAgainRowShowsSpeechWaitWhilePreparingAndReturnsAfterResume() {
+        // Review 2026-12-20: a Prepare Again run on a playable episode kept saying
+        // "Removing ads with the current engine" while the speech service was down.
+        var row = WiltedMacPrepareAgainRow(phase: .preparing)
+        XCTAssertEqual(row.label, "Removing ads with the current engine")
+        row.waitingForSpeechService = true
+        XCTAssertEqual(row.label, "Waiting · Speech service not responding")
+        row.restoringFullEpisode = true
+        XCTAssertEqual(row.label, "Waiting · Speech service not responding")
+        row.waitingForSpeechService = false
+        XCTAssertEqual(row.label, "Restoring the full episode")
+        row.waitingForSpeechService = true
+        row.phase = .downloading(fraction: nil)
+        XCTAssertEqual(row.label, "Downloading the original")
+    }
+
     func testSpeechFailureCodesMapToFixedRowWording() throws {
         let cases = [
             ("speech-episode-fault", "The speech model fails on this episode's audio"),
