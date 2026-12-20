@@ -50,6 +50,7 @@ public enum PodcastPipelineSourceResolver {
         "src/wilted/gguf_repair.py",
         "src/wilted/gguf_summary.py",
         "src/wilted/llm.py",
+        "src/wilted/speech_daemon_calls.py",
         "src/wilted/transcribe.py",
     ]
 

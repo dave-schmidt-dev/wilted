@@ -99,6 +99,7 @@ worker_sources=(
   Producer/Runtime/src/wilted/gguf_repair.py
   Producer/Runtime/src/wilted/gguf_summary.py
   Producer/Runtime/src/wilted/llm.py
+  Producer/Runtime/src/wilted/speech_daemon_calls.py
   Producer/Runtime/src/wilted/transcribe.py
 )
 
