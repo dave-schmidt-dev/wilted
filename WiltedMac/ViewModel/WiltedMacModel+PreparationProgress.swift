@@ -41,6 +41,7 @@ extension WiltedMacModel {
         _ progress: PodcastPreparationProgress, at emittedAt: Date,
         for episodeID: String, attempt: PreparationAttemptIdentity
     ) {
+        observeCloudProgress(progress, for: episodeID)
         guard !isClosingTemporaryState, !Task.isCancelled, !progress.stage.hasPrefix("log."),
               podcastPreparationTasks[episodeID]?.isCancelled == false,
               isCurrentPreparationAttempt(attempt, for: episodeID),

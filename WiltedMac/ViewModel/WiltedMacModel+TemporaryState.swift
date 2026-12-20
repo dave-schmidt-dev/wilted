@@ -424,6 +424,9 @@ extension WiltedMacModel {
         if admission.librarySyncWasRunning { startLibrarySyncIfEnabled() }
     }
 
+    /// True from the Quit drain's first step until a cancelled quit reopens admission.
+    var isQuitInProgress: Bool { terminationAdmission != nil }
+
     private var terminationAdmission: WiltedMacTerminationAdmission? {
         get { objc_getAssociatedObject(self, &terminationAdmissionKey) as? WiltedMacTerminationAdmission }
         set { objc_setAssociatedObject(self, &terminationAdmissionKey, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }

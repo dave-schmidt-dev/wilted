@@ -1,0 +1,67 @@
+import Foundation
+import os
+
+#if canImport(WiltedProducer)
+import WiltedProducer
+
+extension WiltedMacModel {
+    nonisolated static let cloudReconcileLog = Logger(subsystem: "com.zerodelta.wilted.mac", category: "CloudReconcile")
+
+    /// How long Quit lets a cancelled Cloud run write its window record. A
+    /// Cloud wait never holds the quit past this.
+    static let cloudQuitSettleBudget: Duration = .milliseconds(1_500)
+
+    /// Records the execution a running Cloud preparation belongs to, from the
+    /// worker's progress, so a relaunch can find it. Other stages are ignored.
+    func observeCloudProgress(_ progress: PodcastPreparationProgress, for episodeID: String) {
+        guard progress.stage.hasPrefix("cloud."),
+              let note = WiltedCloudJobNote.parse(stage: progress.stage, detail: progress.detail) else { return }
+        let directory = libraryURL.deletingLastPathComponent()
+        Task.detached(priority: .utility) {
+            do {
+                try await WiltedCloudSpendLedger(directory: directory).noteJob(
+                    episodeID: episodeID, executionName: note.executionName, requestID: note.requestID)
+            } catch {
+                WiltedCloudSpendLedger.logger.error("cloud spend note failed")
+            }
+        }
+    }
+
+    /// Cancels every Cloud preparation now. Each worker's process group is
+    /// killed with no grace (the runner does that on cancellation), and each
+    /// run records its episode abandoned with the reason "quit". The wait is
+    /// capped, so a Cloud run can never hold Quit; whatever is still running
+    /// is cancelled by the next launch's reconciliation.
+    func cancelCloudPreparationsForTermination() async {
+        let tasks = cloudPreparationEpisodes.compactMap { podcastPreparationTasks[$0] }
+        guard !tasks.isEmpty else { return }
+        // Only Quit kills a Cloud worker without grace; a plain Cancel lets it
+        // cancel its execution itself.
+        SubprocessPodcastPipelineRunner.setAppTerminating(true)
+        for task in tasks { task.cancel() }
+        let deadline = ContinuousClock.now + Self.cloudQuitSettleBudget
+        while ContinuousClock.now < deadline,
+              cloudPreparationEpisodes.contains(where: { podcastPreparationTasks[$0] != nil }) {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// Settles what a previous launch left running in Google Cloud. It runs off
+    /// the main actor after the store is ready, is bounded, and never blocks
+    /// launch. Reservations of runs that are live now are left alone.
+    func startCloudReconciliation(runner: WiltedGcloudRunner? = nil) {
+        let directory = libraryURL.deletingLastPathComponent()
+        guard !fixtureMode, !isClosingTemporaryState,
+              FileManager.default.fileExists(
+                atPath: directory.appendingPathComponent(WiltedCloudSpendLedger.fileName).path) else { return }
+        var live = Set(podcastPreparationTasks.keys)
+        if case let .active(run)? = backgroundSession?.activeRunState(), let id = run.episodeID { live.insert(id) }
+        let reconciler = WiltedCloudReconciler(
+            directory: directory, configURL: cloudTranscriptionConfigURL,
+            runner: runner ?? WiltedGcloudProcess.runner(), reservedBefore: Date(), liveEpisodeIDs: live,
+            status: { Self.cloudReconcileLog.notice("\($0, privacy: .public)") }
+        )
+        Task.detached(priority: .utility) { await reconciler.reconcile() }
+    }
+}
+#endif

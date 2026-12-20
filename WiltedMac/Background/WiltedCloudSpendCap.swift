@@ -54,6 +54,13 @@ struct WiltedCloudSpendEntry: Codable, Equatable, Sendable {
     var seconds: Double?
     var executionName: String?
     var settledAt: Date?
+    /// The worker's object request ID (`in/<id>.raw`, `out/<id>.json`), once a
+    /// `cloud.execution` report names it. Relaunch reads it from the described
+    /// execution when it was never recorded.
+    var requestID: String?
+    /// When the worker first reported a started Cloud job. A reservation with
+    /// neither this nor an execution name never reached the cloud.
+    var jobStartedAt: Date?
 
     var isSettled: Bool { settledUSD != nil }
     /// What this entry counts for: the settled amount, else its worst case.
@@ -100,6 +107,7 @@ struct WiltedCloudSpendRefusal: Error, Equatable, Sendable {
 /// A job's place in the ledger, returned by a successful admission.
 struct WiltedCloudSpendReservation: Equatable, Sendable {
     let id: String
+    let episodeID: String
     let worstCaseUSD: Double
 }
 
@@ -123,6 +131,31 @@ struct WiltedCloudExecutionReport: Equatable, Sendable {
         let ceiling = Double(WiltedCloudPricing.taskTimeoutCapSeconds * 2)
         guard seconds.isFinite, seconds >= 0, seconds <= ceiling else { return nil }
         return WiltedCloudExecutionReport(executionName: name, seconds: seconds)
+    }
+}
+
+/// What one worker progress event tells the ledger about a Cloud job.
+struct WiltedCloudJobNote: Equatable, Sendable {
+    var executionName: String?
+    var requestID: String?
+
+    /// Reads a `cloud.run` poll ("NAME running for 12s") or a `cloud.execution`
+    /// report. Any other stage is nil. `cloud.run` with no readable name still
+    /// says a job started.
+    static func parse(stage: String, detail: String) -> WiltedCloudJobNote? {
+        switch stage {
+        case "cloud.run":
+            let first = detail.split(separator: " ", maxSplits: 1).first.map(String.init) ?? ""
+            let name = detail.contains(" running for ") && first.wholeMatch(of: #/[a-z][a-z0-9-]{0,62}/#) != nil ? first : nil
+            return WiltedCloudJobNote(executionName: name, requestID: nil)
+        case WiltedCloudExecutionReport.stage:
+            guard let report = WiltedCloudExecutionReport.parse(detail: detail) else { return nil }
+            let object = (try? JSONSerialization.jsonObject(with: Data(detail.utf8))) as? [String: Any]
+            let id = (object?["requestID"] as? String).flatMap { $0.wholeMatch(of: #/[0-9A-Fa-f-]{36}/#) != nil ? $0 : nil }
+            return WiltedCloudJobNote(executionName: report.executionName, requestID: id)
+        default:
+            return nil
+        }
     }
 }
 
@@ -182,7 +215,7 @@ struct WiltedCloudSpendLedger: Sendable {
                     reservedAt: now, worstCaseUSD: worstCase
                 ))
                 try write(entries)
-                return WiltedCloudSpendReservation(id: id, worstCaseUSD: worstCase)
+                return WiltedCloudSpendReservation(id: id, episodeID: episodeID, worstCaseUSD: worstCase)
             }
         }
     }
@@ -200,6 +233,31 @@ struct WiltedCloudSpendLedger: Sendable {
                 entries[index].seconds = seconds
                 entries[index].executionName = executionName
                 entries[index].settledAt = now
+                try write(entries)
+            }
+        }
+    }
+
+    /// Records which execution an unsettled reservation belongs to, from the
+    /// worker's progress: the execution name once it is polled, the request ID
+    /// from the final report, and the moment a job was first seen to start. It
+    /// targets the episode's newest unsettled reservation and only fills blanks,
+    /// so a repeat of the same poll writes nothing.
+    func noteJob(
+        episodeID: String, executionName: String? = nil, requestID: String? = nil, now: Date = Date()
+    ) async throws {
+        try await file.perform { _ in
+            try file.withLock {
+                var entries = try Self.prune(try readEntries(), now: now)
+                guard let index = entries.indices.filter({
+                    entries[$0].episodeID == episodeID && !entries[$0].isSettled
+                }).max(by: { entries[$0].reservedAt < entries[$1].reservedAt }) else { return }
+                var entry = entries[index]
+                if entry.jobStartedAt == nil { entry.jobStartedAt = now }
+                if entry.executionName == nil, let executionName { entry.executionName = executionName }
+                if entry.requestID == nil, let requestID { entry.requestID = requestID }
+                guard entry != entries[index] else { return }
+                entries[index] = entry
                 try write(entries)
             }
         }
@@ -384,7 +442,19 @@ enum WiltedCloudSpendAdmission {
         }
         let stages = progress.map(\.stage)
         let startedJob = stages.contains("cloud.run") || stages.contains(WiltedCloudExecutionReport.stage)
-        if !startedJob {
+        if startedJob {
+            // A run that ended without a report keeps its worst case, but a
+            // relaunch needs to know which execution to look for.
+            let notes = progress.compactMap { WiltedCloudJobNote.parse(stage: $0.stage, detail: $0.detail) }
+            do {
+                try await ledger.noteJob(
+                    episodeID: reservation.episodeID,
+                    executionName: notes.reversed().compactMap(\.executionName).first,
+                    requestID: notes.reversed().compactMap(\.requestID).first, now: now)
+            } catch {
+                WiltedCloudSpendLedger.logger.error("cloud spend note failed")
+            }
+        } else {
             do { try await ledger.release(id: reservation.id, now: now) } catch {
                 WiltedCloudSpendLedger.logger.error("cloud spend release failed")
             }

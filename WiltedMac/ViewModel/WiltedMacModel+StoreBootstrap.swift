@@ -266,6 +266,7 @@ extension WiltedMacModel {
                 resetting: invalidatedIDs.subtracting(forcedRedownloadIDs)
             )
             startupState = .ready
+            startCloudReconciliation()
             startDailyScheduleClock()
             await dailyScheduleDidBecomeReady()
             if cloudDelivery != nil || cloudDeliveryFactory != nil {

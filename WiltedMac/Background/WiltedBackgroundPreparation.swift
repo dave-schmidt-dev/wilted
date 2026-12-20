@@ -312,7 +312,10 @@ extension WiltedMacModel {
                         episodeID: episodeID, policy: policy, attempt: attempt,
                         onStatus: { progress in
                             let key = Self.backgroundProgressKey(progress.stage)
-                            Task { @MainActor in session.progress(key, for: eventID) }
+                            Task { @MainActor in
+                                session.progress(key, for: eventID)
+                                self.observeCloudProgress(progress, for: episodeID.rawValue)
+                            }
                         },
                         deferStartupInterruption: { date in
                             do {

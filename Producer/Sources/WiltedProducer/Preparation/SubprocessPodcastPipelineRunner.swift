@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import os
 import OSLog
 import WiltedDomain
 
@@ -185,6 +186,7 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
                 )
             }
         }
+        let cloudMode = Self.isCloudRequest(request)
         let process = Process()
         process.executableURL = configuration.interpreterURL
         process.arguments = [configuration.workerURL.path]
@@ -272,7 +274,14 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
             try? await Task.sleep(nanoseconds: 200_000_000)
         }
         if let interrupted {
-            try await terminateAndReap(process, exitObservation: exitObservation)
+            // Quit on a Cloud worker kills its whole process group at once, so
+            // its gcloud children die with it and Quit never waits on the cloud;
+            // the next launch cancels the execution (WiltedCloudReconciler). A
+            // plain Cancel or a timeout keeps the SIGTERM grace, so the worker
+            // cancels its execution and deletes its objects itself.
+            try await terminateAndReap(
+                process, exitObservation: exitObservation,
+                immediateKill: cloudMode && interrupted == .cancelled && Self.isAppTerminating)
             await writer.value
             errors.fileHandleForReading.readabilityHandler = nil
             output.fileHandleForReading.readabilityHandler = nil
@@ -349,12 +358,19 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
     /// while polling a run loop that is not being serviced by this async task.
     private func terminateAndReap(
         _ process: Process,
-        exitObservation: ProcessExitObservation
+        exitObservation: ProcessExitObservation,
+        immediateKill: Bool = false
     ) async throws {
-        let grace = configuration.terminationGrace
+        let grace = immediateKill ? 0 : configuration.terminationGrace
         try await Task.detached {
             let pid = process.processIdentifier
-            if process.isRunning { Self.signalProcess(pid, signal: SIGTERM) }
+            // Foundation starts each child as its own process group leader, so
+            // `signalProcess` reaches the worker's children too.
+            if immediateKill {
+                if process.isRunning { Self.signalProcess(pid, signal: SIGKILL) }
+            } else if process.isRunning {
+                Self.signalProcess(pid, signal: SIGTERM)
+            }
             let termDeadline = Date().addingTimeInterval(grace)
             while exitObservation.terminationStatus == nil && Date() < termDeadline { usleep(20_000) }
             if process.isRunning && exitObservation.terminationStatus == nil { Self.signalProcess(pid, signal: SIGKILL) }
@@ -367,6 +383,24 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
                 )
             }
         }.value
+    }
+
+    private static let appTerminating = OSAllocatedUnfairLock(initialState: false)
+
+    /// True while the app is quitting. Only then is a cancelled Cloud worker
+    /// killed without grace.
+    public static var isAppTerminating: Bool { appTerminating.withLock { $0 } }
+
+    /// The app sets this when Quit starts and clears it if Quit is cancelled.
+    public static func setAppTerminating(_ terminating: Bool) {
+        appTerminating.withLock { $0 = terminating }
+    }
+
+    /// Cloud-mode requests carry the owner's Cloud configuration; Local and
+    /// correction requests never do.
+    static func isCloudRequest(_ request: Data) -> Bool {
+        guard let object = try? JSONSerialization.jsonObject(with: request) as? [String: Any] else { return false }
+        return object["cloudTranscript"] != nil
     }
 
     private static func signalProcess(_ pid: pid_t, signal: Int32) {

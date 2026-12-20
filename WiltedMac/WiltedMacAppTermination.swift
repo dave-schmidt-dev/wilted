@@ -369,6 +369,9 @@ final class WiltedMacAppDelegate: NSObject, NSApplicationDelegate {
 extension WiltedMacModel: WiltedMacTerminationDraining {
     func drainLocalWorkForTermination() async throws {
         stopAdmittingWorkForTermination()
+#if canImport(WiltedProducer)
+        await cancelCloudPreparationsForTermination()
+#endif
         try await waitForAutomaticEffectsForTermination()
         try await flushPlaybackForTermination()
 #if canImport(WiltedProducer)
@@ -381,7 +384,9 @@ extension WiltedMacModel: WiltedMacTerminationDraining {
 
     var isProcessingForTermination: Bool {
         if case .active? = backgroundSession?.activeRunState() { return true }
-        return morningReport.state.isBuilding || !podcastPreparationTasks.isEmpty
+        // A Cloud preparation never holds Quit: it is cancelled at once, not drained.
+        return morningReport.state.isBuilding
+            || podcastPreparationTasks.keys.contains { !cloudPreparationEpisodes.contains($0) }
     }
 
     /// A normal quit gives active preparations and reports up to ten seconds
@@ -407,6 +412,9 @@ extension WiltedMacModel: WiltedMacTerminationDraining {
     }
 
     func resumeAfterCancelledTermination() {
+#if canImport(WiltedProducer)
+        SubprocessPodcastPipelineRunner.setAppTerminating(false)
+#endif
         resumeAdmittingWorkAfterCancelledTermination()
     }
 }

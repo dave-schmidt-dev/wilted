@@ -172,9 +172,12 @@ extension WiltedMacModel {
         // slot, and only then records `.running`.
         let admission = reservePreparationAdmission(for: episode.id)
         let requestSequence = admission.sequence
+        let usesCloud = policySnapshot.transcriptionModel == .cloud
+        if usesCloud { cloudPreparationEpisodes.insert(episode.id) }
         podcastPreparationTasks[episode.id] = Task { [weak self] in
             defer {
                 self?.podcastPreparationTasks[episode.id] = nil
+                self?.cloudPreparationEpisodes.remove(episode.id)
                 // Every way out of this run leaves the line, including the
                 // ones that never reached the admission below.
                 if self?.deferredAutomaticPreparations.contains(where: { $0.episodeID == episode.id }) != true {
@@ -408,7 +411,9 @@ extension WiltedMacModel {
                     requestSequence: requestSequence, state: .cancelled, expectedAttempt: attempt, requiresAttempt: true
                 )
                 Self.recordForegroundAutomaticOutcome(foregroundHistory, .stopped, reason: .cancelled)
-                await windowRecord.finish(.abandoned, startedAt: runStartedAt, reason: "cancelled", finishedAt: Date(), cloud: cloudReport)
+                // A Cloud run cancelled by Quit says so; the record is written before the app exits.
+                let cancelReason = usesCloud && self?.isQuitInProgress == true ? "quit" : "cancelled"
+                await windowRecord.finish(.abandoned, startedAt: runStartedAt, reason: cancelReason, finishedAt: Date(), cloud: cloudReport)
             } catch let waiting as PodcastPreparationError where waiting.isLabellerWaiting {
                 // The store already holds the deferred ticket; a targeted
                 // deadline resumes this exact non-Off-peak request.
