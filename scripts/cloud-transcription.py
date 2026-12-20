@@ -10,7 +10,7 @@ confirmation phrase.
 
 from __future__ import annotations
 
-import argparse, datetime, json, os, re, shutil, stat, subprocess, sys, tempfile
+import argparse, datetime, json, os, re, shutil, stat, subprocess, sys, tempfile, time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence, TextIO
@@ -124,6 +124,24 @@ def _docker_failure(result: subprocess.CompletedProcess[str]) -> CloudError:
 def _matches(result: subprocess.CompletedProcess[str], markers: tuple[str, ...]) -> bool:
     text = f"{result.stderr}\n{result.stdout}".lower()
     return result.returncode != 0 and any(marker in text for marker in markers)
+
+_PROPAGATION_MARKERS = ("does not exist", "not found", "notfound")
+
+def _run_after_propagation(gcloud: Any, *arguments: str, attempts: int = 12, delay: float = 5.0,
+                           sleep: Any = time.sleep) -> subprocess.CompletedProcess[str]:
+    """Run a call that names a just-created service account.
+
+    Google takes up to about a minute to make a new service account visible to
+    other APIs, so a "does not exist" reply is retried, bounded by ``attempts``.
+    Any other failure, or the last attempt's failure, is raised at once.
+    """
+    for attempt in range(1, attempts + 1):
+        result = gcloud.run(*arguments, check=False)
+        if result.returncode == 0: return result
+        if attempt == attempts or not _matches(result, _PROPAGATION_MARKERS): raise _command_failure(result)
+        print(f"cloud-transcription.setup.waiting_for_service_account attempt={attempt}", flush=True)
+        sleep(delay)
+    raise AssertionError("unreachable")
 
 def _require_pattern(value: Any, pattern: re.Pattern[str], code: str, hint: str) -> str:
     if not isinstance(value, str) or pattern.fullmatch(value) is None:
@@ -436,14 +454,14 @@ def _apply_setup(params: Config, gcloud: Gcloud, docker: Docker, config_path: Pa
             if created_identity.returncode != 0 and not _matches(created_identity, _EXISTS_MARKERS): raise _command_failure(created_identity)
             emit("runtime_identity_ready", service_account=email)
             member = f"serviceAccount:{email}"
-            gcloud.run("storage", "buckets", "add-iam-policy-binding", bucket_url, f"--project={params.project}", f"--member={member}", f"--role={ROLE}")
+            _run_after_propagation(gcloud, "storage", "buckets", "add-iam-policy-binding", bucket_url, f"--project={params.project}", f"--member={member}", f"--role={ROLE}")
             policy = _describe_policy(gcloud, params.project, params.bucket)
             if not parse_binding_present(policy, ROLE, member):
                 raise CloudError("readback-mismatch", "the bucket role binding did not read back; rerun setup --apply")
             emit("iam_binding_ready", role=ROLE, member=member)
             digest_ref = f"{repository_path}@{digest}"
             env_vars = f"WILTED_TRANSCRIBE_BUCKET={params.bucket},WILTED_IMAGE_DIGEST={digest}"
-            gcloud.run("run", "jobs", "deploy", params.job, f"--project={params.project}", f"--region={params.region}", f"--image={digest_ref}", "--tasks=1", "--max-retries=0", "--cpu=2", "--memory=4Gi", f"--service-account={email}", f"--set-env-vars={env_vars}")
+            _run_after_propagation(gcloud, "run", "jobs", "deploy", params.job, f"--project={params.project}", f"--region={params.region}", f"--image={digest_ref}", "--tasks=1", "--max-retries=0", "--cpu=2", "--memory=4Gi", f"--service-account={email}", f"--set-env-vars={env_vars}")
             described_job = gcloud.run("run", "jobs", "describe", params.job, f"--project={params.project}", f"--region={params.region}", "--format=json")
             if parse_job_image(described_job.stdout) != digest_ref:
                 raise CloudError("readback-mismatch", "the deployed job image did not match the pushed digest; rerun setup --apply")

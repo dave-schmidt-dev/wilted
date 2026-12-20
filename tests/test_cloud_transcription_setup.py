@@ -517,6 +517,21 @@ class CloudTranscriptionSetupTests(unittest.TestCase):
 
         module = load_script()
         self.assertEqual(module.parse_push_digest(f"image: digest: {DIGEST} size: 1\n"), DIGEST)
+        import subprocess as _sp
+        class _Fake:
+            def __init__(self, replies): self.replies, self.calls = list(replies), 0
+            def run(self, *arguments, check=True):
+                self.calls += 1
+                code, err = self.replies.pop(0)
+                return _sp.CompletedProcess(list(arguments), code, "", err)
+        waits = []
+        fake = _Fake([(1, "ERROR: Service account wilted@p.iam.gserviceaccount.com does not exist."), (0, "")])
+        module._run_after_propagation(fake, "x", delay=0, sleep=waits.append)
+        self.assertEqual((fake.calls, len(waits)), (2, 1), "a new account that is not visible yet is retried")
+        with self.assertRaises(module.CloudError):
+            module._run_after_propagation(_Fake([(1, "ERROR: PERMISSION_DENIED")]), "x", delay=0, sleep=waits.append)
+        with self.assertRaises(module.CloudError):
+            module._run_after_propagation(_Fake([(1, "does not exist")] * 3), "x", attempts=3, delay=0, sleep=waits.append)
         rule = {"rule": [{"action": {"type": "Delete"}, "condition": {"age": 1}}]}
         # gcloud 594 (captured 2026-12-19) and the older snake_case shape both read back.
         self.assertEqual(module.parse_bucket_document(
