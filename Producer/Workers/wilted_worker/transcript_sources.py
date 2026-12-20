@@ -421,23 +421,48 @@ def _cohere_unmapped_failure(error: BaseException) -> WorkerError:
         "in Settings → Library & Sync → Tools & Models.",
     )
 
-def transcribe_with_daemon(audio_path: Path, model: str = ALIGNED_STT_MODEL):
+def transcribe_with_daemon(audio_path: Path, model: str = ALIGNED_STT_MODEL, *, worker_deadline: float | None = None):
     """Tier three: our own speech-to-text, aligned against this exact audio.
 
     ``model`` is the logical identity used by the cache and replay records.
     ``wilted.transcribe`` resolves Parakeet identities to the verified packaged
     BF16 weights only for the live daemon call, and passes Cohere through
     unchanged without any cross-model fallback.
+
+    ``worker_deadline`` is the absolute ``time.monotonic()`` value by which the speech wait
+    must end, counted from the worker's start. Only the primary pass receives it.
     """
     if model == ALIGNED_STT_CLOUD_MODEL:
         # The cloud transcript comes only from cloud_transcript; this path never runs local speech.
         raise WorkerError("cloud-transcript-missing", "a cloud transcription is never run by the local speech service")
     from wilted import transcribe
 
-    def _invoke(target_path: Path):
+    def _invoke(target_path: Path, *, primary: bool = False):
         try:
-            return transcribe.transcribe_audio(target_path, model_name=model)
+            if primary:
+                return transcribe.transcribe_audio(
+                    target_path,
+                    model_name=model,
+                    on_progress=_worker_reporting.progress,
+                    wait_for_service=True,
+                    worker_deadline=worker_deadline,
+                )
+            return transcribe.transcribe_audio(
+                target_path,
+                model_name=model,
+                wait_for_service=False,
+            )
         except Exception as exc:  # noqa: BLE001
+            if isinstance(exc, getattr(transcribe, "TranscriptionEpisodeFault", ())):
+                raise WorkerError(
+                    "speech-episode-fault",
+                    "The speech model fails on this episode's audio",
+                ) from exc
+            if isinstance(exc, getattr(transcribe, "TranscriptionServiceUnavailable", ())):
+                raise WorkerError(
+                    "speech-service-unavailable",
+                    "The speech service did not recover within 30 minutes",
+                ) from exc
             if model != ALIGNED_STT_COHERE_MODEL:
                 raise
             if isinstance(exc, getattr(transcribe, "CohereUntimedTranscript", ())):
@@ -448,7 +473,7 @@ def transcribe_with_daemon(audio_path: Path, model: str = ALIGNED_STT_MODEL):
     # The model label rides with the event so the journal says which precision
     # produced this pass; it is also what keeps a reader from assuming 16-bit.
     _worker_reporting.progress("transcript.stt.start", f"{audio_path.name} · {model}")
-    replied = _invoke(audio_path)
+    replied = _invoke(audio_path, primary=True)
     if model == ALIGNED_STT_COHERE_MODEL:
         # The one decision point: a Cohere job runs no gap refill. Refill splices crops by
         # per-token timestamps, which Cohere does not reliably give, so no crop is ever sent

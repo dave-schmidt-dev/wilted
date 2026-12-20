@@ -97,6 +97,35 @@ from wilted_worker.transcript_sources import (
     published_transcript_matches_audio,
 )
 
+# time.monotonic() when this worker process started its job; main() records it before any
+# stage runs. The speech wait deadline counts from here, not from when speech-to-text starts.
+_worker_started_at: float | None = None
+_PIPELINE_TIMEOUT_DEFAULT_S = 7200.0
+_WORKER_DEADLINE_RESERVE_S = 120.0
+
+
+def _worker_deadline() -> float:
+    """Absolute monotonic time by which the worker must finish its own recovery work.
+
+    Swift kills the worker at ``WILTED_PIPELINE_TIMEOUT_S`` (7200 s if absent); the
+    reserve leaves room to return a typed failure first.
+
+    The 7200 s default matches the Swift default (``Configuration.timeout`` in
+    SubprocessPodcastPipelineRunner.swift). Swift enforces its configured timeout,
+    not the environment, so a non-default Swift timeout is only honoured here once
+    the runner exports it as ``WILTED_PIPELINE_TIMEOUT_S``; that export is a later
+    Swift task.
+    """
+    try:
+        total = float(os.environ.get("WILTED_PIPELINE_TIMEOUT_S") or _PIPELINE_TIMEOUT_DEFAULT_S)
+    except ValueError:
+        total = _PIPELINE_TIMEOUT_DEFAULT_S
+    if total <= 0:
+        total = _PIPELINE_TIMEOUT_DEFAULT_S
+    started = _worker_started_at if _worker_started_at is not None else time.monotonic()
+    return started + max(0.0, total - _WORKER_DEADLINE_RESERVE_S)
+
+
 def run(request: dict) -> dict:
     if request.get("operation") == "summary":
         from wilted_worker.transcript_summary import run_summary, summary_request_id
@@ -246,7 +275,8 @@ def run(request: dict) -> dict:
                     request, audio_path, source_hash, audio_duration, read_only=ad_stage == "cut")
                 fresh = False
             elif fresh:
-                segments = _worker_transcript_sources.transcribe_with_daemon(audio_path, aligned_model)
+                segments = _worker_transcript_sources.transcribe_with_daemon(
+                    audio_path, aligned_model, worker_deadline=_worker_deadline())
             if is_cohere:
                 # The one gate for a Cohere reply, cached or fresh, on every route: a cue Swift cannot
                 # store, or timing outside the file, fails here and nothing from the reply is cached.
@@ -266,7 +296,11 @@ def run(request: dict) -> dict:
                     raise
                 raise WorkerError(
                     "cloud-job-failed", f"cloud transcription failed: {type(error).__name__}: {error}") from error
-            if isinstance(error, WorkerError) and (need_aligned or aligned_model == ALIGNED_STT_COHERE_MODEL):
+            if isinstance(error, WorkerError) and (
+                need_aligned
+                or aligned_model == ALIGNED_STT_COHERE_MODEL
+                or error.code in ("speech-episode-fault", "speech-service-unavailable")
+            ):
                 raise
             if need_aligned:
                 raise WorkerError("aligned-stt-unavailable", f"ad removal requires aligned speech-to-text: {type(error).__name__}: {error}") from error
@@ -427,6 +461,15 @@ def _terminate(signum: int, frame: object) -> None:
 
 
 def main() -> int:
+    global _worker_started_at
+    _worker_started_at = time.monotonic()
+    try:
+        return _main()
+    finally:
+        _worker_started_at = None
+
+
+def _main() -> int:
     signal.signal(signal.SIGTERM, _terminate)
     try:
         os.setpgid(0, 0)
@@ -525,6 +568,8 @@ def main() -> int:
         json.dump({"ok": False, "code": "worker-failed",
                    "message": message}, sys.stdout)
         return 1
+    finally:
+        logging.getLogger().removeHandler(warnings)
     warnings.summarize()
     json.dump(result, sys.stdout)
     return 0

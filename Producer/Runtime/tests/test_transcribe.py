@@ -17,7 +17,9 @@ from wilted.transcribe import (
     PARAKEET_TDT_0_6B_V3_WEIGHTS,
     CohereUntimedTranscript,
     TranscriptionAborted,
+    TranscriptionEpisodeFault,
     TranscriptionError,
+    TranscriptionServiceUnavailable,
     TranscriptionTimeout,
     TranscriptionWorkerError,
     _daemon_model,
@@ -281,12 +283,16 @@ class TestTranscribeAudioExceptionContract:
     def test_daemon_error_maps_to_transcription_subclass(self, daemon_exc, mapped):
         with patch("wilted.transcribe.client.stt_path", side_effect=daemon_exc):
             with pytest.raises(mapped) as excinfo:
-                transcribe_audio(Path("/tmp/test.mp3"))
+                transcribe_audio(Path("/tmp/test.mp3"), wait_for_service=False)
         # Mapped subclass is still a TranscriptionError, so existing handlers catch it.
         assert isinstance(excinfo.value, TranscriptionError)
         # Original error is chained and its message is surfaced.
         assert excinfo.value.__cause__ is daemon_exc
         assert str(daemon_exc) in str(excinfo.value)
+
+    def test_wait_failure_subclasses_are_transcription_errors(self):
+        assert issubclass(TranscriptionEpisodeFault, TranscriptionError)
+        assert issubclass(TranscriptionServiceUnavailable, TranscriptionError)
 
     def test_base_isolated_error_maps_to_base_transcription_error(self):
         """Any other IsolatedError falls back to the base TranscriptionError."""
@@ -309,7 +315,7 @@ class TestTranscribeAudioExceptionContract:
             ),
         ):
             with pytest.raises(TranscriptionError):
-                transcribe_audio(Path("/tmp/test.mp3"))
+                transcribe_audio(Path("/tmp/test.mp3"), wait_for_service=False)
 
 
 # ---------------------------------------------------------------------------

@@ -196,6 +196,47 @@ class CohereModelPipelineTests(unittest.TestCase):
                     self.assertIn("Tools & Models", str(raised.exception))
                 self.assertEqual(calls, [wp.ALIGNED_STT_COHERE_MODEL])
 
+    def test_cohere_speech_wait_faults_map_before_generic_cohere_stt_failed(self):
+        class TranscriptionEpisodeFault(RuntimeError):
+            pass
+
+        class TranscriptionServiceUnavailable(RuntimeError):
+            pass
+
+        cases = [
+            (
+                TranscriptionEpisodeFault("3 culprit faults"),
+                "speech-episode-fault",
+                "The speech model fails on this episode's audio",
+            ),
+            (
+                TranscriptionServiceUnavailable("wait budget exhausted"),
+                "speech-service-unavailable",
+                "The speech service did not recover within 30 minutes",
+            ),
+        ]
+        for exc, expected_code, expected_message in cases:
+            with self.subTest(code=expected_code):
+                install_fake_wilted()
+                sys.modules["wilted.transcribe"].TranscriptionEpisodeFault = TranscriptionEpisodeFault
+                sys.modules["wilted.transcribe"].TranscriptionServiceUnavailable = TranscriptionServiceUnavailable
+                sys.modules["wilted.transcribe"].transcribe_audio = mock.Mock(side_effect=exc)
+                request = {
+                    "protocolVersion": 2,
+                    "adStage": "transcript",
+                    "audioPath": str(self.audio),
+                    "workDir": self.temporary.name,
+                    "sourceHash": f"sha256:{expected_code}",
+                    "alignedTranscriptModel": wp.ALIGNED_STT_COHERE_MODEL,
+                    "alignedTranscriptModelRevision": wp.ALIGNED_STT_COHERE_REVISION,
+                }
+                with mock.patch.object(_worker_cue_timing, "probe_duration", return_value=10.0), \
+                        redirect_stderr(io.StringIO()), \
+                        self.assertRaises(wp.WorkerError) as raised:
+                    wp.run(request)
+                self.assertEqual(raised.exception.code, expected_code)
+                self.assertEqual(str(raised.exception), expected_message)
+
     # A Cohere job now probes the audio to check its cue timing; this fixture file is not real audio.
     @mock.patch.object(_worker_cue_timing, "probe_duration", new=lambda *_a, **_k: 10.0)
     def test_cohere_cache_binds_revision_while_parakeet_cache_and_legacy_records_stay_isolated(self):

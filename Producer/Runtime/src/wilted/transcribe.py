@@ -10,14 +10,29 @@ import json
 import logging
 import os
 import stat
+import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 # Hard dependency: wilted's launch venv installs speech-stack as an editable
 # dependency. ``client`` is the ONLY tier-3 STT route; ``isolated`` supplies the
 # identical typed error classes that the daemon transport reconstructs and raises.
 # Tests patch ``wilted.transcribe.client.stt_path``.
 from speech_stack import client, isolated
+
+from wilted.speech_daemon_calls import (
+    NoTimeLeft,
+    bounded_call,
+    check_broker_and_maybe_kickstart,
+    client_timeout,
+    is_culprit_fault,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +58,14 @@ class TranscriptionAborted(TranscriptionError):
 
 class TranscriptionWorkerError(TranscriptionError):
     """Tier-3 worker raised a caught exception / produced no result (``isolated.WorkerError``)."""
+
+
+class TranscriptionEpisodeFault(TranscriptionError):
+    """Three culprit-tagged faults each followed by a healthy probe on this episode."""
+
+
+class TranscriptionServiceUnavailable(TranscriptionError):
+    """The speech service did not recover before the wait or worker deadline."""
 
 
 @dataclass
@@ -215,6 +238,111 @@ def _managed_snapshot_ready(directory: Path, support: Path, files: dict[str, tup
 # default (1800s); env-overridable via WILTED_TRANSCRIBE_TIMEOUT_S.
 _TRANSCRIBE_TIMEOUT_S = 1800.0
 
+# Worker wall-clock ceiling (exported by Swift as WILTED_PIPELINE_TIMEOUT_S)
+# minus a 120 s reserve so probes and retries finish before the worker is killed.
+# 7200 matches the Swift default (``Configuration.timeout`` in
+# SubprocessPodcastPipelineRunner.swift) and applies only when the runner exports
+# nothing. Swift enforces its configured timeout, so the runner must export that
+# value as WILTED_PIPELINE_TIMEOUT_S; until it does, an explicit non-default Swift
+# timeout is invisible here.
+_PIPELINE_TIMEOUT_S = 7200.0
+_WORKER_DEADLINE_RESERVE_S = 120.0
+
+# Default speech-service wait budget; env-overridable via WILTED_SPEECH_WAIT_S.
+_SPEECH_WAIT_BUDGET_S = 1800.0
+
+# Readiness probe contract: 1 s of 16 kHz float32 LE silence against the failed
+# call's model, with a 60 s timeout and 15/30/60/120... s backoff.
+_PROBE_SAMPLE_RATE = 16000
+_PROBE_SILENCE_PCM = bytes(4 * _PROBE_SAMPLE_RATE)
+_PROBE_TIMEOUT_S = 60.0
+_PROBE_DELAYS_S: tuple[float, ...] = (15.0, 30.0, 60.0)
+_PROBE_STEADY_DELAY_S = 120.0
+
+_STATUS_TIMEOUT_S = 10.0
+
+_MAX_CULPRIT_FAULTS = 3
+
+_WAIT_STAGE = "speech.wait"
+_WAIT_DETAIL = "Waiting \u00b7 Speech service not responding"
+_RESUME_STAGE = "transcript.stt.resume"
+
+_RETRYABLE_DAEMON_ERRORS = (
+    isolated.Timeout,
+    client.ConnectionLost,
+    client.DaemonUnavailable,
+    isolated.GpuAborted,
+    isolated.GpuSegfault,
+)
+
+
+def _probe_delay(attempt_index: int) -> float:
+    """Return the sleep interval before probe ``attempt_index`` (0-based)."""
+    if attempt_index < len(_PROBE_DELAYS_S):
+        return _PROBE_DELAYS_S[attempt_index]
+    return _PROBE_STEADY_DELAY_S
+
+
+def _wait_for_service_recovery(
+    *,
+    daemon_model: str,
+    effective_deadline: float,
+    fault: BaseException,
+    on_progress: Callable[[str, str], None] | None,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    subprocess_run: Callable[..., Any],
+) -> None:
+    """Wait and probe until ``daemon_model`` answers ``stt_pcm`` or the budget ends."""
+    probe_index = 0
+    consecutive_status_failures = 0
+    kickstarted = False
+
+    while True:
+        delay = _probe_delay(probe_index)
+        if client_timeout(_PROBE_TIMEOUT_S, effective_deadline - clock() - delay) is None:
+            raise TranscriptionServiceUnavailable(
+                f"Speech service did not recover before wait budget expired: {fault}"
+            ) from fault
+        if probe_index == 0 and on_progress is not None:
+            on_progress(_WAIT_STAGE, _WAIT_DETAIL)
+        sleep(delay)
+        probe_index += 1
+
+        probe_timeout = client_timeout(_PROBE_TIMEOUT_S, effective_deadline - clock())
+        if probe_timeout is None:
+            raise TranscriptionServiceUnavailable(
+                f"Speech service did not recover before wait budget expired: {fault}"
+            ) from fault
+
+        try:
+            bounded_call(
+                client.stt_pcm,
+                _PROBE_SILENCE_PCM,
+                requested_timeout=probe_timeout,
+                deadline=effective_deadline,
+                clock=clock,
+                sample_rate=_PROBE_SAMPLE_RATE,
+                model=daemon_model,
+                __probe__=True,
+            )
+        except client.ProtocolMismatch:
+            raise
+        except isolated.IsolatedError as probe_err:
+            logger.warning("Speech service probe %d failed: %s", probe_index, probe_err)
+            if not kickstarted:
+                status_timeout = client_timeout(_STATUS_TIMEOUT_S, effective_deadline - clock())
+                if status_timeout is not None:
+                    consecutive_status_failures, kickstarted = check_broker_and_maybe_kickstart(
+                        consecutive_status_failures,
+                        status_timeout=status_timeout,
+                        deadline=effective_deadline,
+                        clock=clock,
+                        subprocess_run=subprocess_run,
+                    )
+            continue
+        return
+
 
 def _run_stt_via_daemon(request: dict, timeout: float) -> dict:
     """Transcribe ``request`` via the resident speech daemon.
@@ -242,6 +370,82 @@ def _run_stt_via_daemon(request: dict, timeout: float) -> dict:
     # identity in its request records, aligned-STT cache and replay data.
     params["model"] = _daemon_model(params.get("model") or PARAKEET_TDT_0_6B_V3_MODEL)
     return client.stt_path(request["audio_path"], timeout=timeout, **params)
+
+
+def _run_stt_with_wait(
+    request: dict,
+    timeout: float,
+    *,
+    audio_path: Path,
+    model_name: str,
+    on_progress: Callable[[str, str], None] | None,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    subprocess_run: Callable[..., Any],
+    worker_deadline: float | None = None,
+) -> dict:
+    """Run primary daemon STT, waiting for recovery and retrying on speech-daemon faults.
+
+    ``worker_deadline`` is the absolute ``clock`` time (the worker's monotonic clock) by
+    which every probe and retry must have finished: the worker's start plus
+    ``WILTED_PIPELINE_TIMEOUT_S`` less the reserve. A caller that cannot supply it gets a
+    deadline counted from this call, which is later than the true one.
+    """
+    params = {k: v for k, v in request.items() if k != "audio_path"}
+    daemon_model = _daemon_model(params.get("model") or PARAKEET_TDT_0_6B_V3_MODEL)
+    params["model"] = daemon_model
+
+    pipeline_timeout_s = _env_float("WILTED_PIPELINE_TIMEOUT_S", _PIPELINE_TIMEOUT_S)
+    speech_wait_s = _env_float("WILTED_SPEECH_WAIT_S", _SPEECH_WAIT_BUDGET_S)
+    if worker_deadline is None:
+        worker_deadline = clock() + max(0.0, pipeline_timeout_s - _WORKER_DEADLINE_RESERVE_S)
+    wait_deadline: float | None = None
+    culprit_count = 0
+    # The first call is held to the worker deadline just like every retry: a silent broker
+    # must still surface ``speech-service-unavailable`` before Swift kills the worker.
+    attempt_deadline = worker_deadline
+
+    while True:
+        try:
+            return bounded_call(
+                client.stt_path,
+                request["audio_path"],
+                requested_timeout=timeout,
+                deadline=attempt_deadline,
+                clock=clock,
+                **params,
+            )
+        except NoTimeLeft as late:
+            raise TranscriptionServiceUnavailable(
+                f"No time left before the worker deadline to run transcription: {late}"
+            ) from late
+        except _RETRYABLE_DAEMON_ERRORS as fault:
+            now = clock()
+            if wait_deadline is None:
+                wait_deadline = now + speech_wait_s
+            effective_deadline = min(worker_deadline, wait_deadline)
+            _wait_for_service_recovery(
+                daemon_model=daemon_model,
+                effective_deadline=effective_deadline,
+                fault=fault,
+                on_progress=on_progress,
+                clock=clock,
+                sleep=sleep,
+                subprocess_run=subprocess_run,
+            )
+            if is_culprit_fault(fault):
+                culprit_count += 1
+                if culprit_count >= _MAX_CULPRIT_FAULTS:
+                    raise TranscriptionEpisodeFault(
+                        f"Speech model repeatedly faulted on this episode ({culprit_count} culprit faults): {fault}"
+                    ) from fault
+            if client_timeout(timeout, effective_deadline - clock()) is None:
+                raise TranscriptionServiceUnavailable(
+                    f"Speech service recovered too late to retry transcription: {fault}"
+                ) from fault
+            attempt_deadline = effective_deadline
+            if on_progress is not None:
+                on_progress(_RESUME_STAGE, f"{audio_path.name} \u00b7 {model_name}")
 
 
 def _env_float(name: str, default: float) -> float:
@@ -281,6 +485,13 @@ def transcribe_audio(
     model_name: str = PARAKEET_TDT_0_6B_V3_MODEL,
     chunk_duration: float = 120.0,
     overlap_duration: float = 15.0,
+    *,
+    on_progress: Callable[[str, str], None] | None = None,
+    wait_for_service: bool = True,
+    clock: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] | None = None,
+    subprocess_run: Callable[..., Any] | None = None,
+    worker_deadline: float | None = None,
 ) -> list[TranscriptSegment]:
     """Transcribe an audio file via the resident speech-stack daemon.
 
@@ -316,6 +527,15 @@ def transcribe_audio(
             ``wilted/parakeet-tdt-0.6b-v3-int8`` resolves to that same pinned
             directory plus the daemon's ``#linear-int8-g64`` suffix; an explicit
             alternate model is requested unchanged.
+        on_progress: Called with ``(stage, detail)`` while waiting for the speech service.
+        wait_for_service: Wait for the service and retry on a daemon fault (primary pass);
+            refill passes set this False and fail fast.
+        clock: Monotonic clock, injectable for tests (default ``time.monotonic``).
+        sleep: Sleep function, injectable for tests.
+        subprocess_run: ``subprocess.run`` stand-in for the daemon restart, injectable.
+        worker_deadline: Absolute ``clock`` time by which probes and retries must end
+            (worker start plus ``WILTED_PIPELINE_TIMEOUT_S`` less 120 s). When omitted
+            it is counted from the start of the wait.
         chunk_duration: Seconds of audio decoded per GPU chunk (default 120s).
         overlap_duration: Seconds of overlap between adjacent chunks (default 15s).
 
@@ -361,7 +581,22 @@ def transcribe_audio(
     # crash or a down daemon surfaces the same TranscriptionError subclass it always
     # did (INV-6).
     try:
-        result = _run_stt_via_daemon(request, timeout)
+        if wait_for_service:
+            result = _run_stt_with_wait(
+                request,
+                timeout,
+                audio_path=audio_path,
+                model_name=model_name,
+                on_progress=on_progress,
+                clock=clock if clock is not None else time.monotonic,
+                sleep=sleep if sleep is not None else time.sleep,
+                subprocess_run=subprocess_run if subprocess_run is not None else subprocess.run,
+                worker_deadline=worker_deadline,
+            )
+        else:
+            result = _run_stt_via_daemon(request, timeout)
+    except (TranscriptionEpisodeFault, TranscriptionServiceUnavailable):
+        raise
     except isolated.Timeout as e:
         raise TranscriptionTimeout(f"Transcription timed out: {e}") from e
     except (isolated.GpuAborted, isolated.GpuSegfault) as e:

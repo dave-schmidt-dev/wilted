@@ -1,5 +1,9 @@
 """Shared test fixtures for wilted."""
 
+from __future__ import annotations
+
+import sys
+
 import pytest
 
 _TEST_MARKERS = {
@@ -7,8 +11,35 @@ _TEST_MARKERS = {
     "test_execution_capability.py": ("integration",),
     "test_llm.py": ("unit",),
     "test_llm_metal.py": ("integration",),
+    "test_speech_wait.py": ("unit",),
+    "test_speech_wait_deadlines.py": ("unit",),
     "test_transcribe.py": ("unit",),
 }
+
+_RUNTIME_PREFIXES = ("wilted", "speech_stack")
+_REAL_RUNTIME_MODULES: dict[str, object] = {}
+
+
+def _is_runtime_module(name: str) -> bool:
+    return any(name == prefix or name.startswith(f"{prefix}.") for prefix in _RUNTIME_PREFIXES)
+
+
+def pytest_collection_finish(session: pytest.Session) -> None:
+    """Snapshot real runtime modules after collection, before worker tests stub sys.modules."""
+    del session
+    for name, module in list(sys.modules.items()):
+        if _is_runtime_module(name) and getattr(module, "__file__", None):
+            _REAL_RUNTIME_MODULES[name] = module
+
+
+@pytest.fixture(autouse=True)
+def _restore_real_runtime_modules():
+    """Restore real runtime modules if earlier worker tests left stub modules in sys.modules."""
+    if _REAL_RUNTIME_MODULES:
+        for name, module in list(sys.modules.items()):
+            if _is_runtime_module(name) and getattr(module, "__file__", None) is None:
+                sys.modules.pop(name, None)
+        sys.modules.update(_REAL_RUNTIME_MODULES)
 
 
 @pytest.fixture(autouse=True)
