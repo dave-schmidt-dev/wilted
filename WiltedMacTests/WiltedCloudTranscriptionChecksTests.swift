@@ -157,7 +157,7 @@ final class WiltedCloudTranscriptionChecksTests: XCTestCase {
 
         let job = try check("cloud-job", in: result)
         XCTAssertEqual(job.status, .failed)
-        XCTAssertEqual(job.fix, "scripts/cloud-transcription.py setup --apply")
+        XCTAssertEqual(job.fix, "scripts/cloud-transcription.py setup --project PROJECT_ID --apply")
         XCTAssertEqual(result.status, .failed)
     }
 
@@ -167,7 +167,7 @@ final class WiltedCloudTranscriptionChecksTests: XCTestCase {
 
         let job = try check("cloud-job", in: result)
         XCTAssertEqual(job.status, .failed)
-        XCTAssertEqual(job.fix, "scripts/cloud-transcription.py setup --apply")
+        XCTAssertEqual(job.fix, "scripts/cloud-transcription.py setup --project PROJECT_ID --apply")
         XCTAssertTrue(job.reason?.contains("not the one") == true, job.reason ?? "")
         XCTAssertEqual(try check("cloud-bucket", in: result).status, .ready, "the other checks are unaffected")
     }
@@ -180,7 +180,7 @@ final class WiltedCloudTranscriptionChecksTests: XCTestCase {
         for id in ["cloud-config", "cloud-job", "cloud-bucket", "cloud-probe", "cloud-role"] {
             let outcome = try check(id, in: result)
             XCTAssertEqual(outcome.status, .failed, id)
-            XCTAssertEqual(outcome.fix, "scripts/cloud-transcription.py setup --apply", id)
+            XCTAssertEqual(outcome.fix, "scripts/cloud-transcription.py setup --project PROJECT_ID --apply", id)
         }
     }
 

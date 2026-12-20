@@ -21,7 +21,7 @@ public struct PodcastCloudTranscriptionConfig: Equatable, Sendable, Codable {
 
     public static let fileName = "cloud-transcription.json"
     static let storeDirectoryName = "cloud-transcripts"
-    public static let setupCommand = "scripts/cloud-transcription.py setup --apply"
+    public static let setupCommand = "scripts/cloud-transcription.py setup --project PROJECT_ID --apply"
     static let maximumBytes = 65_536
 
     init(

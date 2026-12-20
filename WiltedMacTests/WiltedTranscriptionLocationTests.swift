@@ -195,7 +195,7 @@ final class WiltedTranscriptionLocationTests: XCTestCase {
         // Text recognition can misread punctuation in the monospaced command, so the
         // rendered check uses plain words and the exact command is asserted directly.
         XCTAssertTrue(missingText.localizedCaseInsensitiveContains("not set up"), missingText)
-        XCTAssertEqual(PodcastCloudTranscriptionConfig.setupCommand, "scripts/cloud-transcription.py setup --apply")
+        XCTAssertEqual(PodcastCloudTranscriptionConfig.setupCommand, "scripts/cloud-transcription.py setup --project PROJECT_ID --apply")
         await missingModel.close()
 
         let validRoot = wiltedTemporaryDirectory("cloud-settings-valid")
