@@ -209,4 +209,77 @@ final class WiltedTranscriptionLocationTests: XCTestCase {
         XCTAssertFalse(validText.localizedCaseInsensitiveContains("not set up"), validText)
         await validModel.close()
     }
+
+    // MARK: Where queued episodes will run (W-INV-054)
+
+    private func queuedEpisode(_ id: String) -> WiltedMacEpisode {
+        var episode = WiltedMacEpisode(
+            id: id, title: id, feedTitle: "A show", summary: "", artworkURL: nil,
+            releasedAt: Date(timeIntervalSince1970: 1_699_000_000), publishedAt: nil,
+            sourceDurationSeconds: 60, durationSeconds: 60, playbackSeconds: 0, downloadState: .completed)
+        episode.preparationState = .preparing(stage: WiltedMacModel.preparationQueuedStage)
+        return episode
+    }
+
+    private func queueEpisodes(_ ids: [String], on model: WiltedMacModel) {
+        model.episodes = ids.map(queuedEpisode)
+        model.preparationQueue = WiltedMacPreparationQueue()
+        for id in ids {
+            model.preparationQueue.enter(WiltedMacWaitingPreparation(id: id, title: id, source: "A show"))
+        }
+    }
+
+    private func folded(_ lines: [String]) -> String {
+        lines.joined().replacingOccurrences(of: " ", with: "").lowercased()
+    }
+
+    func testQueuedLabelsNameTheLocationFromTheCurrentSetting() {
+        XCTAssertEqual(WiltedTranscriptionLocation.googleCloud.queuedLabel, "Queued · Google Cloud")
+        XCTAssertEqual(WiltedTranscriptionLocation.onThisMac.queuedLabel, "Queued · On this Mac")
+        XCTAssertEqual(
+            WiltedMacSettingsView.queuedTranscriptionText(count: 2, location: .googleCloud),
+            "2 queued episodes will transcribe on Google Cloud.")
+        XCTAssertEqual(
+            WiltedMacSettingsView.queuedTranscriptionText(count: 1, location: .onThisMac),
+            "1 queued episode will transcribe on this Mac.")
+        XCTAssertNil(WiltedMacSettingsView.queuedTranscriptionText(count: 0, location: .googleCloud))
+    }
+
+    func testQueuedLarderRowReadsQueuedGoogleCloudWhenCloudIsSelected() async throws {
+        let model = makeModel(directory: wiltedTemporaryDirectory("queued-row-location"))
+        queueEpisodes(["queued-one"], on: model)
+        let larder = WiltedMacLarderView(model: model, paneMode: .side)
+        let row = try XCTUnwrap(model.episodes.first)
+
+        XCTAssertEqual(larder.activeStatusLabel(for: row), "Queued · On this Mac")
+        // The setting is read when the row draws, never stored with the queued job.
+        model.automationSettings = model.automationSettings.settingTranscriptionModel(.cloud)
+        XCTAssertEqual(larder.activeStatusLabel(for: row), "Queued · Google Cloud")
+        let shown = folded(try WiltedMacHeadless.recognizedText(
+            larder.larderRow(row, position: 1, count: 1, showsGroupName: false),
+            size: CGSize(width: 760, height: 110)))
+        XCTAssertTrue(shown.contains("queued"), shown)
+        XCTAssertTrue(shown.contains("googlecloud"), shown)
+        await model.close()
+    }
+
+    func testSettingsNamesWhereQueuedEpisodesWillTranscribeOnlyWhenSomeWait() async throws {
+        let model = makeModel(directory: wiltedTemporaryDirectory("queued-settings-location"))
+        model.automationSettings = model.automationSettings.settingTranscriptionModel(.cloud)
+
+        queueEpisodes(["queued-one", "queued-two"], on: model)
+        XCTAssertEqual(model.preparationCounts.waiting, 2)
+        let two = folded(try WiltedMacHeadless.recognizedText(
+            WiltedMacSettingsView(model: model).preparingCard,
+            size: CGSize(width: 1_000, height: 1_400)))
+        XCTAssertTrue(two.contains("2queuedepisodeswilltranscribeongooglecloud"), two)
+
+        queueEpisodes([], on: model)
+        XCTAssertEqual(model.preparationCounts.waiting, 0)
+        let none = folded(try WiltedMacHeadless.recognizedText(
+            WiltedMacSettingsView(model: model).preparingCard,
+            size: CGSize(width: 1_000, height: 1_400)))
+        XCTAssertFalse(none.contains("queuedepisode"), none)
+        await model.close()
+    }
 }

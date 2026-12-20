@@ -95,6 +95,48 @@ final class WiltedRecentWindowsViewTests: XCTestCase {
         XCTAssertEqual(row.detailTitle, "4 prepared · 1 failed · 2 skipped · 1 hr 12 min · $0.04")
     }
 
+    func testWindowShowsDisplayModeAndEachStartedEpisodeShowsItsLocation() {
+        let episodes: [WiltedWindowRecord.Episode] = [
+            .init(itemID: "a", title: "Ran local", startedAt: base, outcome: .prepared, location: .local),
+            .init(itemID: "b", title: "Ran cloud", startedAt: base, outcome: .prepared, location: .cloud),
+            .init(itemID: "c", title: "Never started", outcome: .skipped, failureReason: "held")
+        ]
+        // The stored mode says Local, but the started episodes differ: Mixed.
+        let mixed = WiltedRecentWindowsPresentation.row(window(index: 0, mode: .local, episodes: episodes))
+        XCTAssertEqual(mixed.modeLabel, "Mixed")
+        XCTAssertEqual(mixed.episodes.map(\.locationLabel), ["Local", "Cloud", nil])
+        XCTAssertTrue(mixed.spokenSummary.contains("Mixed"))
+
+        // Started episodes decide the mode over the stored one; with none started the stored mode shows.
+        let cloud = WiltedRecentWindowsPresentation.row(window(index: 1, mode: .local, episodes: [episodes[1]]))
+        XCTAssertEqual(cloud.modeLabel, "Cloud")
+        let notStarted = WiltedRecentWindowsPresentation.row(window(index: 2, mode: .cloud, episodes: [episodes[2]]))
+        XCTAssertEqual(notStarted.modeLabel, "Cloud")
+    }
+
+    func testMixedWindowDisclosureDrawsEachEpisodesLocation() throws {
+        let record = window(index: 0, mode: .local, episodes: [
+            .init(itemID: "a", title: "Alpha episode", startedAt: base, outcome: .prepared, location: .local),
+            .init(itemID: "b", title: "Bravo episode", startedAt: base, outcome: .prepared, location: .cloud)
+        ])
+        let row = WiltedRecentWindowsPresentation.row(record)
+        let view = WiltedSettingsCard(title: "Processing") {
+            WiltedRecentWindowsView(
+                controller: WiltedRecentWindowsController(records: [record]),
+                expandedWindowIDs: .constant([row.id])
+            )
+        }
+        .padding(WiltedTheme.Spacing.large)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        let text = try WiltedMacHeadless.recognizedText(view, size: CGSize(width: 520, height: 360))
+            .joined(separator: " ")
+        let folded = text.replacingOccurrences(of: " ", with: "").lowercased()
+        XCTAssertTrue(folded.contains("mixed"), "the window row says Mixed: \(text)")
+        XCTAssertTrue(folded.contains("prepared·local") || folded.contains("prepared-local")
+                      || (folded.contains("local") && folded.contains("alphaepisode")), text)
+        XCTAssertTrue(folded.contains("cloud"), "the cloud episode's location drew: \(text)")
+    }
+
     func testDurationTitlesReadAsPlainWords() {
         func title(_ seconds: TimeInterval) -> String {
             WiltedRecentWindowsPresentation.durationTitle(

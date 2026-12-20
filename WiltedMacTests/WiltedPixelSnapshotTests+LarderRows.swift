@@ -116,6 +116,25 @@ extension WiltedPixelSnapshotTests {
         XCTAssertFalse(shown.contains("of ads"), "the narrow row keeps the breakdown for its tooltip: \(shown)")
     }
 
+    /// A queued row names where the episode will transcribe, from the current setting.
+    func testQueuedLarderRowNamesTranscriptionLocation() throws {
+        let model = larderModel("larder-queued-location")
+        var queued = WiltedMacEpisode(
+            id: "queued-ep", title: "Waiting Episode", feedTitle: "A show", summary: "", artworkURL: nil,
+            releasedAt: Date(timeIntervalSince1970: 1_700_000_900), publishedAt: nil,
+            sourceDurationSeconds: 3_600, durationSeconds: 3_600, playbackSeconds: 0, downloadState: .completed)
+        queued.preparationState = .preparing(stage: WiltedMacModel.preparationQueuedStage)
+        model.installEpisodeForTesting(queued)
+        model.automationSettings = model.automationSettings.settingTranscriptionModel(.cloud)
+        let larder = WiltedMacLarderView(model: model, paneMode: .side)
+        let row = larder.larderRow(queued, position: 1, count: 1, showsGroupName: false)
+        let shown = try WiltedMacHeadless.recognizedText(row, size: CGSize(width: 760, height: 110))
+            .joined().replacingOccurrences(of: " ", with: "").lowercased()
+        XCTAssertTrue(shown.contains("queued"), shown)
+        XCTAssertTrue(shown.contains("googlecloud"), shown)
+        XCTAssertEqual(larder.activeStatusLabel(for: queued), "Queued · Google Cloud")
+    }
+
     /// The player while a book plays: the chapter under the playhead and the previous and next steps.
     func testPlayerChaptersPixelBaselines() throws {
         for appearance in WiltedAppearance.allCases {

@@ -148,6 +148,52 @@ extension WiltedPixelSnapshotTests {
     }
 }
 
+extension WiltedPixelSnapshotTests {
+    /// A Mixed window, expanded: the row says Mixed and each episode shows where it ran.
+    /// Content-verified from the rendered pixels, like the list capture above.
+    func testMixedRecentWindowPixelEvidenceShowsEachEpisodesLocation() throws {
+        let opening = Date(timeIntervalSince1970: 1_800_000_000)
+        let record = WiltedWindowRecord(
+            opening: opening, closedAt: opening.addingTimeInterval(1_800), transcriptionMode: .local,
+            episodes: [
+                .init(itemID: "local-ep", title: "Ran on this Mac", startedAt: opening.addingTimeInterval(60),
+                      finishedAt: opening.addingTimeInterval(600), outcome: .prepared, location: .local),
+                .init(itemID: "cloud-ep", title: "Ran in the cloud", startedAt: opening.addingTimeInterval(700),
+                      finishedAt: opening.addingTimeInterval(1_200), outcome: .prepared,
+                      estimatedUSD: 0.02, location: .cloud)
+            ])
+        let row = WiltedRecentWindowsPresentation.row(record)
+        XCTAssertEqual(row.modeLabel, "Mixed")
+
+        func content(scheme: ColorScheme) -> some View {
+            WiltedSettingsCard(title: "Processing") {
+                WiltedRecentWindowsView(
+                    controller: WiltedRecentWindowsController(records: [record]),
+                    expandedWindowIDs: .constant([row.id]))
+            }
+            .padding(WiltedTheme.Spacing.large)
+            .environment(\.wiltedTextScale, .standard)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(WiltedTheme.color(.page, scheme: scheme))
+        }
+        let text = try WiltedMacHeadless.recognizedText(content(scheme: .light), size: CGSize(width: 520, height: 360))
+            .joined(separator: " ")
+        let folded = text.replacingOccurrences(of: " ", with: "").lowercased()
+        XCTAssertTrue(folded.contains("mixed"), "the window says Mixed: \(text)")
+        XCTAssertTrue(folded.contains("local"), "the local episode's location drew: \(text)")
+        XCTAssertTrue(folded.contains("cloud"), "the cloud episode's location drew: \(text)")
+
+        for appearance in WiltedAppearance.allCases {
+            let image = render(
+                content(scheme: appearance == .dark ? .dark : .light),
+                variant: .init(appearance: appearance, dynamicType: .standard, reduceMotion: false),
+                size: CGSize(width: 520, height: 360))
+            let bitmap = try XCTUnwrap(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+            XCTAssertGreaterThan(distinctColorCount(in: bitmap), 8, "the Mixed window drew in \(appearance.rawValue)")
+        }
+    }
+}
+
 /// Synthetic window records for the Recent windows pixel capture: nine
 /// stored openings, the newest with a failed episode and a settled cloud
 /// cost, the second-newest still open, so the seven-row limit and both

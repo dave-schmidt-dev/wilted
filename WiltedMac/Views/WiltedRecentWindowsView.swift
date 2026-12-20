@@ -10,6 +10,8 @@ struct WiltedRecentWindowEpisodeRow: Identifiable, Equatable, Sendable {
     let title: String
     let outcomeLabel: String
     let timeLabel: String?
+    /// Where the episode transcribed ("Local" or "Cloud"), nil if it never started.
+    let locationLabel: String?
     let failureReason: String?
     let isFailure: Bool
 }
@@ -72,13 +74,22 @@ enum WiltedRecentWindowsPresentation {
             id: id,
             opening: record.opening,
             dateLabel: record.opening.formatted(date: .abbreviated, time: .shortened),
-            modeLabel: record.transcriptionMode == .cloud ? "Cloud" : "Local",
+            modeLabel: modeLabel(record.displayMode),
             outcomeSummary: outcomeSummary(for: record.episodes),
             durationTitle: record.closedAt.map { durationTitle(from: record.opening, to: $0) },
             isInProgress: record.closedAt == nil,
             costTitle: costTitle(for: record.episodes),
             episodes: record.episodes.map { episode($0, inWindow: id) }
         )
+    }
+
+    /// The window's display mode in plain words. Mixed is display-only (W-INV-054).
+    static func modeLabel(_ mode: WiltedWindowRecord.DisplayMode) -> String {
+        switch mode {
+        case .local: "Local"
+        case .cloud: "Cloud"
+        case .mixed: "Mixed"
+        }
     }
 
     /// "4 prepared · 1 failed", plus the quieter outcomes when they happened.
@@ -111,6 +122,7 @@ enum WiltedRecentWindowsPresentation {
             outcomeLabel: outcomeLabel(episode.outcome),
             timeLabel: (episode.startedAt ?? episode.finishedAt)?
                 .formatted(date: .omitted, time: .shortened),
+            locationLabel: episode.location.map { $0 == .cloud ? "Cloud" : "Local" },
             failureReason: episode.failureReason.map(reasonLabel),
             isFailure: episode.outcome == .failed
         )
@@ -377,6 +389,11 @@ private struct WiltedRecentWindowRowView: View {
                 Text(episode.outcomeLabel)
                     .wiltedFont(.caption)
                     .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                if let locationLabel = episode.locationLabel {
+                    Text(" · \(locationLabel)")
+                        .wiltedFont(.caption)
+                        .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                }
                 if let reason = episode.failureReason {
                     Text(" · \(reason)")
                         .wiltedFont(.caption)
@@ -397,6 +414,7 @@ private struct WiltedRecentWindowRowView: View {
     private func spokenEpisodeLabel(_ episode: WiltedRecentWindowEpisodeRow) -> String {
         var parts = [episode.title, episode.outcomeLabel]
         if let timeLabel = episode.timeLabel { parts.append(timeLabel) }
+        if let locationLabel = episode.locationLabel { parts.append(locationLabel) }
         if let reason = episode.failureReason { parts.append(reason) }
         return parts.joined(separator: ", ")
     }

@@ -88,6 +88,13 @@ extension WiltedMacLarderView {
                             .wiltedFont(.utility)
                             .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
                             .help(startupWait)
+                    } else if model.isDeferredForOffPeak(episode.id) {
+                        // The 64-point action slot only fits "Queued"; the row says where.
+                        Text(queuedLabel)
+                            .wiltedFont(.utility)
+                            .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                            .lineLimit(1)
+                            .accessibilityIdentifier("wilted-larder-queued-location-\(episode.id)")
                     }
                 }
                 WiltedMacSavedTimeLine(
@@ -204,6 +211,9 @@ extension WiltedMacLarderView {
 
     /// The live narrative status shown in place of idle metadata while work is in flight.
     func activeStatusLabel(for episode: WiltedMacEpisode) -> String {
+        if case .preparing(let stage) = episode.preparationState, stage == WiltedMacModel.preparationQueuedStage {
+            return queuedLabel
+        }
         let lifecycle = episode.lifecyclePresentation.primaryLabel
         if let run = model.processorRuns.first(where: { $0.itemID == episode.id && $0.outcome == .running }),
            !run.narrative.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -267,6 +277,12 @@ extension WiltedMacLarderView {
         return model.preparationFailureCauses[episode.id] ?? "Preparation failed"
     }
 
+    /// What a queued or off-peak-waiting row says, from the current Transcription
+    /// setting: queued episodes take their location when they start (W-INV-054).
+    var queuedLabel: String {
+        model.automationSettings.transcriptionModel.location.queuedLabel
+    }
+
     /// This installed view resolves appearance and keeps every lifecycle action in one slot.
     func nextStepControl(_ episode: WiltedMacEpisode, group: WiltedMacLarderGroup) -> some View {
         WiltedMacLarderNextStepControl(larder: self, episode: episode, group: group)
@@ -300,7 +316,8 @@ extension WiltedMacLarderView {
                 Button { model.prepareDeferredEpisodeNow(episode) } label: {
                     Text(startupWait == nil ? "Queued" : "Prepare now")
                 }
-                    .help(startupWait == nil ? "Waiting for off-peak; prepare now" : "Prepare now")
+                    .help(startupWait == nil
+                        ? "\(queuedLabel). Waiting for off-peak; prepare now" : "Prepare now")
                     .accessibilityLabel("Prepare \(episode.title) now")
                     .accessibilityIdentifier("wilted-larder-prepare-now-\(episode.id)")
                 if let startupWait {
@@ -321,7 +338,8 @@ extension WiltedMacLarderView {
                         ProgressView(value: fraction).frame(width: 28)
                     } else { WiltedLoadingMotif(size: .compact) }
                 }
-                .help("Stop preparing")
+                .help(stage == WiltedMacModel.preparationQueuedStage
+                    ? "\(queuedLabel). Stop preparing" : "Stop preparing")
                 .accessibilityLabel("Stop preparing \(episode.title)")
                 .accessibilityIdentifier("wilted-larder-stop-\(episode.id)")
             } else if case .failed = episode.preparationState {
@@ -432,4 +450,9 @@ struct WiltedMacLarderActionStyle: ButtonStyle {
             .clipShape(RoundedRectangle(cornerRadius: WiltedTheme.Radius.control))
             .contentShape(Rectangle())
     }
+}
+
+extension WiltedTranscriptionLocation {
+    /// "Queued · Google Cloud" or "Queued · On this Mac".
+    var queuedLabel: String { "Queued · \(settingsControlLabel)" }
 }

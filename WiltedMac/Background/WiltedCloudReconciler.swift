@@ -205,7 +205,8 @@ struct WiltedCloudReconciler: Sendable {
             title: existing?.title ?? "Episode", startedAt: existing?.startedAt, finishedAt: now(),
             outcome: .abandoned, failureReason: "quit",
             cloudExecutionSeconds: seconds, estimatedUSD: seconds.map(WiltedCloudPricing.settledUSD),
-            location: existing?.location ?? .cloud
+            // Only admitted Cloud executions reach the reconciler, so the run it settles was Cloud.
+            location: .cloud
         )
     }
 

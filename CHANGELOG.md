@@ -12,6 +12,7 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Switching transcription to Google Cloud now applies to episodes already queued, and the app shows where queued episodes will run and where each overnight episode ran.
 - A morning report finished just before a pause or handoff, or played outside the queue, no longer stays in the Larder as played with no Mark completed button. Launch also clears any finished report left there.
 - On iPhone, playback paused by a Maps prompt or another interruption resumes on its own again. Since 0.14.0 the iPhone ignored every system interruption and route-change notice, so it never got the signal to resume.
 

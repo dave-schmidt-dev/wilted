@@ -48,7 +48,7 @@ final class WiltedWindowLedgerLocationTests: XCTestCase {
         XCTAssertEqual(capRecord.displayMode, .local, "a refused Cloud run does not make the window Mixed")
     }
 
-    func testLaunchReconcilerAbandonsCloudEpisodeAndKeepsItsLocation() async throws {
+    func testLaunchReconcilerRecordsCloudForTheCloudRunItSettles() async throws {
         let directory = wiltedTemporaryDirectory("window-ledger-reconciler-location")
         let opening = base.addingTimeInterval(-3_600), digest = "sha256:" + String(repeating: "a", count: 64)
         let spend = WiltedCloudSpendLedger(directory: directory)
@@ -56,7 +56,7 @@ final class WiltedWindowLedgerLocationTests: XCTestCase {
         try await spend.noteJob(episodeID: "ep-1", executionName: "wilted-transcription-abc12", now: base)
         let ledger = WiltedWindowLedger(directory: directory)
         _ = try ledger.open(opening: opening, now: opening, transcriptionMode: .cloud)
-        try ledger.recordEpisode(opening: opening, episode: .init(itemID: "ep-1", title: "Episode", startedAt: base, finishedAt: base, outcome: .abandoned, failureReason: "quit", location: .cloud), now: base)
+        try ledger.recordEpisode(opening: opening, episode: .init(itemID: "ep-1", title: "Episode", startedAt: base, finishedAt: base, outcome: .failed, failureReason: "earlier local attempt", location: .local), now: base)
         let configURL = directory.appendingPathComponent(PodcastCloudTranscriptionConfig.fileName)
         try WiltedBackgroundFile.write(Data(#"{"version":1,"project":"wilted-test-proj","region":"us-central1","bucket":"wilted-test-bucket","repository":"wilted-transcription","job":"wilted-transcription","serviceAccount":"wilted-transcription@wilted-test-proj.iam.gserviceaccount.com","imageDigest":"\#(digest)"}"#.utf8), to: configURL)
         let describe = #"{"status":{"startTime":"2027-01-15T08:00:00Z","completionTime":"2027-01-15T08:01:00Z","conditions":[{"type":"Completed","status":"True"}]}}"#
