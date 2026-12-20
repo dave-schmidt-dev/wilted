@@ -98,9 +98,9 @@ extension WiltedMacModel {
         }
     }
 
-    /// Settings always replaces the complete validated envelope. Work already
-    /// admitted by automation owns its policy snapshot, so this is deliberately
-    /// a preference for later work rather than a mutation of a queued job.
+    /// Settings always replaces the complete validated envelope. Queued work
+    /// picks up the Transcription setting when it starts running; its other
+    /// admitted choices stay as they were queued.
     func updateAutomationSettings(_ update: (WiltedAutomationSettings) -> WiltedAutomationSettings) {
         setAutomationSettings(update(automationSettings))
     }

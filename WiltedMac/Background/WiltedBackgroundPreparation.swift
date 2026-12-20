@@ -117,14 +117,20 @@ extension WiltedMacModel {
             let guardForRun = BackgroundPreparationGuard(
                 episodeID: itemID, attempt: attempt, stopRequested: session.cancellationCheck(for: event.id)
             )
+            // Where this run transcribes is read now, from the setting this
+            // process loads from its preferences, never from the queued
+            // snapshot. The stored ticket and saved off-peak bytes are not
+            // rewritten. Cloud with no config fails here, before any spend.
+            let resolvedPolicy = try runPolicy(
+                resolving: candidate.policy, settings: Self.loadAutomationSettings(from: preferences))
             // The same admission check the app's own runs pass, before any Cloud work.
             let cloudReservation = try await admitCloudSpend(
-                policy: candidate.policy, episode: episode, opening: candidate.opening, now: now())
+                policy: resolvedPolicy, episode: episode, opening: candidate.opening, now: now())
             let result: PodcastPreparationResult
             do {
                 result = try await BackgroundPreparationGuard.$current.withValue(guardForRun) {
                     try await runBackgroundPipeline(
-                        pipeline, episodeID: itemID, policy: candidate.policy,
+                        pipeline, episodeID: itemID, policy: resolvedPolicy,
                         attempt: attempt, session: session, eventID: event.id, store: store
                     )
                 }

@@ -152,10 +152,10 @@ extension WiltedMacModel {
         // The request sequence was issued when the reader asked for the
         // episode, so the gate can order this run against requests that have
         // not finished downloading yet.
-        // Encoded once here, at admission, and never re-derived: the ticket
-        // this becomes carries this exact snapshot verbatim through to run
-        // start, even if `automationSettings` changes while the run sits
-        // queued behind another one on the gate.
+        // Encoded once here, at admission, and stored verbatim: the ticket
+        // keeps these exact bytes. Where it transcribes is not fixed here; the
+        // run resolves the transcription fields from the current setting when
+        // it starts (`runPolicy(resolving:settings:)`).
         let queuedAt = Date()
         let admittedPolicyData: Data?
         if automaticOffPeak, let offPeakDispatch {
@@ -172,8 +172,6 @@ extension WiltedMacModel {
         // slot, and only then records `.running`.
         let admission = reservePreparationAdmission(for: episode.id)
         let requestSequence = admission.sequence
-        let usesCloud = policySnapshot.transcriptionModel == .cloud
-        if usesCloud { cloudPreparationEpisodes.insert(episode.id) }
         podcastPreparationTasks[episode.id] = Task { [weak self] in
             defer {
                 self?.podcastPreparationTasks[episode.id] = nil
@@ -369,18 +367,29 @@ extension WiltedMacModel {
             } else {
                 foregroundHistory = nil
             }
-            let runPolicySnapshot = acknowledgedTicket?.policySnapshot.flatMap {
+            let admittedRunPolicy = acknowledgedTicket?.policySnapshot.flatMap {
                 try? JSONDecoder().decode(PodcastPreparationPolicySnapshot.self, from: $0)
             } ?? policySnapshot
             let runStartedAt = Date()
             var cloudReport: WiltedCloudExecutionReport?
+            // Where this run transcribes, read from the setting now that it
+            // owns the slot; nil until resolved.
+            var resolvedRunPolicy: PodcastPreparationPolicySnapshot?
             do {
                 guard let self else {
                     Self.recordForegroundAutomaticOutcome(foregroundHistory, .interrupted, reason: .interrupted)
                     await windowRecord.finish(.abandoned, startedAt: runStartedAt, reason: "released", finishedAt: Date())
                     return
                 }
+                let runPolicySnapshot = try self.runPolicy(
+                    resolving: admittedRunPolicy, settings: self.automationSettings)
+                resolvedRunPolicy = runPolicySnapshot
                 try Task.checkCancellation()
+                // Registered on the line before admission, with no suspension
+                // between: the Quit sweep cancels it, or admission refuses it.
+                if runPolicySnapshot.transcriptionModel == .cloud {
+                    self.cloudPreparationEpisodes.insert(episode.id)
+                }
                 // Every path that runs a Cloud job passes this one check first.
                 let cloudReservation = try await self.admitCloudSpend(
                     policy: runPolicySnapshot, episode: episode, opening: offPeakDispatch?.opening)
@@ -412,7 +421,8 @@ extension WiltedMacModel {
                 )
                 Self.recordForegroundAutomaticOutcome(foregroundHistory, .stopped, reason: .cancelled)
                 // A Cloud run cancelled by Quit says so; the record is written before the app exits.
-                let cancelReason = usesCloud && self?.isQuitInProgress == true ? "quit" : "cancelled"
+                let cancelReason = resolvedRunPolicy?.transcriptionModel == .cloud
+                    && self?.isQuitInProgress == true ? "quit" : "cancelled"
                 await windowRecord.finish(.abandoned, startedAt: runStartedAt, reason: cancelReason, finishedAt: Date(), cloud: cloudReport)
             } catch let waiting as PodcastPreparationError where waiting.isLabellerWaiting {
                 // The store already holds the deferred ticket; a targeted

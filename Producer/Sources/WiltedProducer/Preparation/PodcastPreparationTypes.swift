@@ -486,6 +486,30 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
             evenOutVoiceLoudness: evenOutVoiceLoudness)
     }
 
+    /// This snapshot with its transcription fields taken from the setting in
+    /// force when a run starts. Queued work never fixes where it transcribes:
+    /// the model, precision, revision and Cloud configuration are replaced, and
+    /// every other choice (transcript policy, ads, self-promotion, loudness) is
+    /// kept. The rebuild goes through the admission initializer, so Cohere gets
+    /// the pin this build serves and Cloud gets `cloudTranscription`'s image
+    /// digest. Cloud with no configuration stays Cloud with no revision, which
+    /// is never current and fails closed; it never falls back to a local model.
+    /// A snapshot that names a model this build does not know is returned
+    /// unchanged, so it still fails before any worker call.
+    public func resolvedForRun(
+        transcriptionModel: PodcastTranscriptionModel,
+        precision: PodcastTranscriptionPrecision,
+        cloudTranscription: PodcastCloudTranscriptionConfig?
+    ) -> PodcastPreparationPolicySnapshot {
+        guard unrecognizedTranscriptionModel == nil else { return self }
+        return PodcastPreparationPolicySnapshot(
+            transcriptPolicy: transcriptPolicy, transcriptionModel: transcriptionModel,
+            transcriptionPrecision: precision,
+            cloudTranscription: transcriptionModel == .cloud ? cloudTranscription : nil,
+            removeAds: removeAds, removeSelfPromotion: removeSelfPromotion,
+            evenOutVoiceLoudness: evenOutVoiceLoudness)
+    }
+
     /// The logical model identity this snapshot's worker requests must carry.
     public var alignedTranscriptModel: String {
         switch transcriptionModel {

@@ -353,15 +353,18 @@ final class WiltedCloudReconcilerTests: XCTestCase {
         await model.waitForStoreBootstrap()
         let configURL = try writeConfig(model.cloudTranscriptionConfigURL.deletingLastPathComponent())
         let config = try XCTUnwrap(PodcastCloudTranscriptionConfig.load(from: configURL))
+        // The run reads the Transcription setting when it starts (W-INV-054).
+        await model.selectTranscriptionModel(.cloud)
+        XCTAssertEqual(model.automationSettings.transcriptionModel, .cloud)
         let episode = try XCTUnwrap(model.episodes.first { $0.id == itemID.rawValue })
         let policy = PodcastPreparationPolicySnapshot(
             transcriptPolicy: .bestAvailable, transcriptionModel: .cloud, cloudTranscription: config, removeAds: true)
 
         XCTAssertTrue(model.prepareEpisode(episode, policySnapshot: policy))
-        XCTAssertTrue(model.cloudPreparationEpisodes.contains(episode.id))
         for _ in 0..<500 where !(await runner.started) { try await Task.sleep(for: .milliseconds(10)) }
         let didStart = await runner.started
         XCTAssertTrue(didStart, "the fake Cloud wait began")
+        XCTAssertTrue(model.cloudPreparationEpisodes.contains(episode.id), "registered at run start, before admission")
         XCTAssertFalse(model.isProcessingForTermination, "a Cloud wait never holds Quit")
 
         let started = ContinuousClock.now

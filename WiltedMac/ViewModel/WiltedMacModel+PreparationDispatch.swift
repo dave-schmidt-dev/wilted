@@ -197,6 +197,7 @@ extension WiltedMacModel {
         if (error as? PodcastPreparationError) == .workerStartupInterrupted {
             return "Preparation worker could not start"
         }
+        if error is WiltedCloudNotSetUp { return WiltedCloudNotSetUp.reason }
         if let refusal = error as? WiltedCloudSpendRefusal {
             switch refusal.kind {
             case .windowCap, .rollingCap: return "Cloud spending limit reached"
@@ -221,6 +222,7 @@ extension WiltedMacModel {
     /// error message or path reaches the window record.
     nonisolated static func windowFailureReason(for error: any Error) -> String {
         if let refusal = error as? WiltedCloudSpendRefusal { return refusal.reason }
+        if error is WiltedCloudNotSetUp { return WiltedCloudNotSetUp.reason }
         if let prep = error as? PodcastPreparationError {
             switch prep {
             case .episodeNotDownloaded: return "episodeNotDownloaded"
@@ -368,10 +370,19 @@ extension WiltedMacModel {
     /// reserves its worst-case cost under both spending limits or throws a
     /// `WiltedCloudSpendRefusal`; the refusal inside a window is also recorded
     /// in the window record.
+    ///
+    /// Quit safety: a foreground run registers in `cloudPreparationEpisodes`
+    /// on the line before it calls this, and this refuses (as a cancellation,
+    /// with no reservation) once closing or Quit has begun. Both run on the main
+    /// actor with no suspension between them, so a Cloud run is either in the
+    /// set the Quit sweep cancels or refused here. A Cloud policy with no config
+    /// fails with `WiltedCloudNotSetUp` before any reservation.
     func admitCloudSpend(
         policy: PodcastPreparationPolicySnapshot, episode: WiltedMacEpisode, opening: Date?, now: Date = Date()
     ) async throws -> WiltedCloudSpendReservation? {
         guard policy.transcriptionModel == .cloud else { return nil }
+        guard !isClosingTemporaryState, !isQuitInProgress else { throw CancellationError() }
+        guard policy.cloudTranscription != nil else { throw WiltedCloudNotSetUp() }
         return try await WiltedCloudSpendAdmission.admit(
             directory: libraryURL.deletingLastPathComponent(), episodeID: episode.id, title: episode.title,
             windowOpening: opening, duration: episode.sourceDurationSeconds ?? episode.durationSeconds,
