@@ -10,7 +10,7 @@ struct PodcastPreparationPolicyResolveTests {
     private func withCloudConfig<T>(
         _ body: (PodcastCloudTranscriptionConfig) throws -> T
     ) throws -> T {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = OwnedTestTemp.root
             .appendingPathComponent("wilted-policy-resolve-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
