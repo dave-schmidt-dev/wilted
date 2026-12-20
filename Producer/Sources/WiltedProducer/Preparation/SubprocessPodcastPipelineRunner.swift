@@ -194,6 +194,9 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
         if let pythonPath = configuration.pythonPath { environment["PYTHONPATH"] = pythonPath.path }
         environment["PYTHONUNBUFFERED"] = "1"
         environment["PYTHONDONTWRITEBYTECODE"] = "1"
+        // The worker bounds its own waits and retries to the same timeout this
+        // runner enforces, so the value it reads must match the configured one.
+        environment["WILTED_PIPELINE_TIMEOUT_S"] = String(configuration.timeout)
         environment["PATH"] = configuration.workerPATH(inherited: environment["PATH"])
         process.environment = environment
         let lowPriority = configuration.priority.isLow()

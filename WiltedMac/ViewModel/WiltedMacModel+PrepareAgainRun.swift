@@ -161,6 +161,8 @@ extension WiltedMacModel {
             note = "Could not download the original, so nothing changed"
         } else if let guidance = Self.cohereFailureGuidance(for: error, hasPreparedCopy: true) {
             note = "Preparing again failed, so nothing changed. \(guidance)."
+        } else if let cause = Self.speechServiceFailureCause(for: error) {
+            note = "Preparing again failed, so nothing changed. \(cause)."
         } else {
             note = "Preparing again failed, so nothing changed"
         }

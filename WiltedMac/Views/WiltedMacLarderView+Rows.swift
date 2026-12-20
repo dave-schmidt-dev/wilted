@@ -218,6 +218,7 @@ extension WiltedMacLarderView {
         if let run = model.processorRuns.first(where: { $0.itemID == episode.id && $0.outcome == .running }),
            !run.narrative.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let narrative = run.narrative.trimmingCharacters(in: .whitespacesAndNewlines)
+            if narrative == WiltedMacModel.speechWaitLabel { return narrative }
             if narrative.caseInsensitiveCompare(lifecycle) == .orderedSame || narrative.lowercased().hasPrefix(lifecycle.lowercased()) {
                 return narrative
             }

@@ -206,6 +206,7 @@ extension WiltedMacModel {
             }
         }
         if let guidance = cohereFailureGuidance(for: error) { return guidance }
+        if let cause = speechServiceFailureCause(for: error) { return cause }
         guard let code = (error as? ProducerError)?.code else { return "Preparation failed" }
         switch code {
         case .timedOut: return "Timed out"
@@ -218,6 +219,18 @@ extension WiltedMacModel {
         case .failed: return "Preparation failed"
         }
     }
+
+    /// Fixed wording for the worker's speech-service failure codes. The
+    /// worker's own message never reaches the row.
+    nonisolated static func speechServiceFailureCause(for error: any Error) -> String? {
+        guard case let PodcastPreparationError.workerFailed(code, _) = error else { return nil }
+        switch code {
+        case "speech-episode-fault": return "The speech model fails on this episode's audio"
+        case "speech-service-unavailable": return "The speech service did not recover within 30 minutes"
+        default: return nil
+        }
+    }
+
     /// The bounded, typed cause stored with a failed window episode. No raw
     /// error message or path reaches the window record.
     nonisolated static func windowFailureReason(for error: any Error) -> String {
@@ -245,6 +258,9 @@ extension WiltedMacModel {
 
     /// What a row says once its preparation owns the single run slot.
     nonisolated static let preparingStage = "Preparing…"
+
+    /// What a row says while the worker waits for the speech service to recover.
+    nonisolated static let speechWaitLabel = "Waiting · Speech service not responding"
 
     /// What a row says while it waits for the run ahead of it to finish. The
     /// GPU admits one preparation, so the rest queue instead of failing.

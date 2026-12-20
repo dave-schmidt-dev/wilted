@@ -75,7 +75,8 @@ extension WiltedMacModel {
         // rendering of the episode than the download produced.
         case "transcript.published.misaligned":
             "The published transcript does not match this audio. Transcribing…"
-        case "transcript.stt.start": "Transcribing the audio…"
+        case "transcript.stt.start", "transcript.stt.resume": "Transcribing the audio…"
+        case "speech.wait": Self.speechWaitLabel
         case "transcript.stt.complete": "Transcribed."
         case "transcript.stt.failed": "Transcription unavailable."
         case "transcript.glossary.terms", "transcript.glossary.progress", "transcript.glossary.complete":
