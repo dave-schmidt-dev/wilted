@@ -73,6 +73,10 @@ def execution(name, phase):
                   "failedCount": 0 if ok else 1, "cancelledCount": 1 if phase == "cancelled" else 0}}
         if phase == "cancelled":
             status["failedCount"] = 0
+        # Like Cloud Run (proto3 JSON), omit every count that is zero.
+        for key in ("succeededCount", "failedCount", "cancelledCount"):
+            if status[key] == 0:
+                del status[key]
     return {{"apiVersion": "run.googleapis.com/v1", "kind": "Execution",
             "metadata": {{"name": name, "namespace": "123456789012",
                          "labels": {{"run.googleapis.com/job": "wilted-transcribe"}}}},

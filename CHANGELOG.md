@@ -11,6 +11,7 @@ All notable changes to this project are documented in this file.
 - Each completed transcript correction now keeps a private local record of every suggested change and its outcome, including held and refused suggestions, in `<library>.transcript-corrections/YYYY-MM.jsonl` beside the library so you can review them. Only the six newest months are kept and it is never synced or uploaded.
 
 ### Fixed
+- A successful Google Cloud transcription was thrown away as "Preparation failed: the finished execution is missing timing or counts", because Cloud Run leaves zero counts out of its reply.
 
 - Switching transcription to Google Cloud now applies to episodes already queued, and the app shows where queued episodes will run and where each overnight episode ran.
 - A morning report finished just before a pause or handoff, or played outside the queue, no longer stays in the Larder as played with no Mark completed button. Launch also clears any finished report left there.

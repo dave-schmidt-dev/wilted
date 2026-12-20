@@ -305,6 +305,22 @@ class FailureTests(CloudTestCase):
                 ct._execution_state(text, name)
             self.assertEqual(raised.exception.code, "cloud-result-invalid")
 
+    def test_a_finished_execution_without_zero_counts_is_read_like_cloud_run_sends_it(self):
+        # Regression 2026-12-20: Cloud Run left out failedCount/cancelledCount (zero) on a
+        # successful run and the paid transcript was rejected as "missing timing or counts".
+        name = "wilted-transcribe-x7k2p"
+        def described(**counts):
+            return json.dumps({"metadata": {"name": name}, "status": {
+                "conditions": [{"type": "Completed", "status": "True"}],
+                "startTime": "2026-12-20T20:36:21.654641Z", "completionTime": "2026-12-20T20:39:06.745265Z",
+                **counts}})
+        self.assertEqual(ct._execution_state(described(succeededCount=1), name)["state"], "succeeded")
+        self.assertEqual(ct._execution_state(described(failedCount=1), name)["state"], "failed")
+        self.assertEqual(ct._execution_state(described(), name)["state"], "failed")
+        with self.assertRaises(WorkerError) as raised:
+            ct._execution_state(described(succeededCount="1"), name)
+        self.assertEqual(raised.exception.code, "cloud-result-invalid")
+
     def test_invalid_cloud_config_is_an_invalid_request(self):
         for key in ("bucket", "job", "region", "imageDigest", "storeDirectory"):
             with self.subTest(missing=key):

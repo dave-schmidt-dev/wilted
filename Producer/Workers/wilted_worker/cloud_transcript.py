@@ -367,7 +367,8 @@ def _execution_state(text: str, name: str) -> dict:
     start, end = _parse_time(status.get("startTime")), _parse_time(status.get("completionTime"))
     seconds = round(end - start, 3) if start is not None and end is not None and end >= start else None
     if flag == "True":
-        counts = [status.get(key) for key in ("succeededCount", "failedCount", "cancelledCount")]
+        # Cloud Run omits a count that is zero (proto3 JSON), so absent means 0.
+        counts = [status.get(key, 0) for key in ("succeededCount", "failedCount", "cancelledCount")]
         if seconds is None or any(type(count) is not int or count < 0 for count in counts):
             raise _fail("cloud-result-invalid", "the finished execution is missing timing or counts")
         if counts[0] < 1 or counts[1] or counts[2]:
