@@ -28,7 +28,8 @@ extension WiltedMacModel {
             return false
         }
         do {
-            try await store.dismissPodcastEpisode(id)
+            let dismissed = try await store.dismissPodcastEpisode(id)
+            if dismissed { notePlaybackJournal(.remove, itemID: id) }
             let recorded = await recordOwnerDecision(.skip, for: episode.id, store: store)
             if let playback {
                 try? await playback.removePodcastQueueEpisode(id)
@@ -100,6 +101,7 @@ extension WiltedMacModel {
                 podcastOperationMessage = "\(dismissal.title) could not be restored because it is no longer in the library."
                 return
             }
+            if restored { notePlaybackJournal(.restore, itemID: episodeID) }
             let recorded = await recordOwnerDecision(.keep, for: dismissal.id, store: store, at: Timestamp(at ?? manualCompletionNow()))
             hiddenEpisodeIDs.remove(dismissal.id)
             let values = try await loadLibrary(from: store)
@@ -107,6 +109,7 @@ extension WiltedMacModel {
             applyEpisodes(values.episodes)
             subscriptions = values.subscriptions
             dismissedEpisodes = try await loadDismissedEpisodes(from: store)
+            await refreshPodcastQueueState()
             podcastOperationMessage = recorded
                 ? (restored ? "Restored \(dismissal.title) to Feeds." : "\(dismissal.title) was already restored.")
                 : "Restored \(dismissal.title), but the choice could not be saved."

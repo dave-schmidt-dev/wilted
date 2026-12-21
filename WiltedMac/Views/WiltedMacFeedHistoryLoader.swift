@@ -217,7 +217,8 @@ final class WiltedMacFeedHistoryLoader {
 
     /// Sends Restore through the model, unchanged: it writes a manual Keep, so
     /// a feed rule never skips the episode again. Once that write commits, the
-    /// current page reloads and the restored row leaves it.
+    /// episode joins the end of the queue once (never current, so nothing
+    /// plays), the current page reloads and the restored row leaves it.
     func restore(_ record: WiltedMacFeedHistoryRecord, model: WiltedMacModel) {
         let id = record.id
         guard restoreTasks[id] == nil else { return }
@@ -226,6 +227,10 @@ final class WiltedMacFeedHistoryLoader {
         restoringIDs.insert(id)
         restoreTasks[id] = Task { [weak self] in
             for writer in writers { await writer.value }
+            if let store = model.store, let itemID = try? ItemID(rawValue: id),
+               (try? await store.requeueRestoredEpisodes([itemID])) == true {
+                await model.refreshPodcastQueueState()
+            }
             guard let self else { return }
             self.schedule(after: nil)
             await self.loadTask?.value

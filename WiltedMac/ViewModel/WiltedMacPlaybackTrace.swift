@@ -5,6 +5,15 @@ import WiltedLibrary
 
 private let playbackJournalLog = Logger(subsystem: "com.zerodelta.wilted.mac", category: "PlaybackJournal")
 
+/// One timestamped line read back from the Mac's private playback journal.
+/// The item is present only as its pseudonymous tag; the reader compares the
+/// tag instead of recovering a raw identifier.
+struct WiltedMacPlaybackJournalEntry: Equatable, Sendable {
+    let timestamp: Date
+    let itemTag: String?
+    let record: PlaybackJournalRecord
+}
+
 /// Durable, rotating playback boundaries for joining Mac handoff with the phone journal.
 /// Private files retain a pseudonymous item tag; public OSLog contains only event fields.
 final class WiltedMacPlaybackJournal {
@@ -40,6 +49,64 @@ final class WiltedMacPlaybackJournal {
             }
             logLine(record.publicLogLine)
         }
+    }
+
+    /// Reads every journal line for `itemID` written at or after `date`,
+    /// including rotated backups. Malformed lines, unknown events and missing
+    /// optional fields are skipped without failing the read.
+    func entries(for itemID: ItemID, atOrAfter date: Date) -> [WiltedMacPlaybackJournalEntry] {
+        let tag = PlaybackJournalRecord.itemTag(itemID)
+        let urls = [file.url] + (1...max(1, file.backupCount)).map { file.backupURL($0) }
+        return lock.withLock {
+            var seen = Set<String>()
+            var entries: [WiltedMacPlaybackJournalEntry] = []
+            for url in urls {
+                guard let data = try? Data(contentsOf: url),
+                      let text = String(data: data, encoding: .utf8) else { continue }
+                for line in text.split(whereSeparator: \.isNewline) {
+                    guard let entry = Self.parse(String(line)), entry.itemTag == tag,
+                          entry.timestamp >= date else { continue }
+                    let key = "\(entry.timestamp.timeIntervalSinceReferenceDate)|\(entry.record.line)"
+                    guard seen.insert(key).inserted else { continue }
+                    entries.append(entry)
+                }
+            }
+            return entries.sorted {
+                $0.timestamp == $1.timestamp ? $0.record.line < $1.record.line : $0.timestamp < $1.timestamp
+            }
+        }
+    }
+
+    /// Parses one `schema=2` file line, tolerating missing optional fields.
+    /// Returns nil only for a malformed timestamp or an unknown event.
+    static func parse(_ line: String) -> WiltedMacPlaybackJournalEntry? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard let separator = trimmed.firstIndex(where: \.isWhitespace) else { return nil }
+        let stamp = String(trimmed[..<separator])
+        let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        guard let timestamp = (try? fractional.parse(stamp)) ?? (try? Date.ISO8601FormatStyle().parse(stamp)) else {
+            return nil
+        }
+        var fields: [String: String] = [:]
+        for token in trimmed[separator...].split(whereSeparator: \.isWhitespace) {
+            guard let equals = token.firstIndex(of: "=") else { continue }
+            fields[String(token[..<equals])] = String(token[token.index(after: equals)...])
+        }
+        guard let event = fields["event"].flatMap(PlaybackJournalEvent.init(rawValue:)) else { return nil }
+        let source = fields["source"].flatMap(PlaybackJournalSource.init(rawValue:)) ?? .mac
+        let position = fields["position"].flatMap(Double.init).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        let epoch = fields["epoch"].flatMap(Int.init).flatMap { $0 >= 0 ? $0 : nil }
+        let boolean: (String) -> Bool? = { ["true": true, "false": false][$0] }
+        let record = PlaybackJournalRecord(
+            source: source, event: event,
+            positionSeconds: position, epoch: epoch,
+            cause: fields["cause"].flatMap(PlaybackJournalCause.init(rawValue:)),
+            result: fields["result"].flatMap(PlaybackJournalResult.init(rawValue:)),
+            positionSource: fields["position-source"].flatMap(PlaybackJournalPositionSource.init(rawValue:)),
+            isPlaying: fields["playing"].flatMap(boolean),
+            speechHeld: fields["speech-held"].flatMap(boolean)
+        )
+        return WiltedMacPlaybackJournalEntry(timestamp: timestamp, itemTag: fields["item"], record: record)
     }
 
     /// Refuses to write if the dedicated v2 directory or journal cannot be owner-only.
@@ -256,5 +323,22 @@ struct WiltedMacPlaybackTrace: Sendable {
     private static func percentile(_ sorted: [UInt64], _ fraction: Double) -> UInt64 {
         let rank = max(1, Int((Double(sorted.count) * fraction).rounded(.up)))
         return sorted[min(sorted.count, rank) - 1]
+    }
+}
+
+extension WiltedMacModel {
+    /// The process journal started at launch; nil when none is running. Tests
+    /// install a temporary journal in `WiltedMacPlaybackJournal.launch`.
+    var playbackJournal: WiltedMacPlaybackJournal? { WiltedMacPlaybackJournal.launch }
+
+    /// Records one History-relevant boundary for `itemID` when a journal is present.
+    func notePlaybackJournal(
+        _ event: PlaybackJournalEvent, itemID: ItemID, cause: PlaybackJournalCause? = nil,
+        positionSeconds: Double? = nil
+    ) {
+        playbackJournal?.note(PlaybackJournalRecord(
+            source: .mac, event: event, itemID: itemID,
+            positionSeconds: positionSeconds, cause: cause
+        ))
     }
 }

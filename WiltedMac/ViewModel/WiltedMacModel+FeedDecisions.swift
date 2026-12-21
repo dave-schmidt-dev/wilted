@@ -2,6 +2,7 @@ import Foundation
 
 #if canImport(WiltedProducer)
 import WiltedDomain
+import WiltedLibrary
 import WiltedProducer
 #endif
 
@@ -132,6 +133,9 @@ extension WiltedMacModel {
                     : "Restored \(restored.count) episode\(restored.count == 1 ? "" : "s")."
             case .restore:
                 let result = try await store.restoreEpisodes(ids, at: at?.date)
+                for id in result.committed {
+                    notePlaybackJournal(.restore, itemID: id)
+                }
                 let changed = Set(result.committed.map(\.rawValue))
                 let accepted = changed.union(result.alreadyAtTarget.map(\.rawValue))
                 // Receipt Restore committed fresh Keep atomically; do not

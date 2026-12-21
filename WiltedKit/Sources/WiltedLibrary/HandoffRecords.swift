@@ -21,6 +21,9 @@ public enum PlaybackJournalEvent: String, CaseIterable, Sendable {
     case takeover
     case relinquish
     case peerCheckpoint = "peer-checkpoint"
+    case finish
+    case remove
+    case restore
 }
 
 public enum PlaybackJournalCause: String, CaseIterable, Sendable {

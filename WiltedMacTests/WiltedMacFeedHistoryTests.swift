@@ -116,10 +116,13 @@ final class WiltedMacFeedHistoryTests: XCTestCase {
         loader.restore(dismissed, model: model)
         await loader.settle()
         XCTAssertFalse(loader.rows.contains { $0.episodeID == episodeID }, "the restored row leaves the page")
-        XCTAssertTrue(model.feedsEpisodes.contains { $0.id == episode.id }, "the dismissal's restore returns it to Feeds")
+        XCTAssertTrue(model.podcastQueueIDs.contains(episode.id), "the dismissal's restore requeues it")
         let decision = try await store.episodeDecision(for: episodeID)
         XCTAssertEqual(decision?.decision, .keep)
         XCTAssertEqual(decision?.source, .manual)
+        let queue = try await store.podcastQueueState()
+        XCTAssertEqual(queue.episodeIDs, [episodeID], "History Restore requeues the dismissed row once")
+        XCTAssertNil(queue.currentEpisodeID)
     }
 
     func testStatusFilterSeparatesPlayedFromSkippedRows() async throws {

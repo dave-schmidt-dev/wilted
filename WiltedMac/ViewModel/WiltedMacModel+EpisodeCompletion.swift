@@ -184,6 +184,9 @@ extension WiltedMacModel {
             try await subscriptionWriteHookForTesting?()
             let result = try await store.manuallyCompleteEpisodes(candidates.compactMap { try? ItemID(rawValue: $0.id) }, at: at, localNow: localNow)
             let committed = Set(result.committed.map(\.rawValue))
+            for id in result.committed {
+                notePlaybackJournal(.finish, itemID: id, cause: .explicit)
+            }
             for episode in candidates {
                 if committed.contains(episode.id) {
                     episodeCompletionProjections[episode.id] = nil

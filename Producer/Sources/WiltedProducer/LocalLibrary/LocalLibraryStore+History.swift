@@ -61,9 +61,17 @@ extension LocalLibraryStore {
         public let status: HistoryStatus
         /// The skipping rule, present only when `status` is `.skippedByRule`.
         public let ruleID: UUID?
+        /// Exact saved position Play resumes from on the ready revision, clamped
+        /// to its playable duration. Nil whenever either the ready revision or
+        /// its saved playback record is missing.
+        public let resumePositionSeconds: Double?
+        /// Playable duration of the ready revision, paired with
+        /// `resumePositionSeconds`; nil whenever that position is nil.
+        public let playableDurationSeconds: Double?
 
-        /// Creates a History row. `artworkURL` defaults to nil for callers
-        /// constructing rows from older data sources.
+        /// Creates a History row. `artworkURL`, `resumePositionSeconds` and
+        /// `playableDurationSeconds` default to nil for callers constructing
+        /// rows from older data sources.
         public init(
             episodeID: ItemID,
             title: String,
@@ -74,7 +82,9 @@ extension LocalLibraryStore {
             removalKind: PodcastEpisodeRemovalKind,
             status: HistoryStatus,
             ruleID: UUID?,
-            artworkURL: URL? = nil
+            artworkURL: URL? = nil,
+            resumePositionSeconds: Double? = nil,
+            playableDurationSeconds: Double? = nil
         ) {
             self.episodeID = episodeID
             self.title = title
@@ -86,6 +96,8 @@ extension LocalLibraryStore {
             self.status = status
             self.ruleID = ruleID
             self.artworkURL = artworkURL
+            self.resumePositionSeconds = resumePositionSeconds
+            self.playableDurationSeconds = playableDurationSeconds
         }
     }
 
@@ -113,10 +125,11 @@ extension LocalLibraryStore {
     /// The feed, removal, and search conditions are one SwiftData predicate:
     /// `total` comes from `fetchCount` and the rows from `fetchOffset` /
     /// `fetchLimit` on that predicate, so a page never materialises the
-    /// episode table. Search is a case- and diacritic-insensitive title
-    /// contains (`localizedStandardContains`), which SwiftData evaluates in
-    /// the store on macOS 14; surrounding whitespace is ignored and a blank
-    /// search means no search.
+    /// episode table. Search is a case- and diacritic-insensitive title match
+    /// or a subscribed show's title/owner display name, resolved to feed
+    /// identifiers before the predicate is built; rows whose feed is not a
+    /// matching subscription still match by title. Surrounding whitespace is
+    /// ignored and a blank search means no search.
     ///
     /// Completion lives in the listening table, which has no relationship to
     /// the episode table, so a predicate cannot join it. A status filter is
@@ -132,6 +145,10 @@ extension LocalLibraryStore {
     /// identifiers on the page. A completed episode is `.played`; otherwise
     /// a `skip` decision whose source is `rule` makes it `.skippedByRule`
     /// (carrying that rule's identifier); anything else is `.skipped`.
+    /// Progress is resolved from the same newest ready revision and saved
+    /// playback record the player reads, so the row names the exact position
+    /// Play resumes from and the ready revision's duration; both are nil
+    /// when either record is missing.
     ///
     /// - Parameters:
     ///   - feedID: The feed whose History is read, or nil for every feed's.
@@ -159,6 +176,10 @@ extension LocalLibraryStore {
         let start = max(0, offset)
         let trimmed = search?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let needle = trimmed.isEmpty ? nil : trimmed
+        let matchingFeedIDs = try needle.map { try Self.matchingSubscriptionFeedIDs($0, in: context) } ?? []
+        let scopedNeedle = feedID.map { feed in
+            matchingFeedIDs.contains(feed.rawValue) ? nil : needle
+        } ?? needle
 
         let membership: HistoryCompletionMembership
         switch status {
@@ -173,7 +194,10 @@ extension LocalLibraryStore {
             membership = completed.isEmpty ? .any : .notCompleted(completed)
         }
 
-        let predicate = Self.historyPredicate(feed: feedID?.rawValue, needle: needle, membership: membership)
+        let predicate = Self.historyPredicate(
+            feed: feedID?.rawValue, needle: scopedNeedle, membership: membership,
+            matchingFeedIDs: matchingFeedIDs
+        )
         let total = try context.fetchCount(FetchDescriptor<HistoryEpisodeRecord>(predicate: predicate))
         // A `fetchLimit` of zero means "no limit" to the store, so a
         // non-positive limit must return before it reaches the descriptor.
@@ -209,12 +233,12 @@ extension LocalLibraryStore {
             let byID = Dictionary(uniqueKeysWithValues: selected.map { ($0.id, $0) })
             records = pageIDs.compactMap { byID[$0] }
         }
-        let rows = try Self.historyRows(for: records, in: context)
+        let rows = try historyRows(for: records, in: context)
         return HistoryPage(rows: rows, total: total, offset: start)
     }
 
     /// Joins completion and rule decisions for one page's records only.
-    private static func historyRows(
+    private func historyRows(
         for records: [HistoryEpisodeRecord],
         in context: ModelContext
     ) throws -> [HistoryRow] {
@@ -223,6 +247,8 @@ extension LocalLibraryStore {
         let completedOnPage = Set(try context.fetch(FetchDescriptor<HistoryListeningRecord>(
             predicate: #Predicate { pageIDs.contains($0.id) && $0.completedAt != nil }
         )).map(\.id))
+        let readyByItemID = try newestReadyRevisionsByItemID(in: context)
+        let playbackByKey = try Self.historyPlaybackStates(for: pageIDs, in: context)
         let skip = EpisodeDecision.skip.rawValue
         let rule = EpisodeDecisionSource.rule.rawValue
         let ruleSkips = try context.fetch(FetchDescriptor<HistoryDecisionRecord>(
@@ -246,14 +272,47 @@ extension LocalLibraryStore {
             } else {
                 status = .skipped
             }
+            var progress: (position: Double, duration: Double)?
+            if let ready = readyByItemID[record.id],
+               let playback = playbackByKey["\(record.id)|\(ready.revisionID.rawValue)"] {
+                let duration = ready.revision.durationSeconds
+                let position = min(max(playback.positionSeconds, 0), duration)
+                if duration.isFinite, duration > 0, position.isFinite { progress = (position, duration) }
+            }
             return HistoryRow(
                 episodeID: episodeID, title: record.title, feedID: feedID,
                 publishedTime: record.publishedTime.map(Timestamp.init), durationSeconds: record.durationSeconds,
                 retiredAt: record.retiredAt.map(Timestamp.init), removalKind: kind,
                 status: status, ruleID: ruleID,
-                artworkURL: record.artworkURL.flatMap(URL.init(string:))
+                artworkURL: record.artworkURL.flatMap(URL.init(string:)),
+                resumePositionSeconds: progress?.position,
+                playableDurationSeconds: progress?.duration
             )
         }
+    }
+
+    /// Feed identifiers whose subscribed show matches `needle` by publisher
+    /// title or the owner's display name. A feed with no matching subscription
+    /// stays out, so its rows match only by episode title.
+    private static func matchingSubscriptionFeedIDs(
+        _ needle: String, in context: ModelContext
+    ) throws -> [String] {
+        let subscriptions = try context.fetch(
+            FetchDescriptor<LocalLibrarySchemaV18Models.PodcastSubscriptionRecord>()
+        )
+        let feeds = try context.fetch(
+            FetchDescriptor<LocalLibrarySchemaV17Models.PodcastFeedRecord>()
+        )
+        let titleByFeedID = Dictionary(
+            feeds.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first }
+        )
+        return subscriptions.compactMap { subscription in
+            let titleMatches = titleByFeedID[subscription.feedID]?
+                .localizedStandardContains(needle) == true
+            let displayNameMatches = subscription.displayName?
+                .localizedStandardContains(needle) == true
+            return titleMatches || displayNameMatches ? subscription.feedID : nil
+        }.sorted()
     }
 
     /// Identifiers of every episode with a recorded completion, read without
@@ -272,9 +331,14 @@ extension LocalLibraryStore {
     private static func historyPredicate(
         feed: String?,
         needle: String?,
-        membership: HistoryCompletionMembership
+        membership: HistoryCompletionMembership,
+        matchingFeedIDs: [String]
     ) -> Predicate<HistoryEpisodeRecord> {
-        guard let feed else { return everyFeedHistoryPredicate(needle: needle, membership: membership) }
+        guard let feed else {
+            return everyFeedHistoryPredicate(
+                needle: needle, membership: membership, matchingFeedIDs: matchingFeedIDs
+            )
+        }
         let retired: String? = PodcastEpisodeRemovalKind.retired.rawValue
         let dismissed: String? = PodcastEpisodeRemovalKind.dismissed.rawValue
         switch (needle, membership) {
@@ -311,13 +375,38 @@ extension LocalLibraryStore {
     }
 
     /// The all-feeds History predicates: the same six variants as
-    /// `historyPredicate(feed:needle:membership:)` without the feed condition.
+    /// `historyPredicate(feed:needle:membership:matchingFeedIDs:)` without the
+    /// feed condition. A show-name match adds its resolved feed identifiers to
+    /// the title condition.
     private static func everyFeedHistoryPredicate(
         needle: String?,
-        membership: HistoryCompletionMembership
+        membership: HistoryCompletionMembership,
+        matchingFeedIDs: [String]
     ) -> Predicate<HistoryEpisodeRecord> {
         let retired: String? = PodcastEpisodeRemovalKind.retired.rawValue
         let dismissed: String? = PodcastEpisodeRemovalKind.dismissed.rawValue
+        if let term = needle, !matchingFeedIDs.isEmpty {
+            let matched = matchingFeedIDs
+            switch membership {
+            case .any:
+                return #Predicate {
+                    ($0.removalKind == retired || $0.removalKind == dismissed)
+                        && ($0.title.localizedStandardContains(term) || matched.contains($0.feedID))
+                }
+            case let .completed(ids):
+                return #Predicate {
+                    ($0.removalKind == retired || $0.removalKind == dismissed)
+                        && ($0.title.localizedStandardContains(term) || matched.contains($0.feedID))
+                        && ids.contains($0.id)
+                }
+            case let .notCompleted(ids):
+                return #Predicate {
+                    ($0.removalKind == retired || $0.removalKind == dismissed)
+                        && ($0.title.localizedStandardContains(term) || matched.contains($0.feedID))
+                        && !ids.contains($0.id)
+                }
+            }
+        }
         switch (needle, membership) {
         case (nil, .any):
             return #Predicate { $0.removalKind == retired || $0.removalKind == dismissed }

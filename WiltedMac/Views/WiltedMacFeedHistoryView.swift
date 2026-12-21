@@ -29,6 +29,11 @@ struct WiltedMacFeedHistoryRecord: Identifiable, Equatable {
     let kind: Kind
     let status: WiltedMacFeedHistoryStatus
     let changedAt: Date?
+    /// Exact saved position on the ready revision; nil when the ready
+    /// revision or its saved playback record is missing.
+    let resumePositionSeconds: Double?
+    /// Ready revision's playable length, paired with `resumePositionSeconds`.
+    let playableDurationSeconds: Double?
 }
 
 extension WiltedMacFeedHistoryRecord {
@@ -47,12 +52,15 @@ extension WiltedMacFeedHistoryRecord {
             feedTitle: feedTitle,
             presentation: WiltedMacEpisodePresentation(
                 title: row.title, showTitle: feedTitle, publishedAt: row.publishedTime?.date,
-                sourceDurationSeconds: row.durationSeconds, playableDurationSeconds: nil
+                sourceDurationSeconds: row.durationSeconds,
+                playableDurationSeconds: row.playableDurationSeconds
             ),
             artworkURL: row.artworkURL,
             kind: row.removalKind == .retired ? .retired : .dismissed,
             status: status,
-            changedAt: row.retiredAt?.date
+            changedAt: row.retiredAt?.date,
+            resumePositionSeconds: row.resumePositionSeconds,
+            playableDurationSeconds: row.playableDurationSeconds
         )
     }
 
@@ -243,6 +251,7 @@ struct WiltedMacFeedHistoryView: View {
                 HStack {
                     WiltedMacFeedHistoryTitle(model: model, record: record)
                     Spacer(minLength: WiltedTheme.Spacing.small)
+                    WiltedMacFeedHistoryUnfinishedLabel(record: record)
                     Text(record.status.rawValue)
                         .wiltedFont(.utility)
                         .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
@@ -253,6 +262,7 @@ struct WiltedMacFeedHistoryView: View {
                     identifier: "wilted-feed-history-metadata-\(record.id)",
                     isLarder: true
                 )
+                WiltedMacFeedHistoryProgressLabel(record: record)
                 Text(record.changedAt?.formatted(date: .abbreviated, time: .shortened) ?? "Date not recorded")
                     .wiltedFont(.utility)
                     .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
@@ -267,6 +277,7 @@ struct WiltedMacFeedHistoryView: View {
                         .foregroundStyle(.red)
                         .accessibilityIdentifier("wilted-feed-history-failed-\(record.id)")
                 }
+                WiltedMacFeedHistoryEventsDisclosure(record: record, model: model)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Button("Restore") { restore(record) }

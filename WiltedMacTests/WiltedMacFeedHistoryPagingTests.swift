@@ -212,11 +212,16 @@ final class WiltedMacFeedHistoryPagingTests: XCTestCase {
         XCTAssertFalse(loader.rows.contains { $0.episodeID.rawValue == episode.id })
         XCTAssertEqual(loader.total, totalBefore - 1)
         XCTAssertTrue(loader.restoringIDs.isEmpty)
-        XCTAssertTrue(model.feedsEpisodes.contains { $0.id == episode.id }, "Restore still runs through the model")
+        XCTAssertTrue(model.podcastQueueIDs.contains(episode.id), "Restore runs through the model and requeues the row")
         let store = try XCTUnwrap(model.store)
         let decision = try await store.episodeDecision(for: ItemID(rawValue: episode.id))
         XCTAssertEqual(decision?.decision, .keep, "Restore writes a manual Keep, so rules never re-skip it")
         XCTAssertEqual(decision?.source, .manual)
+        let queue = try await store.podcastQueueState()
+        XCTAssertEqual(queue.episodeIDs.map(\.rawValue), [episode.id],
+                       "History Restore requeues the matching row once")
+        XCTAssertNil(queue.currentEpisodeID, "Restore starts no playback")
+        XCTAssertEqual(model.podcastQueueIDs.filter { $0 == episode.id }.count, 1)
     }
 
     /// A store row the model does not hold (a feed it does not load, say)
