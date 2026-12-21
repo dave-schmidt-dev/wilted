@@ -80,7 +80,7 @@ public enum PodcastPipelineSourceResolver {
         fileManager: FileManager = .default
     ) -> PodcastPipelineSourceLocations {
         let checkout = homeDirectoryURL.appending(
-            path: "Documents/Projects/wilted/Producer", directoryHint: .isDirectory
+            path: "Developer/Projects/wilted/Producer", directoryHint: .isDirectory
         )
         let bundleRoot = resourcesURL?.appending(path: "WiltedWorker", directoryHint: .isDirectory)
         let bundleExists: Bool = {

@@ -191,7 +191,7 @@ public struct ArticleNarrationConfiguration: Sendable {
         pythonURL: URL,
         helperURL: URL,
         workerDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
-            .appending(path: "Documents/Projects/wilted/Producer/Workers"),
+            .appending(path: "Developer/Projects/wilted/Producer/Workers"),
         encoderURL: URL = URL(fileURLWithPath: "/opt/homebrew/bin/ffmpeg")
     ) {
         self.pythonURL = pythonURL
@@ -212,11 +212,11 @@ public struct ArticleNarrationConfiguration: Sendable {
         let encoder = MediaToolResolver(bundleURL: bundleURL, environment: environment)
             .resolve(tool: "ffmpeg") ?? missingEncoderURL
         let helper = Bundle.main.url(forResource: "article_voice", withExtension: "py")
-            ?? home.appending(path: "Documents/Projects/wilted/Producer/Runtime/src/wilted/article_voice.py")
+            ?? home.appending(path: "Developer/Projects/wilted/Producer/Runtime/src/wilted/article_voice.py")
         return Self(
             pythonURL: home.appending(path: ".venvs/speech/bin/python"),
             helperURL: helper,
-            workerDirectory: home.appending(path: "Documents/Projects/wilted/Producer/Workers"),
+            workerDirectory: home.appending(path: "Developer/Projects/wilted/Producer/Workers"),
             encoderURL: encoder
         )
     }

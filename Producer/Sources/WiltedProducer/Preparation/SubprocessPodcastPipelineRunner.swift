@@ -78,7 +78,7 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
             bundleURL: URL? = Bundle.main.bundleURL
         ) -> Configuration {
             let home = FileManager.default.homeDirectoryForCurrentUser
-            let runtime = home.appending(path: "Documents/Projects/wilted/Producer/Runtime")
+            let runtime = home.appending(path: "Developer/Projects/wilted/Producer/Runtime")
             let interpreter = environment["WILTED_PIPELINE_PYTHON"].map { URL(fileURLWithPath: $0) }
                 ?? runtime.appending(path: ".venv/bin/python")
             let sources = PodcastPipelineSourceResolver.resolve(
@@ -170,7 +170,7 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
         guard fileManager.isExecutableFile(atPath: configuration.interpreterURL.path) else {
             throw PodcastPreparationError.workerUnavailable(
                 "no interpreter at \(configuration.interpreterURL.path); run "
-                + "`uv sync --project Producer/Runtime --locked` from ~/Documents/Projects/wilted "
+                + "`uv sync --project Producer/Runtime --locked` from ~/Developer/Projects/wilted "
                 + "or set WILTED_PIPELINE_PYTHON"
             )
         }

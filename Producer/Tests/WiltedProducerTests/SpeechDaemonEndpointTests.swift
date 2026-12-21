@@ -9,7 +9,7 @@ struct SpeechDaemonEndpointTests {
 
     @Test func theDefaultSocketLivesUnderTheProjectStateDirectoryOfTheHome() {
         let url = SpeechDaemonEndpoint.socketURL(home: home, environment: [:])
-        #expect(url.path == "/Users/someone/Documents/Projects/speech-stack/.state/speechd.sock")
+        #expect(url.path == "/Users/someone/Developer/Projects/speech-stack/.state/speechd.sock")
         #expect(SpeechDaemonEndpoint.socketURL(home: home, environment: ["SPEECH_STACK_STATE_DIR": ""]) == url,
                 "an empty override is not an override")
     }

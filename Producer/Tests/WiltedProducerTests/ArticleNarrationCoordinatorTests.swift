@@ -19,24 +19,24 @@ struct ArticleNarrationCoordinatorTests {
         let configuration = ArticleNarrationConfiguration.resolved(home: home)
         let bundledHelper = Bundle.main.url(forResource: "article_voice", withExtension: "py")
         let expectedHelper = bundledHelper
-            ?? home.appending(path: "Documents/Projects/wilted/Producer/Runtime/src/wilted/article_voice.py")
+            ?? home.appending(path: "Developer/Projects/wilted/Producer/Runtime/src/wilted/article_voice.py")
 
         #expect(configuration.helperURL == expectedHelper)
-        #expect(configuration.workerDirectory == home.appending(path: "Documents/Projects/wilted/Producer/Workers"))
+        #expect(configuration.workerDirectory == home.appending(path: "Developer/Projects/wilted/Producer/Workers"))
     }
 
     @Test func coordinatorExtractsLocallyAndReturnsOnlyAudioAndStoryMetadata() async throws {
         let root = OwnedTestTemp.root.appending(path: "article-narration-test-\(UUID())", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: root) }
         let home = root.appending(path: "home", directoryHint: .isDirectory)
-        let workers = home.appending(path: "Documents/Projects/wilted/Producer/Workers", directoryHint: .isDirectory)
+        let workers = home.appending(path: "Developer/Projects/wilted/Producer/Workers", directoryHint: .isDirectory)
         let workerPackage = workers.appending(path: "wilted_worker", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: workerPackage, withIntermediateDirectories: true)
         for name in ["__init__.py", "gpu_admission.py", "reporting.py", "constants.py"] {
             try Data().write(to: workerPackage.appending(path: name))
         }
         let python = home.appending(path: ".venvs/speech/bin/python")
-        let helper = home.appending(path: "Documents/Projects/wilted/Producer/Runtime/src/wilted/article_voice.py")
+        let helper = home.appending(path: "Developer/Projects/wilted/Producer/Runtime/src/wilted/article_voice.py")
         try FileManager.default.createDirectory(at: python.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data().write(to: python)

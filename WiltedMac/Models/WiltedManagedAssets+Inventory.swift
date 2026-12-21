@@ -50,7 +50,7 @@ extension WiltedManagedAssets {
         let owned = paths.applicationSupport
             .appending(path: "Wilted/Models/\(parakeetDirectoryName)/\(revision)", directoryHint: .isDirectory)
         let cacheSnapshot = sharedCacheSnapshot(paths: paths)
-        let runtime = paths.home.appending(path: "Documents/Projects/wilted/Producer/Runtime", directoryHint: .isDirectory)
+        let runtime = paths.home.appending(path: "Developer/Projects/wilted/Producer/Runtime", directoryHint: .isDirectory)
         let python = paths.pythonOverride ?? runtime.appending(path: ".venv/bin/python")
         let sources = PodcastPipelineSourceResolver.resolve(
             resourcesURL: paths.resources,

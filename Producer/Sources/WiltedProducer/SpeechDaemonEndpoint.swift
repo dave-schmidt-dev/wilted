@@ -19,6 +19,6 @@ public enum SpeechDaemonEndpoint {
         if let override = environment[stateDirectoryVariable], !override.isEmpty {
             return URL(fileURLWithPath: override, isDirectory: true).appending(path: socketName)
         }
-        return home.appending(path: "Documents/Projects/speech-stack/.state/\(socketName)")
+        return home.appending(path: "Developer/Projects/speech-stack/.state/\(socketName)")
     }
 }

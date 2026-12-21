@@ -114,7 +114,7 @@ public actor PodcastPreparationPipeline {
         guard let sourceRoot = configuration.pythonPath else { return nil }
         let speechSourceRoot = environment["WILTED_SPEECH_STACK_PYTHONPATH"]
             .map { URL(fileURLWithPath: $0) }
-            ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Documents/Projects/speech-stack/src")
+            ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Developer/Projects/speech-stack/src")
         let packageRoots = [
             (sourceRoot, sourceRoot.appendingPathComponent("wilted")),
             (speechSourceRoot, speechSourceRoot.appendingPathComponent("speech_stack"))

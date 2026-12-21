@@ -429,7 +429,7 @@ final class WiltedManagedAssetsTests: XCTestCase {
 
     func testPartialPodcastWorkerBundleDoesNotFallBackToCheckout() throws {
         let rig = makeRig()
-        let checkout = rig.paths.home.appending(path: "Documents/Projects/wilted/Producer", directoryHint: .isDirectory)
+        let checkout = rig.paths.home.appending(path: "Developer/Projects/wilted/Producer", directoryHint: .isDirectory)
         let checkoutWorker = checkout.appending(path: "Workers/wilted_pipeline.py")
         let checkoutCapability = checkout.appending(path: "Runtime/src/wilted/execution_capability.py")
         try FileManager.default.createDirectory(at: checkoutWorker.deletingLastPathComponent(), withIntermediateDirectories: true)

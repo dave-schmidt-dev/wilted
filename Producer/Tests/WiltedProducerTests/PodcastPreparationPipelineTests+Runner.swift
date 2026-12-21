@@ -107,7 +107,7 @@ extension PodcastPreparationPipelineTests {
         #expect(overridden.toolSearchPaths == ["/opt/tools/bin", "/opt/more"])
 
         let defaults = SubprocessPodcastPipelineRunner.Configuration.resolved(environment: [:])
-        let activeRuntime = "/Documents/Projects/wilted/Producer/Runtime"
+        let activeRuntime = "/Developer/Projects/wilted/Producer/Runtime"
         #expect(defaults.interpreterURL.path.hasSuffix(activeRuntime + "/.venv/bin/python"))
         #expect(defaults.pythonPath?.path.hasSuffix(activeRuntime + "/src") == true)
         #expect(defaults.workerURL.lastPathComponent == "wilted_pipeline.py")
@@ -143,9 +143,9 @@ extension PodcastPreparationPipelineTests {
             resourcesURL: resources,
             homeDirectoryURL: root
         )
-        #expect(checkout.workerURL == root.appending(path: "Documents/Projects/wilted/Producer/Workers/wilted_pipeline.py"))
+        #expect(checkout.workerURL == root.appending(path: "Developer/Projects/wilted/Producer/Workers/wilted_pipeline.py"))
         #expect(checkout.sourceRootURL == root.appending(
-            path: "Documents/Projects/wilted/Producer/Runtime/src", directoryHint: .isDirectory
+            path: "Developer/Projects/wilted/Producer/Runtime/src", directoryHint: .isDirectory
         ))
         #expect(PodcastPipelineSourceResolver.bundleState(
             workerURL: checkout.workerURL, sourceRootURL: checkout.sourceRootURL, resourcesURL: resources

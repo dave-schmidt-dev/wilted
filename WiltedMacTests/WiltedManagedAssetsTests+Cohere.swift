@@ -118,7 +118,7 @@ extension WiltedManagedAssetsTests {
         }
         let rig = makeRig()
         for (environment, expected) in [
-            ([:], rig.paths.home.appending(path: "Documents/Projects/speech-stack/.state/speechd.sock").path),
+            ([:], rig.paths.home.appending(path: "Developer/Projects/speech-stack/.state/speechd.sock").path),
             (["SPEECH_STACK_STATE_DIR": "/tmp/alt-speech-state"], "/tmp/alt-speech-state/speechd.sock"),
         ] as [([String: String], String)] {
             let dialed = Dialed()
