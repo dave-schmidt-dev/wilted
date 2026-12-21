@@ -468,7 +468,9 @@ public actor PodcastPreparationPipeline {
             stage: progress.journalStage, detail: String(detail.prefix(1_024)),
             fraction: progress.fraction, cancellable: true, emittedAt: emittedAt, evidence: progress.evidence, attempt: attempt, step: progress.stage,
             executionName: progress.executionName,
-            requestID: progress.executionName == nil ? nil : progress.requestID?.uuidString.lowercased()
+            // A Cloud record keeps the job's request ID, so a Quit during execute still leaves it.
+            requestID: progress.executionName == nil && !progress.stage.hasPrefix("cloud.")
+                ? nil : progress.requestID?.uuidString.lowercased()
         ) else { return }
         do {
             try await store.record(preparation: PreparationJournalEntry(

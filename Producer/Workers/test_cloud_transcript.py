@@ -139,7 +139,7 @@ class RoundTripTests(CloudTestCase):
         self.assertEqual(report["estimatedUSD"], round(120.5 * 0.000044, 6))
         self.assertEqual(report["imageDigest"], IMAGE_DIGEST)
         stages = [json.loads(line)["stage"] for line in stderr.splitlines() if line.startswith("{")]
-        for stage in ("cloud.upload", "cloud.run", "cloud.download", "cloud.execution", "cloud.transcript.saved"):
+        for stage in ("cloud.upload", "cloud.run", "cloud.download", "cloud.execution", "cloud.saved"):
             self.assertIn(stage, stages)
 
     def test_submitted_names_the_execution_before_any_describe_call(self):

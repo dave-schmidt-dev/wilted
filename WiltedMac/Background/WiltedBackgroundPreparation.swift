@@ -151,7 +151,7 @@ extension WiltedMacModel {
             // The same admission check the app's own runs pass, before any Cloud work.
             let cloudReservation = try await admitCloudSpend(
                 policy: resolvedPolicy, episode: episode, opening: candidate.opening,
-                holdsJobLock: cloudJobLock != nil, now: now())
+                holdsJobLock: cloudJobLock != nil, pipeline: pipeline, now: now())
             if cloudReservation != nil { runLocation = .cloud }
             let result: PodcastPreparationResult
             do {

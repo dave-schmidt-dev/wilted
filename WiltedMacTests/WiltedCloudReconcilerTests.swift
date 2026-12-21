@@ -269,6 +269,78 @@ final class WiltedCloudReconcilerTests: XCTestCase {
         }
     }
 
+    // MARK: A paid result is kept until it is saved
+
+    /// A finished execution's description that also reports one succeeded task.
+    private func succeededExecution() -> String {
+        let iso = ISO8601DateFormatter()
+        let root: [String: Any] = [
+            "metadata": ["name": "wilted-transcription-abc12"],
+            "status": [
+                "startTime": iso.string(from: base.addingTimeInterval(10)),
+                "completionTime": iso.string(from: base.addingTimeInterval(130)),
+                "conditions": [["type": "Completed", "status": "True"]], "succeededCount": 1,
+            ],
+        ]
+        return String(decoding: (try? JSONSerialization.data(withJSONObject: root)) ?? Data(), as: UTF8.self)
+    }
+
+    private func removedObjects(_ fake: FakeGcloud) -> Set<String> {
+        Set(fake.calls.filter { $0.starts(with: ["storage", "rm"]) }.map { $0[2] })
+    }
+
+    func testRelaunchKeepsASucceededExecutionsResultAndDeletesOnlyItsInput() async throws {
+        let directory = wiltedTemporaryDirectory("reconcile-keep-paid")
+        _ = try await reserve(directory, requestID: requestID)
+        let describe = succeededExecution()
+        let fake = FakeGcloud { $0.starts(with: ["run", "jobs", "executions", "describe"]) ? .ok(describe) : .ok() }
+        let outcome = await (try reconciler(directory, fake)).reconcile()
+        XCTAssertEqual(outcome.settled, 1)
+        XCTAssertEqual(removedObjects(fake), ["gs://wilted-test-bucket/in/\(requestID).raw"],
+                       "the paid, unsaved result stays for a retry to reuse")
+        let settled = try await entry(directory)
+        XCTAssertEqual(settled?.succeeded, true)
+        XCTAssertEqual(settled?.isPaidUnsaved, true)
+    }
+
+    func testRelaunchDeletesTheResultOnceTheTranscriptWasSavedAndForAFailedExecution() async throws {
+        let saved = wiltedTemporaryDirectory("reconcile-saved")
+        _ = try await reserve(saved, requestID: requestID)
+        let savedEntry = try await entry(saved)
+        try await WiltedCloudSpendLedger(directory: saved).annotate(
+            id: try XCTUnwrap(savedEntry?.id), note: WiltedCloudJobNote(executionName: nil, requestID: nil, saved: true))
+        let describe = succeededExecution()
+        let fakeSaved = FakeGcloud { $0.starts(with: ["run", "jobs", "executions", "describe"]) ? .ok(describe) : .ok() }
+        _ = await (try reconciler(saved, fakeSaved)).reconcile()
+        XCTAssertEqual(removedObjects(fakeSaved), [
+            "gs://wilted-test-bucket/in/\(requestID).raw", "gs://wilted-test-bucket/out/\(requestID).json",
+        ])
+
+        let failed = wiltedTemporaryDirectory("reconcile-failed")
+        _ = try await reserve(failed, requestID: requestID)
+        let ended = execution(running: false, start: base.addingTimeInterval(10), end: base.addingTimeInterval(70))
+        let fakeFailed = FakeGcloud { $0.starts(with: ["run", "jobs", "executions", "describe"]) ? .ok(ended) : .ok() }
+        _ = await (try reconciler(failed, fakeFailed)).reconcile()
+        XCTAssertEqual(removedObjects(fakeFailed).count, 2, "no succeeded task means no paid result to keep")
+    }
+
+    func testTheRetryPassSettlesAnEndedJobButNeverCancelsOneThatRuns() async throws {
+        let directory = wiltedTemporaryDirectory("reconcile-no-cancel")
+        _ = try await reserve(directory, requestID: requestID)
+        let running = execution(running: true, start: base.addingTimeInterval(10))
+        let fake = FakeGcloud { $0.starts(with: ["run", "jobs", "executions", "describe"]) ? .ok(running) : .ok() }
+        let url = try writeConfig(directory)
+        let moment = base.addingTimeInterval(70)
+        let outcome = await WiltedCloudReconciler(
+            directory: directory, configURL: url, runner: fake.runner, reservedBefore: moment,
+            onlyEpisodeID: "ep-1", cancelsRunning: false, now: { moment }).reconcile()
+        XCTAssertEqual(outcome.cancelled, 0)
+        XCTAssertEqual(outcome.deferred, 1)
+        XCTAssertFalse(fake.called(["run", "jobs", "executions", "cancel"]))
+        let kept = try await entry(directory)
+        XCTAssertNil(kept?.settledUSD)
+    }
+
     // MARK: Ledger records the execution
 
     func testLedgerRecordsTheExecutionOnTheUnsettledReservationAndOnlyFillsBlanks() async throws {

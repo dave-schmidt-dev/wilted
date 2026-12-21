@@ -61,6 +61,24 @@ struct WiltedCloudSpendEntry: Codable, Equatable, Sendable {
     /// When the worker first reported a started Cloud job. A reservation with
     /// neither this nor an execution name never reached the cloud.
     var jobStartedAt: Date?
+    /// The episode's source hash and the image digest the job ran with. A retry
+    /// reuses a paid result only for the same pair. Absent on older entries.
+    var sourceHash: String?
+    var imageDigest: String?
+    /// The execution succeeded, so a result object exists and was paid for.
+    var succeeded: Bool?
+    /// The transcript was saved, or can never be saved (the result is gone or
+    /// unusable). A succeeded entry that is not saved is "paid, unsaved".
+    var saved: Bool?
+
+    /// A paid result that no saved transcript holds yet: a retry reuses it
+    /// instead of submitting a second job.
+    var isPaidUnsaved: Bool { succeeded == true && saved != true && requestID != nil }
+    /// A job that started with no execution name: its submit reply was lost or
+    /// the app quit during execute. Only a confirmed absence releases it.
+    var isUnconfirmed: Bool {
+        !isSettled && executionName == nil && requestID != nil && jobStartedAt != nil
+    }
 
     var isSettled: Bool { settledUSD != nil }
     /// What this entry counts for: the settled amount, else its worst case.
@@ -111,59 +129,6 @@ struct WiltedCloudSpendReservation: Equatable, Sendable {
     let worstCaseUSD: Double
 }
 
-/// What the worker's `cloud.execution` progress event says one execution cost.
-struct WiltedCloudExecutionReport: Equatable, Sendable {
-    static let stage = "cloud.execution"
-
-    let executionName: String
-    let seconds: Double
-
-    /// Parses the event's JSON detail. Anything missing, non-finite or out of
-    /// range is rejected, so a bad report leaves the worst-case reservation.
-    static func parse(detail: String) -> WiltedCloudExecutionReport? {
-        guard detail.utf8.count <= 4_096,
-              let object = (try? JSONSerialization.jsonObject(with: Data(detail.utf8))) as? [String: Any],
-              let name = object["executionName"] as? String, !name.isEmpty, name.count <= 256,
-              !name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
-              let number = object["seconds"] as? NSNumber,
-              CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
-        let seconds = number.doubleValue
-        let ceiling = Double(WiltedCloudPricing.taskTimeoutCapSeconds * 2)
-        guard seconds.isFinite, seconds >= 0, seconds <= ceiling else { return nil }
-        return WiltedCloudExecutionReport(executionName: name, seconds: seconds)
-    }
-}
-
-/// What one worker progress event tells the ledger about a Cloud job.
-struct WiltedCloudJobNote: Equatable, Sendable {
-    var executionName: String?
-    var requestID: String?
-
-    /// Reads the worker's structured Cloud records. `cloud.submitted` carries the
-    /// execution name and job request ID as fields (`executionName`, `requestID`);
-    /// `cloud.execution` carries them in its JSON detail; `cloud.run` only says a
-    /// job started and its free text is never parsed. Any other stage is nil.
-    static func parse(
-        stage: String, detail: String, executionName: String? = nil, requestID: String? = nil
-    ) -> WiltedCloudJobNote? {
-        switch stage {
-        case "cloud.run":
-            return WiltedCloudJobNote(executionName: nil, requestID: nil)
-        case "cloud.submitted":
-            let name = executionName.flatMap { $0.wholeMatch(of: #/[a-z][a-z0-9-]{0,62}/#) != nil ? $0 : nil }
-            let id = requestID.flatMap { $0.wholeMatch(of: #/[0-9A-Fa-f-]{36}/#) != nil ? $0 : nil }
-            return WiltedCloudJobNote(executionName: name, requestID: id)
-        case WiltedCloudExecutionReport.stage:
-            guard let report = WiltedCloudExecutionReport.parse(detail: detail) else { return nil }
-            let object = (try? JSONSerialization.jsonObject(with: Data(detail.utf8))) as? [String: Any]
-            let id = (object?["requestID"] as? String).flatMap { $0.wholeMatch(of: #/[0-9A-Fa-f-]{36}/#) != nil ? $0 : nil }
-            return WiltedCloudJobNote(executionName: report.executionName, requestID: id)
-        default:
-            return nil
-        }
-    }
-}
-
 /// The spend ledger: `cloud-spend.jsonl` in the app state directory, owner-only,
 /// guarded by its own cross-process lock. Every read-modify-write holds the lock,
 /// so an admission, a settlement and another process cannot interleave.
@@ -179,7 +144,7 @@ struct WiltedCloudSpendLedger: Sendable {
     static let logger = Logger(subsystem: "com.zerodelta.wilted.mac", category: "CloudSpend")
 
     let directory: URL
-    private let file: WiltedLockedFile
+    let file: WiltedLockedFile
 
     init(directory: URL) {
         self.directory = directory
@@ -231,7 +196,9 @@ struct WiltedCloudSpendLedger: Sendable {
 
     /// Replaces a reservation's worst case with `seconds` times the rate. A
     /// reservation that is gone, or already settled, is left as it is.
-    func settle(id: String, seconds: Double, executionName: String, now: Date = Date()) async throws {
+    func settle(
+        id: String, seconds: Double, executionName: String, succeeded: Bool? = nil, now: Date = Date()
+    ) async throws {
         guard seconds.isFinite, seconds >= 0 else { return }
         try await file.perform { _ in
             try file.withLock {
@@ -242,6 +209,7 @@ struct WiltedCloudSpendLedger: Sendable {
                 entries[index].seconds = seconds
                 entries[index].executionName = executionName
                 entries[index].settledAt = now
+                if succeeded == true { entries[index].succeeded = true }
                 try write(entries)
             }
         }
@@ -253,7 +221,9 @@ struct WiltedCloudSpendLedger: Sendable {
     /// targets the episode's newest unsettled reservation and only fills blanks,
     /// so a repeat of the same poll writes nothing.
     func noteJob(
-        episodeID: String, executionName: String? = nil, requestID: String? = nil, now: Date = Date()
+        episodeID: String, executionName: String? = nil, requestID: String? = nil,
+        sourceHash: String? = nil, imageDigest: String? = nil, saved: Bool = false, succeeded: Bool = false,
+        now: Date = Date()
     ) async throws {
         try await file.perform { _ in
             try file.withLock {
@@ -265,6 +235,10 @@ struct WiltedCloudSpendLedger: Sendable {
                 if entry.jobStartedAt == nil { entry.jobStartedAt = now }
                 if entry.executionName == nil, let executionName { entry.executionName = executionName }
                 if entry.requestID == nil, let requestID { entry.requestID = requestID }
+                if entry.sourceHash == nil, let sourceHash { entry.sourceHash = sourceHash }
+                if entry.imageDigest == nil, let imageDigest { entry.imageDigest = imageDigest }
+                if saved { entry.saved = true }
+                if succeeded { entry.succeeded = true }
                 guard entry != entries[index] else { return }
                 entries[index] = entry
                 try write(entries)
@@ -328,7 +302,7 @@ struct WiltedCloudSpendLedger: Sendable {
 
     // MARK: File
 
-    private func readEntries() throws -> [WiltedCloudSpendEntry] {
+    func readEntries() throws -> [WiltedCloudSpendEntry] {
         guard let data = try file.read() else { return [] }
         guard let text = String(data: data, encoding: .utf8) else { throw WiltedLockedFileError.invalidRecord }
         let decoder = JSONDecoder()
@@ -346,7 +320,7 @@ struct WiltedCloudSpendLedger: Sendable {
         return entries
     }
 
-    private func write(_ entries: [WiltedCloudSpendEntry]) throws {
+    func write(_ entries: [WiltedCloudSpendEntry]) throws {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .secondsSince1970
         encoder.outputFormatting = [.sortedKeys]
@@ -439,13 +413,18 @@ enum WiltedCloudSpendAdmission {
     ) async -> WiltedCloudExecutionReport? {
         let ledger = WiltedCloudSpendLedger(directory: directory)
         guard let progress else { return nil }
+        // What this run's records say about its job, merged: the request ID, source hash and
+        // digest from the start record, and whether the transcript was saved.
+        let note = WiltedCloudJobNote.merged(
+            progress.compactMap { WiltedCloudJobNote.parse(stage: $0.stage, detail: $0.detail) } + journaledNotes)
         if let report = progress.reversed().lazy
             .filter({ $0.stage == WiltedCloudExecutionReport.stage })
             .compactMap({ WiltedCloudExecutionReport.parse(detail: $0.detail) }).first {
             do {
                 try await ledger.settle(
                     id: reservation.id, seconds: report.seconds,
-                    executionName: report.executionName, now: now)
+                    executionName: report.executionName, succeeded: report.succeeded, now: now)
+                try await ledger.annotate(id: reservation.id, note: note, now: now)
                 return report
             } catch {
                 WiltedCloudSpendLedger.logger.error("cloud spend settle failed")
@@ -457,14 +436,9 @@ enum WiltedCloudSpendAdmission {
             || stages.contains(WiltedCloudExecutionReport.stage)
         if startedJob {
             // A run that ended without a report keeps its worst case, but a
-            // relaunch needs to know which execution to look for.
-            let notes = progress.compactMap { WiltedCloudJobNote.parse(stage: $0.stage, detail: $0.detail) }
-                + journaledNotes
+            // relaunch (or a retry) needs to know which job to look for.
             do {
-                try await ledger.noteJob(
-                    episodeID: reservation.episodeID,
-                    executionName: notes.reversed().compactMap(\.executionName).first,
-                    requestID: notes.reversed().compactMap(\.requestID).first, now: now)
+                try await ledger.annotate(id: reservation.id, note: note, markStarted: true, now: now)
             } catch {
                 WiltedCloudSpendLedger.logger.error("cloud spend note failed")
             }

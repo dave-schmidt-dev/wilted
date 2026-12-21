@@ -70,6 +70,8 @@ _AUTH = re.compile(
     r"permission[_ ]denied|does not have .{0,60}permission|\bHTTPError 40[13]\b", re.IGNORECASE)
 _MISSING = re.compile(r"matched no objects|not found|\b404\b", re.IGNORECASE)
 _DEADLINE = re.compile(r"deadline|timed out|timeout", re.IGNORECASE)
+# A result that failed these checks can never be saved, so it is deleted rather than kept.
+UNUSABLE_RESULT_CODES = ("cloud-result-invalid", "cloud-image-changed")
 
 _sleep = time.sleep
 _monotonic = time.monotonic
@@ -427,7 +429,8 @@ def _prepare_pcm(audio_path: Path, scratch: Path) -> tuple[Path, str, int]:
         raise _fail("audio-decode-failed", "the decoded audio is empty or not 16-bit PCM")
     return raw, digest.hexdigest(), size
 
-def _run_job(gcloud: _Gcloud, audio_path: Path, audio_duration: float | None, work_dir: Path) -> tuple[list[CachedAlignedSegment], dict]:
+def _run_job(gcloud: _Gcloud, audio_path: Path, audio_duration: float | None, work_dir: Path,
+             source_hash: str = "") -> tuple[list[CachedAlignedSegment], dict]:
     config = gcloud.config
     if audio_duration is not None and audio_duration > CLOUD_MAX_AUDIO_SECONDS:
         raise _fail("cloud-too-long", f"{audio_duration:.0f}s of audio exceeds the cloud limit")
@@ -437,7 +440,9 @@ def _run_job(gcloud: _Gcloud, audio_path: Path, audio_duration: float | None, wo
     work_dir.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="cloud-", dir=work_dir))
     request_id = str(uuid.uuid4())
-    uploaded = interrupted = False
+    # `keep_result`: the execution succeeded (the job is paid for), so ``out/<id>.json`` stays
+    # until a save; only a result that can never be used is deleted with the input.
+    uploaded = interrupted = keep_result = False
     try:
         raw, sha256, size = _prepare_pcm(audio_path, scratch)
         duration = size / BYTES_PER_SECOND
@@ -448,16 +453,18 @@ def _run_job(gcloud: _Gcloud, audio_path: Path, audio_duration: float | None, wo
         gcloud.run(["storage", "cp", str(raw), gcloud.uri("in", request_id), "--quiet"],
                    timeout=TRANSFER_TIMEOUT_S, stage="cloud.upload", failure="cloud-job-failed")
         timeout_s = task_timeout_seconds(duration)
-        execution_name = _execute(gcloud, request_id, sha256, size, duration, timeout_s)
+        execution_name = _execute(gcloud, request_id, sha256, size, duration, timeout_s,
+                                  source_hash=source_hash, image_digest=digest)
         state = _wait(gcloud, execution_name, timeout_s)
         seconds = state["seconds"]
         report = {"executionName": execution_name, "seconds": seconds,
                   "estimatedUSD": round(seconds * CLOUD_USD_PER_EXECUTION_SECOND, 6) if seconds is not None else None,
-                  "imageDigest": digest, "requestID": request_id}
+                  "imageDigest": digest, "requestID": request_id, "state": state["state"]}
         _worker_reporting.progress("cloud.execution", json.dumps(report, sort_keys=True))
         if state["state"] != "succeeded":
             raise _fail("cloud-timeout" if state["state"] == "timeout" else "cloud-job-failed",
                         f"cloud execution {execution_name} ended {state['state']}")
+        keep_result = True
         _worker_reporting.progress("cloud.download", gcloud.uri("out", request_id), 0.0)
         result = scratch / "result.json"
         gcloud.run(["storage", "cp", gcloud.uri("out", request_id), str(result), "--quiet"],
@@ -469,26 +476,47 @@ def _run_job(gcloud: _Gcloud, audio_path: Path, audio_duration: float | None, wo
                                     audio_duration=audio_duration)
         return segments, report
     except UnicodeDecodeError as error:
+        keep_result = False
         raise _fail("cloud-result-invalid", "the cloud result is not UTF-8") from error
+    except WorkerError as error:
+        if error.code in UNUSABLE_RESULT_CODES:
+            keep_result = False  # a paid result that can never validate is not worth keeping
+        raise
     except (SystemExit, KeyboardInterrupt):
         interrupted = True  # Quit: clean up, but do not hold the exit for long
         raise
     finally:
         if uploaded:
-            _delete_objects(gcloud, request_id, 10.0 if interrupted else CALL_TIMEOUT_S)
+            _delete_objects(gcloud, request_id, 10.0 if interrupted else CALL_TIMEOUT_S,
+                            ("in",) if keep_result else ("in", "out"))
         shutil.rmtree(scratch, ignore_errors=True)
 
-def _execute(gcloud: _Gcloud, request_id: str, sha256: str, size: int, duration: float, timeout_s: int) -> str:
+def _execute(gcloud: _Gcloud, request_id: str, sha256: str, size: int, duration: float, timeout_s: int,
+             *, source_hash: str = "", image_digest: str = "") -> str:
     config = gcloud.config
-    _worker_reporting.progress("cloud.run", f"starting job {config.job}", 0.0)
-    started = gcloud.run(
-        ["run", "jobs", "execute", config.job, "--region", config.region, "--async",
-         f"--args={request_id},{sha256},{size},{duration:.6f}", f"--task-timeout={timeout_s}s", "--format=json"],
-        timeout=CALL_TIMEOUT_S * 2, stage="cloud.run", failure="cloud-job-failed")
-    metadata = _json(started, "execution").get("metadata")
-    name = metadata.get("name") if isinstance(metadata, dict) else None
-    if not isinstance(name, str) or not _NAME.match(name):
-        raise _fail("cloud-result-invalid", "gcloud returned no execution name")
+    # `cloud.run` carries the request ID and is emitted before execute, so a Quit during
+    # execute still leaves a worst-case entry the next launch can look up by that ID.
+    _worker_reporting.progress(
+        "cloud.run", json.dumps({"job": config.job, "sourceHash": source_hash, "imageDigest": image_digest}),
+        0.0, request_id=request_id)
+    try:
+        started = gcloud.run(
+            ["run", "jobs", "execute", config.job, "--region", config.region, "--async",
+             f"--args={request_id},{sha256},{size},{duration:.6f}",
+             # The ID is also an environment variable, so `findExecution` can match either.
+             f"--update-env-vars=WILTED_REQUEST_ID={request_id}",
+             f"--task-timeout={timeout_s}s", "--format=json"],
+            timeout=CALL_TIMEOUT_S * 2, stage="cloud.run", failure="cloud-job-failed")
+        metadata = _json(started, "execution").get("metadata")
+        name = metadata.get("name") if isinstance(metadata, dict) else None
+        if not isinstance(name, str) or not _NAME.match(name):
+            raise _fail("cloud-result-invalid", "gcloud returned no execution name")
+    except BaseException:
+        # A failed, timed-out or unparsed execute may still have created the execution.
+        # Only `findExecution` finding no such execution lets the app release the reservation.
+        _worker_reporting.progress("cloud.submit-unconfirmed", f"job {config.job} may have been submitted",
+                                   request_id=request_id)
+        raise
     # The app records this name at once, so a Quit or crash before the first poll still
     # leaves a named execution for the next launch to cancel. It releases no reservation.
     _worker_reporting.progress("cloud.submitted", f"job {config.job} submitted",
@@ -528,8 +556,8 @@ def _cancel(gcloud: _Gcloud, name: str) -> None:
         gcloud.run(["run", "jobs", "executions", "cancel", name, "--region", gcloud.config.region, "--quiet"],
                    timeout=CANCEL_TIMEOUT_S, stage="cloud.cancel", failure="cloud-job-failed")
 
-def _delete_objects(gcloud: _Gcloud, request_id: str, timeout: float) -> None:
-    for prefix in ("in", "out"):
+def _delete_objects(gcloud: _Gcloud, request_id: str, timeout: float, prefixes: tuple = ("in", "out")) -> None:
+    for prefix in prefixes:
         try:
             gcloud.run(["storage", "rm", gcloud.uri(prefix, request_id), "--quiet"],
                        timeout=timeout, stage="cloud.cleanup", failure="cloud-job-failed")
@@ -555,10 +583,17 @@ def cloud_segments(request: dict, audio_path: Path, source_hash: str, audio_dura
     if read_only:
         raise _fail("cloud-transcript-missing", "no saved cloud transcript for this episode; run the transcript stage first")
     work_dir = Path(request.get("workDir") or tempfile.gettempdir()) / "wilted-pipeline"
-    segments, report = _run_job(_Gcloud(config), audio_path, audio_duration, work_dir)
+    gcloud = _Gcloud(config)
+    segments, report = _run_job(gcloud, audio_path, audio_duration, work_dir, source_hash)
     try:
         store.save(source_hash, config.image_digest, segments, report)
     except OSError as error:
+        # The result stays in the bucket: the job is paid for, and a retry can reuse it.
         raise _fail("cloud-store-unavailable", "the cloud transcript could not be saved") from error
-    _worker_reporting.progress("cloud.transcript.saved", f"{len(segments)} segments")
+    saved_cloud_result(gcloud, report["requestID"], len(segments))
     return segments, report
+
+def saved_cloud_result(gcloud: _Gcloud, request_id: str, count: int) -> None:
+    """Report ``cloud.saved`` and only then delete ``out/<id>.json``."""
+    _worker_reporting.progress("cloud.saved", f"{count} segments", request_id=request_id)
+    _delete_objects(gcloud, request_id, CALL_TIMEOUT_S, ("out",))

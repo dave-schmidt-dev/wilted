@@ -8,7 +8,9 @@ import WiltedProducer
 /// for each unsettled reservation, this describes the recorded execution,
 /// cancels it if it still runs, settles the cost from the execution's own start
 /// and completion times, and deletes its `in/` and `out/` objects. A
-/// reservation that never showed a started job is released. Every `gcloud` call
+/// reservation that never showed a started job is released. A succeeded execution's
+/// `out/` object is its paid result: it is kept until the transcript is saved, so a
+/// retry can reuse it (W-INV-053); only `in/` goes. Every `gcloud` call
 /// is bounded, the pass is bounded, and a missing `gcloud` or an invalid
 /// configuration leaves every reservation at its worst case for the next launch.
 /// Nothing here logs a configuration value, an account or a token.
@@ -35,14 +37,19 @@ struct WiltedCloudReconciler: Sendable {
     let reservedBefore: Date
     /// Episodes whose run is live in this process or another, never touched.
     let liveEpisodeIDs: Set<String>
+    /// When set, only this episode's reservations are looked at (the retry reconcile).
+    let onlyEpisodeID: String?
+    /// False for the retry reconcile: it settles an execution that has ended, but never
+    /// cancels one that still runs (a running job is never resubmitted over).
+    let cancelsRunning: Bool
     /// A plain, value-free status line for the log.
     let status: @Sendable (String) -> Void
     let now: @Sendable () -> Date
 
     init(
         directory: URL, configURL: URL, runner: @escaping WiltedGcloudRunner,
-        reservedBefore: Date = Date(), liveEpisodeIDs: Set<String> = [],
-        status: @escaping @Sendable (String) -> Void = { _ in },
+        reservedBefore: Date = Date(), liveEpisodeIDs: Set<String> = [], onlyEpisodeID: String? = nil,
+        cancelsRunning: Bool = true, status: @escaping @Sendable (String) -> Void = { _ in },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.directory = directory
@@ -50,6 +57,8 @@ struct WiltedCloudReconciler: Sendable {
         self.runner = runner
         self.reservedBefore = reservedBefore
         self.liveEpisodeIDs = liveEpisodeIDs
+        self.onlyEpisodeID = onlyEpisodeID
+        self.cancelsRunning = cancelsRunning
         self.status = status
         self.now = now
     }
@@ -63,6 +72,7 @@ struct WiltedCloudReconciler: Sendable {
               let entries = try? await ledger.entries(now: now()) else { return outcome }
         let pending = entries.filter {
             !$0.isSettled && $0.reservedAt < reservedBefore && !liveEpisodeIDs.contains($0.episodeID)
+                && (onlyEpisodeID == nil || $0.episodeID == onlyEpisodeID)
         }
         guard !pending.isEmpty else { return outcome }
         status("Checking \(pending.count) unfinished Cloud job\(pending.count == 1 ? "" : "s") from last time")
@@ -126,7 +136,7 @@ struct WiltedCloudReconciler: Sendable {
                     // keeps its worst case. Its objects can still be removed.
                     if statusCode != 0, Self.isNotFound(stderr) {
                         outcome.objectsDeleted += await deleteObjects(
-                            requestID: entry.requestID, config: config, call: call)
+                            requestID: entry.requestID, config: config, keepResult: entry.isPaidUnsaved, call: call)
                     }
                     outcome.deferred += 1
                     continue
@@ -137,6 +147,10 @@ struct WiltedCloudReconciler: Sendable {
             }
 
             var seconds = execution.seconds
+            if !execution.isFinished, !cancelsRunning, execution.completedFlag != "False" {
+                outcome.deferred += 1
+                continue
+            }
             if !execution.isFinished {
                 let cancelResponse = await call([
                     "run", "jobs", "executions", "cancel", name, "--region", config.region,
@@ -153,11 +167,19 @@ struct WiltedCloudReconciler: Sendable {
                 }
                 // `Completed=False` and nothing left to cancel: it already ended.
             }
+            // A succeeded execution wrote a paid result; keep it until the transcript is saved.
+            let keepResult = entry.saved != true && (execution.succeeded || entry.succeeded == true)
+            let requestID = entry.requestID ?? execution.requestID
             outcome.objectsDeleted += await deleteObjects(
-                requestID: entry.requestID ?? execution.requestID, config: config, call: call)
+                requestID: requestID, config: config, keepResult: keepResult, call: call)
+            if let requestID, entry.requestID == nil {
+                try? await ledger.annotate(
+                    id: entry.id, note: WiltedCloudJobNote(executionName: nil, requestID: requestID), now: now())
+            }
             if let seconds {
                 if (try? await ledger.settle(
-                    id: entry.id, seconds: seconds, executionName: name, now: now())) != nil {
+                    id: entry.id, seconds: seconds, executionName: name,
+                    succeeded: execution.succeeded ? true : nil, now: now())) != nil {
                     outcome.settled += 1
                 }
             } else {
@@ -178,14 +200,15 @@ struct WiltedCloudReconciler: Sendable {
 
     // MARK: Objects and the window record
 
-    /// Deletes `in/<id>.raw` and `out/<id>.json`; an object that is already gone is fine.
+    /// Deletes `in/<id>.raw` and, unless `keepResult`, `out/<id>.json`; an object that is
+    /// already gone is fine.
     private func deleteObjects(
-        requestID: String?, config: PodcastCloudTranscriptionConfig,
+        requestID: String?, config: PodcastCloudTranscriptionConfig, keepResult: Bool = false,
         call: ([String]) async -> WiltedGcloudResponse
     ) async -> Int {
         guard let requestID, requestID.wholeMatch(of: #/[0-9A-Fa-f-]{36}/#) != nil else { return 0 }
         var deleted = 0
-        for object in ["in/\(requestID).raw", "out/\(requestID).json"] {
+        for object in keepResult ? ["in/\(requestID).raw"] : ["in/\(requestID).raw", "out/\(requestID).json"] {
             let response = await call([
                 "storage", "rm", "gs://\(config.bucket)/\(object)", "--project", config.project, "--quiet",
             ])
@@ -223,6 +246,8 @@ struct WiltedCloudReconciler: Sendable {
         var completedAt: Date?
         var completedFlag: String?
         var requestID: String?
+        /// `Completed=True` with at least one succeeded task and no failed or cancelled one.
+        var succeeded = false
 
         /// Finished only with a completion time or `Completed=True`. A running
         /// execution reports `Unknown`; a `False` without a completion time is
@@ -244,6 +269,10 @@ struct WiltedCloudReconciler: Sendable {
             let conditions = status["conditions"] as? [[String: Any]] ?? []
             execution.completedFlag = conditions.first { $0["type"] as? String == "Completed" }?["status"] as? String
             execution.requestID = requestID(in: root, depth: 0)
+            // Cloud Run omits a count that is zero, so an absent count is 0.
+            func count(_ key: String) -> Int { (status[key] as? NSNumber)?.intValue ?? 0 }
+            execution.succeeded = execution.completedFlag == "True"
+                && count("succeededCount") >= 1 && count("failedCount") == 0 && count("cancelledCount") == 0
             return execution
         }
 

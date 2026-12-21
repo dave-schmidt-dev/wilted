@@ -501,6 +501,17 @@ def _main() -> int:
                    "speech": "ok" if available else "unavailable"}, sys.stdout)
         return 0
 
+    if request.get("operation") == "cloud-reconcile":
+        # The app's questions about a Cloud job it cannot see: find an execution, reuse a paid result.
+        from wilted_worker.cloud_find_execution import cloud_reconcile
+        try:
+            json.dump(cloud_reconcile(request), sys.stdout)
+            return 0
+        except WorkerError as error:
+            json.dump({"ok": False, "operation": "cloud-reconcile", "protocolVersion": PROTOCOL_VERSION,
+                       "code": error.code, "message": str(error)}, sys.stdout)
+            return 1
+
     if request.get("operation") in ("summary", "correctTranscript"):
         if request["operation"] == "summary":
             from wilted_worker.transcript_summary import summary_request_id

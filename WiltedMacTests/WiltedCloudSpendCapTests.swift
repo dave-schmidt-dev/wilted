@@ -313,4 +313,62 @@ final class WiltedCloudSpendCapTests: XCTestCase {
             try ledger.current(opening: opening)?.transcriptionMode, .cloud,
             "a writer that does not know the mode never resets a Cloud window")
     }
+
+    // MARK: Retry records (row 20)
+
+    func testAnnotateFillsBlanksOnASettledEntryAndSavedOnlyTurnsOn() async throws {
+        let directory = wiltedTemporaryDirectory("spend-annotate")
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let ledger = WiltedCloudSpendLedger(directory: directory)
+        let reservation = try await admit(directory, episode: "ep-1", opening: nil, now: now)
+        let id = "123e4567-e89b-42d3-a456-426614174000"
+        try await ledger.settle(id: reservation.id, seconds: 60, executionName: "wilted-transcription-abc12",
+                                succeeded: true, now: now)
+        try await ledger.annotate(
+            id: reservation.id,
+            note: WiltedCloudJobNote(executionName: "other", requestID: id, sourceHash: "sha256:one", imageDigest: digest),
+            now: now)
+        try await ledger.annotate(
+            id: reservation.id,
+            note: WiltedCloudJobNote(executionName: nil, requestID: "223e4567-e89b-42d3-a456-426614174000", sourceHash: "sha256:two"),
+            now: now)
+        var all = try await ledger.entries(now: now)
+        var entry = try XCTUnwrap(all.first)
+        XCTAssertEqual(entry.executionName, "wilted-transcription-abc12", "a recorded name is never replaced")
+        XCTAssertEqual(entry.requestID, id)
+        XCTAssertEqual(entry.sourceHash, "sha256:one")
+        XCTAssertTrue(entry.isPaidUnsaved)
+        XCTAssertEqual(entry.settledUSD ?? 0, 60 * rate, accuracy: 1e-9, "annotating never changes what was spent")
+
+        try await ledger.markSaved(id: reservation.id, now: now)
+        try await ledger.annotate(id: reservation.id, note: WiltedCloudJobNote(executionName: nil, requestID: nil), now: now)
+        all = try await ledger.entries(now: now)
+        entry = try XCTUnwrap(all.first)
+        XCTAssertEqual(entry.saved, true, "a later note without it never turns it off")
+        XCTAssertFalse(entry.isPaidUnsaved)
+    }
+
+    func testConcludeRecordsTheRunsSourceDigestSavedAndSuccessOnTheSettledEntry() async throws {
+        let directory = wiltedTemporaryDirectory("spend-conclude-fields")
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let reservation = try await admit(directory, episode: "ep-1", opening: nil, now: now)
+        let id = "123e4567-e89b-42d3-a456-426614174000"
+        let report = await WiltedCloudSpendAdmission.conclude(
+            reservation, directory: directory,
+            progress: [
+                ("cloud.run", #"{"job":"j","sourceHash":"sha256:one","imageDigest":"\#(digest)"}"#),
+                ("cloud.execution", #"{"executionName":"wilted-transcription-abc12","seconds":30,"requestID":"\#(id)","state":"succeeded"}"#),
+                ("cloud.saved", "3 segments"),
+            ],
+            notes: [WiltedCloudJobNote(executionName: nil, requestID: id)], now: now)
+        XCTAssertEqual(report?.succeeded, true)
+        let all = try await WiltedCloudSpendLedger(directory: directory).entries(now: now)
+        let entry = try XCTUnwrap(all.first)
+        XCTAssertEqual(entry.succeeded, true)
+        XCTAssertEqual(entry.saved, true)
+        XCTAssertEqual(entry.sourceHash, "sha256:one")
+        XCTAssertEqual(entry.imageDigest, digest)
+        XCTAssertEqual(entry.requestID, id)
+        XCTAssertFalse(entry.isPaidUnsaved)
+    }
 }

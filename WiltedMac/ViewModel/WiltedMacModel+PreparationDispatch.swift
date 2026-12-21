@@ -198,6 +198,7 @@ extension WiltedMacModel {
             return "Preparation worker could not start"
         }
         if error is WiltedCloudNotSetUp { return WiltedCloudNotSetUp.reason }
+        if error is WiltedCloudRetryBlocked { return WiltedCloudRetryBlocked.cause }
         if let refusal = error as? WiltedCloudSpendRefusal {
             switch refusal.kind {
             case .windowCap, .rollingCap: return "Cloud spending limit reached"
@@ -236,6 +237,7 @@ extension WiltedMacModel {
     /// error message or path reaches the window record.
     nonisolated static func windowFailureReason(for error: any Error) -> String {
         if let refusal = error as? WiltedCloudSpendRefusal { return refusal.reason }
+        if let blocked = error as? WiltedCloudRetryBlocked { return blocked.reason }
         if error is WiltedCloudNotSetUp { return WiltedCloudNotSetUp.reason }
         if let prep = error as? PodcastPreparationError {
             switch prep {
@@ -405,12 +407,18 @@ extension WiltedMacModel {
     /// bounded by the 30-day limit only; the per-window limit needs a window.
     func admitCloudSpend(
         policy: PodcastPreparationPolicySnapshot, episode: WiltedMacEpisode, opening: Date?,
-        holdsJobLock: Bool = true, now: Date = Date()
+        holdsJobLock: Bool = true, pipeline: PodcastPreparationPipeline? = nil,
+        retryReconciler: WiltedCloudRetryReconciler? = nil, now: Date = Date()
     ) async throws -> WiltedCloudSpendReservation? {
         guard policy.transcriptionModel == .cloud else { return nil }
         guard !isClosingTemporaryState, !isQuitInProgress else { throw CancellationError() }
         guard policy.cloudTranscription != nil else { throw WiltedCloudNotSetUp() }
         guard holdsJobLock else { throw WiltedCloudJobBusy() }
+        // Under the lock and before any new reservation: settle what earlier jobs for this
+        // episode left (an unconfirmed submit, a still-open job, a paid result nobody saved).
+        try await reconcileBeforeCloudRetry(
+            policy: policy, episode: episode, pipeline: pipeline, reconciler: retryReconciler)
+        guard !isClosingTemporaryState, !isQuitInProgress else { throw CancellationError() }
         return try await WiltedCloudSpendAdmission.admit(
             directory: libraryURL.deletingLastPathComponent(), episodeID: episode.id, title: episode.title,
             windowOpening: opening, duration: episode.sourceDurationSeconds ?? episode.durationSeconds,
@@ -434,11 +442,11 @@ extension WiltedMacModel {
             let entries = try? await store.preparationJournal(
                 for: PodcastPreparationPipeline.requestID(for: itemID), attempt: attempt)
             let progress = entries?.map { (stage: $0.status.step ?? "", detail: $0.status.detail) }
-            // `cloud.submitted` rows carry the execution name and job request ID as fields.
+            // Cloud rows carry the job's request ID (and the execution name once submitted) as fields.
             let notes = (entries ?? []).compactMap { entry -> WiltedCloudJobNote? in
-                guard entry.status.executionName != nil else { return nil }
+                guard let step = entry.status.step, step.hasPrefix("cloud.") else { return nil }
                 return WiltedCloudJobNote.parse(
-                    stage: "cloud.submitted", detail: entry.status.detail,
+                    stage: step, detail: entry.status.detail,
                     executionName: entry.status.executionName, requestID: entry.status.requestID)
             }
             return await WiltedCloudSpendAdmission.conclude(

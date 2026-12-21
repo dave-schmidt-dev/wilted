@@ -22,7 +22,9 @@ extension WiltedMacModel {
         cloudNoteWrites.start {
             do {
                 try await WiltedCloudSpendLedger(directory: directory).noteJob(
-                    episodeID: episodeID, executionName: note.executionName, requestID: note.requestID)
+                    episodeID: episodeID, executionName: note.executionName, requestID: note.requestID,
+                    sourceHash: note.sourceHash, imageDigest: note.imageDigest,
+                    saved: note.saved, succeeded: note.succeeded)
             } catch {
                 WiltedCloudSpendLedger.logger.error("cloud spend note failed")
             }
@@ -68,7 +70,14 @@ extension WiltedMacModel {
             runner: runner ?? WiltedGcloudProcess.runner(), reservedBefore: Date(), liveEpisodeIDs: live,
             status: { Self.cloudReconcileLog.notice("\($0, privacy: .public)") }
         )
-        Task.detached(priority: .utility) { await reconciler.reconcile() }
+        Task.detached(priority: .utility) {
+            // The same lock every Cloud job holds, so a settlement never races a retry's reconcile
+            // or another process's job. A busy lock means a job is running: the pass waits for
+            // the next launch.
+            guard let lock = try? await WiltedCloudJobLock.acquire(directory: directory) else { return }
+            defer { lock.release() }
+            await reconciler.reconcile()
+        }
     }
 }
 #endif

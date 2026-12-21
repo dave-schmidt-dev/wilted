@@ -93,6 +93,20 @@ elif args[:3] == ["run", "jobs", "execute"]:
     fail("execute")
     request_id, sha, size, seconds = option("--args=").split(",")
     name = scenario["executionName"]
+    # The execution exists from here on, as in Cloud Run, whatever the reply to us turns out to be.
+    if scenario.get("executeReply") != "never-created":
+        registry = STATE / "executions.json"
+        listed = json.loads(registry.read_text()) if registry.exists() else []
+        listed.append({{"metadata": {{"name": name, "creationTimestamp": timestamp(1)}},
+            "spec": {{"template": {{"spec": {{"containers": [{{"args": option("--args=").split(","),
+                "env": [{{"name": "WILTED_REQUEST_ID", "value": option("--update-env-vars=WILTED_REQUEST_ID=")}}]}}]}}}}}}}})
+        (STATE / "executions.json").write_text(json.dumps(listed))
+    if scenario.get("executeReply") in ("lost", "never-created"):
+        sys.stderr.write("ERROR: connection reset while starting the execution\n")
+        sys.exit(1)
+    if scenario.get("executeReply") == "garbled":
+        print("not json")
+        sys.exit(0)
     (STATE / "polls").write_text("0")
     source = STATE / "bucket" / "in" / (request_id + ".raw")
     phases = scenario["phases"]
@@ -123,6 +137,13 @@ elif args[:4] == ["run", "jobs", "executions", "describe"]:
     (STATE / "polls").write_text(str(polls + 1))
     phases = scenario["phases"]
     print(json.dumps(execution(args[4], phases[min(polls, len(phases) - 1)])))
+elif args[:4] == ["run", "jobs", "executions", "list"]:
+    fail("executions-list")
+    if scenario.get("rawList") is not None:
+        print(scenario["rawList"])
+    else:
+        file = STATE / "executions.json"
+        print(json.dumps(scenario.get("listOverride") or (json.loads(file.read_text()) if file.exists() else [])))
 elif args[:4] == ["run", "jobs", "executions", "cancel"]:
     fail("cancel")
 elif args[:2] == ["storage", "cp"]:
@@ -134,6 +155,9 @@ elif args[:2] == ["storage", "cp"]:
         shutil.copyfile(source, target)
     else:
         fail("download")
+        if not bucket_path(source).exists():
+            sys.stderr.write("ERROR: The following URLs matched no objects or files:\n" + source + "\n")
+            sys.exit(1)
         shutil.copyfile(bucket_path(source), destination)
 elif args[:2] == ["storage", "rm"]:
     fail("delete")
