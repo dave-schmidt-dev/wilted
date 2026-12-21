@@ -13,6 +13,9 @@
 #
 # An existing sibling entry is used only when it already resolves to the main
 # checkout's sibling; anything else is reported, never replaced.
+#
+# A worktree also gets a copy-on-write clone of the main checkout's .build/cloud-server for
+# phase 0's cloud legs; with none there, it names `make prepare-cloud-runtime`.
 set -euo pipefail
 
 repo_root="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -46,6 +49,31 @@ for name in "${siblings[@]}"; do
     say "sibling $name: linked $link -> $target"
   fi
 done
+
+# Phase 0's cloud legs need the pinned wheels, model and sample under .build/cloud-server, which
+# only `make prepare-cloud-runtime` downloads. A worktree takes a copy-on-write clone of the main
+# checkout's set instead of downloading again. It must be a real directory: the cloud checks refuse
+# a symlink anywhere in that path.
+cloud_src="$main_root/.build/cloud-server"
+cloud_dst="$repo_root/.build/cloud-server"
+if [[ "$repo_root" == "$main_root" ]]; then
+  say "cloud assets: main checkout, kept in place"
+elif [[ -L "$cloud_dst" ]]; then
+  fail "$cloud_dst is a symlink, which the cloud checks refuse; move it aside and rerun"
+elif [[ -d "$cloud_dst" ]]; then
+  say "cloud assets: $cloud_dst already present"
+elif [[ -d "$cloud_src" && ! -L "$cloud_src" ]]; then
+  mkdir -p "$repo_root/.build"
+  partial="$cloud_dst.partial.$$"
+  if ! cp -Rc "$cloud_src" "$partial" 2>/dev/null; then
+    rm -rf "$partial"
+    cp -R "$cloud_src" "$partial" || { rm -rf "$partial"; fail "could not copy $cloud_src"; }
+  fi
+  mv "$partial" "$cloud_dst"
+  say "cloud assets: copied $cloud_src -> $cloud_dst"
+else
+  say "cloud assets: none in $main_root; phase 0's cloud legs need \`make prepare-cloud-runtime\` (downloads)"
+fi
 
 # An inherited value would sync a different venv than the one the gate and app use.
 export UV_PROJECT_ENVIRONMENT="$repo_root/Producer/Runtime/.venv"

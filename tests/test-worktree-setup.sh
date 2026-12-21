@@ -58,15 +58,39 @@ grep -qx "sync --locked --project $worktree/Producer/Runtime" "$UV_LOG" || fail 
 [[ ! -e "$fixture/elsewhere-venv" ]] || fail 'setup synced the inherited UV_PROJECT_ENVIRONMENT'
 grep -qx "env=$worktree/Producer/Runtime/.venv" "$UV_LOG" || fail "uv did not see the checkout venv: $(cat "$UV_LOG")"
 grep -q 'ready:' "$fixture/fresh.log" || fail 'fresh setup did not report ready'
+grep -q 'cloud assets: none in' "$fixture/fresh.log" || fail 'missing main cloud assets were not named'
+[[ ! -e "$worktree/.build/cloud-server" ]] || fail 'cloud assets appeared from nowhere'
 
 printf '%s\n' 'test.stage=idempotent-rerun' >&2
 run_setup "$worktree" "$fixture/rerun.log" || { cat "$fixture/rerun.log" >&2; fail 'rerun failed'; }
 grep -q 'already resolves' "$fixture/rerun.log" || fail 'rerun did not reuse the existing links'
 [[ "$(grep -c 'sync --locked' "$UV_LOG")" -eq 2 ]] || fail 'rerun did not resync the venv'
 
+printf '%s\n' 'test.stage=cloud-assets-copied' >&2
+mkdir -p "$main/.build/cloud-server/wheels" "$main/.build/cloud-server/model"
+printf 'wheel\n' >"$main/.build/cloud-server/wheels/pinned.whl"
+printf 'model\n' >"$main/.build/cloud-server/model/weights.bin"
+run_setup "$worktree" "$fixture/cloud.log" || { cat "$fixture/cloud.log" >&2; fail 'setup with main cloud assets failed'; }
+grep -q "cloud assets: copied $main/.build/cloud-server" "$fixture/cloud.log" || fail "copy not reported: $(cat "$fixture/cloud.log")"
+[[ -d "$worktree/.build/cloud-server" && ! -L "$worktree/.build/cloud-server" ]] || fail 'cloud assets are not a real directory'
+cmp -s "$main/.build/cloud-server/wheels/pinned.whl" "$worktree/.build/cloud-server/wheels/pinned.whl" || fail 'wheel not copied'
+cmp -s "$main/.build/cloud-server/model/weights.bin" "$worktree/.build/cloud-server/model/weights.bin" || fail 'model not copied'
+[[ -z "$(find "$worktree/.build" -maxdepth 1 -name 'cloud-server.partial.*')" ]] || fail 'a partial copy was left behind'
+run_setup "$worktree" "$fixture/cloud-rerun.log" || fail 'rerun with cloud assets failed'
+grep -q 'cloud assets: .* already present' "$fixture/cloud-rerun.log" || fail 'rerun did not keep the copied assets'
+
+printf '%s\n' 'test.stage=cloud-assets-symlink-refused' >&2
+rm -rf "$worktree/.build/cloud-server"
+ln -s "$main/.build/cloud-server" "$worktree/.build/cloud-server"
+if run_setup "$worktree" "$fixture/cloud-link.log"; then fail 'a symlinked cloud-server was accepted'; fi
+grep -q 'is a symlink' "$fixture/cloud-link.log" || fail "symlink not reported: $(cat "$fixture/cloud-link.log")"
+[[ -L "$worktree/.build/cloud-server" ]] || fail 'the symlink was replaced'
+rm "$worktree/.build/cloud-server"
+
 printf '%s\n' 'test.stage=main-checkout' >&2
 run_setup "$main" "$fixture/main.log" || { cat "$fixture/main.log" >&2; fail 'main checkout setup failed'; }
 grep -q 'main checkout, resolves in place' "$fixture/main.log" || fail 'main checkout was not recognised'
+grep -q 'cloud assets: main checkout, kept in place' "$fixture/main.log" || fail 'main checkout cloud assets were not left in place'
 [[ ! -e "$fixture/speech-stack" && ! -e "$fixture/apple_developer" ]] || fail 'main checkout setup linked above the projects root'
 
 printf '%s\n' 'test.stage=split-gpu-lock' >&2
