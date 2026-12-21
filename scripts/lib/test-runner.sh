@@ -2,6 +2,10 @@
 # Shared entry boundary for test and gate scripts.  The marker prevents the
 # helper's child shell from recursively supervising itself.
 
+# A TERMed bounded supervisor scans its tree, gives it up to 5 s to finish exit traps
+# (run-bounded TERM_GRACE_SECONDS), then scans again; each ps may take 5 s under load.
+# The reap ends as soon as the supervisor exits, so this bound costs nothing normally.
+WILTED_SUPERVISOR_REAP_SECONDS=60
 WILTED_ACTIVE_SUPERVISOR_PID=""
 WILTED_ACTIVE_LOGGER_PID=""
 WILTED_ACTIVE_LOGGER_OPEN=0
@@ -34,9 +38,9 @@ wilted_signal_supervisor_pid() {
 }
 
 wilted_reap_supervisor_pid() {
-  local pid="$1" timeout_seconds="${2:-5}" attempt attempts
+  local pid="$1" timeout_seconds="${2:-$WILTED_SUPERVISOR_REAP_SECONDS}" attempt attempts
   [[ -n "$pid" ]] || return 0
-  [[ "$timeout_seconds" =~ ^[1-9][0-9]*$ ]] || timeout_seconds=5
+  [[ "$timeout_seconds" =~ ^[1-9][0-9]*$ ]] || timeout_seconds="$WILTED_SUPERVISOR_REAP_SECONDS"
   attempts=$((timeout_seconds * 10))
   for ((attempt = 0; attempt < attempts; attempt += 1)); do
     if ! kill -0 "$pid" 2>/dev/null; then
@@ -54,13 +58,13 @@ wilted_reap_supervisor_pid() {
 
 wilted_stop_supervisor_pid() {
   wilted_signal_supervisor_pid "$1"
-  wilted_reap_supervisor_pid "$1" "${2:-5}"
+  wilted_reap_supervisor_pid "$1" "${2:-$WILTED_SUPERVISOR_REAP_SECONDS}"
 }
 
 wilted_stop_active_supervisor() {
   local pid="${WILTED_ACTIVE_SUPERVISOR_PID:-}"
   WILTED_ACTIVE_SUPERVISOR_PID=""
-  wilted_stop_supervisor_pid "$pid" "${1:-5}"
+  wilted_stop_supervisor_pid "$pid" "${1:-$WILTED_SUPERVISOR_REAP_SECONDS}"
 }
 
 wilted_stop_active_ui_lock() {

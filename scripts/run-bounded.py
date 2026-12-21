@@ -233,7 +233,7 @@ class OwnedTree:
         except (OSError, subprocess.SubprocessError) as error:
             emit(f"cleanup-inspection-failed: {error}")
             self.signal_known_groups(signal.SIGTERM)
-            time.sleep(grace_seconds)
+            wait_for_groups_gone(self.groups, term_grace_seconds)
             self.signal_known_groups(signal.SIGKILL)
             return False
 
@@ -312,6 +312,22 @@ def leader_start(pid: int, retry_slow: bool = True) -> str | None:
     return process.start if process else None
 
 
+def wait_for_groups_gone(groups: set[int], seconds: float) -> None:
+    """Without a process table, give TERMed groups up to ``seconds``; ends once none has a member."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        alive = False
+        for pgid in groups:
+            try:
+                os.killpg(pgid, 0)
+                alive = True
+            except (ProcessLookupError, PermissionError):
+                pass  # macOS answers EPERM for a group left with only an unreaped zombie.
+        if not alive:
+            return
+        time.sleep(POLL_SECONDS)
+
+
 def kill_unidentified_group(child: subprocess.Popen[object]) -> int:
     """Fail closed without waiting indefinitely when process identity is unavailable."""
     emit(f"process-inspection-unavailable pid={child.pid}")
@@ -319,7 +335,7 @@ def kill_unidentified_group(child: subprocess.Popen[object]) -> int:
         os.killpg(child.pid, signal.SIGTERM)
     except (ProcessLookupError, PermissionError):
         pass
-    time.sleep(GRACE_SECONDS)
+    wait_for_groups_gone({child.pid}, TERM_GRACE_SECONDS)
     try:
         os.killpg(child.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):

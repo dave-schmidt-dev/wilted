@@ -57,6 +57,30 @@ class SlowProcessScanTests(unittest.TestCase):
         ):
             stack.enter_context(patch)
 
+    def test_failed_inspection_still_lets_term_exit_trap_finish(self) -> None:
+        # Fail-closed cleanup has no process table, yet a Bash EXIT trap removing its temp
+        # root must still finish before SIGKILL; the wait ends once the group is gone.
+        marker = Path(self.temp.name) / "trap-finished"
+        command = f"trap 'sleep 1; echo done > {shlex.quote(str(marker))}; exit 143' TERM; sleep 60 & wait $!"
+        child = subprocess.Popen(["/bin/bash", "-c", command], start_new_session=True)
+        try:
+            time.sleep(0.5)
+            tree = self.module.OwnedTree(child.pid, "leader-start")
+            with (
+                mock.patch.object(self.module, "process_table", side_effect=OSError("inspection lost")),
+                mock.patch.object(self.module, "emit"),
+            ):
+                started = time.monotonic()
+                self.assertFalse(tree.cleanup())
+            self.assertEqual(marker.read_text().strip(), "done")
+            self.assertLess(time.monotonic() - started, self.module.TERM_GRACE_SECONDS + 30)
+        finally:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            child.wait(timeout=30)
+
     def test_group_exits_between_inspection_and_signal(self) -> None:
         module = self.module
         zombie = module.Process(4242, 1, "leader-start", "Z", 4242)
