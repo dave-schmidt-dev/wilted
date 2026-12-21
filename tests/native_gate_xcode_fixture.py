@@ -297,6 +297,33 @@ xcode_test_leg ios-unit-tests "$repo_root" WiltediOS "platform=iOS Simulator,id=
         return self.invoke('bash', str(self.root / 'scripts/lib/native-gate-simulator.sh'), 'run', str(self.root), UDID,
                            sys.executable, str(self.root / 'scripts/build-with-cache.py'), 'run', 'xcode', key,
                            '--', 'xcodebuild', 'test-without-building', env=env)
+    def managed_mac_leg(self, delay='0', status='0', extra_env=None, budget='2'):
+        parent=self.root / 'work';parent.mkdir(exist_ok=True)
+        project=self.root / 'generated' / (self.project_name + '.xcodeproj')
+        (project / 'xcshareddata/xcschemes').mkdir(parents=True,exist_ok=True)
+        (project / 'xcshareddata/xcschemes/WiltedMac.xcscheme').write_text('<Scheme><TestAction /></Scheme>')
+        script=self.root / 'mac-leg.sh'
+        script.write_text('''#!/bin/bash
+set -Eeuo pipefail
+repo_root="$1";tmp_root="$1";WILTED_TEMP_LEG_WORK="$1/work";build_with_cache="$1/scripts/build-with-cache.py"
+native_project="$repo_root/generated/{project_name}.xcodeproj"
+source "$1/scripts/lib/test-runner.sh"
+source "$1/scripts/lib/simctl_gate_lib.sh"
+source "$1/scripts/lib/mac-test-parent.sh"
+source "$1/tests/lib/gate-harness-stubs.sh"
+source "$1/scripts/lib/native-gate-xcode.sh"
+printf 'pid=%s\\nstarted=%s\\npath=%s\\n' "$$" "$(ps -o lstart= -p "$$")" "$1" >"$1/.wilted-temp-owned"
+trap '[[ ! -e "$repo_root/work/wilted-mac-test-from-host" ]] || exit 125; echo audit >>"$FAKE_EVENTS"; exit 143' TERM
+GATE_HARNESS_PROJECT_PATH="$native_project"
+xcode_test_timeout_seconds="${2:-2}"
+result=0
+xcode_test_leg macos-unit-tests "$repo_root" WiltedMac platform=macOS WiltedMacTests || result=$?
+[[ ! -e "$1/work/wilted-mac-test-from-host" ]] || exit 125
+echo audit >>"$FAKE_EVENTS"
+exit "$result"
+'''.replace('{project_name}', self.project_name))
+        return subprocess.Popen(['bash',str(script),str(self.root),budget],env=dict(self.env,FAKE_MANAGED_PARENT=str(parent),FAKE_TEST_DELAY=delay,FAKE_TEST_STATUS=status,**(extra_env or {})),text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+
     def run_testmanagerd_leg(self, pid='66575', report='', **extra):
         """Run the Mac unit leg against a fake host testmanagerd; the preflight leaves no scratch behind."""
         report_path = self.root / 'testmanagerd-report.txt'; report_path.write_text(report)
