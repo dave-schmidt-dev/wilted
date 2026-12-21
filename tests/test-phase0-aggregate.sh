@@ -390,4 +390,33 @@ for truncation in "trap 'cleanup_phase0_initialization; exit 129' HUP|during ini
     cat "$tmp_dir/truncated-${truncation##*|}/output.log" >&2; exit 1; }
 done
 
+# Legs run at most PHASE0_MAX_PARALLEL at once and every leg still runs and reports.
+cap_fixture="$tmp_dir/parallel-cap"
+mkdir -p "$cap_fixture/scripts" "$cap_fixture/tests" "$cap_fixture/scratch" "$cap_fixture/running"
+ln -s "$repo_root/scripts/lib" "$cap_fixture/scripts/lib"
+for helper in run-bounded.py check-temp-leaks.py; do ln -s "$repo_root/scripts/$helper" "$cap_fixture/scripts/$helper"; done
+cp "$phase0_script" "$cap_fixture/scripts/test-phase0.sh"
+: >"$cap_fixture/scripts/phase0-legs.list"
+for cap_leg in 1 2 3 4 5; do
+  printf 'cap-%s test-cap-%s.sh\n' "$cap_leg" "$cap_leg" >>"$cap_fixture/scripts/phase0-legs.list"
+  cat >"$cap_fixture/tests/test-cap-$cap_leg.sh" <<CAPLEG
+#!/usr/bin/env bash
+set -euo pipefail
+: >"$cap_fixture/running/\$\$"
+ls "$cap_fixture/running" | wc -l | tr -d ' ' >>"$cap_fixture/observed"
+sleep 0.6
+rm -f "$cap_fixture/running/\$\$"
+CAPLEG
+done
+set +e
+env TMPDIR="$cap_fixture/scratch" PHASE0_MAX_PARALLEL=2 bash "$cap_fixture/scripts/test-phase0.sh" >"$cap_fixture/output.log" 2>&1
+cap_status=$?
+set -e
+[[ "$cap_status" -eq 0 ]] || { cat "$cap_fixture/output.log" >&2; printf 'capped phase 0 failed status=%s\n' "$cap_status" >&2; exit 1; }
+grep -Fq 'phase0.parallel max=2 legs=5' "$cap_fixture/output.log" || { cat "$cap_fixture/output.log" >&2; exit 1; }
+grep -Fq 'phase0.passed count=5' "$cap_fixture/output.log" || { cat "$cap_fixture/output.log" >&2; exit 1; }
+[[ "$(wc -l <"$cap_fixture/observed" | tr -d ' ')" -eq 5 ]] || { printf 'capped phase 0 did not run every leg\n' >&2; exit 1; }
+cap_peak="$(sort -n "$cap_fixture/observed" | tail -1)"
+[[ "$cap_peak" -le 2 ]] || { printf 'phase 0 ran %s legs at once with PHASE0_MAX_PARALLEL=2\n' "$cap_peak" >&2; exit 1; }
+
 printf '%s\n' "phase0 aggregate meta-test passed (self-test count=${expected_count})"

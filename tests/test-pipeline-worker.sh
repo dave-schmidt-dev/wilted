@@ -20,6 +20,9 @@ suite="$repo_root/Producer/Workers/test_wilted_pipeline.py"
 source "$repo_root/scripts/lib/test-temp-state.sh"
 work_dir="$(mktemp -d "${TMPDIR:?TMPDIR must be set}/wilted-pipeline-worker.XXXXXX")"; wilted_temp_mark_owned "$work_dir"
 trap 'rm -rf "$work_dir"' EXIT
+# The suites' own temporary folders go inside this owned root. Left in the inherited TMPDIR they
+# carry no owner mark, so a gate running at the same time in another checkout counted them as its leaks.
+export TMPDIR="$work_dir"
 output_file="$work_dir/output.log"
 pipeline_python="${WILTED_PIPELINE_PYTHON:-$repo_root/Producer/Runtime/.venv/bin/python}"
 

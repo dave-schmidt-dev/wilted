@@ -1,9 +1,29 @@
 # shellcheck shell=bash
+# A Mac test host never receives the privacy consent for ~/Documents, ~/Desktop, ~/Downloads or
+# iCloud Drive, so its open() there blocks. When an assertion fails, XCTest symbolicates the call
+# stack and CoreSymbolication opens the debug map's object files (CSFileIsCoreFile -> fopen) in the
+# build cache under the checkout, which hung every failing hosted run for its whole budget while the
+# checkout lived in ~/Documents (HISTORY 2026-12-19). Refuse such a checkout before building.
+wilted_mac_host_path_preflight() {
+  local home="${WILTED_PROTECTED_HOME:-$HOME}" root protected
+  root="$(cd -P "${repo_root:?}" 2>/dev/null && pwd)" || return 0
+  for protected in Documents Desktop Downloads 'Library/Mobile Documents'; do
+    protected="$(cd -P "$home/$protected" 2>/dev/null && pwd)" || continue
+    case "$root/" in
+      "$protected"/*)
+        printf 'native.mac-host-path.error checkout %s is inside the privacy-protected folder %s; a Mac test host blocks reading its build objects, so a failing test would hang instead of reporting.\n' "$root" "$protected" >&2
+        printf 'native.mac-host-path.remedy Run hosted Mac tests from a checkout outside it, for example under ~/Developer/Projects.\n' >&2
+        return 1 ;;
+    esac
+  done
+}
+
 # A host testmanagerd blocked on an unanswered Automation Mode authentication prompt hangs every
 # Mac-hosted run until its budget ends (HISTORY 2026-10-12). Sample the user's daemon once and fail
 # at once on that stack. Absent (launchd starts it on demand), healthy or unsampleable daemons pass.
 # Simulator legs use the runtime's own testmanagerd, so only Mac destinations call this.
 wilted_testmanagerd_preflight() {
+  wilted_mac_host_path_preflight || return 1
   local pgrep_bin="${WILTED_TESTMANAGERD_PGREP:-pgrep}" sample_bin="${WILTED_TESTMANAGERD_SAMPLE:-/usr/bin/sample}"
   local pids="" pid scratch="" lookup_status=0 sample_status
   pids="$("$pgrep_bin" -U "$(id -u)" -fx /usr/libexec/testmanagerd)" || lookup_status=$?

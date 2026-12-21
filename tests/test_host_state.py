@@ -13,6 +13,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST_STATE = ROOT / "scripts" / "lib" / "host-state.py"
+# Hang guards only: the assertions carry each check's meaning. A 45 s bound on a
+# self-test gate run failed a loaded pre-push on 2026-12-19 without any defect.
+HANG_GUARD_SECONDS = 60
 ROOT_PID = 100
 
 
@@ -70,7 +73,7 @@ class HostStateTests(unittest.TestCase):
             capture_output=True,
             text=True,
             env=self.env,
-            timeout=8,
+            timeout=HANG_GUARD_SECONDS,
         )
 
     def test_reports_host_state_and_ignores_same_gate_xcodebuild(self) -> None:
@@ -120,7 +123,7 @@ class HostStateTests(unittest.TestCase):
         })
         result = subprocess.run(
             ["bash", str(ROOT / "scripts/test-gate.sh")], env=self.env,
-            text=True, capture_output=True, timeout=45, check=False,
+            text=True, capture_output=True, timeout=HANG_GUARD_SECONDS * 6, check=False,
         )
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertEqual(result.stderr.count("native.host-state "), 1)

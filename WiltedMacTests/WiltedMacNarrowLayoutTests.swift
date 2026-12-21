@@ -451,11 +451,16 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
 
     private let page = URL(string: "https://example.test/show/episode-1")!
 
+    /// A fixed date, so the rendered bar is the same image every day. `Date()` made Vision's split of
+    /// the readout change with the calendar; 2026-12-21 is a date whose render splits it with an overlap.
+    private static let fixedReleaseDate = Date(timeIntervalSince1970: 1_797_854_400)
+
     private func playingModel(link: URL?, navigation: WiltedMacNavigation = .larder) -> WiltedMacModel {
         let model = WiltedMacModel(arguments: [], preferences: WiltedMacTestPreferences.ephemeral())
         let episode = WiltedMacEpisode(
             id: "narrow-episode", title: "An episode with a rather long title that keeps going", feedTitle: "A show",
-            summary: "", artworkURL: nil, releasedAt: Date(), durationSeconds: 1_800, playbackSeconds: 60,
+            summary: "", artworkURL: nil, releasedAt: Self.fixedReleaseDate, durationSeconds: 1_800,
+            playbackSeconds: 60,
             downloadState: .completed, preparationState: .prepared(summary: "Ready"),
             feedURL: URL(string: "https://example.test/show.xml"), episodeLink: link)
         model.installPlaybackStateForTesting(episode: episode, isPlaying: false, position: 60, duration: 1_800)
@@ -520,18 +525,7 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
         let boxes = (request.results ?? []).compactMap { observation in
             observation.topCandidates(1).first.map { (text: $0.string, rect: observation.boundingBox) }
         }
-        // Vision sometimes separates the elapsed and total times. Read neighboring boxes
-        // left to right only when they share a baseline and are less than a text height apart.
-        return boxes.map { left in
-            guard left.text.hasSuffix(" of") else { return (left.text, 1 - left.rect.maxY) }
-            let height = left.rect.height * size.height
-            let neighbor = boxes.filter {
-                let gap = ($0.rect.minX - left.rect.maxX) * size.width
-                return gap >= 0 && gap < height && abs($0.rect.midY - left.rect.midY) * size.height < height / 3
-            }.min { $0.rect.minX < $1.rect.minX }
-            let text = left.text + (neighbor.map { " " + $0.text } ?? "")
-            return (text, 1 - left.rect.maxY)
-        }.sorted { $0.1 < $1.1 }
+        return WiltedMacPlayerOCRLines.lines(boxes, size: size)
     }
 
     private func playerViewportWidth(
