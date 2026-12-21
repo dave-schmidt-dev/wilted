@@ -185,6 +185,42 @@ extension PodcastPreparationPipelineTests {
         #"{"breaks":[]}"#
     }
 
+    /// Runs the full labelled transcript → label → cut path with one accepted
+    /// break and returns the prepared result for the given left-in audit.
+    private func labelledCutResult(
+        leftIn: [[String: Any]] = [],
+        rejectedExtra: Bool = false
+    ) async throws -> PodcastPreparationResult {
+        let fixture = try await Fixture()
+        let (defaults, defaultsName) = makeDefaults()
+        let sender = LabellerSenderStub(outcomes: [
+            .respond(LabellerResponse(text: mustCutReply(rejectedExtra: rejectedExtra), usage: LabellerUsage()))
+        ])
+        defer {
+            fixture.remove()
+            defaults.removePersistentDomain(forName: defaultsName)
+        }
+        try await saveFeed(in: fixture.store)
+        let cue = try writeCueFile(to: fixture.workDirectory)
+        // JSON-shaped fixture values; the worker closure only reads them.
+        nonisolated(unsafe) let leftInAudit = leftIn
+        let worker = LabelledStageWorker { request, _ in
+            if request["adStage"] as? String == "transcript" {
+                return ([
+                    "ok": true, "adStage": "transcript", "timing": "aligned",
+                    "durationSeconds": 12, "labellerCuesPath": cue.path, "labellerCuesDigest": cue.digest,
+                ], nil)
+            }
+            return (
+                Self.cutResponse(audioPath: request["outputPath"] as? String ?? "", leftIn: leftInAudit),
+                Fixture.cuttingAudio
+            )
+        }
+        let labelling = configureLabelling(defaults: defaults, sender: sender)
+        return try await labelledPipeline(fixture, runner: worker, labelling: labelling)
+            .prepare(episodeID: fixture.episodeID)
+    }
+
     // MARK: Cases
 
     @Test func labelledCutRunsTranscriptLabelAndCutThenCommits() async throws {
@@ -318,6 +354,43 @@ extension PodcastPreparationPipelineTests {
         #expect(leftInStages.count == 2)
         #expect(leftInStages.contains(where: { $0.detail.contains("acceptable-cut") }))
         #expect(leftInStages.contains(where: { $0.detail.contains("malformed") }))
+    }
+
+    @Test func labelledHousePromotionDisabledLeftInDoesNotWarn() async throws {
+        let result = try await labelledCutResult(leftIn: [[
+            "startSeconds": 0.0, "endSeconds": 1.0, "kind": "house-promo", "label": "must-cut",
+            "advertisers": ["Fizzbolt"], "reason": "house-promotion-disabled",
+        ]])
+        #expect(result.adRemovalOutcome == "cut")
+        #expect(!result.adsMayRemain)
+        #expect(!result.summary.contains("Some ads may remain"))
+    }
+
+    @Test func labelledAcceptableCutLeftInDoesNotWarn() async throws {
+        let result = try await labelledCutResult(leftIn: [[
+            "startSeconds": 0.0, "endSeconds": 1.0, "kind": "sponsor", "label": "acceptable-cut",
+            "advertisers": ["Skip"], "reason": "acceptable-cut",
+        ]])
+        #expect(result.adRemovalOutcome == "cut")
+        #expect(!result.adsMayRemain)
+        #expect(!result.summary.contains("Some ads may remain"))
+    }
+
+    @Test func labelledMalformedLeftInStillWarns() async throws {
+        let result = try await labelledCutResult(leftIn: [[
+            "startSeconds": 0.0, "endSeconds": 1.0, "kind": "sponsor", "label": "must-cut",
+            "advertisers": ["Skip"], "reason": "malformed",
+        ]])
+        #expect(result.adRemovalOutcome == "cut")
+        #expect(result.adsMayRemain)
+        #expect(result.summary.contains("Some ads may remain"))
+    }
+
+    @Test func labelledRejectedBreakStillWarns() async throws {
+        let result = try await labelledCutResult(rejectedExtra: true)
+        #expect(result.adRemovalOutcome == "cut")
+        #expect(result.adsMayRemain)
+        #expect(result.summary.contains("Some ads may remain"))
     }
 
     /// A cue file that repeats an ID is a worker fault; reporting left-in breaks must not trap on it.

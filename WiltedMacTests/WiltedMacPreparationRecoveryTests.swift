@@ -542,6 +542,65 @@ final class WiltedMacPreparationRecoveryTests: XCTestCase {
         XCTAssertTrue(model.deferredAutomaticPreparations.isEmpty)
     }
 
+    func testBootstrapKeepsMismatchedSequenceDeferralInPreferencesAndRemovesMatchingOne() async throws {
+        let hour = Calendar.current.component(.hour, from: Date())
+        let window = try XCTUnwrap(WiltedAutomationOffPeakWindow(
+            start: try XCTUnwrap(WiltedAutomationLocalTime(hour: (hour + 2) % 24, minute: 0)),
+            end: try XCTUnwrap(WiltedAutomationLocalTime(hour: (hour + 3) % 24, minute: 0))
+        ))
+        let policy = WiltedAutomationProcessingPolicy.offPeak(window)
+        let savedSnapshot = PodcastPreparationPolicySnapshot(
+            transcriptPolicy: .noLocalSTT, removeAds: false
+        )
+        let (model, store, ids) = try await fixture([
+            Job(name: "mismatched", sequence: 10, snapshot: nil),
+            Job(name: "matching", sequence: 20, snapshot: nil),
+        ], deferrals: { ids in
+            [
+                WiltedMacModel.DeferredAutomaticPreparation(
+                    episodeID: ids["mismatched"]!, processingPolicy: policy,
+                    policySnapshot: savedSnapshot, requestSequence: 9
+                ),
+                WiltedMacModel.DeferredAutomaticPreparation(
+                    episodeID: ids["matching"]!, processingPolicy: policy,
+                    policySnapshot: savedSnapshot, requestSequence: 20
+                ),
+            ]
+        })
+        let mismatchedID = try XCTUnwrap(ids["mismatched"])
+        let matchingID = try XCTUnwrap(ids["matching"])
+
+        let remaining = WiltedMacModel.loadDeferredAutomaticPreparations(from: model.preferences)
+        XCTAssertEqual(remaining, [
+            WiltedMacModel.DeferredAutomaticPreparation(
+                episodeID: mismatchedID, processingPolicy: policy,
+                policySnapshot: savedSnapshot, requestSequence: 9
+            )
+        ], "a preference deferral skipped on sequence mismatch stays in preferences while a matching one is removed")
+
+        let mismatchedTicket = try await store.workTicket(kind: .podcastPreparation, subjectID: mismatchedID)
+        XCTAssertEqual(mismatchedTicket?.requestSequence, 10)
+        XCTAssertNil(mismatchedTicket?.policySnapshot)
+        XCTAssertNil(mismatchedTicket?.processingPolicy)
+
+        let matchingTicket = try await store.workTicket(kind: .podcastPreparation, subjectID: matchingID)
+        XCTAssertEqual(matchingTicket?.requestSequence, 20)
+        XCTAssertEqual(
+            try JSONDecoder().decode(PodcastPreparationPolicySnapshot.self, from: XCTUnwrap(matchingTicket?.policySnapshot)),
+            savedSnapshot
+        )
+        XCTAssertEqual(
+            try JSONDecoder().decode(WiltedAutomationProcessingPolicy.self, from: XCTUnwrap(matchingTicket?.processingPolicy)),
+            policy
+        )
+        XCTAssertGreaterThan(
+            try XCTUnwrap(matchingTicket?.updatedAt),
+            try XCTUnwrap(mismatchedTicket?.updatedAt)
+        )
+        XCTAssertTrue(model.isDeferredForOffPeak(matchingID))
+        XCTAssertFalse(model.isDeferredForOffPeak(mismatchedID))
+    }
+
     private func recordResetMarker(for id: String, in store: LocalLibraryStore, at timestamp: Timestamp) async throws {
         let requestID = LocalLibraryStore.resetPreparationRequestPrefix + id
         let status = try PreparationStatus(stage: .preparing, detail: "Will be prepared again.",

@@ -302,11 +302,18 @@ extension WiltedMacModel {
                         && ["daily-cap", "command-line-tool-unavailable"].contains(evidence.fields["kind"] ?? ""))
                 }
             let outcome = skipped ? "disabled" : recordedOutcome
-            let leftIn = run.entries.contains {
-                $0.status.evidence?.kind == "advertisement-left-in"
+            let leftInReasons = leftInEvidenceReasons(of: run)
+            let adsMayRemain: Bool
+            if leftInReasons.isEmpty {
+                // Runs without left-in evidence keep the stored flag path.
+                adsMayRemain = worker["adsMayRemain"].map { $0 == "true" }
+                    ?? (outcome == "uncertain")
+            } else {
+                // Older builds stored true for policy left-ins (an optional cut
+                // or a show promotion kept by choice), so recompute from reasons.
+                adsMayRemain = outcome == "uncertain"
+                    || leftInReasons.contains { !leftInPolicyReasons.contains($0) }
             }
-            let adsMayRemain = worker["adsMayRemain"].map { $0 == "true" }
-                ?? (outcome == "uncertain" || leftIn)
             let label = PodcastPreparationResult.adCheckLabel(outcome: outcome, adsMayRemain: adsMayRemain)
             var parts = [PodcastPreparationResult.readyLabel, label]
             if let warning = worker["warning"], outcome == "disabled" || outcome == "uncertain" {
@@ -324,19 +331,24 @@ extension WiltedMacModel {
                     parts.append(PodcastPreparationResult.removedSummary(advertisements: removedCount, secondsRemoved: seconds))
                 }
             }
+            if !adsMayRemain, leftInReasons.contains("house-promotion-disabled") {
+                parts.append("Show's own promotion kept")
+            }
             let sourceTiming = worker["timing"].flatMap(TranscriptTiming.init(rawValue:))
             parts.append(PodcastPreparationResult.transcriptStep(
                 timing ?? .none, hasText: hasText, sourceTiming: sourceTiming))
             return parts.joined(separator: " · ")
         }
         if let kinds = removalKindSummary(of: run) {
-            let leftIn = run.entries.contains {
-                $0.status.evidence?.kind == "advertisement-left-in"
-            }
+            let leftInReasons = leftInEvidenceReasons(of: run)
+            let adsMayRemain = leftInReasons.contains { !leftInPolicyReasons.contains($0) }
             var parts = [PodcastPreparationResult.readyLabel,
-                         leftIn ? "Some ads may remain" : "Ads removed"]
-            if leftIn { parts.append("Ads removed") }
+                         adsMayRemain ? "Some ads may remain" : "Ads removed"]
+            if adsMayRemain { parts.append("Ads removed") }
             parts.append(kinds.hasSuffix(" removed") ? String(kinds.dropLast(" removed".count)) : kinds)
+            if !adsMayRemain, leftInReasons.contains("house-promotion-disabled") {
+                parts.append("Show's own promotion kept")
+            }
             parts.append(PodcastPreparationResult.transcriptStep(timing ?? .none, hasText: hasText))
             return parts.joined(separator: " · ")
         }
@@ -350,6 +362,23 @@ extension WiltedMacModel {
         let detail = count > 0 ? " · \(PodcastPreparationResult.removedSummary(advertisements: count, secondsRemoved: 0))" : ""
         return "\(PodcastPreparationResult.readyLabel) · \(label)\(detail) · \(PodcastPreparationResult.transcriptStep(timing ?? .none, hasText: hasText))"
     }
+
+    /// Left-in reasons journalled for a run, in entry order. Empty when the
+    /// run has no `advertisement-left-in` entries, so callers fall back to
+    /// the stored ad-removal flag from before reasons were journalled.
+    private nonisolated static func leftInEvidenceReasons(of run: PreparationRunSummary) -> [String] {
+        run.entries.compactMap { entry -> String? in
+            guard let evidence = entry.status.evidence, evidence.kind == "advertisement-left-in" else {
+                return nil
+            }
+            return evidence.fields["reason"] ?? ""
+        }
+    }
+
+    /// Policy left-ins never mean ads may remain in an episode.
+    private nonisolated static let leftInPolicyReasons: Set<String> = [
+        "acceptable-cut", "house-promotion-disabled",
+    ]
 
     private nonisolated static func normalizedRecordedSummary(
         _ detail: String, timing: TranscriptTiming?, hasText: Bool?

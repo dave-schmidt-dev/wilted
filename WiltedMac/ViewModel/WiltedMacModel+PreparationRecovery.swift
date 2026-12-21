@@ -115,6 +115,7 @@ extension WiltedMacModel {
             if !reconciliation.errors.contains(where: { $0.step == .importingDeferrals }) {
                 let remaining = Self.loadDeferredAutomaticPreparations(from: preferences).filter {
                     !savedDeferrals.contains($0)
+                        || reconciliation.skippedDeferralSubjectIDs.contains($0.episodeID)
                 }
                 Self.persistDeferredAutomaticPreparations(remaining, to: preferences)
             }

@@ -28,6 +28,16 @@ enum MorningReportSchedule {
         let elapsed = now.timeIntervalSince(scheduled)
         return elapsed >= 0 && elapsed <= missedRunWindow && lastRunDay != dayKey(now, calendar: calendar)
     }
+
+    /// A scheduled day is still inside its two-hour missed-run window.
+    static func isWithinRunWindow(
+        now: Date, scheduledDay: String, time: WiltedAutomationLocalTime, calendar: Calendar
+    ) -> Bool {
+        guard dayKey(now, calendar: calendar) == scheduledDay,
+              let scheduled = scheduledDate(on: now, at: time, calendar: calendar) else { return false }
+        let elapsed = now.timeIntervalSince(scheduled)
+        return elapsed >= 0 && elapsed <= missedRunWindow
+    }
 }
 
 /// What the Mac activity area and Settings show about the report.
@@ -71,16 +81,23 @@ enum WiltedMorningReportState: Equatable, Sendable {
 @MainActor
 @Observable
 final class WiltedMorningReportController {
-    typealias SyntheticBuilder = @MainActor (_ now: Date, _ coordinates: WiltedCoordinates?) async -> MorningReportOutcome
+    typealias SyntheticBuilder = @MainActor (_ now: Date, _ coordinates: WiltedCoordinates?) async throws -> MorningReportOutcome
 
     static let lastRunPreferenceKey = "wilted.morningReport.lastRunDay"
+    static let defaultRetryDelay: TimeInterval = 5 * 60
     private(set) var state: WiltedMorningReportState = .idle
     @ObservationIgnored private weak var model: WiltedMacModel?
     @ObservationIgnored private var running = false
     @ObservationIgnored var syntheticBuilder: SyntheticBuilder?
+    /// The one scheduled retry waits this long; tests may shorten it or replace the sleep.
+    @ObservationIgnored var retryDelay: TimeInterval = WiltedMorningReportController.defaultRetryDelay
+    @ObservationIgnored var retrySleep: @MainActor (TimeInterval) async throws -> Void = {
+        try await Task.sleep(for: .seconds($0))
+    }
     @ObservationIgnored private let locationOverride: WiltedLocationProvider?
     @ObservationIgnored private let now: @MainActor () -> Date
     @ObservationIgnored private let logger = Logger(subsystem: "com.zerodelta.wilted.mac", category: "MorningReport")
+    @ObservationIgnored private let narrationLogger = Logger(subsystem: "com.zerodelta.wilted.mac", category: "Narration")
 
     init(model: WiltedMacModel, location: WiltedLocationProvider? = nil,
          now: @escaping @MainActor () -> Date = { Date() }) {
@@ -211,42 +228,88 @@ final class WiltedMorningReportController {
             return
         }
         running = true
-        defer { running = false }
+        var ownsRunning = true
+        defer { if ownsRunning { running = false } }
+        guard let outcome = await scheduledBuildOutcome(
+            start: start, scheduledDay: scheduledDay, session: session) else { return }
+        await finishAndApply(outcome, start: start, model: model, session: session)
+        guard Self.isTransientFailure(outcome) else { return }
+
+        let delay = max(0, retryDelay)
+        guard canRetry(at: now().addingTimeInterval(delay), scheduledDay: scheduledDay,
+                       model: model, session: session) else { return }
+        // A manual Build now stays immediate while the scheduled retry waits.
+        running = false
+        ownsRunning = false
+        do {
+            try await retrySleep(delay)
+        } catch {
+            return
+        }
+        guard !running else { return }
+        if case .published = state { return }
+        running = true
+        ownsRunning = true
+        guard canRetry(at: now(), scheduledDay: scheduledDay, model: model, session: session),
+              session?.stopRequested(for: start.id) != true else { return }
+        if let session {
+            do {
+                try session.begin(start)
+            } catch {
+                return
+            }
+        }
+        narrationLogger.notice("scheduled morning report failed; retrying once")
+        guard let retried = await scheduledBuildOutcome(
+            start: start, scheduledDay: scheduledDay, session: session) else { return }
+        await finishAndApply(retried, start: start, model: model, session: session)
+    }
+
+    /// Runs one scheduled attempt's checks and build; nil means it already handled an exit.
+    private func scheduledBuildOutcome(start: WiltedBackgroundHistory.Event, scheduledDay: String,
+                                       session: WiltedBackgroundSession?) async -> MorningReportOutcome? {
+        guard let model, model.store != nil else {
+            try? finish(start, outcome: .skipped, reason: .unavailable, session: session)
+            state = .notPublished(reason: "No report built: the library is not open.")
+            return nil
+        }
         state = .building(fraction: 0, detail: "Waiting for an authorized location fix")
         session?.progress("Building report", for: start.id)
-        if stopIfRequested(start, session: session) { return }
+        if stopIfRequested(start, session: session) { return nil }
         let coordinates = await reportLocation(for: model).reportCoordinates()
 
         let checkedAt = now()
-        let calendar = Calendar.current
-        guard MorningReportSchedule.dayKey(checkedAt, calendar: calendar) == scheduledDay,
-              let scheduled = MorningReportSchedule.scheduledDate(
-                on: checkedAt, at: model.automationSettings.reportTime, calendar: calendar),
-              (0...MorningReportSchedule.missedRunWindow).contains(checkedAt.timeIntervalSince(scheduled)) else {
+        guard MorningReportSchedule.isWithinRunWindow(
+            now: checkedAt, scheduledDay: scheduledDay,
+            time: model.automationSettings.reportTime, calendar: .current) else {
             try? finish(start, outcome: .skipped, reason: .expired, session: session)
             state = .notPublished(reason: "No report built: the two-hour report window has passed.")
-            return
+            return nil
         }
         guard model.automationSettings.reportEnabled else {
             try? finish(start, outcome: .skipped, reason: .disabled, session: session)
             state = .notPublished(reason: "No report built: the daily report is turned off.")
-            return
+            return nil
         }
         if let session {
             guard session.isEnabled() else {
                 try? finish(start, outcome: .skipped, reason: .serviceUnavailable, session: session)
                 state = .notPublished(reason: "No report built: after-quit reporting is unavailable.")
-                return
+                return nil
             }
-            if stopIfRequested(start, session: session) { return }
+            if stopIfRequested(start, session: session) { return nil }
         }
         guard model.store != nil else {
             try? finish(start, outcome: .skipped, reason: .unavailable, session: session)
             state = .notPublished(reason: "No report built: the library is not open.")
-            return
+            return nil
         }
-        let outcome = await buildOutcome(now: start.startedAt, coordinates: coordinates,
-                                         session: session, id: start.id)
+        return await buildOutcome(now: start.startedAt, coordinates: coordinates,
+                                  session: session, id: start.id)
+    }
+
+    private func finishAndApply(_ outcome: MorningReportOutcome, start: WiltedBackgroundHistory.Event,
+                                model: WiltedMacModel, session: WiltedBackgroundSession?) async {
         var (terminalOutcome, reason) = Self.historyResult(for: outcome)
         if reason == .cancelled, let session, !session.isEnabled() {
             terminalOutcome = .skipped
@@ -256,6 +319,17 @@ final class WiltedMorningReportController {
         await apply(outcome, at: start.startedAt, model: model, reload: session == nil)
     }
 
+    private func canRetry(at date: Date, scheduledDay: String, model: WiltedMacModel,
+                          session: WiltedBackgroundSession?) -> Bool {
+        guard !model.isClosingTemporaryState, model.store != nil,
+              model.automationSettings.reportEnabled,
+              MorningReportSchedule.isWithinRunWindow(
+                now: date, scheduledDay: scheduledDay,
+                time: model.automationSettings.reportTime, calendar: .current) else { return false }
+        if let session, !session.isEnabled() { return false }
+        return true
+    }
+
     private func buildOutcome(now: Date, coordinates: WiltedCoordinates?,
                               session: WiltedBackgroundSession?, id: UUID?) async -> MorningReportOutcome {
         guard let model, let store = model.store else {
@@ -263,7 +337,11 @@ final class WiltedMorningReportController {
         }
         if let syntheticBuilder {
             return await buildWithStopMonitoring(session: session, id: id) {
-                await syntheticBuilder(now, coordinates)
+                do {
+                    return try await syntheticBuilder(now, coordinates)
+                } catch {
+                    return Self.outcome(for: error)
+                }
             }
         }
         let settings = model.automationSettings
@@ -374,6 +452,35 @@ final class WiltedMorningReportController {
         WiltedBackgroundHistory.Event(
             id: event.id, kind: .report, title: event.title, startedAt: event.startedAt,
             finishedAt: date, outcome: outcome, reason: reason, afterQuit: event.afterQuit)
+    }
+
+    private static let transientFailureReasons: Set<String> = [
+        "No report published: this Mac is offline.",
+        "No report published: the connection timed out.",
+        "No report published: the speech engine is not available.",
+        "No report published: something went wrong while building it. Try Build now.",
+        "No report built: the speech engine returned invalid audio.",
+        "No report built: the forecast could not be fetched, and no headline feeds are set up.",
+    ]
+
+    /// A scheduled failure a later attempt may clear: speech synthesis, network or an unexpected error.
+    private static func isTransientFailure(_ outcome: MorningReportOutcome) -> Bool {
+        guard case let .skipped(reason) = outcome else { return false }
+        return transientFailureReasons.contains(reason)
+    }
+
+    private static func outcome(for error: Error) -> MorningReportOutcome {
+        if error is CancellationError { return .skipped(reason: "The report was cancelled.") }
+        if let narration = error as? ArticleNarrationError, narration == .cancelled {
+            return .skipped(reason: "The report was cancelled.")
+        }
+        let reason = switch ReportFailureCause.of(error) {
+        case .offline: "No report published: this Mac is offline."
+        case .timedOut: "No report published: the connection timed out."
+        case .speechUnavailable: "No report published: the speech engine is not available."
+        case .other: "No report published: something went wrong while building it. Try Build now."
+        }
+        return .skipped(reason: reason)
     }
 
     private static func historyResult(

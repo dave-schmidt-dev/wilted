@@ -197,6 +197,7 @@ public struct WorkTicketImportedDeferral: Sendable {
 /// see the counts without re-deriving them from a full `workTickets()` diff.
 public struct WorkTicketReconciliation: Equatable, Sendable {
     public let importedDeferralCount: Int
+    public let skippedDeferralSubjectIDs: Set<String>
     public let adoptedDownloadCount: Int
     public let closedRunCount: Int
     public let collapsedDuplicateCount: Int
@@ -206,9 +207,11 @@ public struct WorkTicketReconciliation: Equatable, Sendable {
     public init(
         importedDeferralCount: Int, adoptedDownloadCount: Int, closedRunCount: Int,
         collapsedDuplicateCount: Int = 0, prunedCount: Int,
+        skippedDeferralSubjectIDs: Set<String> = [],
         errors: [LocalLibraryStore.WorkTicketReconciliationError] = []
     ) {
         self.importedDeferralCount = importedDeferralCount
+        self.skippedDeferralSubjectIDs = skippedDeferralSubjectIDs
         self.adoptedDownloadCount = adoptedDownloadCount
         self.closedRunCount = closedRunCount
         self.collapsedDuplicateCount = collapsedDuplicateCount

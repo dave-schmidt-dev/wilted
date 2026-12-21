@@ -225,6 +225,7 @@ final class WiltedBackgroundReportTests: XCTestCase {
     func testFailedScheduledBuildIsClaimedAndRecordedOnce() async throws {
         let now = Date()
         let model = try reportModel("report-failed-day", now: now)
+        model.morningReport.retryDelay = 0
         var builds = 0
         model.morningReport.syntheticBuilder = { _, _ in
             builds += 1
@@ -234,7 +235,10 @@ final class WiltedBackgroundReportTests: XCTestCase {
         await model.morningReport.runScheduledReport(session: nil, now: now)
         await model.morningReport.runScheduledReport(session: nil, now: now)
 
-        XCTAssertEqual(builds, 1)
+        XCTAssertEqual(builds, 2, "a transient failure retries once and does not try a third time")
+        guard case .notPublished = model.morningReport.state else {
+            return XCTFail("two failures publish nothing, got \(model.morningReport.state)")
+        }
         guard let event = try WiltedBackgroundHistory(
             directory: model.libraryURL.deletingLastPathComponent()).load().first(where: { $0.kind == .report }) else {
             return XCTFail("the failed automatic report should remain in history")
@@ -242,6 +246,63 @@ final class WiltedBackgroundReportTests: XCTestCase {
         XCTAssertEqual(event.outcome, .failed)
         XCTAssertEqual(event.reason, .processingFailed)
         XCTAssertFalse(event.afterQuit)
+    }
+
+    func testScheduledReportRetriesSynthesisFailureOnceAndPublishesOneReport() async throws {
+        let now = Date()
+        let model = try reportModel("report-retry-synthesis", now: now)
+        let controller = WiltedMorningReportController(model: model, now: { now })
+        controller.retryDelay = 0
+        var builds = 0
+        var published = 0
+        controller.syntheticBuilder = { _, _ in
+            builds += 1
+            if builds == 1 { throw ArticleNarrationError.synthesisFailed }
+            published += 1
+            return .published(itemID: try! ItemID(rawValue: "retried-report"), title: "Retried report",
+                              durationSeconds: 20, headlineCount: 1, retired: [])
+        }
+
+        await controller.runScheduledReport(session: nil, now: now)
+
+        XCTAssertEqual(builds, 2)
+        XCTAssertEqual(published, 1, "the retry publishes one report for the day")
+        XCTAssertEqual(controller.state, .published(title: "Retried report", at: now))
+        let directory = model.libraryURL.deletingLastPathComponent()
+        let events = try WiltedBackgroundHistory(directory: directory).load().filter { $0.kind == .report }
+        XCTAssertEqual(events.count, 1)
+        XCTAssertEqual(try XCTUnwrap(events.first).outcome, .completed)
+        let day = MorningReportSchedule.dayKey(now, calendar: .current)
+        XCTAssertEqual(try WiltedBackgroundReportClaims(directory: directory).claimedDay(), day)
+        XCTAssertEqual(model.preferences.string(forKey: WiltedMorningReportController.lastRunPreferenceKey), day)
+    }
+
+    func testRetryThatWouldStartAfterTheMissedRunWindowIsNotAttempted() async throws {
+        let calendar = Calendar.current
+        let scheduled = calendar.startOfDay(for: Date())
+        let dueAt = scheduled.addingTimeInterval(60)
+        let expiredAt = scheduled.addingTimeInterval(MorningReportSchedule.missedRunWindow + 60)
+        let model = try reportModel("report-retry-window", now: dueAt)
+        model.updateAutomationSettings { settings in
+            settings.updatingReports { $0.reportTime = WiltedAutomationLocalTime(hour: 0, minute: 0)! }
+        }
+        var clock = dueAt
+        let controller = WiltedMorningReportController(model: model, now: { clock })
+        controller.retrySleep = { _ in clock = expiredAt }
+        var builds = 0
+        let failure = "No report published: the speech engine is not available."
+        controller.syntheticBuilder = { _, _ in
+            builds += 1
+            return .skipped(reason: failure)
+        }
+
+        await controller.runScheduledReport(session: nil, now: dueAt)
+
+        XCTAssertEqual(builds, 1)
+        XCTAssertEqual(controller.state, .notPublished(reason: failure))
+        let events = try WiltedBackgroundHistory(
+            directory: model.libraryURL.deletingLastPathComponent()).load().filter { $0.kind == .report }
+        XCTAssertEqual(events.map(\.outcome), [.failed])
     }
 
     func testBackgroundReportSkipsAndRecordsWhenRegistrationIsLost() async throws {

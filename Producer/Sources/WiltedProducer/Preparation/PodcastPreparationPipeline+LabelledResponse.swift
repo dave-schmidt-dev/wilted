@@ -23,6 +23,12 @@ extension PodcastPreparationPipeline {
         "acceptable-cut", "house-promotion-disabled", "out-of-range", "malformed", "total-share-ceiling",
     ]
 
+    /// Left-in reasons that are a policy choice, not unknown ad content:
+    /// an optional cut or a show promotion the per-show switch keeps.
+    static let labelledPolicyLeftInReasons: Set<String> = [
+        "acceptable-cut", "house-promotion-disabled",
+    ]
+
     static func decodeTranscriptStage(_ data: Data) throws -> TranscriptStagePayload {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw PodcastPreparationError.malformedWorkerResponse("result was not a JSON object")

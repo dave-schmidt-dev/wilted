@@ -519,10 +519,10 @@ extension WiltedMacModelTests {
                 id: "\(requestID)|ads.left-in.1#\(attempts)",
                 itemID: itemID, requestID: requestID,
                 status: try PreparationStatus(
-                    stage: .assembling, detail: "0:10–0:20 · left in · acceptable-cut", fraction: 0.8,
+                    stage: .assembling, detail: "0:10–0:20 · left in · out-of-range", fraction: 0.8,
                     cancellable: true, emittedAt: Timestamp(origin.addingTimeInterval(Double(emitted))),
                     evidence: try PreparationEvidence(kind: "advertisement-left-in", fields: [
-                        "ordinal": "1", "reason": "acceptable-cut"
+                        "ordinal": "1", "reason": "out-of-range"
                     ])
                 )
             ))

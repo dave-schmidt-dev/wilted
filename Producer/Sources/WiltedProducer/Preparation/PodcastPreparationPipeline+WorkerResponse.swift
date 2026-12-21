@@ -253,7 +253,8 @@ extension PodcastPreparationPipeline {
             keepIntervals: kept.map { PodcastKeepInterval(startSeconds: $0.originalStartSeconds, endSeconds: $0.originalEndSeconds,
                                                           outputStartSeconds: $0.outputStartSeconds) },
             adRemovalOutcome: outcome,
-            adsMayRemain: outcome == "uncertain" || !labelledLeftIn.isEmpty,
+            adsMayRemain: outcome == "uncertain"
+                || labelledLeftIn.contains { !labelledPolicyLeftInReasons.contains($0.reason) },
             warning: outcome == "uncertain" ? (auditObject?["incompleteError"] as? String).map {
                 String("Some ads may remain: \($0)".prefix(256))
             } : nil,

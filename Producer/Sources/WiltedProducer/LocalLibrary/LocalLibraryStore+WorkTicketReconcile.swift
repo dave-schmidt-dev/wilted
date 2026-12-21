@@ -138,6 +138,7 @@ extension LocalLibraryStore {
         // bare reservation. An admitted or settled ticket already owns its
         // settings and is kept even when the preference still exists.
         var importedCount = 0
+        var skippedDeferralSubjectIDs: Set<String> = []
         report(.importingDeferrals, 0, importedDeferrals.count)
         for (index, deferral) in importedDeferrals.enumerated() {
             try Task.checkCancellation()
@@ -155,13 +156,23 @@ extension LocalLibraryStore {
                     guard existing.state == WorkTicketState.pending.rawValue, existing.attemptCount == 0,
                           existing.requestSequence == deferral.requestSequence,
                           existing.policySnapshot == nil, existing.processingPolicy == nil,
-                          let snapshot = deferral.policySnapshot, let processing = deferral.processingPolicy else { continue }
+                          let snapshot = deferral.policySnapshot, let processing = deferral.processingPolicy else {
+                        // Only a bare pending reservation still needs this job's policy; an
+                        // admitted or settled ticket already owns its settings.
+                        if existing.state == WorkTicketState.pending.rawValue, existing.attemptCount == 0,
+                           existing.policySnapshot == nil, existing.processingPolicy == nil,
+                           deferral.policySnapshot != nil, deferral.processingPolicy != nil {
+                            skippedDeferralSubjectIDs.insert(deferral.subjectID)
+                        }
+                        continue
+                    }
                     existing.policySnapshot = snapshot
                     existing.processingPolicy = processing
                     if let deadline = deferral.nextEligibleAt?.date,
                        existing.nextEligibleAt.map({ $0 < deadline }) ?? true {
                         existing.nextEligibleAt = deadline
                     }
+                    existing.updatedAt = now.date
                     importedCount += 1
                     continue
                 }
@@ -383,6 +394,7 @@ extension LocalLibraryStore {
         return WorkTicketReconciliation(
             importedDeferralCount: importedCount, adoptedDownloadCount: adoptedCount,
             closedRunCount: closedCount, collapsedDuplicateCount: collapsedCount, prunedCount: prunedCount,
+            skippedDeferralSubjectIDs: skippedDeferralSubjectIDs,
             errors: errors
         )
     }

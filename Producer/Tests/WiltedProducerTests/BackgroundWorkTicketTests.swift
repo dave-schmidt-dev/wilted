@@ -208,6 +208,98 @@ final class BackgroundWorkTicketTests: XCTestCase {
         }
     }
 
+    func testReconcileReportsSkippedDeferralWhenSequenceDiffersAndLeavesTicketUnchanged() async throws {
+        let fixture = try await makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let subjectID = fixture.episodeID.rawValue
+        let before = try await fixture.store.issueWorkTicket(
+            kind: .podcastPreparation, subjectID: subjectID,
+            requestedAt: fixture.now, requestSequence: 12
+        )
+
+        let reconciliation = try await fixture.store.reconcileWorkTickets(
+            now: Timestamp(fixture.now.date.addingTimeInterval(60)),
+            sequenceFloor: 12,
+            importedDeferrals: [
+                WorkTicketImportedDeferral(
+                    subjectID: subjectID,
+                    policySnapshot: Data("snapshot".utf8),
+                    processingPolicy: Data("policy".utf8),
+                    requestSequence: 11
+                )
+            ]
+        )
+
+        XCTAssertEqual(reconciliation.importedDeferralCount, 0)
+        XCTAssertEqual(reconciliation.skippedDeferralSubjectIDs, [subjectID])
+        XCTAssertTrue(reconciliation.errors.isEmpty)
+        let after = try await fixture.store.workTicket(kind: .podcastPreparation, subjectID: subjectID)
+        XCTAssertEqual(after, before)
+    }
+
+    func testReconcileDoesNotReportDeferralWhoseTicketAlreadyOwnsItsPolicy() async throws {
+        let fixture = try await makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let subjectID = fixture.episodeID.rawValue
+        _ = try await fixture.store.issueWorkTicket(
+            kind: .podcastPreparation, subjectID: subjectID,
+            policySnapshot: Data("owned".utf8), processingPolicy: Data("owned policy".utf8),
+            requestedAt: fixture.now, requestSequence: 12
+        )
+
+        let reconciliation = try await fixture.store.reconcileWorkTickets(
+            now: Timestamp(fixture.now.date.addingTimeInterval(60)),
+            sequenceFloor: 12,
+            importedDeferrals: [
+                WorkTicketImportedDeferral(
+                    subjectID: subjectID,
+                    policySnapshot: Data("snapshot".utf8),
+                    processingPolicy: Data("policy".utf8),
+                    requestSequence: 12
+                )
+            ]
+        )
+
+        XCTAssertEqual(reconciliation.importedDeferralCount, 0)
+        XCTAssertTrue(reconciliation.skippedDeferralSubjectIDs.isEmpty)
+    }
+
+    func testReconcileUpdatesTicketUpdatedAtOnMatchingDeferralHandOff() async throws {
+        let fixture = try await makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let subjectID = fixture.episodeID.rawValue
+        _ = try await fixture.store.issueWorkTicket(
+            kind: .podcastPreparation, subjectID: subjectID,
+            requestedAt: fixture.now, requestSequence: 15
+        )
+        let handOffAt = Timestamp(fixture.now.date.addingTimeInterval(120))
+        let snapshot = Data("matched snapshot".utf8)
+        let processing = Data("matched policy".utf8)
+
+        let reconciliation = try await fixture.store.reconcileWorkTickets(
+            now: handOffAt,
+            sequenceFloor: 15,
+            importedDeferrals: [
+                WorkTicketImportedDeferral(
+                    subjectID: subjectID,
+                    policySnapshot: snapshot,
+                    processingPolicy: processing,
+                    requestSequence: 15
+                )
+            ]
+        )
+
+        XCTAssertEqual(reconciliation.importedDeferralCount, 1)
+        XCTAssertTrue(reconciliation.skippedDeferralSubjectIDs.isEmpty)
+        XCTAssertTrue(reconciliation.errors.isEmpty)
+        let after = try await fixture.store.workTicket(kind: .podcastPreparation, subjectID: subjectID)
+        XCTAssertEqual(after?.requestSequence, 15)
+        XCTAssertEqual(after?.policySnapshot, snapshot)
+        XCTAssertEqual(after?.processingPolicy, processing)
+        XCTAssertEqual(after?.requestedAt, fixture.now)
+        XCTAssertEqual(after?.updatedAt, handOffAt)
+    }
+
     private struct Fixture {
         let directory: URL
         let store: LocalLibraryStore

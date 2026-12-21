@@ -14,6 +14,9 @@ All notable changes to this project are documented in this file.
 - A local speech-service stall during transcription now waits for the service to recover and retries the same transcription with the same model and settings, showing "Waiting · Speech service not responding" on the Larder row while it waits. If the model fails repeatedly on the episode or the service does not recover within 30 minutes, the row says why in plain words, including after Prepare Again.
 - A successful Google Cloud transcription was thrown away as "Preparation failed: the finished execution is missing timing or counts", because Cloud Run leaves zero counts out of its reply.
 - The Mac installer no longer refuses to install because some unrelated command line mentions `wilted_pipeline`; it now waits only for a Python process actually running the worker.
+- When the only breaks left in an episode are the show's own promotion or optional cuts, the Mac no longer says "Some ads may remain". A kept show promotion reads "Show's own promotion kept", and episodes prepared earlier update from their journal.
+- A scheduled morning report that fails for a passing reason, such as the speech engine being briefly unavailable, now tries once more five minutes later while its two-hour window is still open.
+- An off-peak job saved before a relaunch is no longer lost when launch cannot hand it to its waiting ticket.
 
 - Switching transcription to Google Cloud now applies to episodes already queued, and the app shows where queued episodes will run and where each overnight episode ran.
 - A morning report finished just before a pause or handoff, or played outside the queue, no longer stays in the Larder as played with no Mark completed button. Launch also clears any finished report left there.

@@ -136,6 +136,41 @@ final class WiltedMacPublicationStatusTests: XCTestCase {
             await model.close()
         }
     }
+    func testRecordedSummaryNamesKeptShowPromotionInsteadOfAdsMayRemain() throws {
+        let run = try recordedRun(
+            workerOutcome: "cut", storedAdsMayRemain: true,
+            leftInReasons: ["house-promotion-disabled"])
+        let summary = try XCTUnwrap(WiltedMacModel.recordedSummary(of: run))
+        XCTAssertTrue(summary.contains("Show's own promotion kept"), summary)
+        XCTAssertFalse(summary.contains("Some ads may remain"), summary)
+        XCTAssertTrue(summary.contains("Ads removed"), summary)
+    }
+
+    func testRecordedSummaryTreatsAcceptableCutAsPolicyLeftIn() throws {
+        let run = try recordedRun(
+            workerOutcome: "cut", storedAdsMayRemain: true,
+            leftInReasons: ["acceptable-cut"])
+        let summary = try XCTUnwrap(WiltedMacModel.recordedSummary(of: run))
+        XCTAssertFalse(summary.contains("Some ads may remain"), summary)
+        XCTAssertFalse(summary.contains("Show's own promotion kept"), summary)
+    }
+
+    func testRecordedSummaryWarnsForOutOfRangeLeftIn() throws {
+        let run = try recordedRun(
+            workerOutcome: "cut", storedAdsMayRemain: false,
+            leftInReasons: ["out-of-range"])
+        let summary = try XCTUnwrap(WiltedMacModel.recordedSummary(of: run))
+        XCTAssertTrue(summary.contains("Some ads may remain"), summary)
+        XCTAssertFalse(summary.contains("Show's own promotion kept"), summary)
+    }
+
+    func testRecordedSummaryKeepsStoredFlagWithoutLeftInEvidence() throws {
+        let run = try recordedRun(
+            workerOutcome: "cut", storedAdsMayRemain: true, leftInReasons: [])
+        let summary = try XCTUnwrap(WiltedMacModel.recordedSummary(of: run))
+        XCTAssertTrue(summary.contains("Some ads may remain"), summary)
+    }
+
     /// Uses the actual content proposal. The general OCR helper's 24-point internal margin
     /// would turn a 168-point sidebar into a 120-point sidebar and create test-only clipping.
     private func capturePublicationEvidence<V: View>(
@@ -215,6 +250,84 @@ final class WiltedMacPublicationStatusTests: XCTestCase {
         XCTAssertTrue(WiltedMacLibrarySyncStatus.reviewExplanation.lowercased().contains("name unavailable"))
         XCTAssertTrue(WiltedMacLibrarySyncStatus.reviewExplanation.lowercased().contains("send"))
         XCTAssertTrue(WiltedMacLibrarySyncStatus.reviewExplanation.lowercased().contains("keep held"))
+    }
+
+    private func recordedRun(
+        workerOutcome: String = "cut",
+        storedAdsMayRemain: Bool = false,
+        leftInReasons: [String],
+        removalKinds: [String] = ["paid advertising"]
+    ) throws -> PreparationRunSummary {
+        let itemID = try ItemID(rawValue: "summary-episode")
+        let requestID = WiltedMacModel.podcastRequestPrefix + itemID.rawValue
+        let origin = Date(timeIntervalSince1970: 1_700_000_000)
+        var entries: [PreparationJournalEntry] = []
+        var emitted = 0.0
+        func stamp() -> Timestamp {
+            let value = Timestamp(origin.addingTimeInterval(emitted))
+            emitted += 1
+            return value
+        }
+        for (index, kind) in removalKinds.enumerated() {
+            let ordinal = index + 1
+            entries.append(PreparationJournalEntry(
+                id: "\(requestID)|ads.detect.span.\(ordinal)#1",
+                itemID: itemID, requestID: requestID,
+                status: try PreparationStatus(
+                    stage: .assembling, detail: "span \(ordinal)", fraction: 0.5, cancellable: true,
+                    emittedAt: stamp(),
+                    evidence: try PreparationEvidence(kind: "advertisement", fields: [
+                        "ordinal": String(ordinal), "startSeconds": "10.000",
+                        "endSeconds": "40.000", "label": "sponsor", "confidence": "0.9000",
+                        "removalKind": kind,
+                    ])
+                )
+            ))
+        }
+        for (index, reason) in leftInReasons.enumerated() {
+            let ordinal = index + 1
+            entries.append(PreparationJournalEntry(
+                id: "\(requestID)|ads.left-in.\(ordinal)#1",
+                itemID: itemID, requestID: requestID,
+                status: try PreparationStatus(
+                    stage: .assembling, detail: "left in", fraction: 0.8, cancellable: true,
+                    emittedAt: stamp(),
+                    evidence: try PreparationEvidence(kind: "advertisement-left-in", fields: [
+                        "ordinal": String(ordinal), "reason": reason,
+                    ])
+                )
+            ))
+        }
+        entries.append(PreparationJournalEntry(
+            id: "\(requestID)|pipeline.result#1",
+            itemID: itemID, requestID: requestID,
+            status: try PreparationStatus(
+                stage: .assembling, detail: "worker result", fraction: 0.8, cancellable: true,
+                emittedAt: stamp(),
+                evidence: try PreparationEvidence(kind: "worker-result", fields: [
+                    "adRemovalOutcome": workerOutcome,
+                    "adsMayRemain": storedAdsMayRemain ? "true" : "false",
+                    "audioChanged": removalKinds.isEmpty ? "false" : "true",
+                    "advertisements": String(removalKinds.count),
+                    "removedSeconds": removalKinds.isEmpty ? "0.000" : "30.000",
+                    "timing": "aligned",
+                ])
+            )
+        ))
+        let terminal = try PreparationStatus(
+            stage: .completed, detail: "Prepared.", fraction: 1, cancellable: false,
+            terminalResult: try PreparationTerminalResult(
+                outcome: .succeeded, revisionID: RevisionID(rawValue: "rev-summary")
+            ),
+            emittedAt: stamp()
+        )
+        entries.append(PreparationJournalEntry(
+            id: "\(requestID)|pipeline.complete", itemID: itemID, requestID: requestID, status: terminal))
+        return PreparationRunSummary(
+            requestID: requestID, itemID: itemID,
+            startedAt: Timestamp(origin), updatedAt: terminal.emittedAt,
+            stage: .completed, detail: "Prepared.", fraction: 1, isTerminal: true,
+            outcome: .succeeded, failure: nil, entries: entries)
     }
 }
 
