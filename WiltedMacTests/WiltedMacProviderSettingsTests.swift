@@ -487,9 +487,9 @@ final class WiltedMacProviderSettingsTests: XCTestCase {
         XCTAssertEqual(cliNotSignedInRow.lastCheckResult, "Not signed in")
 
         // Mock check returning ready
-        mockCheck.setStatus(.ready, for: .codexCLI)
-        await settings.check(.codexCLI)
-        let cliReadyRow = try XCTUnwrap(settings.rows.first(where: { $0.id == .codexCLI }))
+        mockCheck.setStatus(.ready, for: .claudeCodeCLI)
+        await settings.check(.claudeCodeCLI)
+        let cliReadyRow = try XCTUnwrap(settings.rows.first(where: { $0.id == .claudeCodeCLI }))
         XCTAssertEqual(cliReadyRow.status, "Ready")
 
         // Mock check returning failed sentence
@@ -584,8 +584,10 @@ final class WiltedMacProviderSettingsTests: XCTestCase {
 
             await settings.checkAll()
 
-            XCTAssertEqual(Set(mockCheck.invocations), [.openCodeCLI, .claudeCodeCLI, .codexCLI], label)
-            XCTAssertEqual(mockCheck.invocationCount, 3, label)
+            // Codex is withheld: Check all never asks it, and its row shows the refusal.
+            XCTAssertEqual(Set(mockCheck.invocations), [.openCodeCLI, .claudeCodeCLI], label)
+            XCTAssertEqual(mockCheck.invocationCount, 2, label)
+            XCTAssertEqual(settings.rows.first(where: { $0.id == .codexCLI })?.status, "Not ready", label)
             XCTAssertFalse(settings.isCheckingAny, label)
             XCTAssertEqual(settings.rows.first(where: { $0.id == .openCodeCLI })?.status, "Ready", label)
             if withKeys {

@@ -47,8 +47,8 @@ final class LocalLibraryV23MigrationTests: XCTestCase {
         )
         var store: LocalLibraryStore? = try LocalLibraryStore(url: url)
         let migratedVersion = await store?.schemaVersion
-        XCTAssertEqual(migratedVersion, .v23)
-        XCTAssertEqual(try LocalLibraryStore.diskSchemaVersion(at: url), .known(23))
+        XCTAssertEqual(migratedVersion, .v24)
+        XCTAssertEqual(try LocalLibraryStore.diskSchemaVersion(at: url), .known(24))
         let migratedTickets = try await store?.workTickets()
         XCTAssertEqual(migratedTickets?.first?.subjectID, "retained-ticket")
         XCTAssertEqual(try LocalLibraryStore.tableRowCounts(at: url).filter { before[$0.key] != nil }
@@ -59,7 +59,7 @@ final class LocalLibraryV23MigrationTests: XCTestCase {
         let relaunched = try LocalLibraryStore(url: url)
         let relaunchedEntries = try await relaunched.notebookEntries(in: scope)
         XCTAssertEqual(relaunchedEntries, [entry])
-        XCTAssertEqual(try LocalLibraryStore.diskSchemaVersion(at: url), .known(23))
+        XCTAssertEqual(try LocalLibraryStore.diskSchemaVersion(at: url), .known(24))
     }
 
     func testV22OpenGuardRefusesAV23StoreAfterNotebookWrite() async throws {
@@ -80,13 +80,13 @@ final class LocalLibraryV23MigrationTests: XCTestCase {
 
         let oldBuildResult = try LocalLibraryStore.diskSchemaVersion(
             at: url,
-            recognizedThroughVersion: 22
+            recognizedThroughVersion: 23
         )
         guard case .unrecognized = oldBuildResult else {
-            return XCTFail("a V22 LocalLibraryStore must refuse V23 before constructing a SwiftData container")
+            return XCTFail("a V22 LocalLibraryStore must refuse V24 before constructing a SwiftData container")
         }
 
-        XCTAssertEqual(try LocalLibraryStore.diskSchemaVersion(at: url), .known(23))
+        XCTAssertEqual(try LocalLibraryStore.diskSchemaVersion(at: url), .known(24))
         XCTAssertEqual(try LocalLibraryStore.tableRowCounts(at: url), counts)
         let currentAgain = try LocalLibraryStore(url: url)
         let recoveredEntries = try await currentAgain.notebookEntries(in: scope)

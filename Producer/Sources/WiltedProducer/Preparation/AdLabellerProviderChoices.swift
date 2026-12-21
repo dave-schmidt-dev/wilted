@@ -100,14 +100,38 @@ public struct AdLabellerModelCatalog: Sendable {
 
 /// A typed refusal when a chosen command-line provider cannot be run.
 public struct LabellerCommandLineRefusal: Equatable, Sendable, Error {
+    /// Why the tool cannot be run.
+    public enum Reason: Equatable, Sendable {
+        /// The executable is missing or does not run.
+        case executableNotUsable
+        /// The tool cannot be limited to text only, so no transcript may be sent to it.
+        case toolsNotDisableable
+    }
+
     public let provider: AdLabellerProvider
+    public let reason: Reason
+
+    public init(provider: AdLabellerProvider, reason: Reason = .executableNotUsable) {
+        self.provider = provider
+        self.reason = reason
+    }
 
     public static func executableNotUsable(provider: AdLabellerProvider) -> LabellerCommandLineRefusal {
         LabellerCommandLineRefusal(provider: provider)
     }
 
+    /// The tool offers no way to prove its own tools (shell, browser, apps, MCP) are off.
+    public static func toolsNotDisableable(provider: AdLabellerProvider) -> LabellerCommandLineRefusal {
+        LabellerCommandLineRefusal(provider: provider, reason: .toolsNotDisableable)
+    }
+
+    /// The sentence shown when Codex cannot be limited to text only.
+    public static let toolsNotDisableableSentence =
+        "Codex can't be limited to text only, so Wilted won't send transcripts to it."
+
     /// Plain reason sentence, without code words.
     public var reasonSentence: String {
+        if reason == .toolsNotDisableable { return Self.toolsNotDisableableSentence }
         switch provider {
         case .openCodeCLI:
             return "The OpenCode command-line tool is not installed or not usable on this Mac."

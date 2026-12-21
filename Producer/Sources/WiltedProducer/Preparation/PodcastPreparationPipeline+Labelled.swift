@@ -321,7 +321,7 @@ extension PodcastPreparationPipeline {
                     services: services, onStatus: onStatus)
                 let outcome: String
                 switch reason {
-                case .dailyCap, .commandLineToolUnavailable:
+                case .dailyCap, .commandLineToolUnavailable, .toolsNotDisableable:
                     outcome = "disabled"
                 default:
                     outcome = "uncertain"

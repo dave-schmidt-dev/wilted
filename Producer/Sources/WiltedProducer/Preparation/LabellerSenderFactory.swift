@@ -16,7 +16,8 @@ public enum LabellerSenderFactory {
     ///   - timeLimit: Time limit for requests.
     ///   - isExecutableAvailable: Pure availability check for command-line tools (injected for tests).
     /// - Returns: A sender conforming to ``LabellerSending``.
-    /// - Throws: ``LabellerCommandLineRefusal`` if a command-line provider tool is missing or not usable.
+    /// - Throws: ``LabellerCommandLineRefusal`` if a command-line provider tool is missing or not usable,
+    ///   or (for Codex, always) when its tools cannot be proven off.
     public static func make(
         provider: AdLabellerProvider,
         keyStore: (any LabellerKeyStoring)? = nil,
@@ -86,16 +87,12 @@ public enum LabellerSenderFactory {
             )
 
         case .codexCLI:
-            let available = isExecutableAvailable?(provider) ?? CodexCLILabellerSender.isAvailable()
-            guard available else {
-                throw LabellerCommandLineRefusal.executableNotUsable(provider: .codexCLI)
-            }
-            let home = homeDirectory ?? FileManager.default.temporaryDirectory.appendingPathComponent("wilted-codex-cli")
-            return CodexCLILabellerSender(
-                homeDirectory: home,
-                realHomeDirectory: realHomeDirectory,
-                timeLimit: timeLimit
-            )
+            // Withheld: codex exposes shell, browser, computer use, apps and MCP as separate
+            // features with no single switch that turns them all off, so "text only" cannot be
+            // proven. Refuse before any sender exists and before the binary check, so no
+            // transcript can reach the tool. `CodexCLILabellerSender` stays in the source tree
+            // but is unreachable through this factory.
+            throw LabellerCommandLineRefusal.toolsNotDisableable(provider: .codexCLI)
         }
     }
 }

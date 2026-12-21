@@ -111,3 +111,102 @@ extension PodcastPreparationPipeline {
             onStatus: onStatus))
     }
 }
+
+// MARK: - Cloud reconcile questions
+
+/// One question the app asks the worker about a Cloud job it cannot see (`cloud-reconcile`).
+public struct PodcastCloudReconcileRequest: Equatable, Sendable {
+    public enum Mode: String, Sendable {
+        /// List the job's executions and look for the request ID in their args.
+        case findExecution
+        /// Download a paid result, validate it against this audio and save it. No upload, no execute.
+        case reuseRequestID
+    }
+
+    public let mode: Mode
+    public let requestID: String
+    /// When the job started, so an execution created before it never makes the answer unknown.
+    public let startedAt: Date?
+    /// For `reuseRequestID`: the episode's source hash and downloaded audio.
+    public let sourceHash: String?
+    public let audioURL: URL?
+    public let cloud: PodcastCloudTranscriptionConfig
+
+    public init(
+        mode: Mode, requestID: String, startedAt: Date? = nil, sourceHash: String? = nil,
+        audioURL: URL? = nil, cloud: PodcastCloudTranscriptionConfig
+    ) {
+        self.mode = mode
+        self.requestID = requestID
+        self.startedAt = startedAt
+        self.sourceHash = sourceHash
+        self.audioURL = audioURL
+        self.cloud = cloud
+    }
+}
+
+/// The worker's answer to a `PodcastCloudReconcileRequest`. Anything the app cannot read is
+/// `unknown` or `failed`, and neither ever releases a reservation.
+public enum PodcastCloudReconcileAnswer: Equatable, Sendable {
+    case found(executionName: String)
+    /// No execution carries the request ID: the submit never reached Cloud Run.
+    case absent
+    case unknown
+    /// The paid result is in the transcript store now.
+    case saved
+    /// The result object is gone (the bucket's lifecycle removed it).
+    case resultMissing
+    /// The result can never validate for this audio and image.
+    case resultUnusable
+    /// The audio could not be decoded again. Never a Cloud fault.
+    case decodeFailed
+    case failed
+
+    public static func parse(_ data: Data) -> PodcastCloudReconcileAnswer {
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return .failed }
+        if object["ok"] as? Bool != true {
+            return object["code"] as? String == "audio-decode-failed" ? .decodeFailed : .failed
+        }
+        switch object["outcome"] as? String {
+        case "found":
+            guard let name = object["executionName"] as? String,
+                  name.wholeMatch(of: #/[a-z][a-z0-9-]{0,62}/#) != nil else { return .unknown }
+            return .found(executionName: name)
+        case "absent": return .absent
+        case "unknown": return .unknown
+        case "saved": return .saved
+        case "missing": return .resultMissing
+        case "unusable": return .resultUnusable
+        default: return .failed
+        }
+    }
+}
+
+extension PodcastPreparationPipeline {
+    /// The `cloud-reconcile` worker request for one question.
+    static func cloudReconcileRequest(_ question: PodcastCloudReconcileRequest, workDirectory: URL) throws -> Data {
+        var request: [String: Any] = [
+            "protocolVersion": 2,
+            "operation": "cloud-reconcile",
+            "mode": question.mode.rawValue,
+            "requestID": question.requestID,
+            "workDir": workDirectory.path,
+            "cloudTranscript": question.cloud.cloudTranscriptRequest,
+        ]
+        if let startedAt = question.startedAt { request["startedAt"] = startedAt.timeIntervalSince1970 }
+        if let sourceHash = question.sourceHash { request["sourceHash"] = sourceHash }
+        if let audioURL = question.audioURL { request["audioPath"] = audioURL.path }
+        return try JSONSerialization.data(withJSONObject: request)
+    }
+
+    /// Asks the worker one question about a Cloud job, through the same runner a preparation uses.
+    /// A worker that cannot start or answers badly is `.failed`, which never releases a reservation.
+    public func askCloudWorker(_ question: PodcastCloudReconcileRequest) async -> PodcastCloudReconcileAnswer {
+        guard let request = try? Self.cloudReconcileRequest(question, workDirectory: workDirectory) else { return .failed }
+        do {
+            return PodcastCloudReconcileAnswer.parse(try await runner.run(request: request, onProgress: { _ in }))
+        } catch {
+            return .failed
+        }
+    }
+}

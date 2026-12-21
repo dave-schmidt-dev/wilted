@@ -56,7 +56,3 @@ enum LocalLibraryV23MigrationPlan: SchemaMigrationPlan {
         ]
     }
 }
-
-typealias LocalLibraryCurrentSchema = LocalLibrarySchemaV23
-typealias LocalLibraryCurrentMigrationPlan = LocalLibraryV23MigrationPlan
-typealias LocalLibraryCurrentSubscriptionRecord = LocalLibrarySchemaV18Models.PodcastSubscriptionRecord

@@ -32,8 +32,9 @@ public enum LocalLibrarySchemaVersion: Int, Codable, Sendable {
     case v21 = 21
     case v22 = 22
     case v23 = 23
+    case v24 = 24
 
-    public static let current: LocalLibrarySchemaVersion = .v23
+    public static let current: LocalLibrarySchemaVersion = .v24
 }
 
 struct AssociationStoredState: Codable {

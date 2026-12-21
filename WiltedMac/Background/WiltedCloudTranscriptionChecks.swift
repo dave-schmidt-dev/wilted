@@ -105,6 +105,26 @@ enum WiltedGcloudProcess {
     }
 }
 
+/// Where the owner's Cloud config lives and how it is read. The app model, the
+/// readiness wiring and the Cloud checks all go through here, so none of them
+/// builds the path or loads the file on its own.
+enum WiltedCloudConfig {
+    /// The config written by `scripts/cloud-transcription.py`, in the app state
+    /// directory (the folder that holds the library).
+    static func url(in stateDirectory: URL) -> URL {
+        stateDirectory.appendingPathComponent(PodcastCloudTranscriptionConfig.fileName, isDirectory: false)
+    }
+
+    /// The valid config at `url`, or nil when it is missing or unreadable.
+    static func current(at url: URL) -> PodcastCloudTranscriptionConfig? {
+        PodcastCloudTranscriptionConfig.load(from: url)
+    }
+
+    static func current(in stateDirectory: URL) -> PodcastCloudTranscriptionConfig? {
+        current(at: url(in: stateDirectory))
+    }
+}
+
 /// The Cloud readiness checks for a window. Each is a plain `Check` with a
 /// reason and a fix that names the exact command. No check logs or returns a
 /// token, an account or a configuration value.
@@ -124,12 +144,15 @@ struct WiltedCloudTranscriptionChecks: Sendable {
     let directory: URL
     let runner: WiltedGcloudRunner
     let caps: WiltedCloudSpendCaps
+    /// The window these checks are for. Nil checks outside any window, where the
+    /// per-window limit does not apply.
+    let windowOpening: Date?
     let scratch: URL
     let now: @Sendable () -> Date
 
     init(
         configURL: URL, directory: URL, runner: @escaping WiltedGcloudRunner,
-        caps: WiltedCloudSpendCaps = .defaults,
+        caps: WiltedCloudSpendCaps = .defaults, windowOpening: Date? = nil,
         scratch: URL = FileManager.default.temporaryDirectory,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
@@ -137,6 +160,7 @@ struct WiltedCloudTranscriptionChecks: Sendable {
         self.directory = directory
         self.runner = runner
         self.caps = caps
+        self.windowOpening = windowOpening
         self.scratch = scratch
         self.now = now
     }
@@ -236,7 +260,7 @@ struct WiltedCloudTranscriptionChecks: Sendable {
 
         func config() -> PodcastCloudTranscriptionConfig? {
             if !configLoaded {
-                cachedConfig = PodcastCloudTranscriptionConfig.load(from: owner.configURL)
+                cachedConfig = WiltedCloudConfig.current(at: owner.configURL)
                 configLoaded = true
             }
             return cachedConfig
@@ -353,17 +377,25 @@ struct WiltedCloudTranscriptionChecks: Sendable {
         func headroom() async -> Outcome {
             let ledger = WiltedCloudSpendLedger(directory: owner.directory)
             let totals: WiltedCloudSpendLedger.Totals
-            do { totals = try await ledger.totals(windowOpening: nil, now: owner.now()) } catch {
+            do { totals = try await ledger.totals(windowOpening: owner.windowOpening, now: owner.now()) } catch {
                 return .warning("Wilted could not read its Cloud spending record, so it refuses Cloud jobs.",
                                 fix: "Move \(WiltedCloudSpendLedger.fileName) out of \((owner.directory.path as NSString).abbreviatingWithTildeInPath), then check again. Wilted then counts only spending recorded after that.")
             }
             let worst = WiltedCloudPricing.worstCaseUSD(duration: nil)
             let caps = owner.caps
             let money = WiltedCloudSpendRefusal.money
-            if caps.perWindowUSD + 1e-9 < worst {
-                return .warning(
-                    "The window limit \(money(caps.perWindowUSD)) is below the \(money(worst)) a long episode could cost.",
-                    fix: "Shorter episodes still fit. The limit has no Settings control yet.")
+            // A run outside a window has no window limit; only the 30-day one applies.
+            if owner.windowOpening != nil {
+                if caps.perWindowUSD + 1e-9 < worst {
+                    return .warning(
+                        "The window limit \(money(caps.perWindowUSD)) is below the \(money(worst)) a long episode could cost.",
+                        fix: "Shorter episodes still fit. Raise the window limit in Settings to allow longer ones.")
+                }
+                if totals.window + worst > caps.perWindowUSD + 1e-9 {
+                    return .failed(
+                        "\(money(totals.window)) of this window's \(money(caps.perWindowUSD)) Cloud limit is spent or reserved, so a long episode would be refused.",
+                        fix: "Raise the window limit in Settings, or wait for the next window.")
+                }
             }
             if totals.rolling + worst > caps.perThirtyDaysUSD + 1e-9 {
                 return .warning(

@@ -11,6 +11,7 @@ import io
 import json
 import os
 import shutil
+import sys
 import tempfile
 import time
 import unittest
@@ -138,8 +139,38 @@ class RoundTripTests(CloudTestCase):
         self.assertEqual(report["estimatedUSD"], round(120.5 * 0.000044, 6))
         self.assertEqual(report["imageDigest"], IMAGE_DIGEST)
         stages = [json.loads(line)["stage"] for line in stderr.splitlines() if line.startswith("{")]
-        for stage in ("cloud.upload", "cloud.run", "cloud.download", "cloud.execution", "cloud.transcript.saved"):
+        for stage in ("cloud.upload", "cloud.run", "cloud.download", "cloud.execution", "cloud.saved"):
             self.assertIn(stage, stages)
+
+    def test_submitted_names_the_execution_before_any_describe_call(self):
+        seen = {}
+        real_wait = ct._wait
+
+        def wait(gcloud, name, timeout_s):
+            seen["commands"] = self.fake.commands()
+            seen["stderr"] = sys.stderr.getvalue()
+            return real_wait(gcloud, name, timeout_s)
+
+        with mock.patch.object(ct, "_wait", wait):
+            result, stderr = self.run_request(self.request())
+        self.assertEqual(seen["commands"][-1], "run jobs execute", "nothing was described before the name was reported")
+        self.assertNotIn("run jobs executions describe", seen["commands"])
+        records = [json.loads(line) for line in seen["stderr"].splitlines() if line.startswith("{")]
+        submitted = [r for r in records if r["stage"] == "cloud.submitted"]
+        self.assertEqual(len(submitted), 1)
+        self.assertEqual(submitted[0]["executionName"], "wilted-transcribe-x7k2p")
+        self.assertEqual(submitted[0]["requestID"], result["cloud"]["requestID"])
+        stages = [r["stage"] for r in records]
+        self.assertLess(stages.index("cloud.run"), stages.index("cloud.submitted"), "cloud.run still reserves first")
+
+    def test_progress_fields_are_optional_and_other_records_carry_neither(self):
+        with redirect_stderr(io.StringIO()) as buffer:
+            wp.progress("cloud.upload", "x")
+            wp.progress("cloud.submitted", "y", execution_name="job-abc", request_id="id-1")
+        plain, named = [json.loads(line) for line in buffer.getvalue().splitlines()]
+        self.assertNotIn("executionName", plain)
+        self.assertNotIn("requestID", plain)
+        self.assertEqual((named["executionName"], named["requestID"]), ("job-abc", "id-1"))
 
     def test_execute_call_shape_and_scaled_timeout(self):
         self.run_request(self.request())

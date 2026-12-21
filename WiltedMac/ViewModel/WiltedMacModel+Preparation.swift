@@ -106,20 +106,13 @@ extension WiltedMacModel {
            deferredAutomaticPreparations.contains(where: { $0.episodeID == episode.id }) {
             reservePreparationRequest(for: episode.id)
         }
-        // Whether this run waits is decided now, so the row can say so now,
-        // and so the Larder can list it in the order it will run. The place in
-        // line is taken here rather than where the run suspends on the gate:
-        // those are one main-actor hop apart, and a row saying `Queued` that
-        // the Larder cannot name is the gap this closes.
-        //
-        // The gate is asked, and so is this process: a run becomes the gate's
-        // business only when its task body reaches `admit()`, one main-actor
-        // hop after it was started, so two downloads landing together could
-        // both find the gate free and both claim to be preparing. A task
-        // already in the table is a run that precedes this one -- this episode
-        // cannot be in it, the guard above refused that -- and if that run
-        // turns out to be leaving, this one is admitted immediately and the
-        // row is corrected below rather than left waiting.
+        // Whether this run waits is decided now, so the row can say so now and the
+        // Larder can list it in the order it will run. The gate is asked, and so is
+        // this process: a run reaches `admit()` one main-actor hop after it starts,
+        // so two downloads landing together could both find the gate free. A task
+        // already in the table precedes this one (the guard above refused this
+        // episode); if it is leaving, this run is admitted at once and the row is
+        // corrected below rather than left waiting.
         let queued = preparationGate.isBusy || !podcastPreparationTasks.isEmpty
             || articlePreparationIsPending
         let restoringFullEpisode = again != nil && !policySnapshot.removeAds
@@ -145,13 +138,10 @@ extension WiltedMacModel {
         podcastOperationMessage = queued
             ? "\(episode.title) is queued behind the preparation in flight."
             : "Preparing \(episode.title)…"
-        // The row says only that the episode is preparing. Every status the
-        // worker emits is journalled by the pipeline, and the Larder reads that
-        // journal back as the narrative and, on request, the full log.
-        //
-        // The request sequence was issued when the reader asked for the
-        // episode, so the gate can order this run against requests that have
-        // not finished downloading yet.
+        // The row says only that the episode is preparing; the Larder reads the
+        // pipeline's journal back as the narrative and the full log. The request
+        // sequence was issued when the reader asked, so the gate can order this
+        // run against requests that have not finished downloading yet.
         // Encoded once here, at admission, and stored verbatim: the ticket
         // keeps these exact bytes. Where it transcribes is not fixed here; the
         // run resolves the transcription fields from the current setting when
@@ -287,6 +277,16 @@ extension WiltedMacModel {
                     return
                 }
             }
+            // A Cloud run holds the cross-process job lock from here to its conclusion.
+            var cloudJobLock: WiltedCloudJobLock?
+            defer { cloudJobLock?.release() }
+            if let self {
+                let start = await self.lockForCloudRun(
+                    episode, requestSequence: requestSequence, processing: effectiveProcessingPolicy ?? .manual,
+                    snapshot: policySnapshot, preservesReady: preservesReady, windowRecord: windowRecord)
+                guard start.proceed else { return }
+                cloudJobLock = start.lock
+            }
             self?.preparationQueue.leave(episode.id)
             self?.startProjectedProcessorRun(for: episode)
             if queued {
@@ -399,7 +399,7 @@ extension WiltedMacModel {
                 }
                 // Every path that runs a Cloud job passes this one check first.
                 let cloudReservation = try await self.admitCloudSpend(
-                    policy: runPolicySnapshot, episode: episode, opening: offPeakDispatch?.opening)
+                    policy: runPolicySnapshot, episode: episode, opening: offPeakDispatch?.opening, holdsJobLock: cloudJobLock != nil)
                 if cloudReservation != nil { runLocation = .cloud }
                 let summary: String
                 do {
@@ -448,6 +448,10 @@ extension WiltedMacModel {
                 )
                 Self.recordForegroundAutomaticOutcome(foregroundHistory, .waiting, reason: .waitingForRetry)
                 await windowRecord.finish(.skipped, startedAt: runStartedAt, reason: "startup-waiting", finishedAt: Date(), cloud: cloudReport, location: runLocation)
+            } catch PodcastPreparationError.speechServiceWaiting {
+                await self?.finishSpeechServiceWait(episode, attempt: attempt, policySnapshot: policySnapshot, processing: effectiveProcessingPolicy, preservesReady: preservesReady)
+                Self.recordForegroundAutomaticOutcome(foregroundHistory, .waiting, reason: .waitingForRetry)
+                await windowRecord.finish(.skipped, startedAt: runStartedAt, reason: "speech-service-waiting", finishedAt: Date(), cloud: cloudReport, location: runLocation)
             } catch {
                 // The row shows a short cause beside Retry; the log that led
                 // to it stays with the run.

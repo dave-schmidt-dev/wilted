@@ -55,7 +55,7 @@ extension WiltedMacModel {
                   original.state == .pending || original.state == .deferred,
                   original.requestedAt.date <= opening,
                   original.nextEligibleAt.map({ $0.date <= opening }) ?? true,
-                  original.attemptCount - (original.deferralCount ?? 0) < WorkTicket.maximumPreparationWorkerAttempts,
+                  original.cappedAttemptCount < WorkTicket.maximumPreparationWorkerAttempts,
                   !withdrawals[original.subjectID, default: []].contains(original.requestSequence) else { continue }
 
             let saved = savedJobs.first {

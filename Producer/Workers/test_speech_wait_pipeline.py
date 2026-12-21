@@ -277,7 +277,7 @@ class SpeechWaitWorkerPipelineTests(unittest.TestCase):
                 exit_code, response, _records = self._run_main(request)
 
         self.assertEqual(exit_code, 1)
-        self.assertEqual(response["code"], "speech-service-unavailable")
+        self.assertEqual(response["code"], "speech-service-waiting")
         self.assertEqual(clock.sleeps, [])
 
     def test_refill_pass_fault_keeps_todays_handling_and_does_not_enter_wait(self):
@@ -396,8 +396,8 @@ class SpeechWaitWorkerPipelineTests(unittest.TestCase):
                 self.assertEqual(response["message"], "The speech model fails on this episode's audio")
                 self.assertEqual(attempts, 3)
 
-    def test_exhausted_budget_yields_speech_service_unavailable_and_kickstarts_after_two_failed_status(self):
-        """Exhausted wait yields speech-service-unavailable; kickstart runs once after two failed status calls."""
+    def test_exhausted_budget_yields_speech_service_waiting_and_kickstarts_after_two_failed_status(self):
+        """Exhausted wait yields speech-service-waiting; kickstart runs once after two failed status calls."""
         clock = _FakeClock()
         events: list[str] = []
         kickstart_cmds: list[list[str]] = []
@@ -436,13 +436,33 @@ class SpeechWaitWorkerPipelineTests(unittest.TestCase):
 
         self.assertEqual(exit_code, 1)
         self.assertFalse(response["ok"])
-        self.assertEqual(response["code"], "speech-service-unavailable")
+        self.assertEqual(response["code"], "speech-service-waiting")
         self.assertEqual(response["message"], "The speech service did not recover within 30 minutes")
         self.assertEqual(events, ["status_fail", "status_fail", "kickstart"])
         self.assertEqual(kickstart_cmds, [["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/local.speechd"]])
 
+    def test_speech_probe_request_returns_ok_or_unavailable_with_one_probe_call(self):
+        """The app's recurring check: one one-second probe, reported as ok or unavailable, never a failure."""
+        with _real_wilted_runtime() as (_transcribe_mod, speech_client, speech_isolated):
+            with mock.patch.object(speech_client, "stt_pcm", return_value={"text": ""}) as probe:
+                exit_code, response, _records = self._run_main({"operation": "speech-probe"})
+            self.assertEqual(exit_code, 0)
+            self.assertEqual(response["ok"], True)
+            self.assertEqual(response["speech"], "ok")
+            self.assertEqual(probe.call_count, 1)
+            self.assertTrue(probe.call_args.kwargs["__probe__"])
+            self.assertEqual(len(probe.call_args.args[0]), 4 * 16000)  # one second of float32 silence
+
+            for fault in (speech_isolated.Timeout("stalled"), speech_client.DaemonUnavailable("down")):
+                with self.subTest(fault=type(fault).__name__):
+                    with mock.patch.object(speech_client, "stt_pcm", side_effect=fault) as probe:
+                        exit_code, response, _records = self._run_main({"operation": "speech-probe"})
+                    self.assertEqual(exit_code, 0)
+                    self.assertEqual(response["speech"], "unavailable")
+                    self.assertEqual(probe.call_count, 1, "no backoff loop and no kickstart")
+
     def test_non_aligned_parakeet_fails_instead_of_returning_empty_transcript(self):
-        """Non-aligned Parakeet runs re-raise speech-service-unavailable and speech-episode-fault."""
+        """Non-aligned Parakeet runs re-raise speech-service-waiting and speech-episode-fault."""
         class TranscriptionServiceUnavailable(RuntimeError):
             pass
 
@@ -452,7 +472,7 @@ class SpeechWaitWorkerPipelineTests(unittest.TestCase):
         cases = [
             (
                 TranscriptionServiceUnavailable("timed out waiting"),
-                "speech-service-unavailable",
+                "speech-service-waiting",
                 "The speech service did not recover within 30 minutes",
             ),
             (

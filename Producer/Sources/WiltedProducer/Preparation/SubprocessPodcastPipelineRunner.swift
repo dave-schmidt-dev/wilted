@@ -187,6 +187,7 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
             }
         }
         let cloudMode = Self.isCloudRequest(request)
+        let startedAt = Date()
         let process = Process()
         process.executableURL = configuration.interpreterURL
         process.arguments = [configuration.workerURL.path]
@@ -231,6 +232,7 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
             }
         }
         do { try process.run() } catch {
+            Self.logSummary(.launchFailed, request, nil, startedAt)
             throw PodcastPreparationError.workerUnavailable(String(describing: error))
         }
         let lease: BackgroundWorkerLease.Token?
@@ -238,6 +240,7 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
             lease = try BackgroundWorkerLease.publish(for: process)
         } catch {
             try await terminateAndReap(process, exitObservation: exitObservation)
+            Self.logSummary(.launchFailed, request, nil, startedAt)
             throw PodcastPreparationError.workerFailed(
                 code: "worker-lease",
                 message: "could not confirm a private worker lifetime lease before sending the request"
@@ -295,9 +298,11 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
             if !Self.isInterpreterStartupInterruption(collector.diagnosticLines()) {
                 Self.logDiagnosticTail(collector.diagnosticTail())
             }
+            Self.logSummary(interrupted == .workerTimedOut ? .timedOut : .interrupted, request, nil, startedAt)
             throw interrupted
         }
         guard let terminationStatus = exitObservation.terminationStatus else {
+            Self.logSummary(.workerError, request, nil, startedAt)
             throw PodcastPreparationError.workerFailed(
                 code: "worker-cleanup", message: "owned worker exit was not observed"
             )
@@ -306,6 +311,7 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
             Self.waitForReapedProcess(processID, until: Date().addingTimeInterval(1))
         }.value
         guard wasReaped else {
+            Self.logSummary(.workerError, request, exitObservation.terminationStatus, startedAt)
             throw PodcastPreparationError.workerFailed(
                 code: "worker-cleanup", message: "owned worker exited but was not reaped"
             )
@@ -322,6 +328,7 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
         collector.flushProgress()
         let result = collector.result()
         guard !result.isEmpty else {
+            Self.logSummary(.noOutput, request, terminationStatus, startedAt)
             if Self.isInterpreterStartupInterruption(collector.diagnosticLines()) {
                 if terminationStatus != 0 && !collector.reportedProgress {
                     Self.logger.warning("Python getpath EINTR before worker progress")
@@ -332,10 +339,9 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
             }
             let tail = collector.diagnosticTail()
             Self.logDiagnosticTail(tail)
-            let suffix = tail.isEmpty ? "" : "; stderr: \(tail)"
             let failure = PodcastPreparationError.workerFailed(
                 code: "no-output",
-                message: "the worker exited with status \(terminationStatus) and produced no result\(suffix)"
+                message: "the worker exited with status \(terminationStatus) and produced no result"
             )
             if terminationStatus != 0 && !collector.reportedProgress { throw StartupExit(failure: failure) }
             throw failure
@@ -431,7 +437,18 @@ public struct SubprocessPodcastPipelineRunner: PodcastPipelineRunning, Sendable 
 
     private static func logDiagnosticTail(_ tail: String) {
         guard !tail.isEmpty else { return }
-        logger.error("\(tail, privacy: .private)")
+        logger.debug("\(tail, privacy: .private)")
+    }
+
+    /// Logs the content-free failure summary once, at `.error`, with public fields.
+    private static func logSummary(
+        _ category: PreparationWorkerFailureSummary.Category,
+        _ request: Data, _ status: Int32?, _ startedAt: Date
+    ) {
+        PreparationWorkerFailureSummary(
+            category: category, requestID: PreparationWorkerFailureSummary.requestID(in: request),
+            exitStatus: status, elapsedSeconds: Date().timeIntervalSince(startedAt)
+        ).log(to: logger)
     }
 }
 
@@ -565,6 +582,13 @@ final class WorkerOutputCollector: @unchecked Sendable {
         diagnosticBuffer = Data(diagnosticBuffer[startIndex...])
     }
 
+    /// An execution name the worker reports: non-empty, short, no control characters.
+    private static func boundedExecutionName(_ name: String) -> String? {
+        guard !name.isEmpty, name.count <= 256,
+              !name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return nil }
+        return name
+    }
+
     private func emit(_ line: Data) {
         guard !line.isEmpty else { return }
         if let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
@@ -573,7 +597,8 @@ final class WorkerOutputCollector: @unchecked Sendable {
             onProgress(PodcastPreparationProgress(stage: stage,
                                                   detail: object["detail"] as? String ?? "",
                                                   fraction: object["fraction"] as? Double,
-                                                  requestID: (object["requestID"] as? String).flatMap(UUID.init(uuidString:))))
+                                                  requestID: (object["requestID"] as? String).flatMap(UUID.init(uuidString:)),
+                                                  executionName: (object["executionName"] as? String).flatMap(Self.boundedExecutionName)))
             return
         }
         recordDiagnostic(line)

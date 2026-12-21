@@ -17,3 +17,4 @@ execution_capability_scope  # used dynamically by Producer/Workers/wilted_pipeli
 transcribe_audio  # used dynamically by transcribe.transcribe_audio in Producer/Workers/wilted_worker/transcript_sources.py (src/wilted/transcribe.py:128)
 start_s  # read by Producer/Workers through the transcribe segment dataclass (src/wilted/transcribe.py)
 end_s  # read by Producer/Workers through the transcribe segment dataclass (src/wilted/transcribe.py)
+probe_speech_service  # called by the speech-probe request in Producer/Workers/wilted_pipeline.py (src/wilted/transcribe.py)

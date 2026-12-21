@@ -20,6 +20,8 @@ final class WiltedMacTranscriptCorrectionSettings {
 
     static let localDisplayName = "This Mac (Gemma 4 E4B)"
     static let commandLineProviders: [AdLabellerProvider] = [.openCodeCLI, .claudeCodeCLI, .codexCLI]
+    /// Providers Wilted refuses to send transcripts to because they cannot be limited to text only.
+    static func isWithheld(_ provider: AdLabellerProvider) -> Bool { provider == .codexCLI }
     static let keyProviders: [AdLabellerProvider] = [.opencodeGoKey, .openRouterKey, .openAIKey, .anthropicKey]
 
     /// Draft text for a typed correction model id. Switching correction provider
@@ -132,6 +134,11 @@ final class WiltedMacTranscriptCorrectionSettings {
             correction.isEnabled = true
             revision += 1
         case .provider(let provider):
+            guard !Self.isWithheld(provider) else {
+                switchMessage = LabellerCommandLineRefusal.toolsNotDisableableSentence
+                revision += 1
+                return
+            }
             guard correction.resolvedConfiguration(for: provider, adLabeller: labeller) != nil else {
                 switchMessage = "Choose and save a valid model before enabling correction."
                 revision += 1
@@ -179,6 +186,11 @@ final class WiltedMacTranscriptCorrectionSettings {
             resetDraftAndMessages()
             revision += 1
         case .provider(let provider):
+            guard !Self.isWithheld(provider) else {
+                switchMessage = LabellerCommandLineRefusal.toolsNotDisableableSentence
+                revision += 1
+                return
+            }
             guard correction.destination != .provider(provider) else { return }
             pendingCloudProvider = provider
             enablesOnCloudConfirm = correction.isEnabled
@@ -371,6 +383,9 @@ final class WiltedMacTranscriptCorrectionSettings {
                 return "Unavailable because Gemma 4 E4B was not found on this Mac. Local correction requires this model and Wilted does not download it."
             }
         case .provider(let provider):
+            if Self.isWithheld(provider) {
+                return "Unavailable. " + LabellerCommandLineRefusal.toolsNotDisableableSentence
+            }
             if model.isEmpty {
                 return usesTypedModel
                     ? "Unavailable for \(provider.displayName) until you enter and save a model id."
@@ -394,6 +409,7 @@ final class WiltedMacTranscriptCorrectionSettings {
         case .local:
             return localModelAvailability == .missing
         case .provider(let provider):
+            if Self.isWithheld(provider) { return true }
             if model.isEmpty { return true }
             if provider.requiresSavedKey && !providers.hasSavedKey(for: provider) { return true }
             return false

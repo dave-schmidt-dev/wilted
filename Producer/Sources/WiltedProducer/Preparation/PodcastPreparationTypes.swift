@@ -24,6 +24,18 @@ public enum PodcastPreparationError: Error, Equatable, LocalizedError, Sendable 
     /// its journal generation stays open, and the run resumes later. `kind` is the failure's
     /// stable short name, or `daily-cap`.
     case labellerWaiting(until: Date, kind: String)
+    /// The speech service did not recover within the worker's wait budget. A normal run's ticket is
+    /// parked (`parkRunningWorkTicketForSpeechService`) with no failed journal row; a Prepare Again run
+    /// instead ends cancelled with its ready audio kept. Either way this is not a failure.
+    case speechServiceWaiting
+
+    /// The worker code that means the speech service stayed down for the whole wait budget.
+    public static let speechServiceWaitingCode = "speech-service-waiting"
+
+    /// Whether a worker failure is the speech-service wait signal rather than a real fault.
+    var isSpeechServiceWaitingFailure: Bool {
+        if case .workerFailed(let code, _) = self { code == Self.speechServiceWaitingCode } else { false }
+    }
 
     /// Whether this is the deferral signal rather than a failure.
     public var isLabellerWaiting: Bool {
@@ -54,6 +66,7 @@ public enum PodcastPreparationError: Error, Equatable, LocalizedError, Sendable 
         case .readyAudioChanged: "The episode's audio changed while it was being prepared again."
         case .cancelled: "Preparation was cancelled."
         case .labellerWaiting: "The ad labeller is busy. Wilted will try again later."
+        case .speechServiceWaiting: "The speech service is down. Wilted will try again when it is back."
         }
     }
 
@@ -201,14 +214,17 @@ public struct PodcastPreparationProgress: Equatable, Sendable {
     public let fraction: Double?
     public let evidence: PreparationEvidence?
     public let requestID: UUID?
+    /// The Cloud Run execution a `cloud.submitted` record names. Absent on every other record.
+    public let executionName: String?
 
     public init(stage: String, detail: String = "", fraction: Double? = nil,
-                evidence: PreparationEvidence? = nil, requestID: UUID? = nil) {
+                evidence: PreparationEvidence? = nil, requestID: UUID? = nil, executionName: String? = nil) {
         self.stage = stage
         self.detail = detail
         self.fraction = fraction
         self.evidence = evidence
         self.requestID = requestID
+        self.executionName = executionName
     }
 }
 

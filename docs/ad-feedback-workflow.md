@@ -42,6 +42,33 @@ the raw snapshot supplies the prior identity. The snapshot digest is recorded in
 the new history manifest; this avoids treating older derived ledger fields as
 the original report when their representation changed.
 
+### Source matching
+
+Before the ledger merge, each row also gets read-only, offline source evidence
+(`Producer/Workers/ad_feedback_match.py`): `matchStatus`, `matchEvidence` and
+`originalSecondsRecomputed`. The newest successful journal record for exactly
+that item and revision supplies `sourceHash`; failed attempts and other
+revisions never count. The original time is recomputed by inverting the
+timeline's `kept` intervals from `playedSeconds` (half-open, so a playhead on a
+seam lands after the cut). `originalSeconds` is an identity field and is never
+overwritten; the recomputed value sits beside it.
+
+- `matched`: a local original (`<itemID>.<ext>` in `--originals-dir`) hashes to
+  the journal's `sourceHash` and the timing recomputes unclamped and within
+  0.05 s of the recorded `originalSeconds`.
+- `resolved`: the journal proves `sourceHash` and the timing, but no local
+  original was available to verify.
+- `unresolved`: anything else, including changed local bytes, a missing
+  library, timeline or successful record, a clamped playhead, or a recorded
+  original that disagrees with the recompute. `matchEvidence.reason` says why.
+
+`matchEvidence.speech` carries the aligned speech segment at that time, read
+from the pinned corpus-input store, then the aligned-STT cache, keyed by
+`sourceHash` (`aligned`, `gap`, `disagrees` when the transcript ends well before
+that time, or `absent`). It is informational and never changes `matchStatus`.
+The three fields are regenerated on every run; an annotated row keeps its human
+notes but never keeps stale match values. `--library` overrides the library path.
+
 The runner does not classify a report, replay a model, edit the manifest, write
 the app inbox, queue an app action, or launch Wilted. It will not infer that an
 older replay applies to a new feedback ID. Use the exact snapshot for later

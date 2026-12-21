@@ -198,6 +198,7 @@ extension WiltedMacModel {
             return "Preparation worker could not start"
         }
         if error is WiltedCloudNotSetUp { return WiltedCloudNotSetUp.reason }
+        if error is WiltedCloudRetryBlocked { return WiltedCloudRetryBlocked.cause }
         if let refusal = error as? WiltedCloudSpendRefusal {
             switch refusal.kind {
             case .windowCap, .rollingCap: return "Cloud spending limit reached"
@@ -226,7 +227,8 @@ extension WiltedMacModel {
         guard case let PodcastPreparationError.workerFailed(code, _) = error else { return nil }
         switch code {
         case "speech-episode-fault": return "The speech model fails on this episode's audio"
-        case "speech-service-unavailable": return "The speech service did not recover within 30 minutes"
+        case "speech-service-unavailable", PodcastPreparationError.speechServiceWaitingCode:
+            return "The speech service did not recover within 30 minutes"
         default: return nil
         }
     }
@@ -235,6 +237,7 @@ extension WiltedMacModel {
     /// error message or path reaches the window record.
     nonisolated static func windowFailureReason(for error: any Error) -> String {
         if let refusal = error as? WiltedCloudSpendRefusal { return refusal.reason }
+        if let blocked = error as? WiltedCloudRetryBlocked { return blocked.reason }
         if error is WiltedCloudNotSetUp { return WiltedCloudNotSetUp.reason }
         if let prep = error as? PodcastPreparationError {
             switch prep {
@@ -249,6 +252,7 @@ extension WiltedMacModel {
             case .readyAudioChanged: return "readyAudioChanged"
             case .cancelled: return "cancelled"
             case .labellerWaiting(_, let kind): return "labellerWaiting:\(kind)"
+            case .speechServiceWaiting: return "speechServiceWaiting"
             }
         }
         if let code = (error as? ProducerError)?.code { return code.rawValue }
@@ -393,12 +397,28 @@ extension WiltedMacModel {
     /// actor with no suspension between them, so a Cloud run is either in the
     /// set the Quit sweep cancels or refused here. A Cloud policy with no config
     /// fails with `WiltedCloudNotSetUp` before any reservation.
+    ///
+    /// Every Cloud job holds the cross-process job lock (`holdsJobLock`) from before
+    /// its ticket is claimed until its spend is concluded. A Cloud policy that
+    /// resolved after the lock was skipped (the setting changed in between) throws
+    /// `WiltedCloudJobBusy`, so no job ever runs unlocked.
+    ///
+    /// A run with no window (`opening` nil: Immediate, manual, Cloud-immediate) is
+    /// bounded by the 30-day limit only; the per-window limit needs a window.
     func admitCloudSpend(
-        policy: PodcastPreparationPolicySnapshot, episode: WiltedMacEpisode, opening: Date?, now: Date = Date()
+        policy: PodcastPreparationPolicySnapshot, episode: WiltedMacEpisode, opening: Date?,
+        holdsJobLock: Bool = true, pipeline: PodcastPreparationPipeline? = nil,
+        retryReconciler: WiltedCloudRetryReconciler? = nil, now: Date = Date()
     ) async throws -> WiltedCloudSpendReservation? {
         guard policy.transcriptionModel == .cloud else { return nil }
         guard !isClosingTemporaryState, !isQuitInProgress else { throw CancellationError() }
         guard policy.cloudTranscription != nil else { throw WiltedCloudNotSetUp() }
+        guard holdsJobLock else { throw WiltedCloudJobBusy() }
+        // Under the lock and before any new reservation: settle what earlier jobs for this
+        // episode left (an unconfirmed submit, a still-open job, a paid result nobody saved).
+        try await reconcileBeforeCloudRetry(
+            policy: policy, episode: episode, pipeline: pipeline, reconciler: retryReconciler)
+        guard !isClosingTemporaryState, !isQuitInProgress else { throw CancellationError() }
         return try await WiltedCloudSpendAdmission.admit(
             directory: libraryURL.deletingLastPathComponent(), episodeID: episode.id, title: episode.title,
             windowOpening: opening, duration: episode.sourceDurationSeconds ?? episode.durationSeconds,
@@ -422,7 +442,15 @@ extension WiltedMacModel {
             let entries = try? await store.preparationJournal(
                 for: PodcastPreparationPipeline.requestID(for: itemID), attempt: attempt)
             let progress = entries?.map { (stage: $0.status.step ?? "", detail: $0.status.detail) }
-            return await WiltedCloudSpendAdmission.conclude(reservation, directory: directory, progress: progress)
+            // Cloud rows carry the job's request ID (and the execution name once submitted) as fields.
+            let notes = (entries ?? []).compactMap { entry -> WiltedCloudJobNote? in
+                guard let step = entry.status.step, step.hasPrefix("cloud.") else { return nil }
+                return WiltedCloudJobNote.parse(
+                    stage: step, detail: entry.status.detail,
+                    executionName: entry.status.executionName, requestID: entry.status.requestID)
+            }
+            return await WiltedCloudSpendAdmission.conclude(
+                reservation, directory: directory, progress: progress, notes: notes)
         }.value
     }
 }

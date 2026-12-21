@@ -383,9 +383,10 @@ final class WiltedMacAdFindingSettingsTests: XCTestCase {
             occurredAt: Date(timeIntervalSince1970: 1_700_000_000),
             outcome: .reply(breakCount: 2, rejectedCount: 1)
         )
+        // Taller than the Ads render: the withheld Codex row carries a second line of refusal text.
         let lines = try WiltedMacHeadless.recognizedLines(
             WiltedMacProvidersSettingsView(model: appModel),
-            size: CGSize(width: 700, height: 700)
+            size: CGSize(width: 700, height: 800)
         )
         let providersText = lines.map(\.text).joined(separator: " ")
         XCTAssertTrue(providersText.contains("Ad finding services"), providersText)
@@ -404,7 +405,7 @@ final class WiltedMacAdFindingSettingsTests: XCTestCase {
             let spellings = provider == "OpenAI" ? ["OpenAI", "OpenAl"] : [provider]
             let name = try XCTUnwrap(lines.first { line in spellings.contains { line.text.localizedCaseInsensitiveContains($0) } }, provider)
             // The selection symbol can raise Vision’s bounding box above the text baseline.
-            let check = lines.first { $0.text.contains("Check") && abs($0.top - name.top) * 700 < 15 }
+            let check = lines.first { $0.text.contains("Check") && abs($0.top - name.top) * 800 < 15 }
             if keylessProviders.contains(provider) {
                 XCTAssertNil(check, "Keyless \(provider) must not show Check at \(name.top): \(lines)")
             } else {

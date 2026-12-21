@@ -7,6 +7,11 @@ import os
 ///
 /// The prompt goes only to the child's standard input; the child's standard error is never read;
 /// provider message text is never kept, returned, thrown or logged.
+///
+/// Unreachable through ``LabellerSenderFactory``: codex 0.179 has no single switch that turns off
+/// its shell, browser, computer-use, apps and MCP tools, so a text-only guarantee is missing and
+/// the factory refuses with `toolsNotDisableable`. Restore factory access only once that guarantee
+/// can be proven.
 public struct CodexCLILabellerSender: LabellerSending {
     /// Where Homebrew installs the tool.
     public static let defaultExecutableURL = URL(fileURLWithPath: "/opt/homebrew/bin/codex")
@@ -27,7 +32,7 @@ public struct CodexCLILabellerSender: LabellerSending {
     ///   - realHomeDirectory: the real home, from which credentials and configuration are resolved.
     ///   - timeLimit: how long one call may take before the child is killed.
     ///   - maximumOutputBytes: the largest standard output accepted before the child is killed.
-    public init(
+    init(
         executableURL: URL = defaultExecutableURL,
         homeDirectory: URL,
         realHomeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,

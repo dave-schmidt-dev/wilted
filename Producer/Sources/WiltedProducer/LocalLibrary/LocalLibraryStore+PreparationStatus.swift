@@ -36,14 +36,14 @@ extension LocalLibraryStore {
         let preparationKind = WorkTicketKind.podcastPreparation.rawValue
         let ticketIDs = Set(allowedItems.map { preparationKind + "|" + $0.rawValue })
         let context = ModelContext(container)
-        let query = FetchDescriptor<LocalLibrarySchemaV22Models.WorkTicketRecord>(
+        let query = FetchDescriptor<LocalLibraryCurrentWorkTicketRecord>(
             predicate: #Predicate { ticketIDs.contains($0.id) }
         )
         let tickets = try context.fetch(query)
         #if DEBUG
         Self.preparationPublicationReadObserver?("tickets", tickets.count)
         #endif
-        var ticketValues: [(itemID: ItemID, state: WorkTicketState, record: LocalLibrarySchemaV22Models.WorkTicketRecord,
+        var ticketValues: [(itemID: ItemID, state: WorkTicketState, record: LocalLibraryCurrentWorkTicketRecord,
                             attempt: PreparationAttemptIdentity?)] = []
         var attempts: [ItemID: PreparationAttemptIdentity] = [:]
         for ticket in tickets {
@@ -138,7 +138,7 @@ extension LocalLibraryStore {
               run.entries.allSatisfy({ $0.itemID == run.itemID && $0.requestID == run.requestID && $0.status.attempt == attempt }) else { return false }
         let context = ModelContext(container)
         let ticketID = WorkTicketKind.podcastPreparation.rawValue + "|" + run.itemID.rawValue
-        var ticketQuery = FetchDescriptor<LocalLibrarySchemaV22Models.WorkTicketRecord>(
+        var ticketQuery = FetchDescriptor<LocalLibraryCurrentWorkTicketRecord>(
             predicate: #Predicate { $0.id == ticketID }
         )
         ticketQuery.fetchLimit = 1

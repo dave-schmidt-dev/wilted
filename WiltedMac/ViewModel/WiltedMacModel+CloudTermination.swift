@@ -15,12 +15,16 @@ extension WiltedMacModel {
     /// worker's progress, so a relaunch can find it. Other stages are ignored.
     func observeCloudProgress(_ progress: PodcastPreparationProgress, for episodeID: String) {
         guard progress.stage.hasPrefix("cloud."),
-              let note = WiltedCloudJobNote.parse(stage: progress.stage, detail: progress.detail) else { return }
+              let note = WiltedCloudJobNote.parse(
+                stage: progress.stage, detail: progress.detail, executionName: progress.executionName,
+                requestID: progress.requestID?.uuidString.lowercased()) else { return }
         let directory = libraryURL.deletingLastPathComponent()
-        Task.detached(priority: .utility) {
+        cloudNoteWrites.start {
             do {
                 try await WiltedCloudSpendLedger(directory: directory).noteJob(
-                    episodeID: episodeID, executionName: note.executionName, requestID: note.requestID)
+                    episodeID: episodeID, executionName: note.executionName, requestID: note.requestID,
+                    sourceHash: note.sourceHash, imageDigest: note.imageDigest,
+                    saved: note.saved, succeeded: note.succeeded)
             } catch {
                 WiltedCloudSpendLedger.logger.error("cloud spend note failed")
             }
@@ -34,16 +38,21 @@ extension WiltedMacModel {
     /// is cancelled by the next launch's reconciliation.
     func cancelCloudPreparationsForTermination() async {
         let tasks = cloudPreparationEpisodes.compactMap { podcastPreparationTasks[$0] }
-        guard !tasks.isEmpty else { return }
-        // Only Quit kills a Cloud worker without grace; a plain Cancel lets it
-        // cancel its execution itself.
-        SubprocessPodcastPipelineRunner.setAppTerminating(true)
-        for task in tasks { task.cancel() }
+        guard !tasks.isEmpty || cloudNoteWrites.pendingCount > 0 else { return }
         let deadline = ContinuousClock.now + Self.cloudQuitSettleBudget
-        while ContinuousClock.now < deadline,
-              cloudPreparationEpisodes.contains(where: { podcastPreparationTasks[$0] != nil }) {
-            try? await Task.sleep(for: .milliseconds(20))
+        if !tasks.isEmpty {
+            // Only Quit kills a Cloud worker without grace; a plain Cancel lets it
+            // cancel its execution itself.
+            SubprocessPodcastPipelineRunner.setAppTerminating(true)
+            for task in tasks { task.cancel() }
+            while ContinuousClock.now < deadline,
+                  cloudPreparationEpisodes.contains(where: { podcastPreparationTasks[$0] != nil }) {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
         }
+        // The execution notes the run wrote just before Quit are what the next
+        // launch cancels by name, so they finish inside the same budget.
+        await cloudNoteWrites.settle(until: deadline)
     }
 
     /// Settles what a previous launch left running in Google Cloud. It runs off
@@ -61,7 +70,14 @@ extension WiltedMacModel {
             runner: runner ?? WiltedGcloudProcess.runner(), reservedBefore: Date(), liveEpisodeIDs: live,
             status: { Self.cloudReconcileLog.notice("\($0, privacy: .public)") }
         )
-        Task.detached(priority: .utility) { await reconciler.reconcile() }
+        Task.detached(priority: .utility) {
+            // The same lock every Cloud job holds, so a settlement never races a retry's reconcile
+            // or another process's job. A busy lock means a job is running: the pass waits for
+            // the next launch.
+            guard let lock = try? await WiltedCloudJobLock.acquire(directory: directory) else { return }
+            defer { lock.release() }
+            await reconciler.reconcile()
+        }
     }
 }
 #endif

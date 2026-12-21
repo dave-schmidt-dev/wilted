@@ -8,15 +8,14 @@ import sqlite3
 from pathlib import Path
 
 
-def revision_matches_source(item_id: str, revision_id: str, source_hash: str, *, library: Path) -> bool:
-    """Verify a feedback revision's source hash from its successful journal record.
+def successful_record(item_id: str, revision_id: str, *, library: Path) -> dict | None:
+    """Return the newest successful journal status for exactly this item and revision.
 
-    The match comes from the app-owned preparation provenance, not a copied case sidecar. If the
-    revision has no successful record, or its newest successful record lacks the exact source hash,
-    it is unavailable and cannot support a handled action.
+    Failed attempts and other revisions never stand in for it. A missing library, table or
+    unreadable row yields ``None``; the library is only ever opened read-only.
     """
-    if not item_id or not revision_id or not source_hash or not library.is_file():
-        return False
+    if not item_id or not revision_id or not library.is_file():
+        return None
     connection = sqlite3.connect(f"file:{library}?mode=ro", uri=True)
     try:
         rows = connection.execute(
@@ -24,7 +23,7 @@ def revision_matches_source(item_id: str, revision_id: str, source_hash: str, *,
             " WHERE ZITEMID = ? ORDER BY ZEMITTEDAT DESC", (item_id,)
         ).fetchall()
     except sqlite3.Error:
-        return False
+        return None
     finally:
         connection.close()
     for (blob,) in rows:
@@ -32,18 +31,35 @@ def revision_matches_source(item_id: str, revision_id: str, source_hash: str, *,
             status = json.loads(blob or "")
         except (ValueError, TypeError):
             continue
-        if not isinstance(status, dict):
-            continue
-        terminal = status.get("terminalResult")
-        if (not isinstance(terminal, dict) or terminal.get("outcome") != "succeeded"
-                or terminal.get("revisionID") != revision_id):
-            continue
-        evidence = status.get("evidence")
-        fields = evidence.get("fields") if isinstance(evidence, dict) else None
-        return (isinstance(evidence, dict)
-                and evidence.get("kind") == "podcast-pipeline-provenance"
-                and isinstance(fields, dict) and fields.get("sourceHash") == source_hash)
-    return False
+        terminal = status.get("terminalResult") if isinstance(status, dict) else None
+        if (isinstance(terminal, dict) and terminal.get("outcome") == "succeeded"
+                and terminal.get("revisionID") == revision_id):
+            return status
+    return None
+
+
+def record_source_hash(status: dict) -> str | None:
+    """The ``sourceHash`` a journal status's pipeline provenance names, if any."""
+    evidence = status.get("evidence")
+    fields = evidence.get("fields") if isinstance(evidence, dict) else None
+    if (isinstance(evidence, dict) and evidence.get("kind") == "podcast-pipeline-provenance"
+            and isinstance(fields, dict) and isinstance(fields.get("sourceHash"), str)
+            and fields["sourceHash"]):
+        return fields["sourceHash"]
+    return None
+
+
+def revision_matches_source(item_id: str, revision_id: str, source_hash: str, *, library: Path) -> bool:
+    """Verify a feedback revision's source hash from its successful journal record.
+
+    The match comes from the app-owned preparation provenance, not a copied case sidecar. If the
+    revision has no successful record, or its newest successful record lacks the exact source hash,
+    it is unavailable and cannot support a handled action.
+    """
+    if not source_hash:
+        return False
+    status = successful_record(item_id, revision_id, library=library)
+    return status is not None and record_source_hash(status) == source_hash
 
 
 def recorded_intervals(case: dict, *, library: Path) -> list[tuple[float, float]] | None:

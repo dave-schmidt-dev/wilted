@@ -283,6 +283,40 @@ def _probe_delay(attempt_index: int) -> float:
     return _PROBE_STEADY_DELAY_S
 
 
+def _probe_once(daemon_model: str, timeout: float, deadline: float, clock: Callable[[], float]) -> None:
+    """Send the one-second silence probe to ``daemon_model``; raises the client's typed errors."""
+    bounded_call(
+        client.stt_pcm,
+        _PROBE_SILENCE_PCM,
+        requested_timeout=timeout,
+        deadline=deadline,
+        clock=clock,
+        sample_rate=_PROBE_SAMPLE_RATE,
+        model=daemon_model,
+        __probe__=True,
+    )
+
+
+# One recurring probe from the app must finish well inside its own five-minute tick.
+_APP_PROBE_TIMEOUT_S = 30.0
+
+
+def probe_speech_service(model_name: str | None = None, *, clock: Callable[[], float] = time.monotonic) -> bool:
+    """Whether the speech service answers one one-second probe right now.
+
+    The same request the wait loop sends, once, with no backoff and no kickstart:
+    the app's recurring check decides when to ask again. Any daemon fault means
+    "unavailable"; nothing is raised for an unreachable service.
+    """
+    daemon_model = _daemon_model(model_name or PARAKEET_TDT_0_6B_V3_MODEL)
+    try:
+        _probe_once(daemon_model, _APP_PROBE_TIMEOUT_S, clock() + _APP_PROBE_TIMEOUT_S + 30.0, clock)
+    except (isolated.IsolatedError, client.ProtocolMismatch, NoTimeLeft) as error:
+        logger.warning("Speech service probe failed: %s", error)
+        return False
+    return True
+
+
 def _wait_for_service_recovery(
     *,
     daemon_model: str,
@@ -316,16 +350,7 @@ def _wait_for_service_recovery(
             ) from fault
 
         try:
-            bounded_call(
-                client.stt_pcm,
-                _PROBE_SILENCE_PCM,
-                requested_timeout=probe_timeout,
-                deadline=effective_deadline,
-                clock=clock,
-                sample_rate=_PROBE_SAMPLE_RATE,
-                model=daemon_model,
-                __probe__=True,
-            )
+            _probe_once(daemon_model, probe_timeout, effective_deadline, clock)
         except client.ProtocolMismatch:
             raise
         except isolated.IsolatedError as probe_err:

@@ -228,6 +228,15 @@ extension PodcastPreparationPipeline {
             await reportInterruptedTranscriptCorrectionIfNeeded(
                 attempt: correctionAttempt, alreadyReported: correctionSummaryReported, onStatus: report)
             await writes.drain()
+            if !Task.isCancelled, (error as? PodcastPreparationError)?.isSpeechServiceWaitingFailure == true {
+                // W-INV-051: Prepare Again never parks. The service staying down ends the run cancelled,
+                // not failed; the Ready audio is untouched and no failed row is written.
+                await journalTerminal(episodeID: episodeID, requestID: requestID, attempt: attempt,
+                                      error: PodcastPreparationError.cancelled, revisionID: nil,
+                                      alignedTranscriptModel: policy.alignedTranscriptModel)
+                await onJournaled()
+                throw PodcastPreparationError.speechServiceWaiting
+            }
             await journalTerminal(episodeID: episodeID, requestID: requestID, attempt: attempt, error: error,
                                   revisionID: nil, fingerprint: fingerprint, sourceRevisionID: stagedRevisionID,
                                   sourceHash: staged.contentHash, sourceURL: candidate.enclosureURL,

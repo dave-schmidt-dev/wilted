@@ -116,6 +116,7 @@ public final class WiltedMacProviderSettings {
         case commandLineReady
         case commandLineNotFound
         case commandLineNotSignedIn
+        case commandLineToolsNotDisableable
         case commandLineFailed
         case keyReady
         case keyRejected
@@ -382,7 +383,7 @@ public final class WiltedMacProviderSettings {
             } catch let failure as LabellerFailure {
                 switch failure {
                 case .keyRejected: status = .rejected
-                case .temporary, .commandLineToolUnavailable: status = .unavailable
+                case .temporary, .commandLineToolUnavailable, .toolsNotDisableable: status = .unavailable
                 case .rateLimited: status = .rateLimited
                 case .usageLimit: status = .usageLimit
                 case .modelUnavailable: status = .modelUnavailable
@@ -408,7 +409,8 @@ public final class WiltedMacProviderSettings {
             revision += 1
         }
 
-        let result = await checkProvider(provider)
+        // Codex is withheld: never ask the injected check, which could send it a request.
+        let result = provider == .codexCLI ? LabellerCommandLineStatus.toolsNotDisableable : await checkProvider(provider)
         guard generation == statusGenerations[provider, default: 0],
               keyStore.isReady(provider: provider) else { return false }
         readinessStatuses[provider] = .commandLine(result)
@@ -495,6 +497,7 @@ public final class WiltedMacProviderSettings {
     ) -> StatusSummary {
         let current = baseStatusSummary(for: targetProvider)
         guard labeller.isEnabled,
+              targetProvider != .codexCLI,
               keyStore.isReady(provider: targetProvider),
               !runningChecks.contains(targetProvider),
               let episodeEvidence,
@@ -555,6 +558,9 @@ public final class WiltedMacProviderSettings {
             return StatusSummary(readiness: "Not ready", lastCheckResult: "Tool not found on this Mac", setupDetail: nil)
         case .notSignedIn:
             return StatusSummary(readiness: "Not ready", lastCheckResult: "Not signed in", setupDetail: nil)
+        case .toolsNotDisableable:
+            return StatusSummary(
+                readiness: "Not ready", lastCheckResult: LabellerCommandLineRefusal.toolsNotDisableableSentence, setupDetail: nil)
         case .ready:
             return StatusSummary(readiness: "Ready", lastCheckResult: "Passed", setupDetail: nil)
         case .failed(let message):
@@ -564,6 +570,12 @@ public final class WiltedMacProviderSettings {
 
     private func loadPersistedReadiness(for provider: AdLabellerProvider) {
         episodeEvidenceCutoff[provider] = preferences.object(forKey: Self.configurationChangePrefix + provider.rawValue) as? Date
+        if provider == .codexCLI {
+            // A saved Ready from before Codex was withheld is stale: clear it and show the refusal.
+            preferences.removeObject(forKey: Self.readinessPreferencePrefix + provider.rawValue)
+            readinessStatuses[provider] = .commandLine(.toolsNotDisableable)
+            return
+        }
         guard keyStore.isReady(provider: provider),
               let data = preferences.data(forKey: Self.readinessPreferencePrefix + provider.rawValue),
               let saved = try? JSONDecoder().decode(PersistedReadiness.self, from: data),
@@ -613,6 +625,7 @@ public final class WiltedMacProviderSettings {
             case .ready: .commandLineReady
             case .notFound: .commandLineNotFound
             case .notSignedIn: .commandLineNotSignedIn
+            case .toolsNotDisableable: .commandLineToolsNotDisableable
             case .failed: .commandLineFailed
             }
         case .key(let status):
@@ -652,6 +665,7 @@ public final class WiltedMacProviderSettings {
         case .commandLineReady: status = .ready
         case .commandLineNotFound: status = .notFound
         case .commandLineNotSignedIn: status = .notSignedIn
+        case .commandLineToolsNotDisableable: status = .toolsNotDisableable
         case .commandLineFailed: status = .failed("Check failed")
         default: return nil
         }

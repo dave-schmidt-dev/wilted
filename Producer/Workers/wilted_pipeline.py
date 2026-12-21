@@ -299,7 +299,7 @@ def run(request: dict) -> dict:
             if isinstance(error, WorkerError) and (
                 need_aligned
                 or aligned_model == ALIGNED_STT_COHERE_MODEL
-                or error.code in ("speech-episode-fault", "speech-service-unavailable")
+                or error.code in ("speech-episode-fault", "speech-service-waiting")
             ):
                 raise
             if need_aligned:
@@ -491,6 +491,26 @@ def _main() -> int:
     if not isinstance(request, dict):
         json.dump({"ok": False, "code": "bad-request", "message": "request must be an object"}, sys.stdout)
         return 2
+
+    if request.get("operation") == "speech-probe":
+        # The app's recurring check: one one-second probe, no episode, no model load.
+        from wilted import transcribe
+        model = request.get("model")
+        available = transcribe.probe_speech_service(model if isinstance(model, str) and model else None)
+        json.dump({"ok": True, "operation": "speech-probe", "protocolVersion": PROTOCOL_VERSION,
+                   "speech": "ok" if available else "unavailable"}, sys.stdout)
+        return 0
+
+    if request.get("operation") == "cloud-reconcile":
+        # The app's questions about a Cloud job it cannot see: find an execution, reuse a paid result.
+        from wilted_worker.cloud_find_execution import cloud_reconcile
+        try:
+            json.dump(cloud_reconcile(request), sys.stdout)
+            return 0
+        except WorkerError as error:
+            json.dump({"ok": False, "operation": "cloud-reconcile", "protocolVersion": PROTOCOL_VERSION,
+                       "code": error.code, "message": str(error)}, sys.stdout)
+            return 1
 
     if request.get("operation") in ("summary", "correctTranscript"):
         if request["operation"] == "summary":

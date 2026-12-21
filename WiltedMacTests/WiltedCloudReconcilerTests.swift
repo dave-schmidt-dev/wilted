@@ -269,6 +269,78 @@ final class WiltedCloudReconcilerTests: XCTestCase {
         }
     }
 
+    // MARK: A paid result is kept until it is saved
+
+    /// A finished execution's description that also reports one succeeded task.
+    private func succeededExecution() -> String {
+        let iso = ISO8601DateFormatter()
+        let root: [String: Any] = [
+            "metadata": ["name": "wilted-transcription-abc12"],
+            "status": [
+                "startTime": iso.string(from: base.addingTimeInterval(10)),
+                "completionTime": iso.string(from: base.addingTimeInterval(130)),
+                "conditions": [["type": "Completed", "status": "True"]], "succeededCount": 1,
+            ],
+        ]
+        return String(decoding: (try? JSONSerialization.data(withJSONObject: root)) ?? Data(), as: UTF8.self)
+    }
+
+    private func removedObjects(_ fake: FakeGcloud) -> Set<String> {
+        Set(fake.calls.filter { $0.starts(with: ["storage", "rm"]) }.map { $0[2] })
+    }
+
+    func testRelaunchKeepsASucceededExecutionsResultAndDeletesOnlyItsInput() async throws {
+        let directory = wiltedTemporaryDirectory("reconcile-keep-paid")
+        _ = try await reserve(directory, requestID: requestID)
+        let describe = succeededExecution()
+        let fake = FakeGcloud { $0.starts(with: ["run", "jobs", "executions", "describe"]) ? .ok(describe) : .ok() }
+        let outcome = await (try reconciler(directory, fake)).reconcile()
+        XCTAssertEqual(outcome.settled, 1)
+        XCTAssertEqual(removedObjects(fake), ["gs://wilted-test-bucket/in/\(requestID).raw"],
+                       "the paid, unsaved result stays for a retry to reuse")
+        let settled = try await entry(directory)
+        XCTAssertEqual(settled?.succeeded, true)
+        XCTAssertEqual(settled?.isPaidUnsaved, true)
+    }
+
+    func testRelaunchDeletesTheResultOnceTheTranscriptWasSavedAndForAFailedExecution() async throws {
+        let saved = wiltedTemporaryDirectory("reconcile-saved")
+        _ = try await reserve(saved, requestID: requestID)
+        let savedEntry = try await entry(saved)
+        try await WiltedCloudSpendLedger(directory: saved).annotate(
+            id: try XCTUnwrap(savedEntry?.id), note: WiltedCloudJobNote(executionName: nil, requestID: nil, saved: true))
+        let describe = succeededExecution()
+        let fakeSaved = FakeGcloud { $0.starts(with: ["run", "jobs", "executions", "describe"]) ? .ok(describe) : .ok() }
+        _ = await (try reconciler(saved, fakeSaved)).reconcile()
+        XCTAssertEqual(removedObjects(fakeSaved), [
+            "gs://wilted-test-bucket/in/\(requestID).raw", "gs://wilted-test-bucket/out/\(requestID).json",
+        ])
+
+        let failed = wiltedTemporaryDirectory("reconcile-failed")
+        _ = try await reserve(failed, requestID: requestID)
+        let ended = execution(running: false, start: base.addingTimeInterval(10), end: base.addingTimeInterval(70))
+        let fakeFailed = FakeGcloud { $0.starts(with: ["run", "jobs", "executions", "describe"]) ? .ok(ended) : .ok() }
+        _ = await (try reconciler(failed, fakeFailed)).reconcile()
+        XCTAssertEqual(removedObjects(fakeFailed).count, 2, "no succeeded task means no paid result to keep")
+    }
+
+    func testTheRetryPassSettlesAnEndedJobButNeverCancelsOneThatRuns() async throws {
+        let directory = wiltedTemporaryDirectory("reconcile-no-cancel")
+        _ = try await reserve(directory, requestID: requestID)
+        let running = execution(running: true, start: base.addingTimeInterval(10))
+        let fake = FakeGcloud { $0.starts(with: ["run", "jobs", "executions", "describe"]) ? .ok(running) : .ok() }
+        let url = try writeConfig(directory)
+        let moment = base.addingTimeInterval(70)
+        let outcome = await WiltedCloudReconciler(
+            directory: directory, configURL: url, runner: fake.runner, reservedBefore: moment,
+            onlyEpisodeID: "ep-1", cancelsRunning: false, now: { moment }).reconcile()
+        XCTAssertEqual(outcome.cancelled, 0)
+        XCTAssertEqual(outcome.deferred, 1)
+        XCTAssertFalse(fake.called(["run", "jobs", "executions", "cancel"]))
+        let kept = try await entry(directory)
+        XCTAssertNil(kept?.settledUSD)
+    }
+
     // MARK: Ledger records the execution
 
     func testLedgerRecordsTheExecutionOnTheUnsettledReservationAndOnlyFillsBlanks() async throws {
@@ -286,7 +358,12 @@ final class WiltedCloudReconcilerTests: XCTestCase {
         XCTAssertNil(current?.executionName)
 
         let poll = try XCTUnwrap(WiltedCloudJobNote.parse(stage: "cloud.run", detail: "wilted-transcription-abc12 running for 30s"))
-        try await ledger.noteJob(episodeID: "ep-1", executionName: poll.executionName, now: base.addingTimeInterval(30))
+        XCTAssertNil(poll.executionName, "the free-text poll line is no longer parsed")
+        let submitted = try XCTUnwrap(WiltedCloudJobNote.parse(
+            stage: "cloud.submitted", detail: "job submitted",
+            executionName: "wilted-transcription-abc12", requestID: requestID))
+        XCTAssertEqual(submitted.requestID, requestID)
+        try await ledger.noteJob(episodeID: "ep-1", executionName: submitted.executionName, now: base.addingTimeInterval(30))
         try await ledger.noteJob(episodeID: "ep-1", executionName: "other-name", now: base.addingTimeInterval(60))
         current = try await entry(directory)
         XCTAssertEqual(current?.executionName, "wilted-transcription-abc12")
@@ -301,7 +378,8 @@ final class WiltedCloudReconcilerTests: XCTestCase {
         XCTAssertNil(current?.settledUSD, "noting a job never settles it")
 
         XCTAssertNil(WiltedCloudJobNote.parse(stage: "cloud.upload", detail: "123 bytes"))
-        XCTAssertNil(WiltedCloudJobNote.parse(stage: "cloud.run", detail: "-bad running for 3s")?.executionName)
+        XCTAssertNil(WiltedCloudJobNote.parse(stage: "cloud.submitted", detail: "x", executionName: "-bad")?.executionName)
+        XCTAssertNil(WiltedCloudJobNote.parse(stage: "cloud.submitted", detail: "x", requestID: "not-an-id")?.requestID)
         XCTAssertNil(WiltedCloudJobNote.parse(stage: "cloud.execution", detail: "not json"))
     }
 
@@ -310,7 +388,8 @@ final class WiltedCloudReconcilerTests: XCTestCase {
         let reservation = try await reserve(directory, job: false)
         let report = await WiltedCloudSpendAdmission.conclude(
             reservation, directory: directory,
-            progress: [("cloud.run", "starting job x"), ("cloud.run", "wilted-transcription-abc12 running for 20s")],
+            progress: [("cloud.run", "starting job x"), ("cloud.submitted", "job submitted")],
+            notes: [WiltedCloudJobNote(executionName: "wilted-transcription-abc12", requestID: nil)],
             now: base.addingTimeInterval(30))
         XCTAssertNil(report)
         let current = try await entry(directory)
@@ -408,7 +487,11 @@ private actor WaitingCloudRunner: PodcastPipelineRunning {
         request: Data, onProgress: @escaping @Sendable (PodcastPreparationProgress) -> Void
     ) async throws -> Data {
         started = true
-        onProgress(PodcastPreparationProgress(stage: "cloud.run", detail: "wilted-transcription-abc12 running for 5s", fraction: 0.1))
+        onProgress(PodcastPreparationProgress(stage: "cloud.run", detail: "starting job", fraction: 0.0))
+        onProgress(PodcastPreparationProgress(
+            stage: "cloud.submitted", detail: "job submitted",
+            requestID: UUID(uuidString: "123e4567-e89b-42d3-a456-426614174000"),
+            executionName: "wilted-transcription-abc12"))
         do { try await Task.sleep(for: .seconds(60)) } catch {
             cancelled = true
             throw CancellationError()
