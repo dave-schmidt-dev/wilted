@@ -129,6 +129,17 @@ final class WiltedMacFeedHistoryRecoveryTests: XCTestCase {
         XCTAssertNil(queue.currentEpisodeID)
     }
 
+    func testFeedsSkipWritesARemoveJournalEvent() async throws {
+        let fixture = try await makeFixture("journal-skip", completed: false)
+        let episode = try XCTUnwrap(fixture.model.episodes.first { $0.id == fixture.episodeID.rawValue })
+
+        fixture.model.decideFeedEpisodes(.skip, episodes: [episode])
+        await WiltedMacHeadless.drainDecisions(fixture.model)
+
+        let entries = fixture.journal.entries(for: fixture.episodeID, atOrAfter: .distantPast)
+        XCTAssertEqual(entries.filter { $0.record.event == .remove }.count, 1, "the Feeds Skip is journalled once")
+    }
+
     func testTimelineMergesFactsAndJournalAndDropsPreGenerationLines() throws {
         let episodeID = try ItemID(rawValue: "timeline-episode")
         let generation = Date(timeIntervalSince1970: 1_700_000_000)

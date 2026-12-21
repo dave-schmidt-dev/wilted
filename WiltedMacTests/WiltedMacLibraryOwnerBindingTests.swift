@@ -120,6 +120,27 @@ final class WiltedMacLibraryOwnerBindingTests: XCTestCase {
         await account.close()
     }
 
+    func testTheOriginalOwnerReturningAfterAMismatchAndSignOutResumesForTheOwnerNotTheStaleCandidate() async throws {
+        let (account, fixture, box) = makeAccount(
+            try LocalLibraryAccountBinding(state: .bound, ownerToken: owner), probe: .signedIn(token: other))
+        account.start()
+        try await eventually("seeded") { fixture.seeds.count == 1 }
+        fixture.emit(.quarantineRequired(.signIn))
+        try await eventually("held for the other account") { box.binding?.candidateToken == other }
+
+        fixture.emit(.quarantineRequired(.signOut))
+        try await eventually("signed out") { account.status == .reviewRequired(.signOut) }
+        XCTAssertNil(box.binding?.candidateToken)
+        fixture.emit(.ownershipConfirmed) // The saved owner signs back in.
+
+        try await eventually("resumed") { account.status == .active }
+        XCTAssertEqual(box.binding?.state, .bound)
+        XCTAssertEqual(box.binding?.ownerToken, owner, "the stale candidate is never bound")
+        XCTAssertEqual(account.approvedPublicationOwner, owner)
+        XCTAssertEqual(fixture.resetOwners, [owner])
+        await account.close()
+    }
+
     // MARK: The real transport
 
     func testAHeldCloudKitTransportConfirmsTheSavedOwnerAndOpensTheGate() async throws {

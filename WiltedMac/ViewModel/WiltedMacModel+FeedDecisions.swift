@@ -97,6 +97,7 @@ extension WiltedMacModel {
                     if let intent { replacePending(intent, with: nil) }
                     throw error
                 }
+                for id in result.committed { notePlaybackJournal(.remove, itemID: id) }
                 let changed = Set(result.committed.map(\.rawValue))
                 let accepted = changed.union(result.alreadyAtTarget.map(\.rawValue))
                 // The originating owner choice committed atomically with group retirement.

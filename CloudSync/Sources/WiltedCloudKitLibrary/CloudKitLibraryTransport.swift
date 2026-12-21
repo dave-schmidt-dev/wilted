@@ -43,6 +43,9 @@ public actor CloudKitLibraryTransport: LibraryTransport {
     /// in `heldAccountChanges`, so no account can be adopted before the saved owner is known.
     private var awaitingOwnerSeed: Bool
     private var heldAccountChanges: [(CloudKitAccountChangeType, CloudKitAccountIdentity)] = []
+    /// True while `seedKnownOwner` replays held changes; a change arriving then queues behind them
+    /// so the replay can never run an older change after a newer one.
+    private var replayingHeldAccountChanges = false
     var knownOwnerToken: String?
     var observedOwnerToken: String?
     /// Moves whenever the current account may have changed (an engine account event, an account
@@ -299,9 +302,12 @@ public actor CloudKitLibraryTransport: LibraryTransport {
         awaitingOwnerSeed = false
         knownOwnerToken = token
         quarantined = reviewHeld
-        let held = heldAccountChanges
-        heldAccountChanges = []
-        for (changeType, identity) in held { await handleAccountChange(changeType, identity) }
+        replayingHeldAccountChanges = true
+        while !heldAccountChanges.isEmpty {
+            let (changeType, identity) = heldAccountChanges.removeFirst()
+            await handleAccountChange(changeType, identity)
+        }
+        replayingHeldAccountChanges = false
     }
 
     /// Re-enables operations once the owner has reviewed an account change. `knownOwner` is the owner
@@ -550,7 +556,9 @@ public actor CloudKitLibraryTransport: LibraryTransport {
         if case let .accountChanged(changeType, identity) = event {
             invalidateOwnerLookup()
             if epoch == mainEpoch {
-                if awaitingOwnerSeed { heldAccountChanges.append((changeType, identity)) }
+                if awaitingOwnerSeed || replayingHeldAccountChanges {
+                    heldAccountChanges.append((changeType, identity))
+                }
                 else { await handleAccountChange(changeType, identity) }
             }
             return

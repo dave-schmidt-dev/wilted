@@ -211,8 +211,9 @@ extension WiltedMacModel {
             try? await playback.removePodcastQueueEpisode(id)
             await refreshPodcastQueueState()
         }
-        podcastOperationMessage = await completeAndRetireOutcome(id)?.message
-            ?? "\(finished.title) could not be marked finished."
+        let outcome = await completeAndRetireOutcome(id)
+        if outcome?.succeeded == true { notePlaybackJournal(.finish, itemID: id, cause: .explicit) }
+        podcastOperationMessage = outcome?.message ?? "\(finished.title) could not be marked finished."
         await reloadLibraryRows()
     }
 

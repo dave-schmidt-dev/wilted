@@ -91,6 +91,25 @@ final class CloudKitOwnerBindingTests: XCTestCase {
         assertNoWrites(device)
     }
 
+    func testAChangeArrivingDuringTheHeldReplayIsResolvedAfterTheOlderHeldChanges() async throws {
+        let server = InMemoryCloudKitServer(ownerToken: owner)
+        let device = try makeDevice(server, awaitingOwnerSeed: true)
+        await server.switchOwner(to: other)
+        await server.switchOwner(to: owner)
+        try await Task.sleep(for: .milliseconds(50))
+
+        let transport = device.transport
+        let seed = owner
+        let seeding = Task { await transport.seedKnownOwner(seed) }
+        await server.switchOwner(to: other) // Newer than both held changes; arrives while they replay.
+        await seeding.value
+        try await Task.sleep(for: .milliseconds(50))
+
+        let held = await device.transport.isQuarantined()
+        XCTAssertTrue(held, "the newest change (another account) decides the final state")
+        assertNoWrites(device)
+    }
+
     func testASeededOwnerHoldsALaterAccountChangeWithZeroWrites() async throws {
         let server = InMemoryCloudKitServer(ownerToken: owner)
         let device = try makeDevice(server, awaitingOwnerSeed: true)

@@ -58,7 +58,9 @@ extension WiltedMacModel: WiltedMacDecisionHost {
                 await awaitingDecisionWriters { decideFeedEpisodes(.keep, episodes: [row], at: value.decidedAt) }
             case .restore:
                 if dryRun { return .applied }
-                _ = try await store.restoreEpisode(id, at: intent.createdAt, recordLiveOwnerChoice: true)
+                if try await store.restoreEpisode(id, at: intent.createdAt, recordLiveOwnerChoice: true) {
+                    notePlaybackJournal(.restore, itemID: id)
+                }
                 hiddenEpisodeIDs.subtract(logicalMemberIDs(id.rawValue))
                 await refreshPodcastQueueState()
                 await reloadLibraryRows()

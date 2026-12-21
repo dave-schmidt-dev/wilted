@@ -342,8 +342,10 @@ final class WiltedMacLibraryAccountController {
             if type == .signIn, case let .signedIn(token)? = await source.probe?(),
                LocalLibraryAccountBinding.isHashedToken(token), token != binding?.ownerToken {
                 candidate = token
-                sessionAdoptedToken = token
             }
+            // The account this session saw is now the candidate, or none after a sign-out or switch;
+            // an earlier candidate must never be approved or confirmed for a later account.
+            sessionAdoptedToken = candidate
             await quarantine(reason: Self.reason(for: type), candidate: candidate)
         case let .ownershipAdopted(token):
             guard LocalLibraryAccountBinding.isHashedToken(token) else {
@@ -355,8 +357,9 @@ final class WiltedMacLibraryAccountController {
             sessionAdoptedToken = token
             await adopt(token)
         case .ownershipConfirmed:
-            // A transport seeded with the saved owner confirms it before any adoption signal.
-            if let token = sessionAdoptedToken ?? binding?.ownerToken {
+            // The transport confirms the owner it was seeded or reset with, which is the persisted
+            // owner whenever one exists; only an adopted owner not yet persisted comes from the session.
+            if let token = binding?.ownerToken ?? sessionAdoptedToken {
                 sessionAdoptedToken = token
                 await adopt(token)
             }
