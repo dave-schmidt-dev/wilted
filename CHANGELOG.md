@@ -6,6 +6,7 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- A read-only `scripts/setup-footprint.py` command measures how much disk space a self-contained Wilted setup needs (app, helper tools and models) so it can be checked on an 8 GB Mac.
 - Mac Settings → Preparing can send transcription to your own Google Cloud Run job instead of this Mac. It is off until you run `scripts/cloud-transcription.py setup --project PROJECT_ID --apply`, never falls back to local speech, is capped at $0.50 per Off-peak window and $5 per 30 days, and cleans up after each job. Quit stops a Cloud job at once and the next launch cancels anything still running.
 - Wilted checks each Off-peak window's readiness 30 minutes before it opens and alerts once if something will fail. Settings shows the last seven windows with each episode's outcome and, for Google Cloud, its cost.
 - Each completed transcript correction now keeps a private local record of every suggested change and its outcome, including held and refused suggestions, in `<library>.transcript-corrections/YYYY-MM.jsonl` beside the library so you can review them. Only the six newest months are kept and it is never synced or uploaded.
