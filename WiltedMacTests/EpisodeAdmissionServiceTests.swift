@@ -10,6 +10,53 @@ import WiltedProducer
 final class EpisodeAdmissionServiceTests: XCTestCase {
     // MARK: Automatic refresh
 
+    /// Every feed in a pass used to decode the whole library, which held one core for minutes
+    /// after launch. Quiet feeds now share the single read at the end of the pass.
+    func testQuietFeedsInOnePassShareASingleLibraryRead() async throws {
+        let stored = [EpisodeSpec("a", day: 1), .init("b", day: 2)]
+        let fixture = try await makeFixture(
+            policy: FeedAutomationPolicy(autoKeep: .off), storedEpisodes: stored,
+            feedItems: [.init("a", title: "Renamed by the publisher", day: 1), .init("b", day: 2)]
+        )
+        let reads = DownloadAttemptCounter()
+        fixture.model.librarySnapshotReadBarrierForTesting = { reads.increment() }
+
+        XCTAssertTrue(fixture.model.beginAutomaticFeedRefresh())
+        for _ in 0..<5 {
+            let claimed = try await fixture.model.automaticRefresh(fixture.feedURL, claimingNewest: 0)
+            XCTAssertTrue(claimed.isEmpty)
+        }
+        XCTAssertEqual(reads.count, 0, "a quiet feed reads no library rows of its own")
+        await fixture.model.finishAutomaticFeedRefresh()
+
+        XCTAssertEqual(reads.count, 1)
+        XCTAssertFalse(fixture.model.automaticFeedRefreshInFlight)
+        XCTAssertEqual(fixture.episode("a")?.title, "Renamed by the publisher", "refreshed metadata still arrives")
+    }
+
+    func testAFeedWithANewEpisodeStillReadsAndAdmitsDuringAPass() async throws {
+        let fixture = try await makeFixture(
+            policy: FeedAutomationPolicy(autoKeep: .on, autoDownload: .on),
+            storedEpisodes: [.init("a", day: 1)], feedItems: [.init("a", day: 1), .init("b", day: 2)]
+        )
+        XCTAssertTrue(fixture.model.beginAutomaticFeedRefresh())
+        let claimed = try await fixture.model.automaticRefresh(fixture.feedURL, claimingNewest: 0)
+        XCTAssertEqual(claimed, [fixture.id("b")])
+        XCTAssertNotNil(fixture.episode("b"), "new episodes show before the pass ends")
+        await fixture.model.finishAutomaticFeedRefresh()
+    }
+
+    func testAnOpenKeptSlotIsStillFilledFromAQuietFeedDuringAPass() async throws {
+        let fixture = try await makeFixture(
+            policy: FeedAutomationPolicy(autoKeep: .on, autoDownload: .on, keptLimit: .explicit(1)),
+            storedEpisodes: [.init("a", day: 1)], feedItems: [.init("a", day: 1)]
+        )
+        XCTAssertTrue(fixture.model.beginAutomaticFeedRefresh())
+        let claimed = try await fixture.model.automaticRefresh(fixture.feedURL, claimingNewest: 0)
+        XCTAssertEqual(claimed, [fixture.id("a")])
+        await fixture.model.finishAutomaticFeedRefresh()
+    }
+
     func testAutoKeepWithDownloadAndImmediatePreparationIssuesOneOfEachInRequestOrder() async throws {
         let fixture = try await makeFixture(
             policy: FeedAutomationPolicy(autoKeep: .on, autoDownload: .on, autoPrepare: .on),

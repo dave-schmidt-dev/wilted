@@ -450,7 +450,7 @@ extension WiltedMacModel {
             refreshFailure: { [weak self] error in await self?.recordAutomaticRefreshFailure(error) },
             refreshActivity: .init(
                 begin: { [weak self] in await self?.beginAutomaticFeedRefresh() ?? false },
-                end: { [weak self] in await self?.endAutomaticFeedRefresh() }
+                end: { [weak self] in await self?.finishAutomaticFeedRefresh() }
             ),
             sleep: { [weak self] seconds in
                 guard let self else { return }
@@ -472,6 +472,23 @@ extension WiltedMacModel {
 
     func endAutomaticFeedRefresh() {
         automaticFeedRefreshInFlight = false
+    }
+
+    /// Ends the pass with the one library read its quiet feeds put off, so a pass over many
+    /// feeds decodes the library once rather than once per feed. The read runs in its own task:
+    /// a stopped pass still shows what the feeds before the stop saved.
+    func finishAutomaticFeedRefresh() async {
+        if automaticFeedRefreshReloadPending {
+            automaticFeedRefreshReloadPending = false
+            await Task { [weak self] in
+                guard let self, let store = self.store else { return }
+                await self.reloadLibraryRows()
+                guard !self.isClosingTemporaryState, self.store === store,
+                      let dismissed = try? await self.loadDismissedEpisodes(from: store) else { return }
+                self.dismissedEpisodes = dismissed
+            }.value
+        }
+        endAutomaticFeedRefresh()
     }
 
     private func removeAutomationWakeObserver() {

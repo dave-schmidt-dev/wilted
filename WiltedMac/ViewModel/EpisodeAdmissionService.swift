@@ -167,6 +167,19 @@ extension WiltedMacModel {
         let loaded = try await podcastFeedClient.load(url)
         try await store.save(feed: loaded.feed)
         let saved = try await store.savePodcastEpisodes(loaded.episodes, admission: .incremental)
+        if automaticFeedRefreshInFlight, saved.newlyAdmitted.isEmpty {
+            // Nothing new arrived, so only a free Auto keep slot could admit an older episode. With
+            // no such limit the library rows decide nothing here, and the end of the pass reads
+            // them once for every quiet feed.
+            let policy = try await store.feedAutomationPolicy(for: loaded.feed.itemID)
+                .resolved(using: EpisodeAdmissionService.globalDefaults(automationSettings))
+            if !policy.autoKeep || policy.keptLimit == nil {
+                automaticFeedRefreshReloadPending = true
+                return try await admitAutomatically(
+                    feedID: loaded.feed.itemID, feedEpisodes: [], newlySaved: [], store: store
+                ).downloads
+            }
+        }
         var values = try await loadLibrary(from: store)
         let admitted = try await admitAutomatically(
             feedID: loaded.feed.itemID, feedEpisodes: Array(values.episodes),

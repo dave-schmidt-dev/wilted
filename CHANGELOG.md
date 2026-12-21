@@ -14,6 +14,7 @@ All notable changes to this project are documented in this file.
 - Each completed transcript correction now keeps a private local record of every suggested change and its outcome, including held and refused suggestions, in `<library>.transcript-corrections/YYYY-MM.jsonl` beside the library so you can review them. Only the six newest months are kept and it is never synced or uploaded.
 
 ### Fixed
+- An automatic feed refresh now reads the library once at the end instead of once for every followed feed, so Wilted no longer keeps a processor core busy for minutes after launch.
 - A direct Mac-to-iPhone download now finishes about a quarter second after its last byte instead of waiting two seconds. The phone still rejects any byte sent past the end of the file, and older Macs and phones keep working.
 - The Mac now waits for its saved iCloud owner before its first library sync lookup. If a different account is signed in first, sync stays paused with nothing sent or removed, and you can still approve that account in review.
 - A new morning report now removes the audio of earlier reports you never started, once the save succeeds and only when no other episode uses the file. A report that is playing, loading, partly played or current in the queue keeps its place and its audio.
