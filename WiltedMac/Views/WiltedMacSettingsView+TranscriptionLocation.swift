@@ -88,6 +88,48 @@ extension WiltedMacSettingsView {
     }
 }
 
+// MARK: - Google Cloud spending limits
+
+extension WiltedMacSettingsView {
+    /// The two Google Cloud spending limits, below the transcription status where
+    /// the owner who chose Cloud looks for them. The defaults are the model's;
+    /// each step is saved at once through `setCloudCaps`.
+    var cloudSpendLimitControls: some View {
+        VStack(alignment: .leading, spacing: WiltedTheme.Spacing.xSmall) {
+            cloudCapStepper(
+                title: "Cloud limit per window", amount: model.automationSettings.cloudSpendCaps.perWindowUSD,
+                step: WiltedMacModel.cloudWindowCapStep, identifier: "wilted-automation-cloud-window-cap",
+                help: "The most one off-peak window may spend on Google Cloud. Jobs that would pass it wait for the next window.",
+                set: { model.setCloudCaps(windowUSD: $0) })
+            cloudCapStepper(
+                title: "Cloud limit per 30 days", amount: model.automationSettings.cloudSpendCaps.perThirtyDaysUSD,
+                step: WiltedMacModel.cloudRollingCapStep, identifier: "wilted-automation-cloud-rolling-cap",
+                help: "The most Wilted may spend on Google Cloud in any 30 days, whenever the work runs. A job counts at its worst case until it finishes.",
+                set: { model.setCloudCaps(rollingUSD: $0) })
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("wilted-automation-cloud-caps")
+    }
+
+    private func cloudCapStepper(
+        title: String, amount: Double, step: Double, identifier: String, help: String,
+        set: @escaping (Double) -> Void
+    ) -> some View {
+        Stepper(
+            value: Binding(get: { amount }, set: set), in: WiltedMacModel.cloudCapRange, step: step
+        ) {
+            HStack {
+                Text(title)
+                Spacer(minLength: WiltedTheme.Spacing.small)
+                Text(WiltedCloudSpendRefusal.money(amount)).monospacedDigit()
+            }
+        }
+        .help(help)
+        .accessibilityValue(WiltedCloudSpendRefusal.money(amount))
+        .accessibilityIdentifier(identifier)
+    }
+}
+
 /// The quiet note under the Transcription choice, in the Settings caption style.
 private struct WiltedQueuedTranscriptionLine: View {
     let text: String

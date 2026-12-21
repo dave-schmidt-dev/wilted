@@ -106,16 +106,39 @@ final class WiltedCloudSpendCapTests: XCTestCase {
         XCTAssertEqual(episode.failureReason, reason.reason, "the window record says which cap and the amounts")
     }
 
-    func testManualPathIsRefusedByTheSameCheck() async throws {
+    func testManualPathIsRefusedByTheSameCheckOnTheThirtyDayLimit() async throws {
         let directory = wiltedTemporaryDirectory("cloud-cap-manual")
         let now = Date()
+        let caps = WiltedCloudSpendCaps(perWindowUSD: 0.50, perThirtyDaysUSD: 0.60)
 
-        _ = try await admit(directory, episode: "one", opening: nil, now: now)
-        _ = try await admit(directory, episode: "two", opening: nil, now: now)
-        let refused = await refusal { try await admit(directory, episode: "three", opening: nil, now: now) }
+        _ = try await admit(directory, episode: "one", opening: nil, caps: caps, now: now)
+        _ = try await admit(directory, episode: "two", opening: nil, caps: caps, now: now)
+        let refused = await refusal { try await admit(directory, episode: "three", opening: nil, caps: caps, now: now) }
 
-        XCTAssertEqual(refused?.kind, .windowCap)
+        XCTAssertEqual(refused?.kind, .rollingCap)
         XCTAssertTrue(try WiltedWindowLedger(directory: directory).load().isEmpty, "a manual job has no window record")
+    }
+
+    func testRunOutsideAWindowIsBoundedOnlyByTheThirtyDayLimit() async throws {
+        let directory = wiltedTemporaryDirectory("cloud-cap-outside-window")
+        let now = Date()
+        let ledger = WiltedCloudSpendLedger(directory: directory)
+        // $0.60 spent in the last 24 hours by jobs that ran outside any window.
+        let spent = try await ledger.reserve(
+            episodeID: "earlier", windowOpening: nil, duration: nil, caps: .defaults, now: now.addingTimeInterval(-3_600))
+        try await ledger.settle(id: spent.id, seconds: 0.60 / rate, executionName: "earlier-exec", now: now)
+        let totals = try await ledger.totals(windowOpening: nil, now: now)
+        XCTAssertEqual(totals.window, 0.60, accuracy: 1e-9, "the 24-hour total is above the $0.50 window limit")
+        XCTAssertLessThan(totals.rolling + WiltedCloudPricing.worstCaseUSD(duration: nil), WiltedCloudSpendCaps.defaultRollingUSD)
+
+        let reservation = try await admit(directory, episode: "now", opening: nil, now: now)
+        XCTAssertEqual(reservation.episodeID, "now", "only the 30-day limit applies without a window")
+
+        // The same spend in a real window still hits the window limit.
+        let opening = now.addingTimeInterval(-600)
+        for index in 0..<2 { _ = try await admit(directory, episode: "w\(index)", opening: opening, now: now) }
+        let refused = await refusal { try await admit(directory, episode: "w2", opening: opening, now: now) }
+        XCTAssertEqual(refused?.kind, .windowCap)
     }
 
     func testAnotherWindowHasItsOwnWindowTotalButSharesTheThirtyDayTotal() async throws {

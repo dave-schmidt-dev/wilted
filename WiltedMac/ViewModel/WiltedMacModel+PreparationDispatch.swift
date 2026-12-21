@@ -395,12 +395,22 @@ extension WiltedMacModel {
     /// actor with no suspension between them, so a Cloud run is either in the
     /// set the Quit sweep cancels or refused here. A Cloud policy with no config
     /// fails with `WiltedCloudNotSetUp` before any reservation.
+    ///
+    /// Every Cloud job holds the cross-process job lock (`holdsJobLock`) from before
+    /// its ticket is claimed until its spend is concluded. A Cloud policy that
+    /// resolved after the lock was skipped (the setting changed in between) throws
+    /// `WiltedCloudJobBusy`, so no job ever runs unlocked.
+    ///
+    /// A run with no window (`opening` nil: Immediate, manual, Cloud-immediate) is
+    /// bounded by the 30-day limit only; the per-window limit needs a window.
     func admitCloudSpend(
-        policy: PodcastPreparationPolicySnapshot, episode: WiltedMacEpisode, opening: Date?, now: Date = Date()
+        policy: PodcastPreparationPolicySnapshot, episode: WiltedMacEpisode, opening: Date?,
+        holdsJobLock: Bool = true, now: Date = Date()
     ) async throws -> WiltedCloudSpendReservation? {
         guard policy.transcriptionModel == .cloud else { return nil }
         guard !isClosingTemporaryState, !isQuitInProgress else { throw CancellationError() }
         guard policy.cloudTranscription != nil else { throw WiltedCloudNotSetUp() }
+        guard holdsJobLock else { throw WiltedCloudJobBusy() }
         return try await WiltedCloudSpendAdmission.admit(
             directory: libraryURL.deletingLastPathComponent(), episodeID: episode.id, title: episode.title,
             windowOpening: opening, duration: episode.sourceDurationSeconds ?? episode.durationSeconds,

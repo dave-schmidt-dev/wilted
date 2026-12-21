@@ -266,7 +266,7 @@ extension WiltedWindowReadinessCoordinator {
     ) -> WiltedWindowReadinessCoordinator {
         let assets = assets ?? WiltedManagedAssets()
         let labeller = AdLabellerPreferences(preferences: preferences)
-        let configURL = directory.appendingPathComponent(PodcastCloudTranscriptionConfig.fileName, isDirectory: false)
+        let configURL = WiltedCloudConfig.url(in: directory)
         // A unit-test host never starts the real gcloud.
         let runner: WiltedGcloudRunner
         if let gcloud {
@@ -276,15 +276,26 @@ extension WiltedWindowReadinessCoordinator {
         } else {
             runner = WiltedGcloudProcess.runner()
         }
+        // The same checks with or without the window they are for, which the
+        // per-window spending check needs.
+        let makeChecks: @MainActor (
+            WiltedWindowReadiness.Mode, WiltedAutomationSettings, Date?
+        ) -> [WiltedWindowReadiness.Check] = { mode, settings, opening in
+            let cloud = WiltedCloudTranscriptionChecks(
+                configURL: configURL, directory: directory, runner: runner, caps: settings.cloudSpendCaps,
+                windowOpening: opening)
+            return WiltedWindowReadiness.checks(for: mode, probes: .local(
+                settings: settings, directory: directory, assets: assets, preferences: preferences,
+                cloud: cloud
+            ), cloud: cloud.checks())
+        }
         return WiltedWindowReadinessCoordinator(
             directory: directory,
             makeChecks: { mode, settings in
-                let cloud = WiltedCloudTranscriptionChecks(
-                    configURL: configURL, directory: directory, runner: runner, caps: settings.cloudSpendCaps)
-                return WiltedWindowReadiness.checks(for: mode, probes: .local(
-                    settings: settings, directory: directory, assets: assets, preferences: preferences,
-                    cloud: cloud
-                ), cloud: cloud.checks())
+                makeChecks(mode, settings, nil)
+            },
+            makeChecksForOpening: { mode, settings, opening in
+                makeChecks(mode, settings, opening)
             },
             mode: { $0.transcriptionModel.isCloud ? .cloud : .local },
             digest: { mode, settings in
@@ -292,7 +303,7 @@ extension WiltedWindowReadinessCoordinator {
                     mode: mode, settings: settings, labeller: labeller.provider.rawValue,
                     afterQuitEnabled: WiltedBackgroundService.isEnabled(preferences: preferences),
                     cloudImageDigest: mode == .cloud
-                        ? PodcastCloudTranscriptionConfig.load(from: configURL)?.imageDigest : nil
+                        ? WiltedCloudConfig.current(at: configURL)?.imageDigest : nil
                 )
             },
             notifier: WiltedReadinessNotifier(directory: directory)

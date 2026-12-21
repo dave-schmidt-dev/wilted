@@ -457,6 +457,7 @@ struct WiltedMacSettingsView: View {
                 .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("wilted-automation-cloud-transcription-status")
+            cloudSpendLimitControls
         }
     }
 

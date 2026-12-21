@@ -173,7 +173,8 @@ struct WiltedCloudSpendLedger: Sendable {
     static let maximumBytes = 1_048_576
     static let retention: TimeInterval = 40 * 24 * 60 * 60
     static let rollingInterval: TimeInterval = 30 * 24 * 60 * 60
-    /// A manual job has no window, so its per-window total covers the last day.
+    /// The per-window total of a job with no window covers the last day. Admission
+    /// does not apply a window cap to such a job; the total is reporting only.
     static let unscopedInterval: TimeInterval = 24 * 60 * 60
     static let logger = Logger(subsystem: "com.zerodelta.wilted.mac", category: "CloudSpend")
 
@@ -195,7 +196,8 @@ struct WiltedCloudSpendLedger: Sendable {
     }
 
     /// Admits one job or refuses it. Appends a worst-case reservation only when
-    /// settled + reserved + this job's worst case fits under both caps.
+    /// settled + reserved + this job's worst case fits under the 30-day cap and,
+    /// for a job in a window, the window cap.
     func reserve(
         episodeID: String, windowOpening: Date?, duration: TimeInterval?,
         caps: WiltedCloudSpendCaps, now: Date = Date(), id: String = UUID().uuidString
@@ -205,7 +207,9 @@ struct WiltedCloudSpendLedger: Sendable {
             try file.withLock {
                 var entries = try Self.prune(try readEntries(), now: now)
                 let totals = Self.totals(entries, windowOpening: windowOpening, now: now)
-                if totals.window + worstCase > caps.perWindowUSD + 1e-9 {
+                // A run outside a window (Immediate, manual, Cloud-immediate) has no
+                // window to fill, so only the 30-day limit bounds it.
+                if windowOpening != nil, totals.window + worstCase > caps.perWindowUSD + 1e-9 {
                     try write(entries)
                     throw WiltedCloudSpendRefusal.windowCap(
                         cap: caps.perWindowUSD, used: totals.window, worstCase: worstCase)
@@ -369,6 +373,9 @@ enum WiltedCloudSpendAdmission {
         duration: TimeInterval?, caps: WiltedCloudSpendCaps,
         admittedImageDigest: String?, currentImageDigest: String?, now: Date = Date()
     ) async throws -> WiltedCloudSpendReservation {
+        // Every job that reaches admission is a Cloud job, so the window is a
+        // Cloud window even when this very check refuses it.
+        await markWindowCloud(directory: directory, opening: windowOpening, at: now)
         do {
             guard let admittedImageDigest, let currentImageDigest,
                   admittedImageDigest == currentImageDigest else {
@@ -378,7 +385,6 @@ enum WiltedCloudSpendAdmission {
                 episodeID: episodeID, windowOpening: windowOpening, duration: duration,
                 caps: caps, now: now
             )
-            await markWindowCloud(directory: directory, opening: windowOpening, at: now)
             return reservation
         } catch let refusal as WiltedCloudSpendRefusal {
             await record(refusal, directory: directory, episodeID: episodeID, title: title,

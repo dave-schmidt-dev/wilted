@@ -66,6 +66,24 @@ extension WiltedMacModel {
             )
             return
         }
+        // A Cloud run holds the cross-process job lock from before its ticket is
+        // claimed until its spend is concluded. When the app or another helper
+        // keeps it past the wait limit, the ticket stays as it is and a later
+        // pass tries again.
+        var cloudJobLock: WiltedCloudJobLock?
+        defer { cloudJobLock?.release() }
+        switch await takeCloudJobLock(settings: Self.loadAutomationSettings(from: preferences)) {
+        case .notNeeded:
+            break
+        case let .held(lock):
+            cloudJobLock = lock
+        case .busy, .cancelled:
+            await recordBackgroundWindowOutcome(
+                candidate: candidate, startedAt: nil, finishedAt: now(),
+                outcome: .skipped, reason: "cloud-busy"
+            )
+            return
+        }
         try session.begin(event, episodeID: episode.id, sequence: sequence, attempt: expectedAttempt)
         let claimed: WorkTicket?
         do {
@@ -132,7 +150,8 @@ extension WiltedMacModel {
             }
             // The same admission check the app's own runs pass, before any Cloud work.
             let cloudReservation = try await admitCloudSpend(
-                policy: resolvedPolicy, episode: episode, opening: candidate.opening, now: now())
+                policy: resolvedPolicy, episode: episode, opening: candidate.opening,
+                holdsJobLock: cloudJobLock != nil, now: now())
             if cloudReservation != nil { runLocation = .cloud }
             let result: PodcastPreparationResult
             do {

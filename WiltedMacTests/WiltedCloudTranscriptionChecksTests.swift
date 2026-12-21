@@ -72,11 +72,13 @@ final class WiltedCloudTranscriptionChecksTests: XCTestCase {
     }
 
     private func run(
-        _ fake: FakeGcloud, directory: URL, config: URL? = nil, caps: WiltedCloudSpendCaps = .defaults
+        _ fake: FakeGcloud, directory: URL, config: URL? = nil, caps: WiltedCloudSpendCaps = .defaults,
+        windowOpening: Date? = nil
     ) async throws -> WiltedWindowReadiness.Result {
         let configURL = try config ?? writeConfig(directory)
         let checks = WiltedCloudTranscriptionChecks(
-            configURL: configURL, directory: directory, runner: fake.runner, caps: caps, scratch: directory)
+            configURL: configURL, directory: directory, runner: fake.runner, caps: caps,
+            windowOpening: windowOpening, scratch: directory)
         return await Readiness().run(
             checks.checks(),
             binding: .init(opening: Date(timeIntervalSince1970: 1_800_000_000), mode: .cloud, configDigest: "d")
@@ -231,11 +233,62 @@ final class WiltedCloudTranscriptionChecksTests: XCTestCase {
         XCTAssertEqual(warned.status, .warning, "a tight cap warns and never fails the window")
 
         let small = WiltedCloudSpendCaps(perWindowUSD: 0.10, perThirtyDaysUSD: 5)
-        let belowOneJob = try await run(healthy(), directory: directory, caps: small)
+        let opening = Date(timeIntervalSince1970: 1_800_000_000)
+        let belowOneJob = try await run(healthy(), directory: directory, caps: small, windowOpening: opening)
         XCTAssertEqual(try check("cloud-cap", in: belowOneJob).status, .warning)
+        let noWindow = try await run(healthy(), directory: directory, caps: small)
+        XCTAssertEqual(try check("cloud-cap", in: noWindow).status, .ready, "no window limit applies outside a window")
 
         let fine = try await run(healthy(), directory: directory, caps: .defaults)
         XCTAssertEqual(try check("cloud-cap", in: fine).status, .ready)
+    }
+
+    func testWindowSpendPlusTheWorstCaseOverTheWindowCapRefusesReadiness() async throws {
+        let directory = wiltedTemporaryDirectory("cloud-checks-window-spend")
+        let opening = Date(timeIntervalSince1970: 1_800_000_000)
+        let ledger = WiltedCloudSpendLedger(directory: directory)
+        let roomy = WiltedCloudSpendCaps(perWindowUSD: 5, perThirtyDaysUSD: 5)
+        let spent = try await ledger.reserve(
+            episodeID: "e1", windowOpening: opening, duration: nil, caps: roomy, now: opening)
+        try await ledger.settle(id: spent.id, seconds: 0.45 / WiltedCloudPricing.usdPerExecutionSecond, executionName: "x", now: opening)
+
+        let caps = WiltedCloudSpendCaps(perWindowUSD: 0.50, perThirtyDaysUSD: 5)
+        let refused = try await run(healthy(), directory: directory, caps: caps, windowOpening: opening)
+        let cap = try check("cloud-cap", in: refused)
+        XCTAssertEqual(cap.status, .failed, "$0.45 of $0.50 spent leaves no room for a long episode")
+        XCTAssertTrue(cap.reason?.contains("$0.45") == true && cap.reason?.contains("$0.50") == true, cap.reason ?? "")
+        XCTAssertEqual(refused.status, .failed)
+
+        let otherWindow = try await run(
+            healthy(), directory: directory, caps: caps, windowOpening: opening.addingTimeInterval(86_400))
+        XCTAssertEqual(try check("cloud-cap", in: otherWindow).status, .ready, "another window starts empty")
+        let raised = try await run(
+            healthy(), directory: directory, caps: WiltedCloudSpendCaps(perWindowUSD: 1, perThirtyDaysUSD: 5),
+            windowOpening: opening)
+        XCTAssertEqual(try check("cloud-cap", in: raised).status, .ready)
+    }
+
+    @MainActor
+    func testTheModelTheCoordinatorAndTheChecksShareOneConfigLocation() async throws {
+        let root = wiltedTemporaryDirectory("cloud-checks-config-location")
+        let model = WiltedMacModel(
+            arguments: [], stateDirectoryOverride: root, preferences: WiltedMacTestPreferences.ephemeral())
+        addTeardownBlock { await model.close() }
+        let state = model.libraryURL.deletingLastPathComponent()
+        XCTAssertEqual(WiltedCloudConfig.url(in: state), model.cloudTranscriptionConfigURL)
+        XCTAssertNil(model.cloudTranscriptionConfiguration)
+        let written = try writeConfig(state)
+        XCTAssertEqual(written.standardizedFileURL, model.cloudTranscriptionConfigURL.standardizedFileURL)
+        XCTAssertEqual(model.cloudTranscriptionConfiguration?.imageDigest, digest)
+        XCTAssertEqual(WiltedCloudConfig.current(in: state)?.imageDigest, digest)
+        XCTAssertEqual(WiltedCloudConfig.current(at: written)?.imageDigest, digest)
+
+        // The checks read the file the helper names, so a config written there makes "cloud-config" ready.
+        let checks = WiltedCloudTranscriptionChecks(
+            configURL: WiltedCloudConfig.url(in: state), directory: state, runner: healthy().runner, scratch: state)
+        let result = await Readiness().run(
+            checks.checks(), binding: .init(opening: Date(timeIntervalSince1970: 1_800_000_000), mode: .cloud, configDigest: "d"))
+        XCTAssertEqual(try check("cloud-config", in: result).status, .ready)
     }
 
     func testNoResultRevealsConfigurationOrAccountValues() async throws {

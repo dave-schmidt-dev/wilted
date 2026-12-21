@@ -6,12 +6,11 @@ extension WiltedMacModel {
     /// library. In production that is `~/Library/Application Support/Wilted`;
     /// tests inject a temporary state directory through the model.
     var cloudTranscriptionConfigURL: URL {
-        libraryURL.deletingLastPathComponent()
-            .appendingPathComponent(PodcastCloudTranscriptionConfig.fileName, isDirectory: false)
+        WiltedCloudConfig.url(in: libraryURL.deletingLastPathComponent())
     }
 
     var cloudTranscriptionConfiguration: PodcastCloudTranscriptionConfig? {
-        PodcastCloudTranscriptionConfig.load(from: cloudTranscriptionConfigURL)
+        WiltedCloudConfig.current(at: cloudTranscriptionConfigURL)
     }
 
     var isCloudTranscriptionAvailable: Bool {

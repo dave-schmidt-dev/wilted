@@ -48,6 +48,26 @@ final class WiltedWindowLedgerLocationTests: XCTestCase {
         XCTAssertEqual(capRecord.displayMode, .local, "a refused Cloud run does not make the window Mixed")
     }
 
+    func testWindowWhoseEveryCloudJobWasRefusedIsStillACloudWindow() async throws {
+        let directory = wiltedTemporaryDirectory("window-ledger-all-refused")
+        let now = Date(), opening = now.addingTimeInterval(-600), digest = "sha256:" + String(repeating: "a", count: 64)
+        let ledger = WiltedWindowLedger(directory: directory)
+        XCTAssertNil(try ledger.current(opening: opening), "no window record exists before the first refusal")
+        let refusals: [(WiltedCloudSpendCaps, String, String)] = [
+            (WiltedCloudSpendCaps(perWindowUSD: 0.01, perThirtyDaysUSD: 5), digest, digest),
+            (.defaults, digest, "sha256:" + String(repeating: "b", count: 64)),
+        ]
+        for (index, (caps, admitted, current)) in refusals.enumerated() {
+            do {
+                _ = try await WiltedCloudSpendAdmission.admit(directory: directory, episodeID: "e\(index)", title: "E\(index)", windowOpening: opening, duration: 3_600, caps: caps, admittedImageDigest: admitted, currentImageDigest: current, now: now)
+                XCTFail("the job must be refused")
+            } catch is WiltedCloudSpendRefusal {}
+            let record = try XCTUnwrap(try ledger.current(opening: opening))
+            XCTAssertEqual(record.transcriptionMode, .cloud, "refusal \(index) still marks the window Cloud")
+            XCTAssertEqual(record.episodes.first { $0.itemID == "e\(index)" }?.outcome, .failed)
+        }
+    }
+
     func testLaunchReconcilerRecordsCloudForTheCloudRunItSettles() async throws {
         let directory = wiltedTemporaryDirectory("window-ledger-reconciler-location")
         let opening = base.addingTimeInterval(-3_600), digest = "sha256:" + String(repeating: "a", count: 64)
