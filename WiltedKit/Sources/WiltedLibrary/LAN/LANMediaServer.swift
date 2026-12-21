@@ -31,10 +31,17 @@ public struct LANDeadlines: Sendable, Equatable {
     public var overall: TimeInterval
     /// Client side: how long to wait, after the last expected audio byte, to see whether the Mac sends
     /// more. A byte past the end is a protocol violation, so the wait is what makes the check possible.
+    /// The production default is 250 ms. Over the TLS 1.2 PSK loopback connection no end of stream
+    /// reaches the client before its own timer cancels, so this wait always ends by timer; it is a
+    /// bounded grace, not removable. A loopback measurement put the gap from the Mac's last byte
+    /// send to an appended extra byte's arrival at 0.4 ms median, so three times that gap is about
+    /// 1.2 ms, and 250 ms (a stated LAN round-trip margin) is the chosen bound. Extra bytes sent
+    /// after the grace cannot alter the file: byte count and SHA-256 still gate acceptance.
     public var trailingByte: TimeInterval
 
     public init(
-        handshake: TimeInterval = 10, idle: TimeInterval = 15, overall: TimeInterval = 600, trailingByte: TimeInterval = 2
+        handshake: TimeInterval = 10, idle: TimeInterval = 15, overall: TimeInterval = 600,
+        trailingByte: TimeInterval = 0.25
     ) {
         self.handshake = handshake
         self.idle = idle
@@ -155,6 +162,31 @@ public final class LANMediaServer: @unchecked Sendable {
     var shouldCut: (@Sendable (_ request: LANMediaRequest, _ bytesSent: Int64) -> Bool)? {
         get { queue.sync { cutHook } }
         set { queue.sync { cutHook = newValue } }
+    }
+
+    /// Bytes a test seam appends after the file, and how long the server waits before sending them.
+    struct PastEndBytes: Sendable {
+        let data: Data
+        let delay: TimeInterval
+    }
+
+    private var pastEndHook: (@Sendable (_ request: LANMediaRequest) -> PastEndBytes?)?
+
+    /// Test seam (internal): asked after the last audio byte of the file is sent; non-nil bytes are
+    /// appended to the stream after `delay` seconds (zero sends them at once), before the stream ends.
+    /// Not for use from the source or hold closures, which run on or wait for the server queue.
+    var pastEnd: (@Sendable (_ request: LANMediaRequest) -> PastEndBytes?)? {
+        get { queue.sync { pastEndHook } }
+        set { queue.sync { pastEndHook = newValue } }
+    }
+
+    private var finalChunkDelayValue: TimeInterval = 0
+
+    /// Test seam (internal): seconds the server holds the file's final audio chunk before sending it.
+    /// Not for use from the source or hold closures, which run on or wait for the server queue.
+    var finalChunkDelay: TimeInterval {
+        get { queue.sync { finalChunkDelayValue } }
+        set { queue.sync { finalChunkDelayValue = newValue } }
     }
 
     public init(
@@ -504,17 +536,55 @@ public final class LANMediaServer: @unchecked Sendable {
         }
         let next = position + Int64(data.count)
         let isLast = next >= file.byteCount
+        if isLast, finalChunkDelayValue > 0 {
+            queue.asyncAfter(deadline: .now() + finalChunkDelayValue) { [weak self] in
+                guard let self, !session.isEnded else { return }
+                self.deliverChunk(data, file: file, next: next, isLast: true, request: request, on: session)
+            }
+        } else {
+            deliverChunk(data, file: file, next: next, isLast: isLast, request: request, on: session)
+        }
+    }
+
+    private func deliverChunk(
+        _ data: Data, file: LANServedFile, next: Int64, isLast: Bool, request: LANMediaRequest, on session: Session
+    ) {
         send(data, on: session) { [weak self] in
             guard let self, !session.isEnded else { return }
             session.bytesSent += Int64(data.count)
             if isLast {
-                self.finishStream(session)
+                self.finishFile(request: request, on: session)
             } else if self.cutHook?(request, session.bytesSent) == true {
                 self.end(session)
             } else {
                 self.sendChunk(file, at: next, request: request, on: session)
             }
         }
+    }
+
+    /// The file's last byte is sent. A test seam may append bytes after it; otherwise the stream ends.
+    private func finishFile(request: LANMediaRequest, on session: Session) {
+        guard let extra = pastEndHook?(request) else {
+            finishStream(session)
+            return
+        }
+        guard !extra.data.isEmpty else {
+            finishStream(session)
+            return
+        }
+        if extra.delay > 0 {
+            queue.asyncAfter(deadline: .now() + extra.delay) { [weak self] in
+                guard let self, !session.isEnded else { return }
+                self.appendPastEnd(extra.data, on: session)
+            }
+        } else {
+            appendPastEnd(extra.data, on: session)
+        }
+    }
+
+    private func appendPastEnd(_ data: Data, on session: Session) {
+        guard !session.isEnded else { return }
+        send(data, on: session) { [weak self] in self?.finishStream(session) }
     }
 
     /// Closes the write side after the last byte (the phone then sees the end of the stream), then waits.

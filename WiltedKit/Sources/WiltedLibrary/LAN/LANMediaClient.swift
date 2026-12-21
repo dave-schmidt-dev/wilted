@@ -231,9 +231,10 @@ public final class LANMediaClient: DirectMediaSource {
                 transfer.progress(reported)
             }
         }
-        // Exactly the requested bytes have arrived. Anything after them is a protocol violation, and the
-        // file cannot be trusted.
-        if !finished, let extra = try? await connection.receive(minimum: 1, maximum: 1, idle: deadlines.trailingByte), !extra.data.isEmpty {
+        // Exactly the requested bytes have arrived. Check briefly for a byte past the end: no end of
+        // stream reaches this client before its own timer cancels, so the grace always ends by timer.
+        // An extra byte is a protocol violation, and the file cannot be trusted.
+        if !finished, await connection.receiveBytePastEnd(within: deadlines.trailingByte) != nil {
             partial.discard()
             throw LANMediaError.protocolViolation
         }
@@ -382,8 +383,8 @@ final class LANClientConnection: @unchecked Sendable {
         return chunk.data.count == count ? chunk.data : nil
     }
 
-    func receive(minimum: Int, maximum: Int, idle: TimeInterval? = nil) async throws -> Chunk {
-        arm(idle ?? deadlines.idle, phase: .downloading)
+    func receive(minimum: Int, maximum: Int) async throws -> Chunk {
+        arm(deadlines.idle, phase: .downloading)
         defer { disarm() }
         let connection = connection
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Chunk, Error>) in
@@ -397,17 +398,38 @@ final class LANClientConnection: @unchecked Sendable {
         }
     }
 
+    /// Waits up to `grace` for one byte after the expected end of the file, returning it or nil when the
+    /// grace elapses or the connection ends first. The grace elapsing is the normal outcome, because no
+    /// end of stream reaches the peer before the client's own timer cancels, so it is quiet: no timeout
+    /// phase is recorded and nothing is logged.
+    func receiveBytePastEnd(within grace: TimeInterval) async -> Data? {
+        arm(grace, phase: .downloading, quiet: true)
+        defer { disarm() }
+        let connection = connection
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Data?, Never>) in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { data, _, _, _ in
+                guard let data, !data.isEmpty else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                continuation.resume(returning: data)
+            }
+        }
+    }
+
     /// The error for a connection that ended under a read or write: a deadline, or a plain drop.
     private func lost() -> LANMediaError {
         if let phase = lock.withLock({ timedOutAt }) { return .timedOut(phase) }
         return .connectionDropped(receivedBytes: 0)
     }
 
-    private func arm(_ seconds: TimeInterval, phase: LANMediaPhase) {
+    private func arm(_ seconds: TimeInterval, phase: LANMediaPhase, quiet: Bool = false) {
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            self.lock.withLock { self.timedOutAt = phase }
-            clientLog.notice("LAN connection timed out")
+            if !quiet {
+                self.lock.withLock { self.timedOutAt = phase }
+                clientLog.notice("LAN connection timed out")
+            }
             self.cancel()
         }
         lock.withLock {

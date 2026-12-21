@@ -144,11 +144,6 @@ final class LANLoopbackTests: XCTestCase {
             deadlines: deadlines, chunkBytes: chunkBytes, onPhase: onPhase)
     }
 
-    /// The standard limits with a short wait for a byte past the end of a transfer. The Mac lingers after
-    /// its last byte without sending more, so the client always waits this long once per finished fetch;
-    /// the standard wait is 2 s. Nothing in these tests sends an extra byte.
-    private let shortTrailingWait = LANDeadlines(trailingByte: 0.05)
-
     private let kibibyte = 1 << 10
 
     /// A file larger than the socket buffers on both ends hold, so a phone that reads nothing stalls the send.
@@ -212,7 +207,7 @@ final class LANLoopbackTests: XCTestCase {
         rig.source.answer = { _ in .ready(served(file, item)) }
         let progress = Collector<Int64>(), phases = Collector<LANMediaPhase>()
 
-        let url = try await client(ports: [rig.port], peer: phone, deadlines: shortTrailingWait, chunkBytes: chunk,
+        let url = try await client(ports: [rig.port], peer: phone, chunkBytes: chunk,
                                    onPhase: { phases.add($0) })
             .fetch(item, from: 0) { progress.add($0) }
 
@@ -243,7 +238,7 @@ final class LANLoopbackTests: XCTestCase {
         rig.source.answer = { _ in .ready(served(file, item)) }
         let phases = Collector<LANMediaPhase>(), progress = Collector<Int64>()
 
-        let url = try await client(ports: [rig.port], peer: phone, deadlines: shortTrailingWait, chunkBytes: chunk,
+        let url = try await client(ports: [rig.port], peer: phone, chunkBytes: chunk,
                                    onPhase: { phases.add($0) })
             .fetch(item, from: 0) { progress.add($0) }
 
@@ -272,7 +267,7 @@ final class LANLoopbackTests: XCTestCase {
         rig.source.answer = { _ in .ready(served(file, item)) }
 
         do {
-            _ = try await client(ports: [rig.port], peer: phone, deadlines: shortTrailingWait).fetch(item, from: 0) { _ in }
+            _ = try await client(ports: [rig.port], peer: phone).fetch(item, from: 0) { _ in }
             XCTFail("a second drop must fail")
         } catch let LANMediaError.connectionDropped(received) {
             XCTAssertEqual(received, Int64(4 * mebibyte), "two cuts of 2 MiB each")
@@ -282,7 +277,7 @@ final class LANLoopbackTests: XCTestCase {
 
         // A later try resumes where the last one stopped.
         rig.server.shouldCut = nil
-        let url = try await client(ports: [rig.port], peer: phone, deadlines: shortTrailingWait).fetch(
+        let url = try await client(ports: [rig.port], peer: phone).fetch(
             item, from: LANPartialFile.resumeOffset(in: partialDirectory, for: item)) { _ in }
         XCTAssertEqual(try MediaHash.sha256(fileAt: url), hash)
         XCTAssertEqual(rig.source.requests.last?.offset, Int64(4 * mebibyte))
@@ -387,7 +382,7 @@ final class LANLoopbackTests: XCTestCase {
             if request.entryID.rawValue != "item-c" { await gate.wait() }
             return .ready(served(file, items.first { $0.entryID == request.entryID }!))
         }
-        let phoneClient = client(ports: [rig.port], peer: phone, deadlines: shortTrailingWait, chunkBytes: 16 * kibibyte)
+        let phoneClient = client(ports: [rig.port], peer: phone, chunkBytes: 16 * kibibyte)
 
         let first = Task { try await phoneClient.fetch(items[0], from: 0) { _ in } }
         let second = Task { try await phoneClient.fetch(items[1], from: 0) { _ in } }
@@ -417,7 +412,7 @@ final class LANLoopbackTests: XCTestCase {
         let phases = Collector<LANMediaPhase>()
 
         await expect(.mismatch) {
-            try await client(ports: [rig.port], peer: phone, deadlines: shortTrailingWait, onPhase: { phases.add($0) })
+            try await client(ports: [rig.port], peer: phone, onPhase: { phases.add($0) })
                 .fetch(item, from: 0) { _ in }
         }
         XCTAssertTrue(partialFiles().isEmpty, "the partial file is gone: \(partialFiles())")
@@ -457,7 +452,7 @@ final class LANLoopbackTests: XCTestCase {
         try seed.append(try Data(contentsOf: file).prefix(seeded))
         seed.close()
 
-        let url = try await client(ports: [rig.port], peer: phone, deadlines: shortTrailingWait, chunkBytes: 16 * kibibyte)
+        let url = try await client(ports: [rig.port], peer: phone, chunkBytes: 16 * kibibyte)
             .fetch(item, from: Int64.max) { _ in }
         XCTAssertEqual(rig.source.requests.first?.offset, Int64(seeded), "min(offset, bytes on disk)")
         XCTAssertEqual(try MediaHash.sha256(fileAt: url), hash)
@@ -465,7 +460,7 @@ final class LANLoopbackTests: XCTestCase {
         // Asked to start over, the old prefix is cut away.
         let again = try LANPartialFile.open(in: partialDirectory, for: item)
         again.close()
-        _ = try await client(ports: [rig.port], peer: phone, deadlines: shortTrailingWait, chunkBytes: 16 * kibibyte)
+        _ = try await client(ports: [rig.port], peer: phone, chunkBytes: 16 * kibibyte)
             .fetch(item, from: 0) { _ in }
         XCTAssertEqual(rig.source.requests.last?.offset, 0)
     }
@@ -505,7 +500,7 @@ final class LANLoopbackTests: XCTestCase {
         let small = try makeFile(bytes: mebibyte)
         let smallOffer = try offer(entry: "item-s", hash: small.1, bytes: mebibyte)
         rig.source.answer = { _ in .ready(served(small.0, smallOffer)) }
-        let url = try await client(ports: [rig.port], peer: phone, deadlines: shortTrailingWait).fetch(smallOffer, from: 0) { _ in }
+        let url = try await client(ports: [rig.port], peer: phone).fetch(smallOffer, from: 0) { _ in }
         XCTAssertEqual(try MediaHash.sha256(fileAt: url), small.1, "cancelAll leaves the listener running")
     }
 
@@ -535,7 +530,7 @@ final class LANLoopbackTests: XCTestCase {
         XCTAssertTrue(ended)
 
         await expect(.handshakeFailed) { try await client(ports: [port], peer: removed).fetch(item, from: 0) { _ in } }
-        let url = try await client(ports: [port], peer: kept, deadlines: shortTrailingWait).fetch(item, from: 0) { _ in }
+        let url = try await client(ports: [port], peer: kept).fetch(item, from: 0) { _ in }
         XCTAssertEqual(try MediaHash.sha256(fileAt: url), hash)
 
         let none = try await rig.server.updatePeers([])
@@ -568,6 +563,64 @@ final class LANLoopbackTests: XCTestCase {
             entryID: item.entryID, revisionID: item.revisionID!, contentHash: hash, byteCount: Int64(size), offset: 0).encoded())
         try await waitUntil("the idle deadline", seconds: 5) { !rig.server.transferRecords.isEmpty && rig.server.connectionCount == 0 }
         XCTAssertLessThan(rig.server.transferRecords.last?.bytesSent ?? Int64.max, Int64(size))
+    }
+
+    // MARK: Trailing grace
+
+    private func expectExtraByteRejected(delay: TimeInterval) async throws {
+        let size = 64 * kibibyte
+        let (file, hash) = try makeFile(bytes: size)
+        let item = try offer(hash: hash, bytes: size)
+        let phone = peer(1)
+        let rig = try await startServer(peers: [phone]) { server in
+            server.pastEnd = { _ in LANMediaServer.PastEndBytes(data: Data([0xEE]), delay: delay) }
+        }
+        rig.source.answer = { _ in .ready(served(file, item)) }
+
+        await expect(.protocolViolation) { try await client(ports: [rig.port], peer: phone).fetch(item, from: 0) { _ in } }
+        XCTAssertTrue(partialFiles().isEmpty, "an extra byte leaves no partial file: \(partialFiles())")
+    }
+
+    func testAnExtraByteSentImmediatelyAfterTheFileIsRejected() async throws {
+        try await expectExtraByteRejected(delay: 0)
+    }
+
+    func testAnExtraByteSentWithinTheTrailingGraceIsRejected() async throws {
+        try await expectExtraByteRejected(delay: 0.05)
+    }
+
+    func testAnOldTwoSecondTrailingClientAndTheCurrentClientBothCompleteAgainstTheServer() async throws {
+        let size = 512 * kibibyte
+        let (file, hash) = try makeFile(bytes: size)
+        let item = try offer(hash: hash, bytes: size)
+        let phone = peer(1)
+        let rig = try await startServer(peers: [phone])
+        rig.source.answer = { _ in .ready(served(file, item)) }
+
+        let old = try await client(ports: [rig.port], peer: phone, deadlines: LANDeadlines(trailingByte: 2))
+            .fetch(item, from: 0) { _ in }
+        XCTAssertEqual(try MediaHash.sha256(fileAt: old), hash)
+        let current = try await client(ports: [rig.port], peer: phone).fetch(item, from: 0) { _ in }
+        XCTAssertEqual(try MediaHash.sha256(fileAt: current), hash)
+    }
+
+    func testTheFinalChunkMayArriveAfterTheTrailingGraceWithoutCuttingTheFile() async throws {
+        let size = 256 * kibibyte, chunk = 128 * kibibyte
+        let (file, hash) = try makeFile(bytes: size)
+        let item = try offer(hash: hash, bytes: size)
+        let phone = peer(1)
+        let rig = try await startServer(peers: [phone], chunkBytes: chunk) { server in
+            server.finalChunkDelay = 0.4
+        }
+        rig.source.answer = { _ in .ready(served(file, item)) }
+
+        let started = ContinuousClock.now
+        let url = try await client(ports: [rig.port], peer: phone, chunkBytes: chunk).fetch(item, from: 0) { _ in }
+        let elapsed = started.duration(to: .now)
+        XCTAssertEqual(try MediaHash.sha256(fileAt: url), hash)
+        XCTAssertEqual((try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value, Int64(size))
+        XCTAssertGreaterThanOrEqual(elapsed, .milliseconds(350), "the final chunk was held past the trailing grace")
+        XCTAssertLessThan(elapsed, .seconds(5))
     }
 
     // MARK: The partial file
