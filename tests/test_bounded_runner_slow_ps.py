@@ -57,6 +57,30 @@ class SlowProcessScanTests(unittest.TestCase):
         ):
             stack.enter_context(patch)
 
+    def test_failed_inspection_still_lets_term_exit_trap_finish(self) -> None:
+        # Fail-closed cleanup has no process table, yet a Bash EXIT trap removing its temp
+        # root must still finish before SIGKILL; the wait ends once the group is gone.
+        marker = Path(self.temp.name) / "trap-finished"
+        command = f"trap 'sleep 1; echo done > {shlex.quote(str(marker))}; exit 143' TERM; sleep 60 & wait $!"
+        child = subprocess.Popen(["/bin/bash", "-c", command], start_new_session=True)
+        try:
+            time.sleep(0.5)
+            tree = self.module.OwnedTree(child.pid, "leader-start")
+            with (
+                mock.patch.object(self.module, "process_table", side_effect=OSError("inspection lost")),
+                mock.patch.object(self.module, "emit"),
+            ):
+                started = time.monotonic()
+                self.assertFalse(tree.cleanup())
+            self.assertEqual(marker.read_text().strip(), "done")
+            self.assertLess(time.monotonic() - started, self.module.TERM_GRACE_SECONDS + 30)
+        finally:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            child.wait(timeout=30)
+
     def test_group_exits_between_inspection_and_signal(self) -> None:
         module = self.module
         zombie = module.Process(4242, 1, "leader-start", "Z", 4242)
@@ -75,7 +99,7 @@ class SlowProcessScanTests(unittest.TestCase):
 
                     group = stack.enter_context(mock.patch.object(module.os, "killpg", side_effect=exited))
                     tree = module.OwnedTree(4242, "leader-start")
-                    self.assertTrue(tree.cleanup(grace_seconds=0))
+                    self.assertTrue(tree.cleanup(grace_seconds=0, term_grace_seconds=0))
                     group.assert_any_call(4242, sig)
                     self.assertNotIn(mock.call(4242, sig), kill.call_args_list)
 
@@ -99,7 +123,7 @@ class SlowProcessScanTests(unittest.TestCase):
                 group = stack.enter_context(mock.patch.object(module.os, "killpg", side_effect=error))
                 stack.enter_context(mock.patch.object(module, "emit"))
                 tree = module.OwnedTree(4242, "leader-start")
-                self.assertFalse(tree.cleanup(grace_seconds=0))
+                self.assertFalse(tree.cleanup(grace_seconds=0, term_grace_seconds=0))
                 kill.assert_not_called()
                 if isinstance(current, dict) and current.get(4242) == replacement:
                     group.assert_called_once_with(4242, signal.SIGTERM)

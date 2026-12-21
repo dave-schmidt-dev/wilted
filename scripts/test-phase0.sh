@@ -54,6 +54,11 @@ fi
 }
 
 forced_fail_leg="${PHASE0_FORCE_FAIL_LEG:-}"
+# Legs run at most this many at once. Starting all of them together, each with its own
+# parallel workers, starved the timing-sensitive legs of CPU and process-table access
+# (ps took over 5 s) and failed five pre-push runs of one commit on 2026-12-19.
+phase0_max_parallel="${PHASE0_MAX_PARALLEL:-$(( $(sysctl -n hw.ncpu 2>/dev/null || echo 4) / 2 ))}"
+[[ "$phase0_max_parallel" =~ ^[0-9]+$ ]] && (( phase0_max_parallel >= 2 )) || phase0_max_parallel=2
 
 declare -a leg_names=()
 declare -a leg_pids=()
@@ -177,12 +182,24 @@ run_leg_async() {
     return
   fi
 
+  wait_for_leg_slot
   env TMPDIR="$leg_tmp" python3 "$bounded_runner" --timeout-seconds "$phase0_leg_timeout_seconds" -- \
     bash "$script_path" >"$leg_dir/stdout.log" 2>"$leg_dir/stderr.log" &
   pid=$!
 
   leg_pids[idx]="$pid"
   ((total_legs += 1))
+}
+
+# Bash reaps finished jobs itself and keeps their status for the later `wait`, so
+# `jobs -pr` counts only legs still running (Bash 3 has no `wait -n`).
+wait_for_leg_slot() {
+  local running
+  while :; do
+    running="$(jobs -pr | wc -l | tr -d ' ')"
+    (( running < phase0_max_parallel )) && return 0
+    sleep 0.2
+  done
 }
 
 collect_parallel_legs() {
@@ -299,6 +316,7 @@ while read -r leg_name leg_script; do
   [[ -z "$leg_name" || "$leg_name" == \#* ]] && continue
   phase0_legs+=("$leg_name" "$leg_script")
 done <"$repo_root/scripts/phase0-legs.list"
+print_leg_status "phase0.parallel max=$phase0_max_parallel legs=$(( ${#phase0_legs[@]} / 2 ))"
 for ((leg_index = 0; leg_index < ${#phase0_legs[@]}; leg_index += 2)); do
   run_leg_async "${phase0_legs[leg_index]}" "$repo_root/tests/${phase0_legs[leg_index + 1]}"
 done

@@ -87,8 +87,11 @@ exec bash "$1"
 FAKE_SWIFT
 chmod +x "$native_bin/swift"
 
+# Readiness has no safety meaning: the interruption checks that follow do. So the
+# wait ends as soon as the file appears or the gate that should write it exits, and
+# its bound only catches a hung fixture. A fixed 20 s failed under a loaded push.
 wait_for_native_file() {
-  local file="$1" timeout_seconds="${2:-5}" attempt attempts
+  local file="$1" timeout_seconds="${2:-5}" writer_pid="${3:-}" attempt attempts
   [[ "$timeout_seconds" =~ ^[1-9][0-9]*$ ]] || {
     printf 'native interruption fixture timeout must be a positive integer, got %s\n' "$timeout_seconds" >&2
     return 2
@@ -96,6 +99,11 @@ wait_for_native_file() {
   attempts=$((timeout_seconds * 10))
   for ((attempt = 0; attempt < attempts; attempt += 1)); do
     [[ -s "$file" ]] && return 0
+    if [[ -n "$writer_pid" ]] && ! kill -0 "$writer_pid" 2>/dev/null; then
+      [[ -s "$file" ]] && return 0
+      printf 'native interruption fixture gate pid=%s exited before writing %s\n' "$writer_pid" "$file" >&2
+      return 1
+    fi
     sleep 0.1
   done
   printf 'native interruption fixture timed out after %ss waiting for %s\n' "$timeout_seconds" "$file" >&2
@@ -115,8 +123,9 @@ assert_native_stopped() {
 
 # Model a proof file published after the old 50-poll window without adding
 # wall-clock delay to this regression suite. The production fixture below uses
-# a separate bounded 20-second readiness allowance for aggregate contention.
-native_fixture_readiness_timeout_seconds=20
+# a separate bounded readiness allowance for aggregate contention; a wait that
+# watches its gate ends early when that gate dies.
+native_fixture_readiness_timeout_seconds=180
 readiness_delay_bin="$tmp_root/readiness-delay-bin"
 readiness_delay_count="$tmp_root/readiness-delay.count"
 readiness_delay_proof="$tmp_root/readiness-delayed.pid"
@@ -240,8 +249,8 @@ env WILTED_BOUNDED_ENTRY=1 NATIVE_SELF_TEST=1 NATIVE_INTERRUPT_UI_TEST=1 \
 ui_gate_pid=$!
 ui_owned_pids="$ui_owned_pids $ui_gate_pid"
 
-wait_for_native_file "$ui_proof/grandchild.pid" "$native_fixture_readiness_timeout_seconds" || { cat "$tmp_root/native-ui-interrupt.log" >&2; exit 1; }
-wait_for_native_file "$ui_lock_helper_pid_proof" "$native_fixture_readiness_timeout_seconds" || { cat "$tmp_root/native-ui-interrupt.log" >&2; exit 1; }
+wait_for_native_file "$ui_proof/grandchild.pid" "$native_fixture_readiness_timeout_seconds" "$ui_gate_pid" || { cat "$tmp_root/native-ui-interrupt.log" >&2; exit 1; }
+wait_for_native_file "$ui_lock_helper_pid_proof" "$native_fixture_readiness_timeout_seconds" "$ui_gate_pid" || { cat "$tmp_root/native-ui-interrupt.log" >&2; exit 1; }
 ui_child_pid="$(<"$ui_proof/child.pid")"
 ui_descendant_pid="$(<"$ui_proof/grandchild.pid")"
 ui_lock_helper_pid="$(<"$ui_lock_helper_pid_proof")"
@@ -255,7 +264,7 @@ kill -TERM "$ui_gate_pid"
 
 # The native and UI-lock scenarios are independent: the native checks run while
 # the UI gate is still in its cleanup.
-wait_for_native_file "$native_proof/grandchild.pid" "$native_fixture_readiness_timeout_seconds" || {
+wait_for_native_file "$native_proof/grandchild.pid" "$native_fixture_readiness_timeout_seconds" "$native_gate_pid" || {
   cat "$tmp_root/native-interrupt.log" >&2
   exit 1
 }

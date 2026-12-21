@@ -14,6 +14,7 @@ test-cloud-journey test-cloud-journey.sh
 test-domain-contract test-domain-contract.sh
 test-audit-walkthrough test-audit-walkthrough.sh
 test-pipeline-worker test-pipeline-worker.sh
+test-pipeline-worker-tmpdir test-pipeline-worker-tmpdir.sh
 test-stage-worker-sources test-stage-worker-sources.sh
 test-build-media-tools test-build-media-tools.sh
 test-preparation-runtime test-preparation-runtime.sh
@@ -44,3 +45,5 @@ test-audio-budget-evidence test-audio-budget-evidence.sh
 test-temp-attribution test-temp-attribution.sh
 test-worktree-setup test-worktree-setup.sh
 test-pull-iphone-cloudkit-log test-pull-iphone-cloudkit-log.sh
+test-measure-load test-measure-load.sh
+test-setup-footprint test-setup-footprint.sh

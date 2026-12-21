@@ -380,33 +380,6 @@ xcode_test_leg "$2" "$repo_root" WiltediOS "platform=iOS Simulator,id=11111111-1
         with open(r0.parent/'unrelated-open.txt','w'):
             res=self.cleanup_managed(r0); self.assertEqual(res.returncode,0,res.stderr); self.assertFalse(r0.exists())
 
-    def managed_mac_leg(self, delay='0', status='0', extra_env=None, budget='2'):
-        parent=self.root / 'work';parent.mkdir(exist_ok=True)
-        project=self.root / 'generated' / (self.project_name + '.xcodeproj')
-        (project / 'xcshareddata/xcschemes').mkdir(parents=True,exist_ok=True)
-        (project / 'xcshareddata/xcschemes/WiltedMac.xcscheme').write_text('<Scheme><TestAction /></Scheme>')
-        script=self.root / 'mac-leg.sh'
-        script.write_text('''#!/bin/bash
-set -Eeuo pipefail
-repo_root="$1";tmp_root="$1";WILTED_TEMP_LEG_WORK="$1/work";build_with_cache="$1/scripts/build-with-cache.py"
-native_project="$repo_root/generated/{project_name}.xcodeproj"
-source "$1/scripts/lib/test-runner.sh"
-source "$1/scripts/lib/simctl_gate_lib.sh"
-source "$1/scripts/lib/mac-test-parent.sh"
-source "$1/tests/lib/gate-harness-stubs.sh"
-source "$1/scripts/lib/native-gate-xcode.sh"
-printf 'pid=%s\\nstarted=%s\\npath=%s\\n' "$$" "$(ps -o lstart= -p "$$")" "$1" >"$1/.wilted-temp-owned"
-trap '[[ ! -e "$repo_root/work/wilted-mac-test-from-host" ]] || exit 125; echo audit >>"$FAKE_EVENTS"; exit 143' TERM
-GATE_HARNESS_PROJECT_PATH="$native_project"
-xcode_test_timeout_seconds="${2:-2}"
-result=0
-xcode_test_leg macos-unit-tests "$repo_root" WiltedMac platform=macOS WiltedMacTests || result=$?
-[[ ! -e "$1/work/wilted-mac-test-from-host" ]] || exit 125
-echo audit >>"$FAKE_EVENTS"
-exit "$result"
-'''.replace('{project_name}', self.project_name))
-        return subprocess.Popen(['bash',str(script),str(self.root),budget],env=dict(self.env,FAKE_MANAGED_PARENT=str(parent),FAKE_TEST_DELAY=delay,FAKE_TEST_STATUS=status,**(extra_env or {})),text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
-
     def test_mac_unit_delivers_own_embedded_frameworks_with_owner_proof(self):
         expected=self.root / 'products/Debug/Wilted.app/Contents/Frameworks'
         process=self.managed_mac_leg(extra_env=dict(FAKE_REQUIRE_FRAMEWORK='1',FAKE_EXPECTED_FRAMEWORK=str(expected)))
@@ -499,6 +472,17 @@ exit "$result"
         for text in ['pid=66575','unanswered authentication prompt','Answer or cancel the prompt','kill -9 66575','SIGTERM is not enough']:
             self.assertIn(text,err)
         self.assertEqual([e for e in events if e.startswith('build') or e.startswith('test')],[],events)
+
+    def test_checkout_in_protected_folder_fails_before_build(self):
+        # A Mac test host blocks reading build objects under ~/Documents, so a failing test would hang.
+        home=self.root / 'protected-home'; home.mkdir(); (home / 'Documents').symlink_to(self.root.parent)
+        status,err,events=self.run_testmanagerd_leg(pid='',WILTED_PROTECTED_HOME=str(home))
+        self.assertEqual(status,1,err)
+        for text in ['native.mac-host-path.error','privacy-protected folder','native.mac-host-path.remedy']:
+            self.assertIn(text,err)
+        self.assertEqual([e for e in events if e.startswith('build') or e.startswith('test')],[],events)
+        status,err,events=self.run_testmanagerd_leg(pid='',WILTED_PROTECTED_HOME=str(self.root / 'no-such-home'))
+        self.assertEqual(status,0,err); self.assertNotIn('mac-host-path',err)
 
     def test_testmanagerd_sample_failure_warns_and_runs_mac_leg(self):
         status,err,events=self.run_testmanagerd_leg(report=self.wedged_report,FAKE_SAMPLE_STATUS='255')
@@ -673,8 +657,10 @@ exit "$result"
         process=subprocess.Popen(['bash', str(self.root / 'scripts/lib/native-gate-simulator.sh'), 'run', str(self.root), UDID, 'true'],
                                  env=dict(self.env, FAKE_READY_DELAY='60'), text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
-            deadline=time.monotonic()+6
-            while 'simctl bootstatus' not in self.events.read_text() and time.monotonic()<deadline: time.sleep(.02)
+            # Signal only once readiness is under way; a fixed 6 s wait sent TERM before boot under load.
+            deadline=time.monotonic()+fixture.SAFETY_SECONDS
+            while 'simctl bootstatus' not in self.events.read_text() and process.poll() is None and time.monotonic()<deadline: time.sleep(.02)
+            self.assertIn('simctl bootstatus', self.events.read_text())
             process.terminate(); out,err=process.communicate(timeout=60)
             self.assertEqual(process.returncode, 143, err)
             self.assertIn('simctl shutdown', self.events.read_text())
