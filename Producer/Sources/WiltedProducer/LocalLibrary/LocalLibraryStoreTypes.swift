@@ -1,4 +1,7 @@
 import CryptoKit
+#if canImport(Darwin)
+import Darwin
+#endif
 import Foundation
 import SwiftData
 import WiltedDomain
@@ -373,6 +376,78 @@ public struct LifetimeStatisticsRebuildProgress: Equatable, Sendable {
     }
 }
 
+/// Resolves file URLs to canonical paths so containment, reachability, and
+/// in-flight checks agree across symlinks and `/var` <-> `/private/var` aliases.
+enum MediaPathIdentity {
+    private static let maxSymlinkHops = 40
+
+    /// All path identities to compare when checking whether two URLs refer to
+    /// the same file: the standardized path and, when resolvable, the
+    /// symlink-resolved path.
+    static func keys(for url: URL) -> Set<String> {
+        var result: Set<String> = [url.standardizedFileURL.path]
+        if url.isFileURL, let resolved = resolvedPath(for: url) {
+            result.insert(resolved)
+        }
+        return result
+    }
+
+    /// Resolves symlinks along `url`, including symlinked parent directories of
+    /// files that do not yet exist and dangling symlinks. Returns `nil` when
+    /// `url` is not a file URL or hits a symlink loop (fail closed).
+    static func resolvedPath(for url: URL) -> String? {
+        guard url.isFileURL else { return nil }
+        return resolvePath(url.path, hopsRemaining: maxSymlinkHops)
+    }
+
+    private static func resolvePath(_ path: String, hopsRemaining: Int) -> String? {
+        guard hopsRemaining >= 0 else { return nil }
+        if let real = realPath(path) {
+            return real
+        }
+        var components = (path as NSString).pathComponents
+        while components.count > 1, components.last == "/" {
+            components.removeLast()
+        }
+        guard !components.isEmpty else { return nil }
+        var suffix: [String] = []
+        let manager = FileManager.default
+        while !components.isEmpty {
+            let currentPath = NSString.path(withComponents: components)
+            if let real = realPath(currentPath) {
+                var combined = URL(fileURLWithPath: real)
+                for component in suffix.reversed() {
+                    combined.appendPathComponent(component)
+                }
+                return combined.standardizedFileURL.path
+            }
+            if let destination = try? manager.destinationOfSymbolicLink(atPath: currentPath) {
+                let parent = URL(fileURLWithPath: currentPath).deletingLastPathComponent()
+                var target = destination.hasPrefix("/")
+                    ? URL(fileURLWithPath: destination)
+                    : parent.appendingPathComponent(destination)
+                for component in suffix.reversed() {
+                    target.appendPathComponent(component)
+                }
+                return resolvePath(target.path, hopsRemaining: hopsRemaining - 1)
+            }
+            if components.count == 1 { break }
+            suffix.append(components.removeLast())
+        }
+        return nil
+    }
+
+    private static func realPath(_ path: String) -> String? {
+        #if canImport(Darwin)
+        guard let resolved = Darwin.realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
+        #else
+        return URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+        #endif
+    }
+}
+
 /// The media files writers own before any record names them.
 ///
 /// A download's staging file, a synthesis candidate, and an assembler's
@@ -380,13 +455,65 @@ public struct LifetimeStatisticsRebuildProgress: Equatable, Sendable {
 /// them. The reclaim audit consults this registry, so a sweep can only delete
 /// files that no writer holds and no record names.
 public final class MediaInFlightRegistry: @unchecked Sendable {
+    private struct Entry {
+        let url: URL
+        let initialKeys: Set<String>
+        var count: Int
+    }
+
     private let lock = NSLock()
-    private var paths: Set<String> = []
+    private var entries: [String: Entry] = [:]
 
     public init() {}
 
-    public func begin(_ url: URL) { lock.withLock { _ = paths.insert(url.standardizedFileURL.path) } }
-    public func end(_ url: URL) { lock.withLock { _ = paths.remove(url.standardizedFileURL.path) } }
-    public func isInFlight(_ url: URL) -> Bool { lock.withLock { paths.contains(url.standardizedFileURL.path) } }
-    public var inFlightPaths: Set<String> { lock.withLock { paths } }
+    public func begin(_ url: URL) {
+        let key = url.standardizedFileURL.path
+        let keys = MediaPathIdentity.keys(for: url)
+        lock.withLock {
+            if var existing = entries[key] {
+                existing.count += 1
+                entries[key] = Entry(url: url, initialKeys: existing.initialKeys.union(keys), count: existing.count)
+            } else {
+                entries[key] = Entry(url: url, initialKeys: keys, count: 1)
+            }
+        }
+    }
+
+    public func end(_ url: URL) {
+        let key = url.standardizedFileURL.path
+        let keys = MediaPathIdentity.keys(for: url)
+        lock.withLock {
+            if var existing = entries[key] {
+                existing.count -= 1
+                if existing.count > 0 { entries[key] = existing } else { entries.removeValue(forKey: key) }
+                return
+            }
+            if let matchedKey = entries.first(where: { _, entry in
+                !entry.initialKeys.union(MediaPathIdentity.keys(for: entry.url)).isDisjoint(with: keys)
+            })?.key, var existing = entries[matchedKey] {
+                existing.count -= 1
+                if existing.count > 0 { entries[matchedKey] = existing } else { entries.removeValue(forKey: matchedKey) }
+            }
+        }
+    }
+
+    public func isInFlight(_ url: URL) -> Bool {
+        let keys = MediaPathIdentity.keys(for: url)
+        return lock.withLock {
+            entries.values.contains { entry in
+                !entry.initialKeys.union(MediaPathIdentity.keys(for: entry.url)).isDisjoint(with: keys)
+            }
+        }
+    }
+
+    public var inFlightPaths: Set<String> {
+        lock.withLock {
+            var result: Set<String> = []
+            for entry in entries.values {
+                result.formUnion(entry.initialKeys)
+                result.formUnion(MediaPathIdentity.keys(for: entry.url))
+            }
+            return result
+        }
+    }
 }

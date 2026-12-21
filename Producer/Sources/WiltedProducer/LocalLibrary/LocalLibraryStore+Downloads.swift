@@ -292,7 +292,7 @@ extension LocalLibraryStore {
         var outsideLibrary = 0
         func collect(_ value: String?) {
             guard let value, let url = URL(string: value) else { return }
-            reachable.insert(url.standardizedFileURL.path)
+            reachable.formUnion(MediaPathIdentity.keys(for: url))
             if url.isFileURL, !isInsideLibraryDirectory(url) { outsideLibrary += 1 }
         }
         for record in try context.fetch(FetchDescriptor<LocalLibrarySchemaV3Models.RevisionRecord>()) {
@@ -323,7 +323,7 @@ extension LocalLibraryStore {
         reachable: Set<String>
     ) -> (found: [URL], unreferenced: [URL]) {
         let inFlight = inFlightMedia.inFlightPaths
-        let excluded = Set(excluding.map { $0.standardizedFileURL.path })
+        let excluded = Set(excluding.flatMap(MediaPathIdentity.keys(for:)))
         let manager = FileManager.default
         var found: [URL] = []
         var unreferenced: [URL] = []
@@ -339,8 +339,8 @@ extension LocalLibraryStore {
                     continue
                 }
                 found.append(url)
-                let path = url.standardizedFileURL.path
-                guard !reachable.contains(path), !inFlight.contains(path), !excluded.contains(path) else { continue }
+                let keys = MediaPathIdentity.keys(for: url)
+                guard reachable.isDisjoint(with: keys), inFlight.isDisjoint(with: keys), excluded.isDisjoint(with: keys) else { continue }
                 unreferenced.append(url)
             }
         }
@@ -375,8 +375,8 @@ extension LocalLibraryStore {
         var bytes: Int64 = 0
         var failedRemovals = 0
         for url in urls {
-            let path = url.standardizedFileURL.path
-            guard isInsideLibraryDirectory(url), !reachable.contains(path), !inFlightMedia.isInFlight(url) else {
+            let keys = MediaPathIdentity.keys(for: url)
+            guard isInsideLibraryDirectory(url), reachable.isDisjoint(with: keys), !inFlightMedia.isInFlight(url) else {
                 continue
             }
             guard let size = Self.regularFileSize(at: url) else { continue }
@@ -430,7 +430,7 @@ extension LocalLibraryStore {
         }
         let walk = walkMedia(in: directories, excluding: excluding, reachable: stored.reachable)
         let foundReferencedFile = walk.found.contains(where: {
-            stored.reachable.contains($0.standardizedFileURL.path)
+            !stored.reachable.isDisjoint(with: MediaPathIdentity.keys(for: $0))
         })
         guard walk.found.isEmpty || foundReferencedFile else {
             return MediaSweepReport(files: 0, bytes: 0, clearedRecords: 0, skipped: .noReferencedFileFound)
@@ -458,11 +458,18 @@ extension LocalLibraryStore {
 
     /// Whether `url` resolves inside this store's library directory.
     ///
-    /// The deletion primitives only remove media the library owns; a record
-    /// naming a file outside it is not something a sweep may touch.
+    /// Both the library directory and `url` are symlink-resolved and
+    /// standardized before comparison so a symlinked directory or file pointing
+    /// outside the library is refused (and any resolution failure fails closed).
     func isInsideLibraryDirectory(_ url: URL) -> Bool {
-        let libraryPath = self.url.deletingLastPathComponent().standardizedFileURL.path
-        return url.standardizedFileURL.path.hasPrefix(libraryPath + "/")
+        guard url.isFileURL else { return false }
+        let libraryDirectory = self.url.deletingLastPathComponent()
+        guard let resolvedLibrary = MediaPathIdentity.resolvedPath(for: libraryDirectory),
+              let resolvedCandidate = MediaPathIdentity.resolvedPath(for: url) else {
+            return false
+        }
+        let prefix = resolvedLibrary.hasSuffix("/") ? resolvedLibrary : resolvedLibrary + "/"
+        return resolvedCandidate.hasPrefix(prefix) && resolvedCandidate.count > prefix.count
     }
 
     /// The size of `url` when it is a regular file, or nil when it is missing,

@@ -52,6 +52,15 @@ struct MorningReportBuilder: Sendable {
     typealias VoiceRenderer = @Sendable (
         _ text: String, _ voiceID: ApprovedReadingVoiceID, _ outputURL: URL
     ) async throws -> ArticleNarrationAudio
+    /// Result of requesting a media deletion lease before saving a new morning report.
+    struct MediaLeaseGrant: Sendable {
+        let leased: Set<ItemID>
+        let release: @Sendable () async -> Void
+    }
+
+    /// Reserves candidate earlier reports for retirement and audio deletion before saving a new
+    /// report. Returns the subset actually leased (empty when refused) and a release closure.
+    typealias MediaLeaseAcquirer = @Sendable (_ candidates: Set<ItemID>) async -> MediaLeaseGrant
 
     private static let log = Logger(subsystem: "com.zerodelta.wilted.mac", category: "MorningReport")
 
@@ -83,6 +92,7 @@ struct MorningReportBuilder: Sendable {
     /// Runs after the duplicate check and before the library save, so a test can
     /// make two builds both pass the pre-check.
     let afterPrecheck: @Sendable () async -> Void
+    let leaseMedia: MediaLeaseAcquirer?
 
     init(
         store: LocalLibraryStore,
@@ -96,7 +106,8 @@ struct MorningReportBuilder: Sendable {
         feedClient: PodcastFeedClient = PodcastFeedClient(),
         topics: HeadlineTopicFilter = HeadlineTopicFilter(),
         calendar: Calendar = .current,
-        afterPrecheck: @escaping @Sendable () async -> Void = {}
+        afterPrecheck: @escaping @Sendable () async -> Void = {},
+        leaseMedia: MediaLeaseAcquirer? = nil
     ) {
         self.store = store
         self.voiceID = voiceID
@@ -108,6 +119,7 @@ struct MorningReportBuilder: Sendable {
         }
         self.calendar = calendar
         self.afterPrecheck = afterPrecheck
+        self.leaseMedia = leaseMedia
     }
 
     // MARK: Script
@@ -316,9 +328,18 @@ struct MorningReportBuilder: Sendable {
             mediaType: AudioAssembler.mediaType, createdAt: Timestamp(createdAt), schemaVersion: 1)
         let title = Self.title(for: now, calendar: calendar)
         report(0.92, "Adding to the library")
-        let outcome = try await store.saveMorningReport(MorningReportSave(
-            itemID: itemID, revision: revision, mediaURL: destination, title: title, createdAt: createdAt,
-            transcriptText: text))
+        let candidates = try await store.morningReportRetireCandidates(excluding: itemID)
+        let outcome = try await withMediaLease(for: candidates) { leasedIDs in
+            let result = try await store.saveMorningReport(
+                MorningReportSave(
+                    itemID: itemID, revision: revision, mediaURL: destination, title: title,
+                    createdAt: createdAt, transcriptText: text),
+                retiringLeased: leasedIDs)
+            if case .saved = result.outcome, !result.retiredMediaURLs.isEmpty {
+                await store.deleteMediaIfUnreferenced(result.retiredMediaURLs)
+            }
+            return result.outcome
+        }
         // A concurrent build saved this ID first: the deferred cleanup deletes the file just written.
         guard case .saved(let retired) = outcome else {
             return .skipped(reason: "Today's report was already built; it stays.")
@@ -326,6 +347,24 @@ struct MorningReportBuilder: Sendable {
         saved = true
         report(1, "Report ready")
         return .published(itemID: itemID, title: title, durationSeconds: duration, headlineCount: headlineCount, retired: retired)
+    }
+
+    private func withMediaLease<T: Sendable>(
+        for candidates: Set<ItemID>,
+        _ body: (Set<ItemID>) async throws -> T
+    ) async throws -> T {
+        guard !candidates.isEmpty, let leaseMedia else {
+            return try await body(candidates)
+        }
+        let grant = await leaseMedia(candidates)
+        do {
+            let value = try await body(grant.leased)
+            await grant.release()
+            return value
+        } catch {
+            await grant.release()
+            throw error
+        }
     }
 
     // MARK: Headlines

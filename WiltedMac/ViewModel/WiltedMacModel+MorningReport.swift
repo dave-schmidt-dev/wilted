@@ -4,6 +4,7 @@ import ObjectiveC
 import OSLog
 
 #if canImport(WiltedProducer)
+import WiltedDomain
 import WiltedProducer
 import WiltedWeather
 
@@ -344,27 +345,67 @@ final class WiltedMorningReportController {
                 }
             }
         }
-        let settings = model.automationSettings
-        let contact = settings.nwsContact
-        let builder = MorningReportBuilder(
-            store: store,
-            voiceID: model.morningReportVoiceID,
-            coordinates: { coordinates.map { ($0.latitude, $0.longitude) } },
-            forecast: { latitude, longitude in
-                let client = NWSClient(
-                    appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
-                    repositoryURL: "https://github.com/dave-schmidt-dev/wilted", contact: contact)
-                return Self.todaysPeriods(try await client.forecast(lat: latitude, lon: longitude))
-            },
-            feedClient: model.podcastFeedClient,
-            topics: HeadlineTopicFilter(skipSports: settings.skipSportsHeadlines, words: settings.skippedHeadlineWords),
-            calendar: .current)
+        let builder = makeBuilder(store: store, model: model, coordinates: coordinates)
         return await buildWithStopMonitoring(session: session, id: id) { [weak self] in
             await builder.build(now: now) { [weak self] step in
                 Task { @MainActor in
                     if case .building = self?.state {
                         self?.state = .building(fraction: step.fraction, detail: step.detail)
                     }
+                }
+            }
+        }
+    }
+
+    /// Builds a `MorningReportBuilder` wired to this model's playback media lease, so retired
+    /// earlier reports are leased before saving and reclaimed only while the lease is held.
+    func makeBuilder(
+        store: LocalLibraryStore,
+        model: WiltedMacModel,
+        coordinates: WiltedCoordinates?,
+        renderVoice: MorningReportBuilder.VoiceRenderer? = nil,
+        forecast: MorningReportBuilder.Forecast? = nil,
+        headlines: MorningReportBuilder.HeadlineSource? = nil,
+        calendar: Calendar = .current
+    ) -> MorningReportBuilder {
+        let settings = model.automationSettings
+        let contact = settings.nwsContact
+        let resolvedRenderVoice = renderVoice ?? { text, voiceID, outputURL in
+            try await ArticleNarrationCoordinator().synthesizeShortText(text, voiceID: voiceID, outputURL: outputURL)
+        }
+        let resolvedForecast = forecast ?? { latitude, longitude in
+            let client = NWSClient(
+                appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
+                repositoryURL: "https://github.com/dave-schmidt-dev/wilted", contact: contact)
+            return Self.todaysPeriods(try await client.forecast(lat: latitude, lon: longitude))
+        }
+        return MorningReportBuilder(
+            store: store,
+            voiceID: model.morningReportVoiceID,
+            renderVoice: resolvedRenderVoice,
+            coordinates: { coordinates.map { ($0.latitude, $0.longitude) } },
+            forecast: resolvedForecast,
+            headlines: headlines,
+            feedClient: model.podcastFeedClient,
+            topics: HeadlineTopicFilter(skipSports: settings.skipSportsHeadlines, words: settings.skippedHeadlineWords),
+            calendar: calendar,
+            leaseMedia: Self.mediaLeaseAcquirer(for: model))
+    }
+
+    static func mediaLeaseAcquirer(for model: WiltedMacModel) -> MorningReportBuilder.MediaLeaseAcquirer {
+        { [weak model] candidates in
+            await MainActor.run {
+                guard let model else {
+                    return MorningReportBuilder.MediaLeaseGrant(leased: [], release: {})
+                }
+                guard let player = model.playback else {
+                    return MorningReportBuilder.MediaLeaseGrant(leased: candidates, release: {})
+                }
+                guard let lease = player.leaseMediaForDeletion(candidates) else {
+                    return MorningReportBuilder.MediaLeaseGrant(leased: [], release: {})
+                }
+                return MorningReportBuilder.MediaLeaseGrant(leased: candidates) {
+                    await MainActor.run { player.release(lease) }
                 }
             }
         }

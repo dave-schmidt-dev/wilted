@@ -34,6 +34,19 @@ public enum MorningReportSaveOutcome: Equatable, Sendable {
     case alreadyExists
 }
 
+/// What `LocalLibraryStore.saveMorningReport(_:retiringLeased:)` committed, together with the
+/// candidate media files whose revision records were deleted in that save so the caller can pass
+/// them to `deleteMediaIfUnreferenced` before releasing its media deletion lease.
+public struct MorningReportLeasedSaveOutcome: Equatable, Sendable {
+    public let outcome: MorningReportSaveOutcome
+    public let retiredMediaURLs: [URL]
+
+    public init(outcome: MorningReportSaveOutcome, retiredMediaURLs: [URL]) {
+        self.outcome = outcome
+        self.retiredMediaURLs = retiredMediaURLs
+    }
+}
+
 extension LocalLibraryStore {
     /// The `sourceFormat` that marks an audiobook-table row as a morning report.
     public static let reportSourceFormat = "report"
@@ -51,16 +64,64 @@ extension LocalLibraryStore {
         return books.contains { $0.id == itemID.rawValue }
     }
 
-    /// Commits a report in one save: its ready revision and record, a place at the front of the
-    /// queue, and the retirement of every earlier report that was not played to the end (its
-    /// record is marked removed and it leaves the queue). A report that is already saved is left
-    /// alone and retires nothing; the existence check and the commit run in this one actor-isolated
-    /// call, so of two concurrent saves for the same ID exactly one returns `.saved`.
-    @discardableResult
-    public func saveMorningReport(_ report: MorningReportSave) throws -> MorningReportSaveOutcome {
+    /// Earlier morning reports eligible for retirement when a new report is saved: active reports
+    /// with no started playback and not queue-current.
+    public func morningReportRetireCandidates(excluding itemID: ItemID? = nil) throws -> Set<ItemID> {
         let context = ModelContext(container)
         let books = try context.fetch(FetchDescriptor<LocalLibrarySchemaV17Models.AudiobookRecord>())
-        guard !books.contains(where: { $0.id == report.itemID.rawValue }) else { return .alreadyExists }
+        var candidates: Set<ItemID> = []
+        for book in books where book.sourceFormat == Self.reportSourceFormat && !book.isRemoved {
+            if let itemID, book.id == itemID.rawValue { continue }
+            guard let candidateID = try? ItemID(rawValue: book.id) else { continue }
+            if try !Self.episodeHasStartedPlayback(candidateID, in: context) {
+                candidates.insert(candidateID)
+            }
+        }
+        return candidates
+    }
+
+    /// Commits a report in one save: its ready revision and record, a place at the front of the
+    /// queue, and the retirement of every earlier unstarted, non-queue-current report (its record
+    /// is marked removed, its revision and queue rows are deleted in the same save, and its
+    /// unreferenced media is reclaimed after the save commits). A report that is already saved is
+    /// left alone and retires nothing; the existence check and the commit run in this one
+    /// actor-isolated call, so of two concurrent saves for the same ID exactly one returns `.saved`.
+    /// Callers with a live player should use `saveMorningReport(_:retiringLeased:)` under a
+    /// `MediaDeletionLease` so an active or starting load cannot lose its file.
+    @discardableResult
+    public func saveMorningReport(_ report: MorningReportSave) throws -> MorningReportSaveOutcome {
+        let result = try commitMorningReport(report, retiringLeased: nil)
+        if !result.retiredMediaURLs.isEmpty {
+            deleteMediaIfUnreferenced(result.retiredMediaURLs)
+        }
+        return result.outcome
+    }
+
+    /// Commits a report under a caller-held media deletion lease for `leasedIDs`. Only earlier
+    /// reports in `leasedIDs` that still have no started playback and are not queue-current inside
+    /// this transaction are retired; their revision and queue rows are deleted in the same save,
+    /// queue-current and partly played reports keep their rows, and the retired reports' candidate
+    /// media files are returned for the caller to pass to `deleteMediaIfUnreferenced` before
+    /// releasing its lease.
+    @discardableResult
+    public func saveMorningReport(
+        _ report: MorningReportSave,
+        retiringLeased leasedIDs: Set<ItemID>
+    ) throws -> MorningReportLeasedSaveOutcome {
+        try commitMorningReport(report, retiringLeased: leasedIDs)
+    }
+
+    private func commitMorningReport(
+        _ report: MorningReportSave,
+        retiringLeased leasedIDs: Set<ItemID>?
+    ) throws -> MorningReportLeasedSaveOutcome {
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
+        defer { if context.hasChanges { context.rollback() } }
+        let books = try context.fetch(FetchDescriptor<LocalLibrarySchemaV17Models.AudiobookRecord>())
+        guard !books.contains(where: { $0.id == report.itemID.rawValue }) else {
+            return MorningReportLeasedSaveOutcome(outcome: .alreadyExists, retiredMediaURLs: [])
+        }
         let revisions = try context.fetch(FetchDescriptor<LocalLibrarySchemaV3Models.RevisionRecord>())
         if let existing = revisions.first(where: { $0.id == report.revision.revisionID.rawValue }) {
             guard existing.itemID == report.revision.itemID.rawValue, existing.contentHash == report.revision.contentHash,
@@ -76,18 +137,36 @@ extension LocalLibraryStore {
             .filter { $0.completedAt != nil }.map(\.id))
         completed.formUnion(try context.fetch(FetchDescriptor<LocalLibrarySchemaV21Models.PlaybackRecord>())
             .filter(\.completed).map(\.itemID))
-        let previous = books.filter {
-            $0.sourceFormat == Self.reportSourceFormat && !$0.isRemoved && !completed.contains($0.id)
+        var retiredBooks: [LocalLibrarySchemaV17Models.AudiobookRecord] = []
+        for book in books where book.sourceFormat == Self.reportSourceFormat && !book.isRemoved {
+            guard let candidateID = try? ItemID(rawValue: book.id) else { continue }
+            if let leasedIDs, !leasedIDs.contains(candidateID) { continue }
+            if try !Self.episodeHasStartedPlayback(candidateID, in: context) {
+                retiredBooks.append(book)
+            }
         }
-        for book in previous { book.isRemoved = true }
-        let retired = Set(previous.map(\.id))
-        // Every earlier report leaves the queue, played or not: a report is only for its own day.
-        let expired = Set(books.filter { $0.sourceFormat == Self.reportSourceFormat }.map(\.id))
+        for book in retiredBooks { book.isRemoved = true }
+        let retired = Set(retiredBooks.map(\.id))
+        let retiredMediaURLs = retired.isEmpty
+            ? []
+            : try Self.deleteMediaRecords(forEpisodesWithIDs: retired, in: context)
+
+        let earlierReports = Set(books.filter { $0.sourceFormat == Self.reportSourceFormat }.map(\.id))
         let queue = try context.fetch(FetchDescriptor<LocalLibrarySchemaV6Models.PodcastQueueRecord>())
-        for record in queue where expired.contains(record.episodeID) { context.delete(record) }
-        // Stored positions keep the current-item offset, so shifting every row by one keeps
-        // order and the current marker; the new report takes position 0.
-        for record in queue where !expired.contains(record.episodeID) { record.position += 1 }
+        var removedQueueIDs: Set<String> = []
+        for record in queue where earlierReports.contains(record.episodeID) {
+            let isQueueCurrent = record.position >= Self.podcastCurrentPositionOffset
+            // Retired reports leave the queue; completed non-current reports also leave the queue
+            // so yesterday's finished report does not linger. Queue-current, partly played, and
+            // lease-refused reports stay in the queue.
+            if retired.contains(record.episodeID) || (completed.contains(record.episodeID) && !isQueueCurrent) {
+                context.delete(record)
+                removedQueueIDs.insert(record.episodeID)
+            }
+        }
+        // Stored positions keep the current-item offset, so shifting every surviving row by one
+        // keeps order and the current marker; the new report takes position 0.
+        for record in queue where !removedQueueIDs.contains(record.episodeID) { record.position += 1 }
         context.insert(LocalLibrarySchemaV17Models.AudiobookRecord(
             id: report.itemID.rawValue, title: report.title, author: nil,
             durationSeconds: report.revision.durationSeconds, chapters: Data("[]".utf8),
@@ -114,7 +193,10 @@ extension LocalLibraryStore {
         // The report transaction must not publish after its caller has stopped.
         try Task.checkCancellation()
         try context.save()
-        return .saved(retired: retired.compactMap { try? ItemID(rawValue: $0) }.sorted { $0.rawValue < $1.rawValue })
+        return MorningReportLeasedSaveOutcome(
+            outcome: .saved(retired: retired.compactMap { try? ItemID(rawValue: $0) }.sorted { $0.rawValue < $1.rawValue }),
+            retiredMediaURLs: retiredMediaURLs
+        )
     }
 }
 

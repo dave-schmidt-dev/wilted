@@ -63,6 +63,9 @@ struct LocalLibraryStoreReportTests {
         #expect(books.first { $0.itemID == first.itemID }?.isRemoved == true)
         #expect(books.first { $0.itemID == second.itemID }?.isRemoved == false)
         #expect(books.allSatisfy { $0.sourceFormat == LocalLibraryStore.reportSourceFormat })
+        #expect(try await store.readyRevision(for: first.itemID) == nil)
+        #expect(!FileManager.default.fileExists(atPath: first.mediaURL.path))
+        #expect(FileManager.default.fileExists(atPath: second.mediaURL.path))
         // Saving the same report again changes nothing.
         let duplicateWithTranscript = try makeSave(
             fixture, script: "two", day: "October 10", createdAt: Date(timeIntervalSince1970: 2_000),

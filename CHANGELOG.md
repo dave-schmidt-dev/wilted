@@ -13,6 +13,7 @@ All notable changes to this project are documented in this file.
 ### Fixed
 - A direct Mac-to-iPhone download now finishes about a quarter second after its last byte instead of waiting two seconds. The phone still rejects any byte sent past the end of the file, and older Macs and phones keep working.
 - The Mac now waits for its saved iCloud owner before its first library sync lookup. If a different account is signed in first, sync stays paused with nothing sent or removed, and you can still approve that account in review.
+- A new morning report now removes the audio of earlier reports you never started, once the save succeeds and only when no other episode uses the file. A report that is playing, loading, partly played or current in the queue keeps its place and its audio.
 - A local speech-service stall during transcription now waits for the service to recover and retries the same transcription with the same model and settings, showing "Waiting · Speech service not responding" on the Larder row while it waits. If the model fails repeatedly on the episode or the service does not recover within 30 minutes, the row says why in plain words, including after Prepare Again.
 - A successful Google Cloud transcription was thrown away as "Preparation failed: the finished execution is missing timing or counts", because Cloud Run leaves zero counts out of its reply.
 - The Mac installer no longer refuses to install because some unrelated command line mentions `wilted_pipeline`; it now waits only for a Python process actually running the worker.
