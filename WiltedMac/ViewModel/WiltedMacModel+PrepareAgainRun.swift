@@ -340,7 +340,11 @@ extension WiltedMacModel {
                 mayReplace: { await MainActor.run { self.currentPodcastEpisodeID != episodeID } },
                 onStatus: { progress in
                     let stage = progress.stage
-                    Task { @MainActor in self.showPrepareAgainSpeechWait(episodeID, stage: stage) }
+                    // A Cloud run records its execution here as a normal run does.
+                    Task { @MainActor in
+                        self.observeCloudProgress(progress, for: episodeID)
+                        self.showPrepareAgainSpeechWait(episodeID, stage: stage)
+                    }
                 },
                 onJournaled: onJournaled
             )

@@ -507,7 +507,8 @@ extension WiltedMacModel {
         let snapshot = Self.preparationPolicySnapshot(
             from: settings, feedID: episode.feedID, preferences: preferences,
             cloudConfigURL: cloudTranscriptionConfigURL)
-        switch settings.processingPolicy {
+        switch Self.effectiveAutomaticProcessing(
+            policy: settings.processingPolicy, transcription: settings.transcriptionModel) {
         case .immediate:
             prepareEpisode(episode, policySnapshot: snapshot, automatic: true,
                            processingPolicy: .immediate, at: date)

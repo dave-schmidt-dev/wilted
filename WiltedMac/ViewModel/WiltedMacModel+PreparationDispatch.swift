@@ -424,7 +424,15 @@ extension WiltedMacModel {
             let entries = try? await store.preparationJournal(
                 for: PodcastPreparationPipeline.requestID(for: itemID), attempt: attempt)
             let progress = entries?.map { (stage: $0.status.step ?? "", detail: $0.status.detail) }
-            return await WiltedCloudSpendAdmission.conclude(reservation, directory: directory, progress: progress)
+            // `cloud.submitted` rows carry the execution name and job request ID as fields.
+            let notes = (entries ?? []).compactMap { entry -> WiltedCloudJobNote? in
+                guard entry.status.executionName != nil else { return nil }
+                return WiltedCloudJobNote.parse(
+                    stage: "cloud.submitted", detail: entry.status.detail,
+                    executionName: entry.status.executionName, requestID: entry.status.requestID)
+            }
+            return await WiltedCloudSpendAdmission.conclude(
+                reservation, directory: directory, progress: progress, notes: notes)
         }.value
     }
 }

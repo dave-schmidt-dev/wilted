@@ -53,23 +53,30 @@ def correction_scope(request_id: str | None):
         _correction_active.reset(active_token)
         _correction_request_id.reset(id_token)
 
-def progress(stage: str, detail: str = "", fraction: float | None = None) -> None:
+def progress(stage: str, detail: str = "", fraction: float | None = None, *,
+             execution_name: str | None = None, request_id: str | None = None) -> None:
     """Emit one progress record on stderr.
+
+    ``execution_name`` and ``request_id`` are optional top-level fields for a Cloud
+    job (``cloud.submitted``); an explicit ``request_id`` wins over a scope's.
 
     Every stage below is minutes long on a real episode. A caller with no
     feedback channel cannot tell a working transcription from a hung one, so
     this is part of the contract rather than logging.
     """
     if _correction_active.get():
-        request_id = _correction_request_id.get()
+        scoped_id = _correction_request_id.get()
         stage = stage if stage.startswith("correction.") else "correction." + stage
     else:
-        request_id = _summary_request_id.get()
-        if request_id is not None:
+        scoped_id = _summary_request_id.get()
+        if scoped_id is not None:
             stage = stage if stage.startswith("summary.") else "summary." + stage
+    request_id = request_id if request_id is not None else scoped_id
     record = {"stage": stage, "detail": detail}
     if request_id is not None:
         record["requestID"] = request_id
+    if execution_name is not None:
+        record["executionName"] = execution_name
     if fraction is not None:
         record["fraction"] = round(max(0.0, min(1.0, fraction)), 4)
     sys.stderr.write(json.dumps(record, separators=(",", ":")) + "\n")

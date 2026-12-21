@@ -214,14 +214,17 @@ public struct PodcastPreparationProgress: Equatable, Sendable {
     public let fraction: Double?
     public let evidence: PreparationEvidence?
     public let requestID: UUID?
+    /// The Cloud Run execution a `cloud.submitted` record names. Absent on every other record.
+    public let executionName: String?
 
     public init(stage: String, detail: String = "", fraction: Double? = nil,
-                evidence: PreparationEvidence? = nil, requestID: UUID? = nil) {
+                evidence: PreparationEvidence? = nil, requestID: UUID? = nil, executionName: String? = nil) {
         self.stage = stage
         self.detail = detail
         self.fraction = fraction
         self.evidence = evidence
         self.requestID = requestID
+        self.executionName = executionName
     }
 }
 

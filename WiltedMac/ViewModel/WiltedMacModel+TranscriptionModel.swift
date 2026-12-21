@@ -57,6 +57,7 @@ extension WiltedMacModel {
             transcriptionSelectionGeneration &+= 1
             if automationSettings.transcriptionModel != .cloud {
                 updateAutomationSettings { $0.settingTranscriptionModel(.cloud) }
+                await startDeferredPreparationsForCloud()
             }
             return
         }

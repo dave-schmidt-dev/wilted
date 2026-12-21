@@ -139,15 +139,20 @@ struct WiltedCloudJobNote: Equatable, Sendable {
     var executionName: String?
     var requestID: String?
 
-    /// Reads a `cloud.run` poll ("NAME running for 12s") or a `cloud.execution`
-    /// report. Any other stage is nil. `cloud.run` with no readable name still
-    /// says a job started.
-    static func parse(stage: String, detail: String) -> WiltedCloudJobNote? {
+    /// Reads the worker's structured Cloud records. `cloud.submitted` carries the
+    /// execution name and job request ID as fields (`executionName`, `requestID`);
+    /// `cloud.execution` carries them in its JSON detail; `cloud.run` only says a
+    /// job started and its free text is never parsed. Any other stage is nil.
+    static func parse(
+        stage: String, detail: String, executionName: String? = nil, requestID: String? = nil
+    ) -> WiltedCloudJobNote? {
         switch stage {
         case "cloud.run":
-            let first = detail.split(separator: " ", maxSplits: 1).first.map(String.init) ?? ""
-            let name = detail.contains(" running for ") && first.wholeMatch(of: #/[a-z][a-z0-9-]{0,62}/#) != nil ? first : nil
-            return WiltedCloudJobNote(executionName: name, requestID: nil)
+            return WiltedCloudJobNote(executionName: nil, requestID: nil)
+        case "cloud.submitted":
+            let name = executionName.flatMap { $0.wholeMatch(of: #/[a-z][a-z0-9-]{0,62}/#) != nil ? $0 : nil }
+            let id = requestID.flatMap { $0.wholeMatch(of: #/[0-9A-Fa-f-]{36}/#) != nil ? $0 : nil }
+            return WiltedCloudJobNote(executionName: name, requestID: id)
         case WiltedCloudExecutionReport.stage:
             guard let report = WiltedCloudExecutionReport.parse(detail: detail) else { return nil }
             let object = (try? JSONSerialization.jsonObject(with: Data(detail.utf8))) as? [String: Any]
@@ -423,7 +428,8 @@ enum WiltedCloudSpendAdmission {
     @discardableResult
     static func conclude(
         _ reservation: WiltedCloudSpendReservation, directory: URL,
-        progress: [(stage: String, detail: String)]?, now: Date = Date()
+        progress: [(stage: String, detail: String)]?, notes journaledNotes: [WiltedCloudJobNote] = [],
+        now: Date = Date()
     ) async -> WiltedCloudExecutionReport? {
         let ledger = WiltedCloudSpendLedger(directory: directory)
         guard let progress else { return nil }
@@ -441,11 +447,13 @@ enum WiltedCloudSpendAdmission {
             }
         }
         let stages = progress.map(\.stage)
-        let startedJob = stages.contains("cloud.run") || stages.contains(WiltedCloudExecutionReport.stage)
+        let startedJob = stages.contains("cloud.run") || stages.contains("cloud.submitted")
+            || stages.contains(WiltedCloudExecutionReport.stage)
         if startedJob {
             // A run that ended without a report keeps its worst case, but a
             // relaunch needs to know which execution to look for.
             let notes = progress.compactMap { WiltedCloudJobNote.parse(stage: $0.stage, detail: $0.detail) }
+                + journaledNotes
             do {
                 try await ledger.noteJob(
                     episodeID: reservation.episodeID,

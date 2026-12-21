@@ -489,6 +489,10 @@ def _execute(gcloud: _Gcloud, request_id: str, sha256: str, size: int, duration:
     name = metadata.get("name") if isinstance(metadata, dict) else None
     if not isinstance(name, str) or not _NAME.match(name):
         raise _fail("cloud-result-invalid", "gcloud returned no execution name")
+    # The app records this name at once, so a Quit or crash before the first poll still
+    # leaves a named execution for the next launch to cancel. It releases no reservation.
+    _worker_reporting.progress("cloud.submitted", f"job {config.job} submitted",
+                               execution_name=name, request_id=request_id)
     return name
 
 def _wait(gcloud: _Gcloud, name: str, timeout_s: int) -> dict:

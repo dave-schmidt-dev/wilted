@@ -286,7 +286,12 @@ final class WiltedCloudReconcilerTests: XCTestCase {
         XCTAssertNil(current?.executionName)
 
         let poll = try XCTUnwrap(WiltedCloudJobNote.parse(stage: "cloud.run", detail: "wilted-transcription-abc12 running for 30s"))
-        try await ledger.noteJob(episodeID: "ep-1", executionName: poll.executionName, now: base.addingTimeInterval(30))
+        XCTAssertNil(poll.executionName, "the free-text poll line is no longer parsed")
+        let submitted = try XCTUnwrap(WiltedCloudJobNote.parse(
+            stage: "cloud.submitted", detail: "job submitted",
+            executionName: "wilted-transcription-abc12", requestID: requestID))
+        XCTAssertEqual(submitted.requestID, requestID)
+        try await ledger.noteJob(episodeID: "ep-1", executionName: submitted.executionName, now: base.addingTimeInterval(30))
         try await ledger.noteJob(episodeID: "ep-1", executionName: "other-name", now: base.addingTimeInterval(60))
         current = try await entry(directory)
         XCTAssertEqual(current?.executionName, "wilted-transcription-abc12")
@@ -301,7 +306,8 @@ final class WiltedCloudReconcilerTests: XCTestCase {
         XCTAssertNil(current?.settledUSD, "noting a job never settles it")
 
         XCTAssertNil(WiltedCloudJobNote.parse(stage: "cloud.upload", detail: "123 bytes"))
-        XCTAssertNil(WiltedCloudJobNote.parse(stage: "cloud.run", detail: "-bad running for 3s")?.executionName)
+        XCTAssertNil(WiltedCloudJobNote.parse(stage: "cloud.submitted", detail: "x", executionName: "-bad")?.executionName)
+        XCTAssertNil(WiltedCloudJobNote.parse(stage: "cloud.submitted", detail: "x", requestID: "not-an-id")?.requestID)
         XCTAssertNil(WiltedCloudJobNote.parse(stage: "cloud.execution", detail: "not json"))
     }
 
@@ -310,7 +316,8 @@ final class WiltedCloudReconcilerTests: XCTestCase {
         let reservation = try await reserve(directory, job: false)
         let report = await WiltedCloudSpendAdmission.conclude(
             reservation, directory: directory,
-            progress: [("cloud.run", "starting job x"), ("cloud.run", "wilted-transcription-abc12 running for 20s")],
+            progress: [("cloud.run", "starting job x"), ("cloud.submitted", "job submitted")],
+            notes: [WiltedCloudJobNote(executionName: "wilted-transcription-abc12", requestID: nil)],
             now: base.addingTimeInterval(30))
         XCTAssertNil(report)
         let current = try await entry(directory)
@@ -408,7 +415,11 @@ private actor WaitingCloudRunner: PodcastPipelineRunning {
         request: Data, onProgress: @escaping @Sendable (PodcastPreparationProgress) -> Void
     ) async throws -> Data {
         started = true
-        onProgress(PodcastPreparationProgress(stage: "cloud.run", detail: "wilted-transcription-abc12 running for 5s", fraction: 0.1))
+        onProgress(PodcastPreparationProgress(stage: "cloud.run", detail: "starting job", fraction: 0.0))
+        onProgress(PodcastPreparationProgress(
+            stage: "cloud.submitted", detail: "job submitted",
+            requestID: UUID(uuidString: "123e4567-e89b-42d3-a456-426614174000"),
+            executionName: "wilted-transcription-abc12"))
         do { try await Task.sleep(for: .seconds(60)) } catch {
             cancelled = true
             throw CancellationError()

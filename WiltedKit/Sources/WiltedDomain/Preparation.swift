@@ -251,6 +251,12 @@ public struct PreparationStatus: Codable, Equatable, Sendable {
     public let evidence: PreparationEvidence?
     /// Absent on journals created before preparation timelines existed.
     public let timeline: PreparationTimeline?
+    /// The Cloud Run execution this record names (`cloud.submitted`), so a relaunch can cancel it.
+    /// Absent on every other record and on journals written before it existed.
+    public let executionName: String?
+    /// The Cloud job's object request ID (`in/<id>.raw`), recorded with `executionName`. Not the
+    /// preparation request ID that keys the journal entry.
+    public let requestID: String?
 
     public init(
         stage: PreparationStage,
@@ -262,7 +268,9 @@ public struct PreparationStatus: Codable, Equatable, Sendable {
         evidence: PreparationEvidence? = nil,
         timeline: PreparationTimeline? = nil,
         attempt: PreparationAttemptIdentity? = nil,
-        step: String? = nil
+        step: String? = nil,
+        executionName: String? = nil,
+        requestID: String? = nil
     ) throws {
         guard !detail.isEmpty, detail.count <= 1_024 else {
             throw DomainError.invalidValue(field: "preparation detail", reason: "must contain 1...1024 characters")
@@ -288,9 +296,11 @@ public struct PreparationStatus: Codable, Equatable, Sendable {
         self.emittedAt = emittedAt
         self.evidence = evidence
         self.timeline = timeline
+        self.executionName = executionName.flatMap { !$0.isEmpty && $0.count <= 256 ? $0 : nil }
+        self.requestID = requestID.flatMap { !$0.isEmpty && $0.count <= 64 ? $0 : nil }
     }
 
-    private enum CodingKeys: CodingKey { case stage, detail, fraction, cancellable, terminal, terminalResult, emittedAt, evidence, timeline, attempt, step }
+    private enum CodingKeys: CodingKey { case stage, detail, fraction, cancellable, terminal, terminalResult, emittedAt, evidence, timeline, attempt, step, executionName, requestID }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -309,7 +319,9 @@ public struct PreparationStatus: Codable, Equatable, Sendable {
             evidence: try container.decodeIfPresent(PreparationEvidence.self, forKey: .evidence),
             timeline: try container.decodeIfPresent(PreparationTimeline.self, forKey: .timeline),
             attempt: try container.decodeIfPresent(PreparationAttemptIdentity.self, forKey: .attempt),
-            step: try container.decodeIfPresent(String.self, forKey: .step)
+            step: try container.decodeIfPresent(String.self, forKey: .step),
+            executionName: try container.decodeIfPresent(String.self, forKey: .executionName),
+            requestID: try container.decodeIfPresent(String.self, forKey: .requestID)
         )
     }
 }

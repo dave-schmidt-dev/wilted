@@ -79,7 +79,12 @@ extension WiltedMacModel {
     /// Resumes one parked ticket after a successful probe. The ticket was admitted
     /// already, so the feed's auto-prepare setting and Keep membership are not asked
     /// again; the episode, its input and its saved policy must still be valid.
-    private func resumeSpeechParkedPreparation(_ parked: WorkTicket, in store: LocalLibraryStore, at now: Date) async {
+    /// `processingOverride` is the Google Cloud switch: Cloud needs no off-peak window, so the
+    /// ticket's saved policy is replaced by it.
+    func resumeSpeechParkedPreparation(
+        _ parked: WorkTicket, in store: LocalLibraryStore, at now: Date,
+        processingOverride: WiltedAutomationProcessingPolicy? = nil
+    ) async {
         let subjectID = parked.subjectID
         guard !isWithdrawnDeferredPreparation(subjectID, sequence: parked.requestSequence),
               preparationRequestSequences[subjectID].map({ $0 <= parked.requestSequence }) ?? true,
@@ -93,7 +98,9 @@ extension WiltedMacModel {
               let snapshot = try? JSONDecoder().decode(PodcastPreparationPolicySnapshot.self, from: snapshotData)
         else { return }
         let processing: WiltedAutomationProcessingPolicy
-        if let data = current.processingPolicy {
+        if let processingOverride {
+            processing = processingOverride
+        } else if let data = current.processingPolicy {
             guard let decoded = try? JSONDecoder().decode(WiltedAutomationProcessingPolicy.self, from: data),
                   !decoded.isOffPeak else { return }
             processing = decoded

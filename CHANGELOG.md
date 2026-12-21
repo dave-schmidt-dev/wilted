@@ -11,6 +11,8 @@ All notable changes to this project are documented in this file.
 - Each completed transcript correction now keeps a private local record of every suggested change and its outcome, including held and refused suggestions, in `<library>.transcript-corrections/YYYY-MM.jsonl` beside the library so you can review them. Only the six newest months are kept and it is never synced or uploaded.
 
 ### Fixed
+- With Transcription set to Google Cloud, automatic preparation under the Off-peak policy now starts at once instead of waiting for 01:00, since Cloud does not load the Mac. Switching to Google Cloud also starts episodes already waiting for Off-peak or for the speech service; held episodes stay held.
+- A Google Cloud job's execution name is now recorded the moment it is submitted, and Quit waits (within its 1.5 s budget) for that record to be written, so a Quit just after submission still lets the next launch find and cancel the job. Prepare Again runs on Google Cloud are tracked too.
 - Codex is no longer offered as an ad finder or transcript corrector: it can't be limited to text only, so Wilted won't send transcripts to it. A saved Codex "Ready" is cleared and its row says why.
 - A failed preparation worker no longer copies its error output into the visible failure message. The private Mac log gets one plain line with the failure kind, request ID, exit status and time taken, and the raw error output stays out of it.
 - Switching Transcription back to On this Mac now restores the local model you used last (Parakeet or Cohere) instead of always choosing Parakeet. If Cohere isn't installed any more, Parakeet is used for now and Cohere is still remembered.

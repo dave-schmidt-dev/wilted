@@ -582,6 +582,13 @@ final class WorkerOutputCollector: @unchecked Sendable {
         diagnosticBuffer = Data(diagnosticBuffer[startIndex...])
     }
 
+    /// An execution name the worker reports: non-empty, short, no control characters.
+    private static func boundedExecutionName(_ name: String) -> String? {
+        guard !name.isEmpty, name.count <= 256,
+              !name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return nil }
+        return name
+    }
+
     private func emit(_ line: Data) {
         guard !line.isEmpty else { return }
         if let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
@@ -590,7 +597,8 @@ final class WorkerOutputCollector: @unchecked Sendable {
             onProgress(PodcastPreparationProgress(stage: stage,
                                                   detail: object["detail"] as? String ?? "",
                                                   fraction: object["fraction"] as? Double,
-                                                  requestID: (object["requestID"] as? String).flatMap(UUID.init(uuidString:))))
+                                                  requestID: (object["requestID"] as? String).flatMap(UUID.init(uuidString:)),
+                                                  executionName: (object["executionName"] as? String).flatMap(Self.boundedExecutionName)))
             return
         }
         recordDiagnostic(line)

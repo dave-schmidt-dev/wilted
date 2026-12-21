@@ -466,7 +466,9 @@ public actor PodcastPreparationPipeline {
         let detail = progress.detail.isEmpty ? progress.stage : progress.detail
         guard let status = try? PreparationStatus(
             stage: progress.journalStage, detail: String(detail.prefix(1_024)),
-            fraction: progress.fraction, cancellable: true, emittedAt: emittedAt, evidence: progress.evidence, attempt: attempt, step: progress.stage
+            fraction: progress.fraction, cancellable: true, emittedAt: emittedAt, evidence: progress.evidence, attempt: attempt, step: progress.stage,
+            executionName: progress.executionName,
+            requestID: progress.executionName == nil ? nil : progress.requestID?.uuidString.lowercased()
         ) else { return }
         do {
             try await store.record(preparation: PreparationJournalEntry(
