@@ -82,7 +82,7 @@ struct LabellerSenderFactoryTests {
     }
 
     @Test func codexIsWithheldBeforeAnySenderExists() throws {
-        let folder = FileManager.default.temporaryDirectory
+        let folder = OwnedTestTemp.root
             .appendingPathComponent("wilted-codex-withheld-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }

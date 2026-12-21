@@ -45,7 +45,7 @@ struct PreparationWorkerFailureSummaryTests {
     }
 
     @Test func aNoOutputFailureLeaksNeitherStderrContentIntoTheMessageNorTheSummary() async throws {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = OwnedTestTemp.root
             .appendingPathComponent("wilted-failure-summary-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }

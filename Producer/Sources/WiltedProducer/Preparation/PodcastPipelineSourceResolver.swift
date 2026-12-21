@@ -24,6 +24,8 @@ public enum PodcastPipelineSourceResolver {
     public static let requiredBundleFiles: [String] = [
         "Workers/wilted_pipeline.py",
         "Workers/wilted_worker/__init__.py",
+        "Workers/wilted_worker/cloud_find_execution.py",
+        "Workers/wilted_worker/cloud_reuse.py",
         "Workers/wilted_worker/cloud_transcript.py",
         "Workers/wilted_worker/cohere_timing.py",
         "Workers/wilted_worker/constants.py",
