@@ -500,6 +500,17 @@ exit "$result"
             self.assertIn(text,err)
         self.assertEqual([e for e in events if e.startswith('build') or e.startswith('test')],[],events)
 
+    def test_checkout_in_protected_folder_fails_before_build(self):
+        # A Mac test host blocks reading build objects under ~/Documents, so a failing test would hang.
+        home=self.root / 'protected-home'; home.mkdir(); (home / 'Documents').symlink_to(self.root.parent)
+        status,err,events=self.run_testmanagerd_leg(pid='',WILTED_PROTECTED_HOME=str(home))
+        self.assertEqual(status,1,err)
+        for text in ['native.mac-host-path.error','privacy-protected folder','native.mac-host-path.remedy']:
+            self.assertIn(text,err)
+        self.assertEqual([e for e in events if e.startswith('build') or e.startswith('test')],[],events)
+        status,err,events=self.run_testmanagerd_leg(pid='',WILTED_PROTECTED_HOME=str(self.root / 'no-such-home'))
+        self.assertEqual(status,0,err); self.assertNotIn('mac-host-path',err)
+
     def test_testmanagerd_sample_failure_warns_and_runs_mac_leg(self):
         status,err,events=self.run_testmanagerd_leg(report=self.wedged_report,FAKE_SAMPLE_STATUS='255')
         self.assertEqual(status,0,err);self.assertIn('native.testmanagerd.warning pid=66575 sample-status=255',err)

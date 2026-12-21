@@ -11,6 +11,7 @@ All notable changes to this project are documented in this file.
 - Each completed transcript correction now keeps a private local record of every suggested change and its outcome, including held and refused suggestions, in `<library>.transcript-corrections/YYYY-MM.jsonl` beside the library so you can review them. Only the six newest months are kept and it is never synced or uploaded.
 
 ### Fixed
+- A failing hosted Mac unit test is reported in seconds again. The test gate now refuses to run hosted Mac tests from a checkout inside ~/Documents, ~/Desktop, ~/Downloads or iCloud Drive, where the test host waited forever for file access while XCTest described the failure.
 - A local speech-service stall during transcription now waits for the service to recover and retries the same transcription with the same model and settings, showing "Waiting · Speech service not responding" on the Larder row while it waits. If the model fails repeatedly on the episode or the service does not recover within 30 minutes, the row says why in plain words, including after Prepare Again.
 - A successful Google Cloud transcription was thrown away as "Preparation failed: the finished execution is missing timing or counts", because Cloud Run leaves zero counts out of its reply.
 - The Mac installer no longer refuses to install because some unrelated command line mentions `wilted_pipeline`; it now waits only for a Python process actually running the worker.
