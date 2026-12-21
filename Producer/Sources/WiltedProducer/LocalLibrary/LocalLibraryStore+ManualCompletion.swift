@@ -66,7 +66,13 @@ extension LocalLibraryStore {
     public func podcastLibraryIdentitySnapshot(profile: PodcastLibrarySnapshotProfile = .full) throws -> (
         library: PodcastLibrarySnapshot, associations: [PodcastEpisodeAssociation], states: [ItemID: PodcastEpisodeLogicalState]
     ) {
-        let library = try podcastLibrarySnapshot(profile: profile)
+        try podcastLibraryIdentitySnapshot(profile: profile, library: try podcastLibrarySnapshot(profile: profile))
+    }
+
+    /// The identity metadata for a snapshot the caller already decoded.
+    func podcastLibraryIdentitySnapshot(profile: PodcastLibrarySnapshotProfile, library: PodcastLibrarySnapshot) throws -> (
+        library: PodcastLibrarySnapshot, associations: [PodcastEpisodeAssociation], states: [ItemID: PodcastEpisodeLogicalState]
+    ) {
         let lookup = try EpisodeAssociationReadLookup(in: ModelContext(container))
         let associations = lookup.associations
         var states: [ItemID: PodcastEpisodeLogicalState] = [:]

@@ -21,11 +21,18 @@ public actor LocalLibraryStore {
     public let migrationBackupURL: URL?
 
     nonisolated internal let container: ModelContainer
+    nonisolated let changeTracker: LocalLibraryChangeTracker
 
     /// Number of `context.fetch` calls made by `podcastLibrarySnapshot()` since
     /// this store opened. Test-only: proves the snapshot's read cost stays
     /// flat as the library grows instead of scaling with episode count.
     var podcastLibrarySnapshotFetchCount = 0
+
+    /// Snapshot decodes made by `cachedPublicationSnapshot()` since this store opened. Test-only: an
+    /// unchanged store must add none.
+    var cachedPublicationDecodeCount = 0
+    var publicationSnapshotCache: (generation: UInt64, snapshot: PodcastLibrarySnapshot)?
+    var publicationIdentityCache: (generation: UInt64, value: PodcastLibraryIdentity)?
 
     /// Number of transcript payload decode attempts made by library and exact-key reads.
     /// Test-only: sync projections must leave this unchanged; targeted export increments only
@@ -119,6 +126,7 @@ public actor LocalLibraryStore {
         let opened = try Self.openContainer(at: url, migrate: migrate, hooks: hooks)
         container = opened.container
         migrationBackupURL = opened.backupURL
+        changeTracker = LocalLibraryChangeTracker(container: opened.container, url: url)
     }
 
     // MARK: - Orphan media audit and reclaim (Task 4.4)

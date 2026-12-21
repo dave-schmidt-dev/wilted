@@ -7,6 +7,36 @@ import WiltedProducer
 
 // MARK: - State source
 
+/// The last state the source built, kept while the store, the Mac's preparation requests and the
+/// Notebook scope are unchanged. Only the playback readout varies between idle rounds.
+final class WiltedMacStateMemo: @unchecked Sendable {
+    struct Key: Equatable {
+        var generation: UInt64
+        var requests: [String: WiltedMacPreparationPublication.Request]
+        var scope: NotebookLocalScope?
+    }
+
+    struct Entry {
+        var state: LibraryStateSnapshot
+        var snapshot: LocalLibraryStore.PodcastLibrarySnapshot
+        var known: Set<ItemID>
+    }
+
+    private let lock = NSLock()
+    private var kept: (key: Key, entry: Entry)?
+    private var builds = 0
+
+    var buildCount: Int { lock.withLock { builds } }
+
+    func entry(for key: Key) -> Entry? {
+        lock.withLock { kept.flatMap { $0.key == key ? $0.entry : nil } }
+    }
+
+    func keep(_ entry: Entry, for key: Key) { lock.withLock { kept = (key, entry) } }
+
+    func noteBuild() { lock.withLock { builds += 1 } }
+}
+
 /// What the model knows about playback that the store does not: the episode loaded in the
 /// player, where it is, and whether it is playing.
 struct WiltedMacPlaybackSample: Sendable, Equatable {
@@ -28,39 +58,72 @@ struct WiltedMacLocalLibraryStateSource: LibraryStateSource {
     let playback: @Sendable () async -> WiltedMacPlaybackSample?
     var localRequests: @Sendable () async -> [String: WiltedMacPreparationPublication.Request] = { [:] }
     var notebookScope: @Sendable () async -> NotebookLocalScope? = { nil }
+    /// Reuses the built state, and the store's cached snapshot, while nothing it depends on changed.
+    /// The sync round sets it; without it every `currentState()` reads the store afresh.
+    let reusesUnchangedState: Bool
+    private let memo = WiltedMacStateMemo()
 
     init(store: LocalLibraryStore, deviceID: String,
          playback: @escaping @Sendable () async -> WiltedMacPlaybackSample?,
          localRequests: @escaping @Sendable () async -> [String: WiltedMacPreparationPublication.Request] = { [:] },
-         notebookScope: @escaping @Sendable () async -> NotebookLocalScope? = { nil }) {
+         notebookScope: @escaping @Sendable () async -> NotebookLocalScope? = { nil },
+         reusesUnchangedState: Bool = false) {
         self.store = store; self.deviceID = deviceID; self.playback = playback; self.localRequests = localRequests
-        self.notebookScope = notebookScope
+        self.notebookScope = notebookScope; self.reusesUnchangedState = reusesUnchangedState
     }
 
     func currentState() async throws -> LibraryStateSnapshot {
-        let identity = try await store.podcastLibraryIdentitySnapshot(profile: .publication)
+        // Read before anything else: a save that lands during the build makes the build stale.
+        let generation = store.changeGeneration
+        let requests = await localRequests()
+        let scope = await notebookScope()
+        let key = WiltedMacStateMemo.Key(generation: generation, requests: requests, scope: scope)
+        let built: WiltedMacStateMemo.Entry
+        if reusesUnchangedState, let hit = memo.entry(for: key) {
+            built = hit
+        } else {
+            built = try await buildState(requests: requests, scope: scope)
+            if reusesUnchangedState, store.changeGeneration == generation { memo.keep(built, for: key) }
+        }
+        var state = built.state
+        state.currentPlayback = try Self.position(
+            of: await playback(), in: built.snapshot, known: built.known, deviceID: deviceID)
+        return state
+    }
+
+    /// Times `currentState()` rebuilt the whole state instead of reusing it (observed by tests).
+    var buildCount: Int { memo.buildCount }
+
+    private func buildState(
+        requests: [String: WiltedMacPreparationPublication.Request], scope: NotebookLocalScope?
+    ) async throws -> WiltedMacStateMemo.Entry {
+        memo.noteBuild()
+        let identity = reusesUnchangedState
+            ? try await store.cachedPublicationIdentitySnapshot()
+            : try await store.podcastLibraryIdentitySnapshot(profile: .publication)
         let statuses = try await store.currentPreparationStatuses(
             for: identity.library.episodes.filter {
                 identity.library.retiredAtByEpisode[$0.itemID] == nil
                     && identity.library.episodeDecisions[$0.itemID]?.decision == .keep
             }.map(\.itemID)
         )
-        let requests = await localRequests()
         let filtered = statuses.filter { id, status in
             guard let local = requests[id.rawValue] else { return true }
             return !local.withdrawn && local.acknowledged && local.requestSequence == status.requestSequence
                 && (local.attempt == nil || local.attempt?.attemptCount == status.attemptCount)
         }.mapValues { WiltedMacPreparationPublication.status($0) }
         let notebookEntries: [LibraryNotebookEntry]
-        if let scope = await notebookScope() {
+        if let scope {
             notebookEntries = try await store.notebookEntries(in: scope)
         } else {
             notebookEntries = []
         }
-        return try Self.state(from: identity.library, queue: identity.library.podcastQueue.episodeIDs,
-            playback: await playback(), deviceID: deviceID,
+        let state = try Self.state(from: identity.library, queue: identity.library.podcastQueue.episodeIDs,
+            playback: nil, deviceID: deviceID,
             associations: Self.associationMetadata(associations: identity.associations, states: identity.states),
             preparationStatuses: filtered.compactMapValues { $0 }, notebookEntries: notebookEntries)
+        return WiltedMacStateMemo.Entry(
+            state: state, snapshot: identity.library, known: Set(state.episodes.map(\.id)))
     }
 
     static func state(
@@ -218,20 +281,22 @@ struct WiltedMacLocalLibraryStateSource: LibraryStateSource {
 /// revision with its file on disk is all the proof they need; only reads.
 struct WiltedMacLibraryReadyAudioSource: WiltedMacReadyAudioSource {
     let store: LocalLibraryStore
-    private var podcasts: WiltedMacLocalReadyAudioSource { WiltedMacLocalReadyAudioSource(store: store) }
+    /// See `WiltedMacLocalReadyAudioSource.cached`.
+    var cached = false
+    private var podcasts: WiltedMacLocalReadyAudioSource { WiltedMacLocalReadyAudioSource(store: store, cached: cached) }
 
     func readyAudio(for entryID: ItemID) async throws -> WiltedMacReadyAudio? {
-        let snapshot = try await store.podcastLibrarySnapshot(profile: .publication)
+        let snapshot = try await store.publicationSnapshot(cached: cached)
         return Self.combinedAudio(in: snapshot)[entryID]
     }
 
     func preparedQueuedAudio() async throws -> [ItemID: WiltedMacReadyAudio] {
-        let snapshot = try await store.podcastLibrarySnapshot(profile: .publication)
+        let snapshot = try await store.publicationSnapshot(cached: cached)
         return Self.combinedAudio(in: snapshot)
     }
 
     func preparedQueued() async throws -> WiltedMacPreparedQueue {
-        let snapshot = try await store.podcastLibrarySnapshot(profile: .publication)
+        let snapshot = try await store.publicationSnapshot(cached: cached)
         return WiltedMacPreparedQueue(
             entries: Self.preparedQueued(in: snapshot), larderIDs: Set(snapshot.podcastQueue.episodeIDs))
     }

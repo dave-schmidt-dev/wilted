@@ -85,6 +85,8 @@ final class WiltedMacHandoffController {
 
     private(set) var takeoverCount = 0
     private(set) var relinquishCount = 0
+    /// Stored-position lists sent to the coordinator; an unchanged list is not sent (observed by tests).
+    private(set) var storedPositionPublishCount = 0
     private(set) var lastFailure: String?
 
     /// - Parameters:
@@ -298,6 +300,7 @@ final class WiltedMacHandoffController {
             return
         }
         // A fresh read, not the poller's records: those may hold a cached copy older than a peer's save.
+        storedPositionPublishCount += 1
         let written = try await coordinator.publishStoredPositions(positions)
         let resolvedIDs = Set(written)
         try await player.acknowledgeStoredPositions(positions.filter { resolvedIDs.contains($0.entryID) })

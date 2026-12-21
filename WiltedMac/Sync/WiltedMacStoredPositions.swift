@@ -46,7 +46,7 @@ extension WiltedMacModelHandoffPlayer {
     /// read fails, so a bad read publishes nothing and the next pass retries.
     func storedPositions() async -> [HandoffCoordinator.StoredPosition] {
         guard let store = model?.store,
-              let snapshot = try? await store.podcastLibrarySnapshot(profile: .publication) else { return [] }
+              let snapshot = try? await store.cachedPublicationSnapshot() else { return [] }
         let local = WiltedMacStoredPositions.derive(
             queue: snapshot.podcastQueue.episodeIDs, retired: Set(snapshot.retiredAtByEpisode.keys),
             readyRevisions: snapshot.readyRevisions.mapValues(\.revision.revisionID),

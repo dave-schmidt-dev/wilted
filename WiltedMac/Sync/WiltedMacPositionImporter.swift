@@ -261,6 +261,7 @@ final class WiltedMacPositionImporter {
 @MainActor
 final class WiltedMacModelPositionImportHost: WiltedMacPositionImportHost {
     weak var model: WiltedMacModel?
+    private var projectionMemo: (store: LocalLibraryStore, generation: UInt64, value: WiltedMacPositionImportProjection)?
 
     init(model: WiltedMacModel) { self.model = model }
 
@@ -280,11 +281,17 @@ final class WiltedMacModelPositionImportHost: WiltedMacPositionImportHost {
         return final.entries == entries && final.offers == offers
     }
 
+    /// Every poll with an unsettled phone position asks for this, so it is built once per store
+    /// change (the store's cached identity snapshot) and reused until the next save.
     func importProjection() async -> WiltedMacPositionImportProjection? {
-        guard let store = model?.store,
-              let identity = try? await store.podcastLibraryIdentitySnapshot(profile: .publication),
-              model?.store === store else { return nil }
-        return try? importProjection(from: identity)
+        guard let store = model?.store else { return nil }
+        let generation = store.changeGeneration
+        if let kept = projectionMemo, kept.store === store, kept.generation == generation { return kept.value }
+        guard let identity = try? await store.cachedPublicationIdentitySnapshot(),
+              model?.store === store,
+              let projection = try? importProjection(from: identity) else { return nil }
+        if store.changeGeneration == generation { projectionMemo = (store, generation, projection) }
+        return projection
     }
 
     private func importProjection(from identity: (

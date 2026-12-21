@@ -54,19 +54,22 @@ extension WiltedMacReadyAudioSource {
 /// `WiltedMacReadyAudioSource` over the existing one-read library snapshot.
 struct WiltedMacLocalReadyAudioSource: WiltedMacReadyAudioSource {
     let store: LocalLibraryStore
+    /// Reads the store's cached publication snapshot, which decodes once per store change. The sync
+    /// round sets it; a caller that must see a fresh decode leaves it off.
+    var cached = false
 
     func readyAudio(for entryID: ItemID) async throws -> WiltedMacReadyAudio? {
-        let snapshot = try await store.podcastLibrarySnapshot(profile: .publication)
+        let snapshot = try await store.publicationSnapshot(cached: cached)
         return Self.preparedAudio(in: snapshot)[entryID]
     }
 
     func preparedQueuedAudio() async throws -> [ItemID: WiltedMacReadyAudio] {
-        let snapshot = try await store.podcastLibrarySnapshot(profile: .publication)
+        let snapshot = try await store.publicationSnapshot(cached: cached)
         return Self.preparedAudio(in: snapshot)
     }
 
     func preparedQueued() async throws -> WiltedMacPreparedQueue {
-        let snapshot = try await store.podcastLibrarySnapshot(profile: .publication)
+        let snapshot = try await store.publicationSnapshot(cached: cached)
         let prepared = Self.preparedAudio(in: snapshot)
         return WiltedMacPreparedQueue(
             entries: snapshot.podcastQueue.episodeIDs.compactMap { id in
@@ -131,3 +134,9 @@ struct WiltedMacLocalReadyAudioSource: WiltedMacReadyAudioSource {
     }
 }
 #endif
+
+extension LocalLibraryStore {
+    func publicationSnapshot(cached: Bool) throws -> PodcastLibrarySnapshot {
+        cached ? try cachedPublicationSnapshot() : try podcastLibrarySnapshot(profile: .publication)
+    }
+}

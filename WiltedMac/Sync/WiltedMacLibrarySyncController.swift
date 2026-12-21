@@ -69,6 +69,15 @@ final class WiltedMacLibrarySyncController {
     var publicationHydration: Task<Void, Never>?
     private var offerReconcile: Task<Void, Never>?
     private var offerReconcileRequested = false
+    private struct OfferReconcileStamp: Equatable {
+        var generation: UInt64
+        var lifecycle: Int
+    }
+    private var lastOfferReconcile: (stamp: OfferReconcileStamp, succeeded: Bool, startedAt: ContinuousClock.Instant)?
+    /// Offer reconcile runs started since this controller began (observed by tests).
+    private(set) var offerReconcileRuns = 0
+    func waitForOfferReconcile() async { await offerReconcile?.value }
+    static let offerReconcileRefresh: Duration = .seconds(600)
     private var passTail: Task<Bool, Never>?
     private var syncNowTask: Task<Void, Never>?
     private(set) var syncNowRuns = 0
@@ -282,13 +291,34 @@ final class WiltedMacLibrarySyncController {
             offerReconcileRequested = true
             return
         }
+        // An idle round, with the store unchanged since a reconcile that published everything,
+        // has nothing new to offer. The refresh interval still re-checks what the store cannot
+        // report: a prepared file that vanished from disk, and a pre-upload skip that expired.
+        let stamp = offerReconcileStamp()
+        if let stamp, let last = lastOfferReconcile, last.succeeded, last.stamp == stamp,
+           last.startedAt.duration(to: now()) < Self.offerReconcileRefresh { return }
         offerReconcile = Task { [weak self] in
+            var succeeded = false
+            let startedAt = self?.now()
             repeat {
                 self?.offerReconcileRequested = false
-                _ = await service.reconcileAvailable()
+                self?.offerReconcileRuns += 1
+                succeeded = await service.reconcileAvailable()
             } while self?.offerReconcileRequested == true && !Task.isCancelled
-            self?.offerReconcile = nil
+            if let self {
+                self.lastOfferReconcile = stamp.flatMap { stamp in
+                    startedAt.map { (stamp: stamp, succeeded: succeeded, startedAt: $0) }
+                }
+                self.offerReconcile = nil
+            }
         }
+    }
+
+    /// What a reconcile's result depends on besides the clock: the store's saves, and the poller
+    /// (a restart after an account change re-learns the server's offers).
+    private func offerReconcileStamp() -> OfferReconcileStamp? {
+        guard let store = model?.store, let inbound else { return nil }
+        return OfferReconcileStamp(generation: store.changeGeneration, lifecycle: inbound.lifecycle)
     }
 
     /// One pass at a time: an edit and a sync round never publish the same diff twice.

@@ -149,7 +149,7 @@ extension WiltedMacModel {
             }
         }, notebookScope: { [weak self] in
             await self?.notebookLocalScope()
-        })
+        }, reusesUnchangedState: true)
         let rawTransport = transport
             ?? WiltedMacLibraryTransports.production(deviceID: deviceID, hostsTests: librarySyncBuildFacts.hostsTests)
         libraryOperationCounters = (rawTransport as? CloudKitLibraryTransport)?.counters
@@ -205,7 +205,7 @@ extension WiltedMacModel {
         // The phone's positions become the Mac's stored positions (see WiltedMacPositionImporter).
         let importer = WiltedMacPositionImporter(host: WiltedMacModelPositionImportHost(model: self), deviceID: deviceID)
         let inbound = WiltedMacInboundRuntime(
-            source: WiltedMacLibraryReadyAudioSource(store: store), transport: resolvedTransport,
+            source: WiltedMacLibraryReadyAudioSource(store: store, cached: true), transport: resolvedTransport,
             directory: syncDirectory, deviceID: deviceID, gate: gate, accountGate: accountGated.gate,
             preferences: WiltedMacLANPreferences(defaults: preferences),
             // The one whole-zone scan: it teaches the transport the peer and entry names to poll.
@@ -386,7 +386,7 @@ extension WiltedMacModel {
         let handoff = WiltedMacHandoffController(
             coordinator: HandoffCoordinator(transport: resolvedTransport, deviceID: deviceID),
             player: WiltedMacModelHandoffPlayer(
-                model: self, audio: WiltedMacLibraryReadyAudioSource(store: store), adopted: { importer.adopted }),
+                model: self, audio: WiltedMacLibraryReadyAudioSource(store: store, cached: true), adopted: { importer.adopted }),
             deviceID: deviceID,
             latestRecords: {
                 guard let poller = await MainActor.run(body: { inbound.poller }) else { return nil }
