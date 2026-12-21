@@ -110,6 +110,32 @@ final class CloudKitOwnerBindingTests: XCTestCase {
         assertNoWrites(device)
     }
 
+    func testABoundOwnerIsEnforcedWhenTheTransportHadNoneAndAnotherAccountSignsIn() async throws {
+        let server = InMemoryCloudKitServer(ownerToken: owner)
+        let device = try makeDevice(server, awaitingOwnerSeed: true)
+        await device.transport.seedKnownOwner(nil)
+        await device.transport.bindKnownOwner(owner)
+
+        // No change notice reaches the transport; only its own lookup sees the other account.
+        await server.switchOwner(to: other, notifyDrivers: false)
+        await XCTAssertThrowsErrorAsync(try await device.transport.deleteDeviceLink(deviceID: "phone")) { _ in }
+
+        let held = await device.transport.isQuarantined()
+        XCTAssertTrue(held)
+        assertNoWrites(device)
+    }
+
+    func testBindingAnOwnerNeverReplacesOneTheTransportAlreadyKnows() async throws {
+        let server = InMemoryCloudKitServer(ownerToken: owner)
+        let device = try makeDevice(server, awaitingOwnerSeed: true)
+        await device.transport.seedKnownOwner(owner)
+        await device.transport.bindKnownOwner(other)
+
+        try await device.transport.verifyOwner()
+        let held = await device.transport.isQuarantined()
+        XCTAssertFalse(held, "the seeded owner still matches the signed-in account")
+    }
+
     func testASeededOwnerHoldsALaterAccountChangeWithZeroWrites() async throws {
         let server = InMemoryCloudKitServer(ownerToken: owner)
         let device = try makeDevice(server, awaitingOwnerSeed: true)

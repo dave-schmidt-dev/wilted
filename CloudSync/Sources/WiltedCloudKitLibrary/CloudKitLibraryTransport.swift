@@ -310,6 +310,17 @@ public actor CloudKitLibraryTransport: LibraryTransport {
         replayingHeldAccountChanges = false
     }
 
+    /// Records `token` as the owner when the transport knows none yet: the controller has just bound
+    /// it from its own account check (first owner of an empty library, or an approved review) before
+    /// this transport resolved any account. The next operation looks the account up again and
+    /// quarantines a different one instead of adopting it. A transport that already knows an owner,
+    /// or still waits for its seed, keeps what it has.
+    public func bindKnownOwner(_ token: String) async {
+        guard !awaitingOwnerSeed, knownOwnerToken == nil else { return }
+        knownOwnerToken = token
+        invalidateOwnerLookup()
+    }
+
     /// Re-enables operations once the owner has reviewed an account change. `knownOwner` is the owner
     /// the controller has just persisted, or nil when the next account seen becomes the owner.
     public func resetAfterAccountChange(knownOwner: String? = nil) async {

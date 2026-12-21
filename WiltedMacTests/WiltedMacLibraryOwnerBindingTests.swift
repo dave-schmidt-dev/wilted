@@ -184,6 +184,44 @@ final class WiltedMacLibraryOwnerBindingTests: XCTestCase {
         await account.close()
     }
 
+    func testAFirstOwnerBoundFromTheProbeIsEnforcedByTheTransportBeforeItsFirstLookup() async throws {
+        let server = InMemoryCloudKitServer(ownerToken: owner)
+        let (transport, log) = try makeTransport(server)
+        let first = owner
+        var source = try XCTUnwrap(WiltedMacLibraryAccountSource.transport(transport, probe: { .signedIn(token: first) }))
+        source.probeDelay = .milliseconds(20)
+        source.probeMaxDelay = .milliseconds(20)
+        let (account, _, box) = makeAccount(nil, source: source)
+        account.start()
+        try await eventually("bound from the probe") { account.status == .active }
+        XCTAssertEqual(box.binding?.ownerToken, owner)
+
+        // Before the transport has looked the account up itself, and with no change notice: only its
+        // own lookup sees the other account.
+        await server.switchOwner(to: other, notifyDrivers: false)
+        do { try await transport.deleteDeviceLink(deviceID: "phone"); XCTFail("another account must be refused") } catch {}
+
+        let held = await transport.isQuarantined()
+        XCTAssertTrue(held, "the transport enforces the owner the controller bound")
+        let counts = log.snapshot
+        XCTAssertEqual(counts[.deleteRecordsRaw], 0, "no device-link deletion in the other account")
+        XCTAssertEqual(counts[.sendChanges] + counts[.sendChangesAtomically] + counts[.saveRecordRaw], 0)
+        await account.close()
+    }
+
+    func testABindWithoutAResetHandsTheOwnerToTheTransport() async throws {
+        let (account, fixture, _) = makeAccount(nil)
+        account.start()
+        try await eventually("seeded") { fixture.seeds.count == 1 }
+
+        fixture.signIn(recordName: ownerName) // Empty library: the first owner is bound.
+
+        try await eventually("bound") { account.status == .active }
+        XCTAssertEqual(fixture.boundOwners, [owner])
+        XCTAssertEqual(fixture.resets, 0)
+        await account.close()
+    }
+
     // MARK: Helpers
 
     private final class BindingBox: @unchecked Sendable {

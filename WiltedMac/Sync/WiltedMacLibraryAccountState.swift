@@ -77,6 +77,9 @@ struct WiltedMacLibraryAccountSource: Sendable {
     /// loaded: nothing is looked up, written or deleted before this runs, and no account is adopted
     /// that the saved owner does not match. Not called when the binding cannot be read.
     var seedOwner: @Sendable (_ owner: String?) async -> Void = { _ in }
+    /// Gives the transport the owner the controller has just bound without a reset, before the gate
+    /// opens, so a transport that has not resolved an account yet cannot adopt a different one.
+    var bindOwner: @Sendable (_ owner: String) async -> Void = { _ in }
     /// Account log lines. Never given an account token or identifier.
     var log: @Sendable (String) -> Void = { message in
         libraryAccountLog.notice("\(message, privacy: .public)")
@@ -98,7 +101,8 @@ struct WiltedMacLibraryAccountSource: Sendable {
         return Self(
             signals: cloudKit.accountChanges,
             resetTransport: { await cloudKit.resetAfterAccountChange(knownOwner: $0) },
-            seedOwner: { await cloudKit.seedKnownOwner($0) }, probe: probe)
+            seedOwner: { await cloudKit.seedKnownOwner($0) },
+            bindOwner: { await cloudKit.bindKnownOwner($0) }, probe: probe)
     }
 }
 
@@ -110,6 +114,7 @@ final class WiltedMacLibraryAccountFixture: @unchecked Sendable {
     private let lock = NSLock()
     private var resetOwnersValue: [String?] = []
     private var seedsValue: [String?] = []
+    private var boundOwnersValue: [String] = []
     private var linesValue: [String] = []
     private var probeValue: WiltedMacLibraryAccountProbeResult?
     private var probesValue = 0
@@ -124,6 +129,8 @@ final class WiltedMacLibraryAccountFixture: @unchecked Sendable {
     var resetOwners: [String?] { lock.withLock { resetOwnersValue } }
     /// The owner each transport seed was given, in order.
     var seeds: [String?] { lock.withLock { seedsValue } }
+    /// The owners handed to the transport on a bind without a reset, in order.
+    var boundOwners: [String] { lock.withLock { boundOwnersValue } }
     var loggedLines: [String] { lock.withLock { linesValue } }
     var probes: Int { lock.withLock { probesValue } }
 
@@ -147,6 +154,7 @@ final class WiltedMacLibraryAccountFixture: @unchecked Sendable {
             signals: signals,
             resetTransport: { [self] owner in lock.withLock { resetOwnersValue.append(owner) } },
             seedOwner: { [self] owner in lock.withLock { seedsValue.append(owner) } },
+            bindOwner: { [self] owner in lock.withLock { boundOwnersValue.append(owner) } },
             log: { [self] line in lock.withLock { linesValue.append(line) } },
             probe: answers ? probe : nil,
             probeDelay: probeDelay, probeAttempts: probeAttempts, probeMaxDelay: probeDelay)
@@ -428,6 +436,8 @@ final class WiltedMacLibraryAccountController {
 
     private func bind(_ token: String, resetTransport: Bool) async {
         guard await persist(try? LocalLibraryAccountBinding(state: .bound, ownerToken: token)) else { return }
+        // A reset hands the transport the owner itself; otherwise it may not know one yet.
+        if !resetTransport { await source.bindOwner(token) }
         await open(resetTransport: resetTransport)
     }
 
