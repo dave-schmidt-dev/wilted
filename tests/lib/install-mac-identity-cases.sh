@@ -193,3 +193,34 @@ if [[ "$verify_status" == 1 ]]; then
 else
     fail "a copy that already exited verified as $verify_status, expected 1 (gone)"
 fi
+
+# 12. Only a Python interpreter running a wilted_pipeline.py path is the live
+#     worker. Command lines that merely mention the word must not block an
+#     install. The listing comes from the process-list fixture, never the host.
+process_list="$tmp_root/process-list.txt"
+export WILTED_TEST_PROCESS_LIST_FILE="$process_list"
+rm -f "$tmp_root/generated" "$tmp_root/active" "$tmp_root/quit" "$tmp_root/replaced"
+printf '%s\n' \
+    '  99 zsh -c "echo wilted_pipeline"' \
+    '  100 /bin/zsh -c grep -rn /x/Producer/Workers/wilted_pipeline.py' \
+    '  101 /usr/bin/python3 /x/other_script.py wilted_pipeline' \
+    '  102 /usr/bin/python3 -c import /x/Producer/Workers/wilted_pipeline.py' \
+    '  103 vim /x/Producer/Workers/wilted_pipeline.py' >"$process_list"
+if run_guard "$tmp_root/pipeline-mention.out"; then
+    fail 'stubbed replacement failure unexpectedly completed the installer'
+elif [[ ! -e "$tmp_root/generated" ]] || grep -Fq 'preparation is active' "$tmp_root/pipeline-mention.out"; then
+    fail 'a command line that only mentions wilted_pipeline blocked installation'
+else
+    pass 'command lines that only mention wilted_pipeline do not count as running'
+fi
+printf '%s\n' \
+    '  99 zsh -c "echo wilted_pipeline"' \
+    '  4242 /opt/homebrew/bin/python3 /x/Producer/Workers/wilted_pipeline.py' >"$process_list"
+assert_guard_refuses "$tmp_root/pipeline-python.out" 'python3 running wilted_pipeline.py'
+printf '%s\n' \
+    '  4243 /usr/bin/python3 -u /App/Wilted.app/Contents/Resources/wilted_pipeline.py --job x' >"$process_list"
+assert_guard_refuses "$tmp_root/pipeline-bundled.out" 'python3 running the bundled worker with options'
+printf '%s\n' \
+    '  4244 /Library/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python -I /Users/x/Library/Application Support/Wilted/worker/wilted_pipeline.py' >"$process_list"
+assert_guard_refuses "$tmp_root/pipeline-framework.out" 'framework Python running a worker path with spaces'
+unset WILTED_TEST_PROCESS_LIST_FILE

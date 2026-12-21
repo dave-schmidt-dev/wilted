@@ -89,9 +89,37 @@ wilted_require_gui_signal_target() {
 # leaves its journal without a terminal entry. These checks deliberately fail
 # only on positive evidence: an unavailable process tool, absent/unreadable
 # store, or an older store schema does not turn installation into a dead end.
+# Only a Python interpreter running a script named wilted_pipeline.py is the
+# worker. An unrelated command line that merely mentions the word (a shell's
+# -c string, an editor, a grep) is not. Tests name a fixture command that
+# prints `pid command` lines in WILTED_INSTALL_PROCESS_LIST_COMMAND.
 wilted_pipeline_is_running() {
-  command -v pgrep >/dev/null 2>&1 || return 1
-  pgrep -f '(^|/|[[:space:]])wilted_pipeline([.]py)?([[:space:]]|$)' >/dev/null 2>&1
+  local pid command_line
+  # A Python interpreter (python3, python3.12, or the framework's .../MacOS/Python),
+  # its own flags, then a script path ending in /wilted_pipeline.py. Paths may
+  # contain spaces ("Application Support"), so the whole line is matched, not words.
+  local interpreter='(^|/)[Pp]ython[0-9.]*( -[A-Za-z]+)*'
+  local worker="$interpreter /.*/wilted_pipeline[.]py( |\$)"
+  local inline="$interpreter -[cm]( |\$)"
+  if [[ -n "${WILTED_INSTALL_PROCESS_LIST_COMMAND:-}" ]]; then
+    command -v "$WILTED_INSTALL_PROCESS_LIST_COMMAND" >/dev/null 2>&1 || return 1
+  else
+    command -v ps >/dev/null 2>&1 || return 1
+  fi
+  while read -r pid command_line; do
+    [[ -n "$pid" && -n "$command_line" ]] || continue
+    # `-c` and `-m` end the interpreter's options: what follows is code or a
+    # module name, never a script path.
+    [[ "$command_line" =~ $inline ]] && continue
+    [[ "$command_line" =~ $worker ]] && return 0
+  done < <(
+    if [[ -n "${WILTED_INSTALL_PROCESS_LIST_COMMAND:-}" ]]; then
+      "$WILTED_INSTALL_PROCESS_LIST_COMMAND" 2>/dev/null
+    else
+      ps -axo pid=,command= 2>/dev/null
+    fi
+  )
+  return 1
 }
 
 wilted_podcast_preparation_is_journalled() {

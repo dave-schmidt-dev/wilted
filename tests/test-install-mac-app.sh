@@ -116,8 +116,18 @@ printf '%s\n' '#!/usr/bin/env bash' \
     >"$guard_bin/python3"
 printf '%s\n' '#!/usr/bin/env bash' \
     'if [[ "$*" == *xcodebuild* ]]; then [[ "${WILTED_TEST_XCODEBUILD_TEST:-0}" == 1 ]]; exit; fi' \
-    '[[ "${WILTED_TEST_PIPELINE_RUNNING:-0}" == 1 || -e "$WILTED_TEST_ACTIVE_MARKER" ]]' \
+    'exit 1' \
     >"$guard_bin/pgrep"
+# The installer lists processes through this fixture (never the host list). A
+# shell that only mentions the worker is always listed, so every guard case
+# also proves it is ignored.
+printf '%s\n' '#!/usr/bin/env bash' \
+    '[[ -n "${WILTED_TEST_PROCESS_LIST_FILE:-}" ]] && { cat "$WILTED_TEST_PROCESS_LIST_FILE"; exit; }' \
+    'echo "  99 zsh -c \"echo wilted_pipeline\""' \
+    'if [[ "${WILTED_TEST_PIPELINE_RUNNING:-0}" == 1 || -e "$WILTED_TEST_ACTIVE_MARKER" ]]; then' \
+    '  echo "  4242 /opt/homebrew/bin/python3 /x/Producer/Workers/wilted_pipeline.py"' \
+    'fi' \
+    >"$guard_bin/process-list"
 printf '%s\n' '#!/usr/bin/env bash' \
     '[[ " $* " == *" --display "* ]] && printf "%s\\n" "<key>com.apple.developer.aps-environment</key><string>development</string><string>iCloud.com.zerodelta.wilted</string>"' \
     'exit 0' >"$guard_bin/codesign"
@@ -187,7 +197,7 @@ printf '%s\n' '#!/usr/bin/env bash' \
     'esac' \
     >"$guard_bin/ps"
 chmod +x "$guard_bin/xcodegen" "$guard_bin/xcodebuild" "$guard_bin/python3" "$guard_bin/pgrep" \
-    "$guard_bin/codesign" "$guard_bin/ditto" "$guard_bin/osascript" "$guard_bin/ps"
+    "$guard_bin/process-list" "$guard_bin/codesign" "$guard_bin/ditto" "$guard_bin/osascript" "$guard_bin/ps"
 
 owner_app="$tmp_root/Owner.app"
 mkdir -p "$owner_app/Contents/MacOS"
@@ -236,6 +246,7 @@ run_guard() {
     PATH="$guard_bin:/usr/bin:/bin:/usr/sbin:/sbin" \
         HOME="$test_home" \
         WILTED_INSTALL_LIBRARY_URL="$journal" \
+        WILTED_INSTALL_PROCESS_LIST_COMMAND="$guard_bin/process-list" \
         WILTED_TEST_PIPELINE_RUNNING="$pipeline_running" \
         WILTED_TEST_APP_RUNNING="$app_running" \
         WILTED_TEST_OWNER_PID="$owner_pid" \
@@ -360,7 +371,7 @@ else
     pass 'a PID changing before quit is rechecked and never signaled'
 fi
 # A live worker is sufficient positive evidence even with no journal store.
-# The PATH-scoped pgrep stub avoids reading the host process list.
+# The process-list fixture avoids reading the host process list.
 assert_guard_refuses "$tmp_root/process-guard.out" 'live wilted_pipeline process' 1
 
 # A podcast journal with no terminalResult blocks only when a live app process
