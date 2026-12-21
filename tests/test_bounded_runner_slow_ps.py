@@ -75,7 +75,7 @@ class SlowProcessScanTests(unittest.TestCase):
 
                     group = stack.enter_context(mock.patch.object(module.os, "killpg", side_effect=exited))
                     tree = module.OwnedTree(4242, "leader-start")
-                    self.assertTrue(tree.cleanup(grace_seconds=0))
+                    self.assertTrue(tree.cleanup(grace_seconds=0, term_grace_seconds=0))
                     group.assert_any_call(4242, sig)
                     self.assertNotIn(mock.call(4242, sig), kill.call_args_list)
 
@@ -99,7 +99,7 @@ class SlowProcessScanTests(unittest.TestCase):
                 group = stack.enter_context(mock.patch.object(module.os, "killpg", side_effect=error))
                 stack.enter_context(mock.patch.object(module, "emit"))
                 tree = module.OwnedTree(4242, "leader-start")
-                self.assertFalse(tree.cleanup(grace_seconds=0))
+                self.assertFalse(tree.cleanup(grace_seconds=0, term_grace_seconds=0))
                 kill.assert_not_called()
                 if isinstance(current, dict) and current.get(4242) == replacement:
                     group.assert_called_once_with(4242, signal.SIGTERM)

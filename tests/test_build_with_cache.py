@@ -21,6 +21,9 @@ from test_bounded_runner_slow_ps import SlowProcessScanTests
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / "scripts" / "build-with-cache.py"
 PYTHON = sys.executable
+# Hang guard for whole entry chains; the assertions carry each check's meaning.
+# 12 s failed a loaded pre-push on 2026-12-19 without any defect.
+HANG_GUARD_SECONDS = 120
 
 
 class BuildWithCacheTests(unittest.TestCase):
@@ -488,7 +491,7 @@ class BuildWithCacheTests(unittest.TestCase):
             }
             result = subprocess.run(
                 ["bash", str(scripts / "entry.sh")], cwd=fixture, env=env,
-                text=True, capture_output=True, timeout=12, check=False,
+                text=True, capture_output=True, timeout=HANG_GUARD_SECONDS, check=False,
             )
             self.assertEqual(result.returncode, status, result.stderr)
             rows = [line.split("\t") for line in deadline_record.read_text().splitlines()]
@@ -523,7 +526,7 @@ class BuildWithCacheTests(unittest.TestCase):
             }
             result = subprocess.run(
                 ["bash", str(scripts / "test-phase0.sh")], cwd=fixture, env=env,
-                text=True, capture_output=True, timeout=12, check=False,
+                text=True, capture_output=True, timeout=HANG_GUARD_SECONDS, check=False,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             rows = [line.split("\t") for line in deadline_record.read_text().splitlines()]

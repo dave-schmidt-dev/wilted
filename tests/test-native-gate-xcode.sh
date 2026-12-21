@@ -684,8 +684,10 @@ exit "$result"
         process=subprocess.Popen(['bash', str(self.root / 'scripts/lib/native-gate-simulator.sh'), 'run', str(self.root), UDID, 'true'],
                                  env=dict(self.env, FAKE_READY_DELAY='60'), text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
-            deadline=time.monotonic()+6
-            while 'simctl bootstatus' not in self.events.read_text() and time.monotonic()<deadline: time.sleep(.02)
+            # Signal only once readiness is under way; a fixed 6 s wait sent TERM before boot under load.
+            deadline=time.monotonic()+fixture.SAFETY_SECONDS
+            while 'simctl bootstatus' not in self.events.read_text() and process.poll() is None and time.monotonic()<deadline: time.sleep(.02)
+            self.assertIn('simctl bootstatus', self.events.read_text())
             process.terminate(); out,err=process.communicate(timeout=60)
             self.assertEqual(process.returncode, 143, err)
             self.assertIn('simctl shutdown', self.events.read_text())

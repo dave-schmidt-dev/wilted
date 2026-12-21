@@ -221,13 +221,29 @@ class BoundedRunnerTests(unittest.TestCase):
     def test_direct_shell_timeout_cannot_return_success(self) -> None:
         started = time.monotonic()
         result = subprocess.run(
-            [PYTHON, str(RUNNER), "--timeout-seconds", "0.2", "--", "/bin/sh", "-c", "sleep 10"],
-            text=True, capture_output=True, check=False, timeout=9,
+            [PYTHON, str(RUNNER), "--timeout-seconds", "0.2", "--", "/bin/sh", "-c", "sleep 120"],
+            text=True, capture_output=True, check=False, timeout=100,
         )
         self.assertEqual(result.returncode, 124, result.stderr)
-        # Far below the 10 s sleep, with room for a loaded host: 2 s failed at 2.3-2.8 s
-        # when the self-tests ran beside other work.
-        self.assertLess(time.monotonic() - started, 6)
+        # The command was stopped long before its own end. Process inspection may take
+        # 5 s per ps under load, so tight bounds failed beside other work (2 s at 2.3-2.8 s,
+        # 6 s at 7.18 s on 2026-12-19); the meaning is "the deadline stopped it".
+        self.assertLess(time.monotonic() - started, 60)
+
+    def test_timeout_lets_term_exit_trap_finish_before_kill(self) -> None:
+        # Capture wrappers remove their temporary root in a Bash EXIT trap. SIGKILL
+        # 0.4 s after SIGTERM landed mid-trap on a loaded Mac and leaked the root.
+        marker = self.path / "trap-finished"
+        command = (
+            f"trap 'sleep 1.5; echo done > {shlex.quote(str(marker))}; exit 143' TERM; "
+            "sleep 120 & wait $!"
+        )
+        result = subprocess.run(
+            [PYTHON, str(RUNNER), "--timeout-seconds", "0.5", "--", "/bin/bash", "-c", command],
+            text=True, capture_output=True, check=False, timeout=100,
+        )
+        self.assertEqual(result.returncode, 124, result.stderr)
+        self.assertEqual(marker.read_text().strip() if marker.exists() else "", "done", result.stderr)
 
     def test_short_commands_preserve_success_and_failure(self) -> None:
         success = subprocess.run(
@@ -243,10 +259,12 @@ class BoundedRunnerTests(unittest.TestCase):
 
     def test_fast_leader_exit_cleans_original_same_group(self) -> None:
         pid_file = self.path / "fast-leader-child.pid"
-        command = f"sleep 20 </dev/null >/dev/null 2>&1 & echo $! > {shlex.quote(str(pid_file))}; exit 0"
+        # The runner must end with its leader, not wait out the child: 120 s against a
+        # 60 s guard keeps that meaning without a tight wall-clock bound.
+        command = f"sleep 120 </dev/null >/dev/null 2>&1 & echo $! > {shlex.quote(str(pid_file))}; exit 0"
         result = subprocess.run(
             [PYTHON, str(RUNNER), "--timeout-seconds", "2", "--", "/bin/sh", "-c", command],
-            text=True, capture_output=True, check=False, timeout=5,
+            text=True, capture_output=True, check=False, timeout=60,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(pid_file.exists(), result.stderr)

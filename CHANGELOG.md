@@ -12,6 +12,7 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 - A failing hosted Mac unit test is reported in seconds again. The test gate now refuses to run hosted Mac tests from a checkout inside ~/Documents, ~/Desktop, ~/Downloads or iCloud Drive, where the test host waited forever for file access while XCTest described the failure.
+- `make validate` no longer fails on its own load: phase 0 runs at most half as many test legs at once as the Mac has cores, a timed-out or interrupted command gets up to 5 seconds to finish its cleanup before it is killed, and test waits that only guard against hangs no longer fail a slow but correct run.
 - A local speech-service stall during transcription now waits for the service to recover and retries the same transcription with the same model and settings, showing "Waiting · Speech service not responding" on the Larder row while it waits. If the model fails repeatedly on the episode or the service does not recover within 30 minutes, the row says why in plain words, including after Prepare Again.
 - A successful Google Cloud transcription was thrown away as "Preparation failed: the finished execution is missing timing or counts", because Cloud Run leaves zero counts out of its reply.
 - The Mac installer no longer refuses to install because some unrelated command line mentions `wilted_pipeline`; it now waits only for a Python process actually running the worker.

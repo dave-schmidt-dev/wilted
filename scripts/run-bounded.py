@@ -31,6 +31,11 @@ EXIT_CLEANUP_FAILED = 125
 EXIT_USAGE = 2
 POLL_SECONDS = 0.05
 GRACE_SECONDS = 0.4
+# After SIGTERM, the command's own exit handlers (a Bash EXIT trap that verifies
+# and removes its temporary root) get this long before SIGKILL. The wait ends as
+# soon as every owned process is gone, so only a process that outlives TERM pays
+# it. 0.4 s let SIGKILL land mid-trap on a loaded Mac and leak those roots.
+TERM_GRACE_SECONDS = 5.0
 PS_TIMEOUT_SECONDS = 5.0
 # A ps that times out under a busy process table is skipped, not fatal, until
 # this many in a row; any other inspection error still tears down at once.
@@ -39,12 +44,12 @@ INSPECTION_INTERVAL_SECONDS = 1.0
 HEARTBEAT_SECONDS = 15.0
 # One in-flight observation plus cleanup's initial, TERM-wait, pre-KILL,
 # KILL-wait and final scans, which share MAX_SLOW_INSPECTIONS - 1 retried slow
-# scans. Each grace loop can overshoot by one probe and poll; each probe can
-# spend two grace waits terminating/reaping ps. A cleanup that still fails
-# closed waits one more grace period between its group signals.
+# scans. Each grace loop (TERM, then KILL) can overshoot by one probe and poll;
+# each probe can spend two grace waits terminating/reaping ps. A cleanup that
+# still fails closed waits one more grace period between its group signals.
 WATCHDOG_WAIT_SECONDS = (
     (5 + MAX_SLOW_INSPECTIONS) * (PS_TIMEOUT_SECONDS + 2 * GRACE_SECONDS)
-    + 2 * (GRACE_SECONDS + POLL_SECONDS)
+    + TERM_GRACE_SECONDS + GRACE_SECONDS + 2 * POLL_SECONDS
     + GRACE_SECONDS
     + INSPECTION_INTERVAL_SECONDS
 )
@@ -175,10 +180,14 @@ class OwnedTree:
         )
         return sorted(live)
 
-    def cleanup(self, grace_seconds: float = GRACE_SECONDS) -> bool:
+    def cleanup(
+        self, grace_seconds: float = GRACE_SECONDS, term_grace_seconds: float = TERM_GRACE_SECONDS
+    ) -> bool:
         """Signal observed owned PIDs, rescanning so reparented children remain owned.
 
-        Slow scans are retried within MAX_SLOW_INSPECTIONS.
+        Owned processes get ``term_grace_seconds`` after SIGTERM to finish their
+        exit handlers, then SIGKILL and ``grace_seconds`` to be reaped. Slow scans
+        are retried within MAX_SLOW_INSPECTIONS.
         """
         slow = SlowScans("cleanup")
         try:
@@ -193,7 +202,7 @@ class OwnedTree:
                 except OSError as error:
                     emit(f"cleanup-term-failed pid={pid}: {error}")
                     return False
-            deadline = time.monotonic() + grace_seconds
+            deadline = time.monotonic() + term_grace_seconds
             while time.monotonic() < deadline:
                 table = slow.retry(self.scan)
                 if not self.live(table):
