@@ -447,7 +447,7 @@ extension WiltedMacModel {
             lastRefreshSuccess: { [weak self] in await self?.lastAutomationRefreshAt },
             recordRefreshSuccess: { [weak self] date in await self?.setLastAutomationRefresh(date) },
             report: { [weak self] status in await self?.setAutomationStatus(status) },
-            refreshFailure: { [weak self] error in await self?.recordAutomaticRefreshFailure(error) },
+            refreshFailure: { [weak self] failure in await self?.recordAutomaticRefreshFailure(failure) },
             refreshActivity: .init(
                 begin: { [weak self] in await self?.beginAutomaticFeedRefresh() ?? false },
                 end: { [weak self] in await self?.finishAutomaticFeedRefresh() }
@@ -496,11 +496,26 @@ extension WiltedMacModel {
         automationWakeObserver = nil
     }
 
-    func recordAutomaticRefreshFailure(_ error: Error) {
+    /// Names the feed that failed, because the pass still refreshes the others. Only a lost
+    /// connection or an unreadable feed list is reported as the whole refresh not finishing.
+    func recordAutomaticRefreshFailure(_ failure: WiltedAutomationRefreshFailure) {
+        let error = failure.error
         let offline = (error as? PodcastFeedClientError) == .offline ||
             (error as? URLError).map { [.notConnectedToInternet, .networkConnectionLost].contains($0.code) } == true
-        let cause = offline ? "no internet connection" : "a feed could not be read"
-        automaticRefreshProblem = "Automatic refresh could not finish (\(cause))"
+        guard !offline, let feed = failure.feed else {
+            let cause = offline ? "no internet connection" : "the feed list could not be read"
+            automaticRefreshProblem = "Automatic refresh could not finish (\(cause))"
+            return
+        }
+        // Never the URL: a private feed's address can carry its token.
+        let name = subscriptions.first { $0.feedURL == feed }?.title ?? feed.host ?? "A feed"
+        if failure.failedFeeds > 1 {
+            let others = failure.failedFeeds - 1
+            automaticRefreshProblem = "\(name) and \(others) other feed\(others == 1 ? "" : "s") could not be read"
+        } else {
+            let refused = [.invalidResponse(401), .invalidResponse(403)].contains(error as? PodcastFeedClientError)
+            automaticRefreshProblem = "\(name) could not be read" + (refused ? " (the site refused access)" : "")
+        }
     }
 
     func unfinishedAutomationClaims() async throws -> [String] {

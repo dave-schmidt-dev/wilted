@@ -47,7 +47,7 @@ extension WiltedMacModelTests {
         XCTAssertEqual(model.automationStatus, .finished(refreshed: 2, downloaded: 0, failed: 0))
         XCTAssertNotNil(model.lastPodcastRefreshAt)
 
-        model.recordAutomaticRefreshFailure(URLError(.notConnectedToInternet))
+        model.recordAutomaticRefreshFailure(.init(error: URLError(.notConnectedToInternet)))
         model.refreshPodcastFeeds()
         await model.waitForPodcastOperations()
         XCTAssertNil(model.automaticRefreshProblem, "manual retry refreshes the same mixed library")

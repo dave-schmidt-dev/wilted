@@ -75,6 +75,16 @@ enum WiltedAutomationFault: Error, Equatable, WiltedAutomationNonRetryable {
     case downloadHeld(String)
 }
 
+/// What stopped some or all of a pass's feed refreshes.
+struct WiltedAutomationRefreshFailure: Sendable {
+    /// The first error the pass met.
+    let error: Error
+    /// The feed that raised it. `nil` when the feed list itself could not be read.
+    var feed: URL?
+    /// How many feeds failed.
+    var failedFeeds = 0
+}
+
 /// Policy evaluation, scheduling metadata, serialised admission, retry, and
 /// cancellation for app-open automation.
 ///
@@ -123,7 +133,7 @@ actor WiltedAutomationCoordinator {
     private let settings: @Sendable () async -> WiltedAutomationSettings
     private let lastRefreshSuccess: @Sendable () async -> Date?
     private let recordRefreshSuccess: @Sendable (Date) async -> Void
-    private let refreshFailure: @Sendable (Error) async -> Void
+    private let refreshFailure: @Sendable (WiltedAutomationRefreshFailure) async -> Void
     private let report: @Sendable (WiltedAutomationStatus) async -> Void
     private let refreshActivity: RefreshActivity
     private let sleep: @Sendable (TimeInterval) async throws -> Void
@@ -139,7 +149,7 @@ actor WiltedAutomationCoordinator {
         lastRefreshSuccess: @escaping @Sendable () async -> Date?,
         recordRefreshSuccess: @escaping @Sendable (Date) async -> Void,
         report: @escaping @Sendable (WiltedAutomationStatus) async -> Void,
-        refreshFailure: @escaping @Sendable (Error) async -> Void = { _ in },
+        refreshFailure: @escaping @Sendable (WiltedAutomationRefreshFailure) async -> Void = { _ in },
         refreshActivity: RefreshActivity = .untracked,
         now: @escaping @Sendable () -> Date = Date.init,
         sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { seconds in
@@ -345,7 +355,7 @@ actor WiltedAutomationCoordinator {
             await report(.cancelled)
             return .stopped
         } catch {
-            await refreshFailure(error)
+            await refreshFailure(.init(error: error))
             lastRefreshFailed = true
             Self.automationLog.error(
                 "Enabled feed list failed: \(Self.loggableFailure(error), privacy: .public)")
@@ -353,7 +363,7 @@ actor WiltedAutomationCoordinator {
             return .stopped
         }
 
-        var firstFailure: Error?
+        var firstFailure: (error: Error, feed: URL)?
         var remaining = plan.refreshDownloadBudget
         var claimed: [String] = []
         var refreshed = 0
@@ -377,7 +387,7 @@ actor WiltedAutomationCoordinator {
                 // One unreachable feed is not a reason to abandon the others.
                 // The refresh timestamp below still moves only if something
                 // succeeded, so a total outage stays eligible next time.
-                firstFailure = firstFailure ?? error
+                firstFailure = firstFailure ?? (error, feed)
                 failed += 1
                 Self.automationLog.error(
                     "Feed refresh failed: \(Self.loggableFailure(error), privacy: .private)")
@@ -385,7 +395,9 @@ actor WiltedAutomationCoordinator {
             }
         }
         if refreshed > 0 { await recordRefreshSuccess(now()) }
-        if let firstFailure { await refreshFailure(firstFailure) }
+        if let firstFailure {
+            await refreshFailure(.init(error: firstFailure.error, feed: firstFailure.feed, failedFeeds: failed))
+        }
         return .refreshed(refreshed, claimed: claimed, failed: failed)
     }
 

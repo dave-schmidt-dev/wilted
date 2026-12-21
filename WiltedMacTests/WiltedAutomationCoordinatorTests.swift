@@ -152,7 +152,7 @@ final class WiltedAutomationCoordinatorTests: XCTestCase {
         let url = URL(string: "https://example.test/feed.xml")!
         for (failure, expected): (URLError?, String?) in [
             (URLError(.notConnectedToInternet), "Automatic refresh could not finish (no internet connection)"),
-            (URLError(.badServerResponse), "Automatic refresh could not finish (a feed could not be read)"),
+            (URLError(.badServerResponse), "example.test could not be read"),
             (nil, nil)
         ] {
             let coordinator = WiltedAutomationCoordinator(
@@ -162,7 +162,7 @@ final class WiltedAutomationCoordinatorTests: XCTestCase {
                 }, startDownload: { _ in }, unfinishedClaims: { [] }),
                 settings: { policy }, lastRefreshSuccess: { nil },
                 recordRefreshSuccess: { date in await model.setLastAutomationRefresh(date) },
-                report: { _ in }, refreshFailure: { error in await model.recordAutomaticRefreshFailure(error) },
+                report: { _ in }, refreshFailure: { failure in await model.recordAutomaticRefreshFailure(failure) },
                 sleep: { _ in }
             )
             await coordinator.run(trigger: .launch)
@@ -172,6 +172,44 @@ final class WiltedAutomationCoordinatorTests: XCTestCase {
             let shown = try WiltedMacHeadless.recognizedText(label).joined(separator: " ")
             XCTAssertEqual(shown.contains("Try again"), failure != nil, shown)
             if let expected { XCTAssertTrue(shown.contains(expected), shown) }
+        }
+    }
+
+    /// One refused feed used to read as the whole refresh not finishing, and never said which feed.
+    @MainActor
+    func testPartialRefreshFailureNamesTheFeedAndNeverItsAddress() async throws {
+        let model = WiltedMacModel(arguments: [], stateDirectoryOverride: wiltedTemporaryDirectory("refresh-names"),
+                                   preferences: WiltedMacTestPreferences.ephemeral())
+        addTeardownBlock { await model.close() }
+        let policy = settings(refresh: .onLaunch)
+        let good = URL(string: "https://good.example.test/feed.xml")!
+        let refused = URL(string: "https://refused.example.test/feed.xml?token=secret")!
+        let broken = URL(string: "https://broken.example.test/feed.xml?token=secret")!
+        model.subscriptions = [WiltedMacSubscription(id: "refused", title: "Refused Feed", feedURL: refused,
+                                                     episodeCount: 0, subscribedAt: origin, enabled: true)]
+        for (feeds, expected): ([URL]?, String) in [
+            ([refused, good], "Refused Feed could not be read (the site refused access)"),
+            ([good, broken], "broken.example.test could not be read"),
+            ([refused, good, broken], "Refused Feed and 1 other feed could not be read"),
+            ([refused, broken, broken], "Refused Feed and 2 other feeds could not be read"),
+            (nil, "Automatic refresh could not finish (the feed list could not be read)")
+        ] {
+            let coordinator = WiltedAutomationCoordinator(
+                operations: .init(enabledFeedURLs: {
+                    guard let feeds else { throw AutomationSpy.Transient() }
+                    return feeds
+                }, refreshFeed: { url, _ in
+                    if url == refused { throw PodcastFeedClientError.invalidResponse(403) }
+                    if url == broken { throw PodcastFeedClientError.malformedXML }
+                    return []
+                }, startDownload: { _ in }, unfinishedClaims: { [] }),
+                settings: { policy }, lastRefreshSuccess: { nil },
+                recordRefreshSuccess: { date in await model.setLastAutomationRefresh(date) },
+                report: { _ in }, refreshFailure: { failure in await model.recordAutomaticRefreshFailure(failure) },
+                sleep: { _ in }
+            )
+            await coordinator.run(trigger: .launch)
+            XCTAssertEqual(model.automaticRefreshProblem, expected)
         }
     }
 
