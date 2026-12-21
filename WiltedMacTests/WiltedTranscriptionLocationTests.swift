@@ -282,4 +282,97 @@ final class WiltedTranscriptionLocationTests: XCTestCase {
         XCTAssertFalse(none.contains("queuedepisode"), none)
         await model.close()
     }
+
+    // MARK: On this Mac restores the last local model
+
+    private struct IdleTransfer: WiltedManagedAssetTransferring {
+        func transfer(
+            _ artifact: WiltedManagedAssetArtifact, from source: URL?, to destination: URL,
+            progress: @escaping @MainActor @Sendable (Int64) -> Void
+        ) async throws -> WiltedManagedAssetTransferReceipt {
+            throw WiltedManagedAssetError.http
+        }
+    }
+
+    /// A fake speech daemon whose Cohere asset state a test sets.
+    private final class FakeDaemon: @unchecked Sendable {
+        private let lock = NSLock()
+        private var asset: String
+        init(_ asset: String) { self.asset = asset }
+        func set(_ asset: String) { lock.withLock { self.asset = asset } }
+        var reader: WiltedManagedAssets.SpeechDaemonStatusReader {
+            { [self] _ in
+                let asset = lock.withLock { self.asset }
+                return ["capabilities": [
+                    "schema": 1,
+                    "stt_models": ["cohere-transcribe-2.0-q4"],
+                    "cohere": ["runtime_ready": true, "assets": ["cohere-transcribe-2.0-q4": asset]],
+                ] as [String: Any]]
+            }
+        }
+    }
+
+    private func fakeAssets(_ daemon: FakeDaemon, name: String) -> WiltedManagedAssets {
+        let root = wiltedTemporaryDirectory(name)
+        return WiltedManagedAssets(
+            paths: WiltedManagedAssetPaths(
+                home: root,
+                applicationSupport: root.appending(path: "app-support", directoryHint: .isDirectory),
+                resources: root.appending(path: "resources", directoryHint: .isDirectory),
+                toolDirectories: [root.appending(path: "bin", directoryHint: .isDirectory)],
+                huggingFaceHub: root.appending(path: "huggingface/hub", directoryHint: .isDirectory),
+                speechGPUCohortLock: root.appending(path: "speech-stack/.state/gpu.lock"),
+                pythonOverride: root.appending(path: "bin/python"),
+                workerOverride: root.appending(path: "worker.py"),
+                pythonPathOverride: root.appending(path: "src", directoryHint: .isDirectory),
+                localModelsDirectoryOverride: root.appending(path: "models", directoryHint: .isDirectory)),
+            transfer: IdleTransfer(), daemonStatusReader: daemon.reader)
+    }
+
+    func testOnThisMacRestoresCohereAndSurvivesRelaunch() async throws {
+        let root = wiltedTemporaryDirectory("restore-cohere")
+        _ = try writeCloudConfig(in: root)
+        let preferences = WiltedMacTestPreferences.ephemeral()
+        let daemon = FakeDaemon("installed")
+        let assets = fakeAssets(daemon, name: "restore-cohere-assets")
+        let model = WiltedMacModel(arguments: [], stateDirectoryOverride: root, preferences: preferences)
+
+        await model.selectTranscriptionModel(.cohere2BQ4, managedAssets: assets)
+        XCTAssertEqual(model.automationSettings.transcriptionModel, .cohere2BQ4)
+        await model.selectTranscriptionModel(.cloud)
+        XCTAssertEqual(model.automationSettings.transcriptionModel, .cloud)
+        await model.selectOnThisMac(managedAssets: assets)
+        XCTAssertEqual(model.automationSettings.transcriptionModel, .cohere2BQ4)
+
+        await model.selectTranscriptionModel(.cloud)
+        let relaunched = WiltedMacModel(arguments: [], stateDirectoryOverride: root, preferences: preferences)
+        XCTAssertEqual(relaunched.automationSettings.transcriptionModel, .cloud)
+        await relaunched.selectOnThisMac(managedAssets: assets)
+        XCTAssertEqual(relaunched.automationSettings.transcriptionModel, .cohere2BQ4)
+        await model.close()
+        await relaunched.close()
+    }
+
+    func testOnThisMacFallsBackToParakeetWithoutForgettingCohere() async throws {
+        let root = wiltedTemporaryDirectory("restore-fallback")
+        _ = try writeCloudConfig(in: root)
+        let preferences = WiltedMacTestPreferences.ephemeral()
+        let daemon = FakeDaemon("installed")
+        let assets = fakeAssets(daemon, name: "restore-fallback-assets")
+        let model = WiltedMacModel(arguments: [], stateDirectoryOverride: root, preferences: preferences)
+
+        await model.selectTranscriptionModel(.cohere2BQ4, managedAssets: assets)
+        await model.selectTranscriptionModel(.cloud)
+        daemon.set("missing")
+        await model.selectOnThisMac(managedAssets: assets)
+        XCTAssertEqual(model.automationSettings.transcriptionModel, .parakeet)
+        XCTAssertEqual(model.lastLocalTranscriptionModel, .cohere2BQ4, "the fallback keeps the remembered model")
+
+        // The daemon recovers: the next return to On this Mac restores Cohere.
+        daemon.set("installed")
+        await model.selectTranscriptionModel(.cloud)
+        await model.selectOnThisMac(managedAssets: assets)
+        XCTAssertEqual(model.automationSettings.transcriptionModel, .cohere2BQ4)
+        await model.close()
+    }
 }

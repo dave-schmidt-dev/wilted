@@ -81,6 +81,11 @@ public struct WorkTicket: Codable, Equatable, Sendable {
     public var firstDeferredAt: Timestamp?
     /// How many times this request has been deferred; nil until the first.
     public var deferralCount: Int?
+    /// How many times a speech-service outage parked this request; 0 until the
+    /// first. Unlike `deferralCount` it never changes `attemptCount` or the
+    /// labeller accounting; every attempt cap subtracts it as well, so waiting
+    /// for the service never spends an attempt.
+    public var serviceWaitCount: Int = 0
 
     /// `"<kind>|<subjectID>"`, matching the persisted record's unique key.
     public var id: String { "\(kind.rawValue)|\(subjectID)" }
@@ -91,7 +96,8 @@ public struct WorkTicket: Codable, Equatable, Sendable {
                 nextEligibleAt: Timestamp? = nil, policySnapshot: Data? = nil,
                 processingPolicy: Data? = nil, runID: String? = nil,
                 requestedAt: Timestamp, updatedAt: Timestamp,
-                firstDeferredAt: Timestamp? = nil, deferralCount: Int? = nil) {
+                firstDeferredAt: Timestamp? = nil, deferralCount: Int? = nil,
+                serviceWaitCount: Int = 0) {
         self.kind = kind; self.subjectID = subjectID; self.resolvedItemID = resolvedItemID
         self.requestSequence = requestSequence; self.state = state; self.attemptCount = attemptCount
         self.failureKind = failureKind; self.lastFailureMessage = lastFailureMessage
@@ -99,6 +105,7 @@ public struct WorkTicket: Codable, Equatable, Sendable {
         self.processingPolicy = processingPolicy; self.runID = runID
         self.requestedAt = requestedAt; self.updatedAt = updatedAt
         self.firstDeferredAt = firstDeferredAt; self.deferralCount = deferralCount
+        self.serviceWaitCount = serviceWaitCount
     }
 }
 
@@ -128,6 +135,33 @@ extension WorkTicket {
 /// labeller-specific reason anywhere.
 public enum WorkTicketStartupInterruption: String, Codable, Equatable, Sendable {
     case interrupted = "startup-interrupted"
+}
+
+/// Why a preparation ticket is parked while the speech service is down. Stored
+/// in the ticket's `failureKind` by
+/// `LocalLibraryStore.parkRunningWorkTicketForSpeechService`. Like
+/// `WorkTicketStartupInterruption` it is not a `WorkTicketDeferralReason`, so
+/// no labeller wait label or counter ever sees it. Only the speech probe
+/// (never a timer, relaunch or auto-prepare pass) resumes such a ticket.
+public enum WorkTicketSpeechWait: String, Codable, Equatable, Sendable {
+    case waiting = "speech-service-waiting"
+}
+
+extension WorkTicket {
+    /// How long a speech-parked ticket stays ineligible before the first
+    /// probe may resume it.
+    public static let speechServiceWaitSeconds: TimeInterval = 5 * 60
+
+    /// Whether this ticket is parked waiting for the speech service.
+    public var isSpeechServiceWaiting: Bool {
+        state == .deferred && failureKind == WorkTicketSpeechWait.waiting.rawValue
+    }
+
+    /// Attempts that count toward `maximumPreparationWorkerAttempts`: provider
+    /// waits and speech-service waits are not failures.
+    public var cappedAttemptCount: Int {
+        attemptCount - (deferralCount ?? 0) - serviceWaitCount
+    }
 }
 
 /// Named reasons `reconcileWorkTickets` can fail a ticket outright, distinct

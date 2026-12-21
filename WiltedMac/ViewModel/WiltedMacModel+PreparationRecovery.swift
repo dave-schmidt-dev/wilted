@@ -199,6 +199,17 @@ extension WiltedMacModel {
                     Self.preparationRecoveryLog.warning("Missing saved preparation snapshot: \(self.episodeLogContext(ticket.subjectID, requestSequence: ticket.requestSequence, attempt: ticket.attemptCount), privacy: .public)")
                     continue
                 }
+                // A speech-parked ticket is never dispatched here: it shows its waiting row (Cancel
+                // stays available) and arms the probe, which alone resumes it. Off-peak members fall
+                // through to the saved-window branch and wait for an opening.
+                if ticket.isSpeechServiceWaiting, let snapshot, processing?.isOffPeak != true {
+                    starts.append {
+                        guard self.canProjectRecoveredPreparation(ticket) else { return }
+                        self.parkAdmittedPreparation(episode, ticket: ticket, processing: processing ?? .immediate,
+                                                     snapshot: snapshot)
+                    }
+                    continue
+                }
                 // A ticket deferred by its own run (`deferRunningWorkTicket`)
                 // waits here for its time like any admission deadline.
                 let waitingForDeadline = ticket.nextEligibleAt.map { $0.date > date } ?? false
@@ -344,18 +355,24 @@ extension WiltedMacModel {
             episodeID: episode.id, processingPolicy: processing, policySnapshot: snapshot,
             admittedAt: Self.offPeakAdmissionTime(from: ticket.processingPolicy) ?? existingAdmission,
             notBefore: ticket.nextEligibleAt?.date, requestSequence: ticket.requestSequence,
-            startupRetry: ticket.failureKind == WorkTicketStartupInterruption.interrupted.rawValue))
+            startupRetry: ticket.failureKind == WorkTicketStartupInterruption.interrupted.rawValue,
+            speechWait: ticket.isSpeechServiceWaiting))
         preparationQueue.enter(WiltedMacWaitingPreparation(id: episode.id, title: episode.title, source: episode.feedTitle))
         let stage: String
         if ticket.failureKind == WorkTicketStartupInterruption.interrupted.rawValue {
             stage = Self.startupRetryStage
+        } else if ticket.isSpeechServiceWaiting {
+            stage = Self.speechServiceWaitingStage
         } else if let wait = LabellingWait(ticket) {
             stage = WiltedMacLabellerWait.rowLabel(wait)
         } else {
             stage = Self.preparationQueuedStage
         }
         updateEpisode(episode.id) { $0.preparationState = .preparing(stage: stage) }
-        if !processing.isOffPeak, let deadline = ticket.nextEligibleAt?.date {
+        if ticket.isSpeechServiceWaiting {
+            // Only the probe resumes this ticket, never a deadline; off-peak members wait for an opening.
+            if !processing.isOffPeak { armSpeechServiceProbe() }
+        } else if !processing.isOffPeak, let deadline = ticket.nextEligibleAt?.date {
             scheduleNonOffPeakPreparationRetry(
                 subjectID: episode.id, requestSequence: ticket.requestSequence, notBefore: deadline
             )
@@ -390,7 +407,7 @@ extension WiltedMacModel {
         guard !isClosingTemporaryState, let store,
               let ticket = try? await store.workTicket(kind: .podcastPreparation, subjectID: subjectID),
               ticket.requestSequence == requestSequence, ticket.state == .deferred,
-              let deadline = ticket.nextEligibleAt?.date else { return }
+              !ticket.isSpeechServiceWaiting, let deadline = ticket.nextEligibleAt?.date else { return }
         if let data = ticket.processingPolicy,
            let policy = try? JSONDecoder().decode(WiltedAutomationProcessingPolicy.self, from: data),
            policy.isOffPeak { return }
@@ -415,6 +432,7 @@ extension WiltedMacModel {
         guard now >= notBefore,
               let ticket = try? await store.workTicket(kind: .podcastPreparation, subjectID: subjectID),
               ticket.requestSequence == requestSequence, ticket.state == .deferred,
+              !ticket.isSpeechServiceWaiting,
               let recordedDeadline = ticket.nextEligibleAt?.date,
               abs(recordedDeadline.timeIntervalSince(notBefore)) < 0.001,
               recordedDeadline <= now,
@@ -482,7 +500,7 @@ extension WiltedMacModel {
         }
     }
 
-    private func canProjectRecoveredPreparation(_ ticket: WorkTicket) -> Bool {
+    func canProjectRecoveredPreparation(_ ticket: WorkTicket) -> Bool {
         let request = preparationPublicationRequests[ticket.subjectID]
         return !isWithdrawnDeferredPreparation(ticket.subjectID, sequence: ticket.requestSequence)
             && !(request?.withdrawn == true && request?.requestSequence == nil)

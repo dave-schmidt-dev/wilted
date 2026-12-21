@@ -102,11 +102,11 @@ extension LocalLibraryStoreTests {
         for index in 0..<1_000 {
             let ticket = WorkTicket(kind: .articlePreparation, subjectID: "settled-\(index)",
                 requestSequence: index + 1, state: .succeeded, requestedAt: now, updatedAt: now)
-            context.insert(LocalLibrarySchemaV22Models.WorkTicketRecord(ticket))
+            context.insert(LocalLibraryCurrentWorkTicketRecord(ticket))
         }
         let current = WorkTicket(kind: .podcastPreparation, subjectID: "current-subject",
             requestSequence: 1_001, state: .pending, requestedAt: now, updatedAt: now)
-        context.insert(LocalLibrarySchemaV22Models.WorkTicketRecord(current))
+        context.insert(LocalLibraryCurrentWorkTicketRecord(current))
         try context.save()
 
         let beforeExact = await store.targetedWorkTicketRowsRead

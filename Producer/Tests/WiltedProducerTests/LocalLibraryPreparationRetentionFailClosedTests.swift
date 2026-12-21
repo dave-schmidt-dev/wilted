@@ -79,7 +79,7 @@ extension LocalLibraryStoreTests {
     func testRetentionPrunesNothingWhenTheTicketIdentityIsInvalid() async throws {
         try await prunesNothing("retention-bad-ticket") { fixture, context in
             let item = fixture.itemID.rawValue
-            for row in try context.fetch(FetchDescriptor<LocalLibrarySchemaV22Models.WorkTicketRecord>())
+            for row in try context.fetch(FetchDescriptor<LocalLibraryCurrentWorkTicketRecord>())
             where row.subjectID == item && row.kind == WorkTicketKind.podcastPreparation.rawValue {
                 row.requestSequence = -3
             }
@@ -89,7 +89,7 @@ extension LocalLibraryStoreTests {
     func testRetentionPrunesNothingWhenARunningTicketHasNoAttempt() async throws {
         try await prunesNothing("retention-ticket-no-attempt") { fixture, context in
             let item = fixture.itemID.rawValue
-            for row in try context.fetch(FetchDescriptor<LocalLibrarySchemaV22Models.WorkTicketRecord>())
+            for row in try context.fetch(FetchDescriptor<LocalLibraryCurrentWorkTicketRecord>())
             where row.subjectID == item && row.kind == WorkTicketKind.podcastPreparation.rawValue {
                 row.attemptCount = 0
             }
@@ -99,7 +99,7 @@ extension LocalLibraryStoreTests {
     func testRetentionPrunesNothingWhenTheTicketDisagreesWithItsDurableKey() async throws {
         try await prunesNothing("retention-ticket-subject") { fixture, context in
             let item = fixture.itemID.rawValue
-            for row in try context.fetch(FetchDescriptor<LocalLibrarySchemaV22Models.WorkTicketRecord>())
+            for row in try context.fetch(FetchDescriptor<LocalLibraryCurrentWorkTicketRecord>())
             where row.subjectID == item && row.kind == WorkTicketKind.podcastPreparation.rawValue {
                 row.subjectID = "someone-else"
             }

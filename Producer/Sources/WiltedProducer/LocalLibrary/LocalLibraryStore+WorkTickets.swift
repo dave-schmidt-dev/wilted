@@ -12,7 +12,7 @@ public enum WorkTicketForegroundAttemptMarker: String, Codable, Sendable {
 extension LocalLibraryStore {
     /// Decodes a persisted work-ticket row, dropping it if its `kind` or
     /// `state` raw value is not one this store recognizes.
-    static func decodeWorkTicket(_ record: LocalLibrarySchemaV22Models.WorkTicketRecord) -> WorkTicket? {
+    static func decodeWorkTicket(_ record: LocalLibraryCurrentWorkTicketRecord) -> WorkTicket? {
         guard let kind = WorkTicketKind(rawValue: record.kind),
               let state = WorkTicketState(rawValue: record.state) else { return nil }
         return WorkTicket(
@@ -22,13 +22,14 @@ extension LocalLibraryStore {
             nextEligibleAt: record.nextEligibleAt.map(Timestamp.init),
             policySnapshot: record.policySnapshot, processingPolicy: record.processingPolicy,
             runID: record.runID, requestedAt: Timestamp(record.requestedAt), updatedAt: Timestamp(record.updatedAt),
-            firstDeferredAt: record.firstDeferredAt.map(Timestamp.init), deferralCount: record.deferralCount
+            firstDeferredAt: record.firstDeferredAt.map(Timestamp.init), deferralCount: record.deferralCount,
+            serviceWaitCount: record.serviceWaitCount
         )
     }
 
     /// Fetches one ticket through its unique durable key.
-    func workTicketRecord(id: String, in context: ModelContext) throws -> LocalLibrarySchemaV22Models.WorkTicketRecord? {
-        var query = FetchDescriptor<LocalLibrarySchemaV22Models.WorkTicketRecord>(
+    func workTicketRecord(id: String, in context: ModelContext) throws -> LocalLibraryCurrentWorkTicketRecord? {
+        var query = FetchDescriptor<LocalLibraryCurrentWorkTicketRecord>(
             predicate: #Predicate { $0.id == id }
         )
         query.fetchLimit = 1
@@ -39,7 +40,7 @@ extension LocalLibraryStore {
 
     /// Reads only the highest sequence row when a caller has no reserved sequence.
     private func highestWorkTicketSequence(in context: ModelContext) throws -> Int {
-        var query = FetchDescriptor<LocalLibrarySchemaV22Models.WorkTicketRecord>(
+        var query = FetchDescriptor<LocalLibraryCurrentWorkTicketRecord>(
             sortBy: [SortDescriptor(\.requestSequence, order: .reverse)]
         )
         query.fetchLimit = 1
@@ -51,7 +52,7 @@ extension LocalLibraryStore {
     /// All persisted work tickets, in no particular order.
     public func workTickets() throws -> [WorkTicket] {
         let context = ModelContext(container)
-        return try context.fetch(FetchDescriptor<LocalLibrarySchemaV22Models.WorkTicketRecord>())
+        return try context.fetch(FetchDescriptor<LocalLibraryCurrentWorkTicketRecord>())
             .compactMap(Self.decodeWorkTicket)
     }
 
@@ -61,7 +62,7 @@ extension LocalLibraryStore {
         let pending = WorkTicketState.pending.rawValue
         let deferred = WorkTicketState.deferred.rawValue
         let running = WorkTicketState.running.rawValue
-        var query = FetchDescriptor<LocalLibrarySchemaV22Models.WorkTicketRecord>(
+        var query = FetchDescriptor<LocalLibraryCurrentWorkTicketRecord>(
             predicate: #Predicate {
                 kindValues.contains($0.kind)
                     && ($0.state == pending || $0.state == deferred || $0.state == running)
@@ -93,7 +94,7 @@ extension LocalLibraryStore {
         if let existing = try workTicketRecord(id: ticket.id, in: context) {
             existing.apply(ticket)
         } else {
-            context.insert(LocalLibrarySchemaV22Models.WorkTicketRecord(ticket))
+            context.insert(LocalLibraryCurrentWorkTicketRecord(ticket))
         }
         try context.save()
         return ticket
@@ -138,7 +139,7 @@ extension LocalLibraryStore {
             policySnapshot: policySnapshot, processingPolicy: processingPolicy,
             requestedAt: requestedAt, updatedAt: requestedAt
         )
-        context.insert(LocalLibrarySchemaV22Models.WorkTicketRecord(ticket))
+        context.insert(LocalLibraryCurrentWorkTicketRecord(ticket))
         try context.save()
         return ticket
     }
@@ -369,6 +370,8 @@ extension LocalLibraryStore {
             ticket.runID = nil
             ticket.firstDeferredAt = nil
             ticket.deferralCount = nil
+            // A fresh admission starts a fresh outage count.
+            ticket.serviceWaitCount = 0
         }
 
         guard ticket.state.canTransition(to: state) else {
@@ -382,6 +385,17 @@ extension LocalLibraryStore {
                 (requestSequence != ticket.requestSequence || ticket.nextEligibleAt.map { now < $0 } == true)) {
                 return ticket
             }
+            if state == .running || state.isTerminal {
+                ticket.failureKind = nil
+                ticket.lastFailureMessage = nil
+                ticket.nextEligibleAt = nil
+            }
+        }
+
+        if kind == .podcastPreparation, ticket.isSpeechServiceWaiting {
+            // Only the speech probe un-parks this ticket (`resumeSpeechServiceWaitingWorkTicket`): a
+            // stray pending write must not queue it again. Running or terminal ends the wait.
+            if state == .pending { return ticket }
             if state == .running || state.isTerminal {
                 ticket.failureKind = nil
                 ticket.lastFailureMessage = nil
@@ -406,7 +420,7 @@ extension LocalLibraryStore {
         if let existingRecord {
             existingRecord.apply(ticket)
         } else {
-            context.insert(LocalLibrarySchemaV22Models.WorkTicketRecord(ticket))
+            context.insert(LocalLibraryCurrentWorkTicketRecord(ticket))
         }
         try context.save()
         return ticket

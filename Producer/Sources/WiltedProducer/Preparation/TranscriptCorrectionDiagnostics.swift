@@ -21,7 +21,7 @@ enum TranscriptCorrectionRequestOutcome: String, Equatable, Sendable {
         case .modelUnavailable: self = .modelUnavailable
         case .usageLimit: self = .usageLimit
         case .unusableAnswer: self = .invalid
-        case .commandLineToolUnavailable: self = .temporary
+        case .commandLineToolUnavailable, .toolsNotDisableable: self = .temporary
         }
     }
 }

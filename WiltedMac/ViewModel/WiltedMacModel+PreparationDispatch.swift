@@ -226,7 +226,8 @@ extension WiltedMacModel {
         guard case let PodcastPreparationError.workerFailed(code, _) = error else { return nil }
         switch code {
         case "speech-episode-fault": return "The speech model fails on this episode's audio"
-        case "speech-service-unavailable": return "The speech service did not recover within 30 minutes"
+        case "speech-service-unavailable", PodcastPreparationError.speechServiceWaitingCode:
+            return "The speech service did not recover within 30 minutes"
         default: return nil
         }
     }
@@ -249,6 +250,7 @@ extension WiltedMacModel {
             case .readyAudioChanged: return "readyAudioChanged"
             case .cancelled: return "cancelled"
             case .labellerWaiting(_, let kind): return "labellerWaiting:\(kind)"
+            case .speechServiceWaiting: return "speechServiceWaiting"
             }
         }
         if let code = (error as? ProducerError)?.code { return code.rawValue }

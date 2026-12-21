@@ -448,6 +448,10 @@ extension WiltedMacModel {
                 )
                 Self.recordForegroundAutomaticOutcome(foregroundHistory, .waiting, reason: .waitingForRetry)
                 await windowRecord.finish(.skipped, startedAt: runStartedAt, reason: "startup-waiting", finishedAt: Date(), cloud: cloudReport, location: runLocation)
+            } catch PodcastPreparationError.speechServiceWaiting {
+                await self?.finishSpeechServiceWait(episode, attempt: attempt, policySnapshot: policySnapshot, processing: effectiveProcessingPolicy, preservesReady: preservesReady)
+                Self.recordForegroundAutomaticOutcome(foregroundHistory, .waiting, reason: .waitingForRetry)
+                await windowRecord.finish(.skipped, startedAt: runStartedAt, reason: "speech-service-waiting", finishedAt: Date(), cloud: cloudReport, location: runLocation)
             } catch {
                 // The row shows a short cause beside Retry; the log that led
                 // to it stays with the run.

@@ -259,7 +259,7 @@ extension PodcastPreparationPipelineTests {
         #expect(decoded["bytecode"] as? String == "1", "the worker may not write Python bytecode")
     }
 
-    @Test func subprocessRunnerCarriesWorkerStderrTailInNoOutputError() async throws {
+    @Test func subprocessRunnerKeepsWorkerStderrOutOfNoOutputError() async throws {
         let directory = try Fixture.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let worker = directory.appendingPathComponent("crash.sh")
@@ -277,15 +277,13 @@ extension PodcastPreparationPipelineTests {
             Issue.record("expected runner to fail with no-output")
         } catch let PodcastPreparationError.workerFailed(code, message) {
             #expect(code == "no-output")
-            #expect(message.contains("ValueError: boom"))
-            #expect(!message.contains("\n"))
-            #expect(!message.contains("\r"))
+            #expect(message == "the worker exited with status 1 and produced no result")
         } catch {
             Issue.record("unexpected error: \(error)")
         }
     }
 
-    @Test func subprocessRunnerCapsOversizedStderrInNoOutputError() async throws {
+    @Test func subprocessRunnerKeepsOversizedStderrOutOfNoOutputError() async throws {
         let directory = try Fixture.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let worker = directory.appendingPathComponent("noisy.sh")
@@ -306,10 +304,7 @@ extension PodcastPreparationPipelineTests {
             Issue.record("expected runner to fail with no-output")
         } catch let PodcastPreparationError.workerFailed(code, message) {
             #expect(code == "no-output")
-            #expect(message.contains("final error: noisy crash"))
-            #expect(message.contains("…"))
-            #expect(message.count <= 700)
-            #expect(!message.contains("\n"))
+            #expect(message == "the worker exited with status 1 and produced no result")
         } catch {
             Issue.record("unexpected error: \(error)")
         }
@@ -339,7 +334,7 @@ extension PodcastPreparationPipelineTests {
         } catch let PodcastPreparationError.workerFailed(code, message) {
             #expect(code == "no-output")
             #expect(statuses.stages == ["starting", "working"])
-            #expect(message.contains("ValueError: failure after progress"))
+            #expect(!message.contains("ValueError"))
             #expect(!message.contains("initializing"))
             #expect(!message.contains("in progress"))
         } catch {

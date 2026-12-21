@@ -21,7 +21,10 @@ final class WiltedMacCloudSettingsTests: XCTestCase {
         for scheme in [ColorScheme.light, .dark] {
             let rendered = try renderedSettingsCard(model, scheme: scheme)
             XCTAssertTrue(rendered.contains("Your Mac prepares episodes locally."), rendered)
-            XCTAssertTrue(rendered.contains("Cloud setup is unavailable here."), rendered)
+            XCTAssertEqual(WiltedMacCloudSettingsView.cardTitle, "Per-feed Cloud handoff")
+            XCTAssertTrue(rendered.contains("Per-feed Cloud handoff"), rendered)
+            XCTAssertTrue(rendered.contains("Moves one feed"), rendered)
+            XCTAssertTrue(rendered.contains("Preparing → Transcription"), rendered)
             XCTAssertFalse(rendered.contains("https://"), rendered)
         }
     }

@@ -73,8 +73,8 @@ final class LocalLibraryV22MigrationTests: XCTestCase {
         let store = try LocalLibraryStore(url: url)
         let version = await store.schemaVersion
         let backupValue = await store.migrationBackupURL
-        XCTAssertEqual(version, .v23)
-        XCTAssertEqual(try LocalLibraryStore.diskSchemaVersion(at: url), .known(23))
+        XCTAssertEqual(version, .v24)
+        XCTAssertEqual(try LocalLibraryStore.diskSchemaVersion(at: url), .known(24))
         let backup = try XCTUnwrap(backupValue, "a V21 store is backed up before it migrates")
         XCTAssertEqual(try Data(contentsOf: backup), original, "the retained backup is the checkpointed V21 source")
         XCTAssertEqual(try LocalLibraryStore.diskSchemaVersion(at: backup), .known(21))
@@ -117,7 +117,7 @@ final class LocalLibraryV22MigrationTests: XCTestCase {
         let original = try Data(contentsOf: url)
         let counts = try LocalLibraryStore.tableRowCounts(at: url)
         let hooks = LocalLibraryOpenHooks(afterMigration: {
-            XCTAssertEqual(try LocalLibraryStore.diskSchemaVersion(at: url), .known(23))
+            XCTAssertEqual(try LocalLibraryStore.diskSchemaVersion(at: url), .known(24))
             throw InjectedMigrationFailure()
         })
         var retained: URL?

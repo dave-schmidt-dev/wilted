@@ -211,7 +211,7 @@ extension WiltedMacModel {
                 return selected.scope.epoch == 0
             }()
             let localReason: String? = {
-                guard let selected else { return "Cloud setup is unavailable here." }
+                guard let selected else { return "Per-feed handoff isn't set up. For Google Cloud transcription, use Preparing → Transcription." }
                 guard confirmedFeed?.itemID == selected.feedID else {
                     return "Select this feed from the library again before confirming cloud setup."
                 }

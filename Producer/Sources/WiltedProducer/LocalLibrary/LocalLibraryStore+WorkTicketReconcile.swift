@@ -151,7 +151,7 @@ extension LocalLibraryStore {
                     try requirePodcastEpisodeLocalAdmission(episodeID: ItemID(rawValue: deferral.subjectID))
                 }
                 let id = "\(WorkTicketKind.podcastPreparation.rawValue)|\(deferral.subjectID)"
-                let records = try context.fetch(FetchDescriptor<LocalLibrarySchemaV22Models.WorkTicketRecord>())
+                let records = try context.fetch(FetchDescriptor<LocalLibraryCurrentWorkTicketRecord>())
                 if let existing = records.first(where: { $0.id == id }) {
                     guard existing.state == WorkTicketState.pending.rawValue, existing.attemptCount == 0,
                           existing.requestSequence == deferral.requestSequence,
@@ -185,7 +185,7 @@ extension LocalLibraryStore {
                     policySnapshot: deferral.policySnapshot, processingPolicy: deferral.processingPolicy,
                     requestedAt: now, updatedAt: now
                 )
-                context.insert(LocalLibrarySchemaV22Models.WorkTicketRecord(ticket))
+                context.insert(LocalLibraryCurrentWorkTicketRecord(ticket))
                 importedCount += 1
             } catch {
                 recordFailure(error, step: .importingDeferrals, subjectID: deferral.subjectID)
@@ -212,7 +212,7 @@ extension LocalLibraryStore {
                 #endif
                 if !productionLocalAdmission { try requirePodcastEpisodeLocalAdmission(episodeID: download.episodeID) }
                 let id = "\(WorkTicketKind.podcastDownload.rawValue)|\(subjectID)"
-                let records = try context.fetch(FetchDescriptor<LocalLibrarySchemaV22Models.WorkTicketRecord>())
+                let records = try context.fetch(FetchDescriptor<LocalLibraryCurrentWorkTicketRecord>())
                 guard !records.contains(where: { $0.id == id }) else { continue }
                 let nextSequence = max(records.map(\.requestSequence).max() ?? 0, sequenceFloor) + 1
                 let ticket = WorkTicket(
@@ -221,7 +221,7 @@ extension LocalLibraryStore {
                     failureKind: download.failureKind?.rawValue,
                     requestedAt: now, updatedAt: now
                 )
-                context.insert(LocalLibrarySchemaV22Models.WorkTicketRecord(ticket))
+                context.insert(LocalLibraryCurrentWorkTicketRecord(ticket))
                 adoptedCount += 1
             } catch {
                 recordFailure(error, step: .adoptingDownloads, subjectID: subjectID)
@@ -236,7 +236,7 @@ extension LocalLibraryStore {
         // gets another attempt; one already marked `.terminal`, or that has
         // now exhausted the retry bound, is closed as failed instead.
         var closedCount = 0
-        let runningRecords = try context.fetch(FetchDescriptor<LocalLibrarySchemaV22Models.WorkTicketRecord>())
+        let runningRecords = try context.fetch(FetchDescriptor<LocalLibraryCurrentWorkTicketRecord>())
             .filter { $0.state == WorkTicketState.running.rawValue }
         report(.closingInterruptedRuns, 0, runningRecords.count)
         for (index, record) in runningRecords.enumerated() {
@@ -263,7 +263,7 @@ extension LocalLibraryStore {
                 let isTerminalClassification = record.failureKind == PodcastDownloadFailureKind.terminal.rawValue
                 // A resume after `deferRunningWorkTicket` spends an attempt
                 // though nothing failed, so waits do not count toward the bound.
-                let failedAttempts = attemptCount - (record.deferralCount ?? 0)
+                let failedAttempts = attemptCount - (record.deferralCount ?? 0) - record.serviceWaitCount
                 let exhausted: Bool
                 if isPreparation {
                     exhausted = failedAttempts >= WorkTicket.maximumPreparationWorkerAttempts
@@ -319,14 +319,14 @@ extension LocalLibraryStore {
         // duplicate already terminal is left alone: it already stopped doing
         // work, and step 4 below prunes it in due course.
         var collapsedCount = 0
-        let articleRecords: [LocalLibrarySchemaV22Models.WorkTicketRecord] = try context.fetch(
-            FetchDescriptor<LocalLibrarySchemaV22Models.WorkTicketRecord>()
+        let articleRecords: [LocalLibraryCurrentWorkTicketRecord] = try context.fetch(
+            FetchDescriptor<LocalLibraryCurrentWorkTicketRecord>()
         )
         .filter { $0.kind == WorkTicketKind.articlePreparation.rawValue }
         let groupedByResolution = Dictionary(grouping: articleRecords.filter { $0.resolvedItemID != nil }) {
             $0.resolvedItemID!
         }
-        let duplicateRecords = groupedByResolution.values.flatMap { group -> [LocalLibrarySchemaV22Models.WorkTicketRecord] in
+        let duplicateRecords = groupedByResolution.values.flatMap { group -> [LocalLibraryCurrentWorkTicketRecord] in
             guard group.count > 1, let canonical = group.max(by: { $0.requestSequence < $1.requestSequence }) else {
                 return []
             }
@@ -356,8 +356,8 @@ extension LocalLibraryStore {
         // keeping at least the newest 50 of that kind regardless of age.
         var prunedCount = 0
         let cutoff = now.date.addingTimeInterval(-30 * 24 * 60 * 60)
-        let allRecords = try context.fetch(FetchDescriptor<LocalLibrarySchemaV22Models.WorkTicketRecord>())
-        var recordsToPrune: [LocalLibrarySchemaV22Models.WorkTicketRecord] = []
+        let allRecords = try context.fetch(FetchDescriptor<LocalLibraryCurrentWorkTicketRecord>())
+        var recordsToPrune: [LocalLibraryCurrentWorkTicketRecord] = []
         for kind in WorkTicketKind.allCases {
             let terminalRecords = allRecords
                 .filter { $0.kind == kind.rawValue && (WorkTicketState(rawValue: $0.state)?.isTerminal ?? false) }
@@ -402,7 +402,7 @@ extension LocalLibraryStore {
     /// A current result produced after the recorded run start proves the
     /// foreground attempt committed before the process exited.
     private func hasCommittedForegroundPreparationSuccess(
-        _ record: LocalLibrarySchemaV22Models.WorkTicketRecord
+        _ record: LocalLibraryCurrentWorkTicketRecord
     ) throws -> Bool {
         guard let itemID = try? ItemID(rawValue: record.subjectID),
               let attempt = try? PreparationAttemptIdentity(

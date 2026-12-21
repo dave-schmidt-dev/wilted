@@ -49,7 +49,8 @@ extension WiltedMacModel {
     @MainActor
     func selectTranscriptionModel(
         _ choice: WiltedAutomationTranscriptionModel,
-        managedAssets assetsOverride: WiltedManagedAssets? = nil
+        managedAssets assetsOverride: WiltedManagedAssets? = nil,
+        remembersLocalChoice: Bool = true
     ) async {
         if choice == .cloud {
             guard isCloudTranscriptionAvailable else { return }
@@ -65,6 +66,7 @@ extension WiltedMacModel {
         let generation = transcriptionSelectionGeneration
         switch choice {
         case .parakeet:
+            if remembersLocalChoice { rememberLocalTranscriptionModel(.parakeet) }
             if automationSettings.transcriptionModel != .parakeet {
                 updateAutomationSettings { $0.settingTranscriptionModel(.parakeet) }
             }
@@ -74,11 +76,40 @@ extension WiltedMacModel {
             // nil means a newer Check again superseded this read, so it authorizes nothing.
             let state = await assets.refreshCohereForSelection()
             guard generation == transcriptionSelectionGeneration, state == .installed else { return }
+            if remembersLocalChoice { rememberLocalTranscriptionModel(.cohere2BQ4) }
             if automationSettings.transcriptionModel != .cohere2BQ4 {
                 updateAutomationSettings { $0.settingTranscriptionModel(.cohere2BQ4) }
             }
         case .cloud:
             return
+        }
+    }
+
+    static let lastLocalTranscriptionModelPreferenceKey = "wilted.automation.lastLocalTranscriptionModel"
+
+    /// The local model last selected, Parakeet when none is remembered.
+    var lastLocalTranscriptionModel: WiltedAutomationTranscriptionModel {
+        let stored = preferences.string(forKey: Self.lastLocalTranscriptionModelPreferenceKey)
+            .flatMap(WiltedAutomationTranscriptionModel.init(rawValue:))
+        return stored.flatMap { $0.isCloud ? nil : $0 } ?? .parakeet
+    }
+
+    private func rememberLocalTranscriptionModel(_ model: WiltedAutomationTranscriptionModel) {
+        guard !model.isCloud else { return }
+        preferences.set(model.rawValue, forKey: Self.lastLocalTranscriptionModelPreferenceKey)
+    }
+
+    /// Returns to On this Mac with the local model last chosen. Cohere is refused
+    /// unless the daemon still reports it installed; then Parakeet is used, and that
+    /// fallback never overwrites the remembered model, so a transient daemon read
+    /// failure does not lose Cohere.
+    @MainActor
+    func selectOnThisMac(managedAssets assetsOverride: WiltedManagedAssets? = nil) async {
+        let remembered = lastLocalTranscriptionModel
+        await selectTranscriptionModel(remembered, managedAssets: assetsOverride)
+        if automationSettings.transcriptionModel.isCloud {
+            await selectTranscriptionModel(
+                .parakeet, managedAssets: assetsOverride, remembersLocalChoice: false)
         }
     }
 

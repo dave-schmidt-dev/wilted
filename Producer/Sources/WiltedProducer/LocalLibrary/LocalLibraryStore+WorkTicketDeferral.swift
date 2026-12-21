@@ -63,7 +63,7 @@ extension LocalLibraryStore {
     public func deferredWorkTickets(kind: WorkTicketKind) throws -> [WorkTicket] {
         let kindValue = kind.rawValue
         let deferred = WorkTicketState.deferred.rawValue
-        let query = FetchDescriptor<LocalLibrarySchemaV22Models.WorkTicketRecord>(
+        let query = FetchDescriptor<LocalLibraryCurrentWorkTicketRecord>(
             predicate: #Predicate { $0.kind == kindValue && $0.state == deferred }
         )
         let records = try ModelContext(container).fetch(query)
@@ -110,7 +110,7 @@ extension LocalLibraryStore {
               var ticket = Self.decodeWorkTicket(record) else { return nil }
         // The same arithmetic reconciliation uses: provider waits subtract,
         // startup attempts and ordinary interrupted attempts count.
-        let failedAttempts = ticket.attemptCount - (ticket.deferralCount ?? 0)
+        let failedAttempts = ticket.cappedAttemptCount
         guard failedAttempts >= 1, failedAttempts < WorkTicket.maximumPreparationWorkerAttempts,
               WorkTicket.startupInterruptionBackoffSeconds.indices.contains(failedAttempts - 1) else { return nil }
         guard !Task.isCancelled else { return nil }

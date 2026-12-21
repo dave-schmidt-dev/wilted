@@ -89,8 +89,8 @@ extension WiltedMacLarderView {
                             .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
                             .help(startupWait)
                     } else if model.isDeferredForOffPeak(episode.id) {
-                        // The 64-point action slot only fits "Queued"; the row says where.
-                        Text(queuedLabel)
+                        // The button says what it does; this line says the state and where.
+                        Text(deferredPresentation.statusLine)
                             .wiltedFont(.utility)
                             .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
                             .lineLimit(1)
@@ -284,6 +284,20 @@ extension WiltedMacLarderView {
         model.automationSettings.transcriptionModel.location.queuedLabel
     }
 
+    /// Wording for an off-peak deferred row: "Prepare now" button, "Waiting for off-peak" status.
+    var deferredPresentation: WiltedMacLarderRowActionPresentation {
+        WiltedMacLarderRowActionPresentation(
+            kind: .deferredForOffPeak,
+            location: model.automationSettings.transcriptionModel.location.settingsControlLabel)
+    }
+
+    /// Wording for a plain queued row: "Cancel" button, "Queued" status.
+    var queuedPresentation: WiltedMacLarderRowActionPresentation {
+        WiltedMacLarderRowActionPresentation(
+            kind: .queued,
+            location: model.automationSettings.transcriptionModel.location.settingsControlLabel)
+    }
+
     /// This installed view resolves appearance and keeps every lifecycle action in one slot.
     func nextStepControl(_ episode: WiltedMacEpisode, group: WiltedMacLarderGroup) -> some View {
         WiltedMacLarderNextStepControl(larder: self, episode: episode, group: group)
@@ -314,12 +328,12 @@ extension WiltedMacLarderView {
         case .downloaded:
             if model.isDeferredForOffPeak(episode.id) {
                 let startupWait = model.startupRetryHelp(for: episode.id)
+                let presentation = deferredPresentation
                 Button { model.prepareDeferredEpisodeNow(episode) } label: {
-                    Text(startupWait == nil ? "Queued" : "Prepare now")
+                    Text(presentation.buttonTitle).lineLimit(1).minimumScaleFactor(0.8)
                 }
-                    .help(startupWait == nil
-                        ? "\(queuedLabel). Waiting for off-peak; prepare now" : "Prepare now")
-                    .accessibilityLabel("Prepare \(episode.title) now")
+                    .help(presentation.help)
+                    .accessibilityLabel(presentation.accessibilityLabel(episodeTitle: episode.title))
                     .accessibilityIdentifier("wilted-larder-prepare-now-\(episode.id)")
                 if let startupWait {
                     Button { model.cancelEpisodePreparation(episode) } label: {
@@ -333,15 +347,17 @@ extension WiltedMacLarderView {
                     .accessibilityIdentifier("wilted-larder-stop-\(episode.id)")
                 }
             } else if case .preparing(let stage) = episode.preparationState {
+                let queued = queuedPresentation
+                let isQueuedStage = stage == WiltedMacModel.preparationQueuedStage
                 Button { model.cancelEpisodePreparation(episode) } label: {
-                    if stage == WiltedMacModel.preparationQueuedStage { Text("Queued") }
+                    if stage == WiltedMacModel.preparationQueuedStage { Text(queued.buttonTitle) }
                     else if let fraction = model.preparationFraction(forEpisode: episode.id) {
                         ProgressView(value: fraction).frame(width: 28)
                     } else { WiltedLoadingMotif(size: .compact) }
                 }
-                .help(stage == WiltedMacModel.preparationQueuedStage
-                    ? "\(queuedLabel). Stop preparing" : "Stop preparing")
-                .accessibilityLabel("Stop preparing \(episode.title)")
+                .help(stage == WiltedMacModel.preparationQueuedStage ? queued.help : "Stop preparing")
+                .accessibilityLabel(isQueuedStage
+                    ? queued.accessibilityLabel(episodeTitle: episode.title) : "Stop preparing \(episode.title)")
                 .accessibilityIdentifier("wilted-larder-stop-\(episode.id)")
             } else if case .failed = episode.preparationState {
                 Button { model.prepareEpisode(episode) } label: { Label("Retry", systemImage: "arrow.clockwise") }

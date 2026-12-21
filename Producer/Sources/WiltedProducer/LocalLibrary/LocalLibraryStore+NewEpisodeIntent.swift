@@ -172,7 +172,7 @@ extension LocalLibraryStore {
                 }
                 Self.saveManualDecision(value, using: lookup, in: context)
                 if downloadAfterKeep {
-                    let ticketRecords = try context.fetch(FetchDescriptor<LocalLibrarySchemaV22Models.WorkTicketRecord>())
+                    let ticketRecords = try context.fetch(FetchDescriptor<LocalLibraryCurrentWorkTicketRecord>())
                     let ticketID = "\(WorkTicketKind.podcastDownload.rawValue)|\(entryID.rawValue)"
                     if !ticketRecords.contains(where: { $0.id == ticketID }) {
                         let ticket = WorkTicket(
@@ -180,7 +180,7 @@ extension LocalLibraryStore {
                             requestSequence: (ticketRecords.map(\.requestSequence).max() ?? 0) + 1,
                             requestedAt: Timestamp(intent.createdAt), updatedAt: Timestamp(intent.createdAt)
                         )
-                        context.insert(LocalLibrarySchemaV22Models.WorkTicketRecord(ticket))
+                        context.insert(LocalLibraryCurrentWorkTicketRecord(ticket))
                     }
                     shouldStartDownload = true
                 }

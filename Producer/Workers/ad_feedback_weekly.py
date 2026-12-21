@@ -15,11 +15,14 @@ import stat
 import sys
 import tempfile
 from collections import Counter
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from ad_feedback_match import MatchSources, default_sources, match_entries
 from ad_feedback_weekly_history import (
+    GENERATED_FIELDS,
     WeeklyReportError,
     has_operator_annotations as _has_operator_annotations,
     identity as _identity,
@@ -193,12 +196,13 @@ def _load_existing_ledger(path: Path, snapshot_sha: str) -> list[dict[str, Any]]
 def _merge_ledger(
     snapshot_sha: str, week_start: str, captured_at: str, entries: list[dict[str, Any]],
     prior_by_id: dict[str, list[dict[str, Any]]], history_root: Path, existing: list[dict[str, Any]],
-    history_manifest: list[dict[str, str]],
+    history_manifest: list[dict[str, str]], matches: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     existing_by_id = {row["id"]: row for row in existing}
     rows = []
     for entry in entries:
         row = _new_ledger_row(entry, prior_by_id.get(entry["id"], []), history_root)
+        row.update((matches or {}).get(entry["id"], {}))
         old = existing_by_id.pop(entry["id"], None)
         if old is not None:
             if old.get("identity") != row["identity"]:
@@ -206,7 +210,7 @@ def _merge_ledger(
             if _has_operator_annotations(old):
                 # Keep human notes while refreshing state generated from prior ledgers.
                 for key, value in old.items():
-                    if key not in {"id", "identity", "presence", "investigationStatus", "priorRecords"}:
+                    if key not in GENERATED_FIELDS:
                         row[key] = value
         rows.append(row)
     rows.extend(existing_by_id.values())
@@ -309,7 +313,7 @@ def _run_is_complete(run_dir: Path, week_start: str) -> bool:
 def _process_snapshot(
     run_dir: Path, raw: bytes, week_start: str, history_root: Path,
     prior_by_id: dict[str, list[dict[str, Any]]], history_manifest: list[dict[str, str]],
-    captured_at: str | None = None,
+    captured_at: str | None = None, match_sources: MatchSources | None = None,
 ) -> dict[str, Any]:
     snapshot_sha = _sha256(raw)
     try:
@@ -347,7 +351,7 @@ def _process_snapshot(
     old_rows = _load_existing_ledger(run_dir / "ledger.json", snapshot_sha)
     merged = _merge_ledger(
         snapshot_sha, week_start, metadata["capturedAt"], entries, prior_by_id, history_root,
-        old_rows, history_manifest,
+        old_rows, history_manifest, match_entries(entries, match_sources),
     )
     _atomic_replace(run_dir / "ledger.json", _json_bytes(merged))
     summary = _summarize(merged)
@@ -397,7 +401,7 @@ def _week_start(value: str | None) -> str:
 def run_weekly(
     *, feedback: Path = DEFAULT_FEEDBACK, runs_root: Path = DEFAULT_RUNS_ROOT,
     history_root: Path = DEFAULT_HISTORY_ROOT, week_start: str | None = None,
-    prior_ledgers: list[Path] | None = None,
+    prior_ledgers: list[Path] | None = None, match_sources: MatchSources | None = None,
 ) -> list[dict[str, Any]]:
     """Capture the inbox and resume every incomplete report for the current week.
 
@@ -407,6 +411,8 @@ def run_weekly(
         history_root: Root used to discover prior ad-feedback ledgers.
         week_start: Local Monday as ``YYYY-MM-DD``; defaults to this week's Monday.
         prior_ledgers: Optional explicit history inputs, mainly for isolated tests.
+        match_sources: Read-only library, STT and original locations for source matching;
+            ``None`` verifies nothing, so every row is ``unresolved``.
     Returns:
         One result for each incomplete saved snapshot and the current inbox snapshot.
     """
@@ -449,7 +455,7 @@ def run_weekly(
                 prior_by_id, history_manifest = _load_history(run_history)
                 results.append(_process_snapshot(
                     run_dir, saved.read_bytes(), week, history_root, prior_by_id,
-                    history_manifest,
+                    history_manifest, match_sources=match_sources,
                 ))
 
         run_dir = week_dir / current_sha
@@ -458,6 +464,7 @@ def run_weekly(
         prior_by_id, history_manifest = _load_history(run_history)
         results.append(_process_snapshot(
             run_dir, raw, week, history_root, prior_by_id, history_manifest,
+            match_sources=match_sources,
         ))
         return results
     finally:
@@ -474,6 +481,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="local root searched for earlier ad-feedback ledgers")
     parser.add_argument("--prior-ledger", type=Path, action="append", default=None,
                         help="explicit prior ledger; may be repeated and disables discovery")
+    parser.add_argument("--library", type=Path, default=None,
+                        help="read-only library database for source matching; defaults to the app's")
+    parser.add_argument("--originals-dir", type=Path, default=None,
+                        help="optional directory of <itemID>.<ext> originals to hash")
     parser.add_argument("--week-start", default=None,
                         help="local Monday YYYY-MM-DD; defaults to this week's Monday")
     args = parser.parse_args(argv)
@@ -481,6 +492,8 @@ def main(argv: list[str] | None = None) -> int:
         results = run_weekly(
             feedback=args.feedback, runs_root=args.runs_root, history_root=args.history_root,
             week_start=args.week_start, prior_ledgers=args.prior_ledger,
+            match_sources=replace(default_sources(), originals=args.originals_dir,
+                                  **({"library": args.library} if args.library else {})),
         )
     except WeeklyReportError as error:
         print(f"ad-feedback.weekly: {error}", file=sys.stderr)

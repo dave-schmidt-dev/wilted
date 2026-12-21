@@ -111,7 +111,7 @@ struct PreparationProtection {
     }
 
     /// Each podcast work ticket must agree with its own durable key and carry a usable generation.
-    mutating func readTickets(_ tickets: [LocalLibrarySchemaV22Models.WorkTicketRecord]) {
+    mutating func readTickets(_ tickets: [LocalLibraryCurrentWorkTicketRecord]) {
         let kind = WorkTicketKind.podcastPreparation.rawValue
         for ticket in tickets where ticket.kind == kind || ticket.id.hasPrefix(kind + "|") {
             let named = ticket.id.hasPrefix(kind + "|") ? String(ticket.id.dropFirst(kind.count + 1)) : nil

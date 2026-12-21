@@ -211,7 +211,7 @@ class CohereModelPipelineTests(unittest.TestCase):
             ),
             (
                 TranscriptionServiceUnavailable("wait budget exhausted"),
-                "speech-service-unavailable",
+                "speech-service-waiting",
                 "The speech service did not recover within 30 minutes",
             ),
         ]

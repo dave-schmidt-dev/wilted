@@ -11,6 +11,13 @@ All notable changes to this project are documented in this file.
 - Each completed transcript correction now keeps a private local record of every suggested change and its outcome, including held and refused suggestions, in `<library>.transcript-corrections/YYYY-MM.jsonl` beside the library so you can review them. Only the six newest months are kept and it is never synced or uploaded.
 
 ### Fixed
+- Codex is no longer offered as an ad finder or transcript corrector: it can't be limited to text only, so Wilted won't send transcripts to it. A saved Codex "Ready" is cleared and its row says why.
+- A failed preparation worker no longer copies its error output into the visible failure message. The private Mac log gets one plain line with the failure kind, request ID, exit status and time taken, and the raw error output stays out of it.
+- Switching Transcription back to On this Mac now restores the local model you used last (Parakeet or Cohere) instead of always choosing Parakeet. If Cohere isn't installed any more, Parakeet is used for now and Cohere is still remembered.
+- The per-feed Cloud card in Settings → Library & Sync is now titled "Per-feed Cloud handoff" and, when not set up, points to Preparing → Transcription for Google Cloud transcription.
+- An Off-peak Larder row now reads "Waiting for off-peak · <where>" with a "Prepare now" button, and a queued row reads "Queued · <where>" with a "Cancel" button, so the button names what it does.
+- The weekly ad-feedback report now records whether each report matches the exact original it was made against (`matchStatus`, `matchEvidence`, recomputed original time) without changing the recorded time.
+- When the local speech service stays down for the whole 30-minute wait, the episode now waits for it instead of failing: it is not counted as a failed attempt, Wilted checks the service every 5 minutes and resumes the episode when it answers. Prepare Again ends cancelled with the Ready audio kept.
 - A local speech-service stall during transcription now waits for the service to recover and retries the same transcription with the same model and settings, showing "Waiting · Speech service not responding" on the Larder row while it waits. If the model fails repeatedly on the episode or the service does not recover within 30 minutes, the row says why in plain words, including after Prepare Again.
 - A successful Google Cloud transcription was thrown away as "Preparation failed: the finished execution is missing timing or counts", because Cloud Run leaves zero counts out of its reply.
 - The Mac installer no longer refuses to install because some unrelated command line mentions `wilted_pipeline`; it now waits only for a Python process actually running the worker.

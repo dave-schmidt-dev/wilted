@@ -6,6 +6,8 @@ public enum LabellerStopReason: Equatable, Sendable {
     case modelUnavailable
     case unusableAnswer
     case commandLineToolUnavailable(provider: AdLabellerProvider)
+    /// The tool cannot be limited to text only, so nothing was sent to it.
+    case toolsNotDisableable(provider: AdLabellerProvider)
     /// The provider kept failing until the owner's wait limit ran out.
     case waitLimit
     /// The day's request cap is reached and midnight is past the wait limit.
@@ -20,6 +22,7 @@ public enum LabellerStopReason: Equatable, Sendable {
         case .modelUnavailable: "model-unavailable"
         case .unusableAnswer: "unusable-answer"
         case .commandLineToolUnavailable: "command-line-tool-unavailable"
+        case .toolsNotDisableable: "tools-not-disableable"
         case .waitLimit: "wait-limit"
         case .dailyCap: "daily-cap"
         case .providerPaused: "provider-paused"
@@ -31,6 +34,8 @@ public enum LabellerStopReason: Equatable, Sendable {
         switch self {
         case .commandLineToolUnavailable(let provider):
             return LabellerCommandLineRefusal(provider: provider).reasonSentence
+        case .toolsNotDisableable(let provider):
+            return LabellerCommandLineRefusal.toolsNotDisableable(provider: provider).reasonSentence
         case .keyRejected: return "Provider key was rejected. Update it in Settings."
         case .modelUnavailable: return "The labelling model is unavailable."
         case .unusableAnswer: return "The labelling model's answer could not be used."
@@ -96,6 +101,7 @@ public enum LabellerRetryPolicy {
         let proposed: Date
         switch input.trigger {
         case .failure(.commandLineToolUnavailable(let provider)): return .stop(.commandLineToolUnavailable(provider: provider))
+        case .failure(.toolsNotDisableable(let provider)): return .stop(.toolsNotDisableable(provider: provider))
         case .failure(.keyRejected): return .stop(.keyRejected)
         case .failure(.modelUnavailable): return .stop(.modelUnavailable)
         case .failure(.unusableAnswer): return .stop(.unusableAnswer)

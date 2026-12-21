@@ -410,6 +410,8 @@ extension WiltedMacModel {
         var notBefore: Date? = nil
         var requestSequence: Int? = nil
         var startupRetry = false
+        /// Parked because the speech service stayed down. Only the speech probe resumes it.
+        var speechWait = false
 
         private enum CodingKeys: String, CodingKey {
             case episodeID, processingPolicy, policySnapshot, admittedAt, notBefore, requestSequence
@@ -597,7 +599,7 @@ extension WiltedMacModel {
             Task { [weak self] in _ = await self?.refreshPossibleDuplicateHolds(from: store) }
         }
         let eligible = deferredAutomaticPreparations.filter { deferred in
-            !deferred.processingPolicy.isOffPeak
+            !deferred.processingPolicy.isOffPeak && !deferred.speechWait
             && !hasDeferredPreparationWithdrawal(deferred.episodeID, sequence: deferred.requestSequence)
             && (deferred.notBefore.map { date >= $0 } ?? true) && WiltedAutomationCoordinator.preparationPlan(
                 processingPolicy: deferred.processingPolicy, at: date

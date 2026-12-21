@@ -2,6 +2,10 @@ import SwiftUI
 import WiltedLibrary
 
 struct WiltedMacCloudSettingsView: View {
+    /// Card title; names the per-feed handoff so it is not confused with Preparing → Transcription.
+    static let cardTitle = "Per-feed Cloud handoff"
+    /// One-line caption under the title.
+    static let cardCaption = "Moves one feed's preparation to a Cloud host."
     let model: WiltedMacModel
     let refreshOnAppear: Bool
     @Environment(\.colorScheme) private var colorScheme
@@ -61,8 +65,13 @@ struct WiltedMacCloudSettingsView: View {
     }
 
     private var settingsCard: some View {
-        WiltedSettingsCard(title: "Podcast preparation") {
+        WiltedSettingsCard(title: Self.cardTitle) {
             VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
+                Text(Self.cardCaption)
+                    .wiltedFont(.utility)
+                    .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("wilted-cloud-preparation-caption")
                 HStack(spacing: WiltedTheme.Spacing.small) {
                     if model.cloudPreparationSettingsIsChecking { WiltedLoadingMotif(size: .compact) }
                     Text(summary.statusLine)

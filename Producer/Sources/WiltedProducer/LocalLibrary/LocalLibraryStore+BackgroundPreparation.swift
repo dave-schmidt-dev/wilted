@@ -109,7 +109,7 @@ extension LocalLibraryStore {
               ticket.state == .pending || ticket.state == .deferred,
               ticket.attemptCount + 1 == expectedAttemptCount,
               ticket.nextEligibleAt.map({ $0.date <= opening }) ?? true,
-              ticket.attemptCount - (ticket.deferralCount ?? 0) < WorkTicket.maximumPreparationWorkerAttempts,
+              ticket.cappedAttemptCount < WorkTicket.maximumPreparationWorkerAttempts,
               ticket.policySnapshot == nil || ticket.policySnapshot == policySnapshot else { return nil }
 
         if let existing = Self.offPeakPolicyObject(ticket.processingPolicy) {

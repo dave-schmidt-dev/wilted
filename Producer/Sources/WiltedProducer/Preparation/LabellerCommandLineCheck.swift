@@ -4,6 +4,8 @@ import Foundation
 public enum LabellerCommandLineStatus: Equatable, Sendable {
     case notFound
     case notSignedIn
+    /// The tool cannot be limited to text only, so Wilted refuses to send it transcripts.
+    case toolsNotDisableable
     case ready
     case failed(String)
 }
@@ -44,6 +46,7 @@ public enum LabellerCommandLineCheck {
 
     /// Checks the status of a command-line provider by sending a tiny test request.
     ///
+    /// For Codex, always returns `.toolsNotDisableable` without sending anything.
     /// If the tool is not found, returns `.notFound`. Otherwise sends a prompt requesting "OK"
     /// with a 60-second limit and maps the outcome to `.ready`, `.notSignedIn`, or `.failed`.
     /// Does not touch any request counter, journal, or episode records.
@@ -52,6 +55,9 @@ public enum LabellerCommandLineCheck {
         executableURL: URL? = nil,
         send: (any LabellerSending)? = nil
     ) async -> LabellerCommandLineStatus {
+        // Refused first: no request, not even the tiny test one, may reach a tool that cannot be
+        // proven text-only.
+        if provider == .codexCLI { return .toolsNotDisableable }
         if let send {
             if let executableURL, !found(provider: provider, executableURL: executableURL) {
                 return .notFound
@@ -72,7 +78,7 @@ public enum LabellerCommandLineCheck {
                     timeLimit: .seconds(60)
                 )
             } catch {
-                return .notFound
+                return error.reason == .toolsNotDisableable ? .toolsNotDisableable : .notFound
             }
             return await runCheck(provider: provider, sender: sender)
         }
@@ -119,11 +125,13 @@ public enum LabellerCommandLineCheck {
                 return .notSignedIn
             case .commandLineToolUnavailable:
                 return .notFound
+            case .toolsNotDisableable:
+                return .toolsNotDisableable
             default:
                 return .failed(failure.reasonSentence)
             }
-        } catch is LabellerCommandLineRefusal {
-            return .notFound
+        } catch let refusal as LabellerCommandLineRefusal {
+            return refusal.reason == .toolsNotDisableable ? .toolsNotDisableable : .notFound
         } catch is CancellationError {
             return .failed("The check was cancelled.")
         } catch {

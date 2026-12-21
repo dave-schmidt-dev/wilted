@@ -238,6 +238,15 @@ public actor PodcastPreparationPipeline {
         self.transcriptCorrectionLocalConfiguration = transcriptCorrectionLocalConfiguration
     }
 
+    /// Whether the speech service answers right now: the worker's one-second probe through the
+    /// same runner a preparation uses. Any failure to ask or to read the answer is "not up".
+    public func probeSpeechService() async -> Bool {
+        guard let request = try? JSONSerialization.data(withJSONObject: ["operation": "speech-probe"]),
+              let reply = try? await runner.run(request: request, onProgress: { _ in }),
+              let object = try? JSONSerialization.jsonObject(with: reply) as? [String: Any] else { return false }
+        return object["ok"] as? Bool == true && object["speech"] as? String == "ok"
+    }
+
     /// The journal key for one episode's preparation history.
     public static func requestID(for episodeID: ItemID) -> String { "podcast-prepare|" + episodeID.rawValue }
 
@@ -366,6 +375,24 @@ public actor PodcastPreparationPipeline {
                let deferStartupInterruption, await deferStartupInterruption(failedAt) {
                 await onJournaled()
                 throw PodcastPreparationError.workerStartupWaiting
+            }
+            if !Task.isCancelled, (error as? PodcastPreparationError)?.isSpeechServiceWaitingFailure == true {
+                // The service stayed down for the whole wait budget. That is not a failure of this
+                // episode: park it with no failed journal row (like a labeller wait), or, for a run
+                // that replaces Ready audio (W-INV-051: never parks), end it cancelled with that
+                // audio kept.
+                if replacesReadyAudio {
+                    await journalTerminal(episodeID: episodeID, requestID: requestID, attempt: attempt,
+                                          error: PodcastPreparationError.cancelled, revisionID: nil)
+                    await onJournaled()
+                    throw PodcastPreparationError.speechServiceWaiting
+                }
+                if let attempt, (try? await store.parkRunningWorkTicketForSpeechService(
+                    subjectID: episodeID.rawValue, requestSequence: attempt.requestSequence,
+                    attemptCount: attempt.attemptCount, at: Timestamp(failedAt))) != nil {
+                    await onJournaled()
+                    throw PodcastPreparationError.speechServiceWaiting
+                }
             }
             let terminalError: any Error = Task.isCancelled ? CancellationError() : error
             await journalTerminal(episodeID: episodeID, requestID: requestID, attempt: attempt, error: terminalError, revisionID: nil,

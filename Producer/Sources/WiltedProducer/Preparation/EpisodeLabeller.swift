@@ -101,6 +101,8 @@ public enum LabellerFailure: Error, Equatable, Sendable {
     case usageLimit
     case unusableAnswer
     case commandLineToolUnavailable(provider: AdLabellerProvider)
+    /// The tool cannot be limited to text only, so nothing was sent to it.
+    case toolsNotDisableable(provider: AdLabellerProvider)
 
     /// A stable short name for journals; carries no associated data.
     public var kind: String {
@@ -112,12 +114,15 @@ public enum LabellerFailure: Error, Equatable, Sendable {
         case .usageLimit: "usage-limit"
         case .unusableAnswer: "unusable-answer"
         case .commandLineToolUnavailable: "command-line-tool-unavailable"
+        case .toolsNotDisableable: "tools-not-disableable"
         }
     }
 
     /// Plain reason sentence for user-facing explanation without code words.
     public var reasonSentence: String {
         switch self {
+        case .toolsNotDisableable(let provider):
+            return LabellerCommandLineRefusal.toolsNotDisableable(provider: provider).reasonSentence
         case .commandLineToolUnavailable(let provider):
             return LabellerCommandLineRefusal(provider: provider).reasonSentence
         case .rateLimited:

@@ -14,7 +14,7 @@ extension WiltedMacSettingsView {
                 // pending Cohere daemon check so an older choice cannot commit later.
                 case .onThisMac:
                     guard model.automationSettings.transcriptionModel.isCloud else { return }
-                    Task { @MainActor in await model.selectTranscriptionModel(.parakeet) }
+                    Task { @MainActor in await model.selectOnThisMac() }
                 case .googleCloud:
                     Task { @MainActor in await model.selectTranscriptionModel(.cloud) }
                 }

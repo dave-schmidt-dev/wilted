@@ -99,10 +99,15 @@ struct LabellerCommandLineCheckTests {
     @Test func checkMappingWithFakeSenderOtherFailures() async {
         // Model unavailable
         let fakeModel = MockSender(error: LabellerFailure.modelUnavailable)
-        let statusModel = await LabellerCommandLineCheck.check(provider: .codexCLI, send: fakeModel)
+        let statusModel = await LabellerCommandLineCheck.check(provider: .claudeCodeCLI, send: fakeModel)
         #expect(statusModel == .failed("The requested model is unavailable."))
-        #expect(fakeModel.lastRequest?.modelID == "gpt-6.1-terra")
         #expect(fakeModel.lastRequest?.reasoningLevel == "low")
+
+        // Codex is refused before any request, even with a sender supplied.
+        let fakeCodex = MockSender(error: LabellerFailure.modelUnavailable)
+        let statusCodex = await LabellerCommandLineCheck.check(provider: .codexCLI, send: fakeCodex)
+        #expect(statusCodex == .toolsNotDisableable)
+        #expect(fakeCodex.sendCount == 0)
 
         // Temporary failure
         let fakeTemp = MockSender(error: LabellerFailure.temporary)

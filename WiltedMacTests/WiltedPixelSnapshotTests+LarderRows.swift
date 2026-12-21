@@ -135,6 +135,24 @@ extension WiltedPixelSnapshotTests {
         XCTAssertEqual(larder.activeStatusLabel(for: queued), "Queued · Google Cloud")
     }
 
+    /// An off-peak deferred row reads "Waiting for off-peak" with a "Prepare now" button, and the
+    /// status line never repeats the button.
+    func testDeferredLarderRowNamesOffPeakWaitAndOffersPrepareNow() throws {
+        let model = WiltedMacModel(
+            arguments: ["--wilted-ui-fixture-ready", "--wilted-ui-fixture-podcasts", "--wilted-ui-fixture-deferred"],
+            stateDirectoryOverride: wiltedTemporaryDirectory("larder-deferred-row"),
+            preferences: WiltedMacTestPreferences.ephemeral())
+        let episode = try XCTUnwrap(model.episodes.first)
+        XCTAssertTrue(model.isDeferredForOffPeak(episode.id))
+        let larder = WiltedMacLarderView(model: model, paneMode: .side)
+        let shown = try WiltedMacHeadless.recognizedText(
+            larder.larderRow(episode, position: 1, count: 1, showsGroupName: false),
+            size: CGSize(width: 760, height: 110)).joined(separator: " ")
+        XCTAssertTrue(shown.contains("Waiting for off-peak"), shown)
+        XCTAssertTrue(shown.contains("Prepare now"), shown)
+        XCTAssertFalse(shown.contains("Queued"), shown)
+    }
+
     /// The player while a book plays: the chapter under the playhead and the previous and next steps.
     func testPlayerChaptersPixelBaselines() throws {
         for appearance in WiltedAppearance.allCases {

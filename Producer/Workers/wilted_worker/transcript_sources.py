@@ -460,7 +460,7 @@ def transcribe_with_daemon(audio_path: Path, model: str = ALIGNED_STT_MODEL, *, 
                 ) from exc
             if isinstance(exc, getattr(transcribe, "TranscriptionServiceUnavailable", ())):
                 raise WorkerError(
-                    "speech-service-unavailable",
+                    "speech-service-waiting",
                     "The speech service did not recover within 30 minutes",
                 ) from exc
             if model != ALIGNED_STT_COHERE_MODEL:

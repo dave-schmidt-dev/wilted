@@ -126,6 +126,26 @@ extension WiltedMacModelTests {
         XCTAssertTrue(model.preparationQueue.isEmpty, "and has left the visible queue")
     }
 
+    /// The queued row's Cancel takes an off-peak queued episode out of the queue and returns it
+    /// to not-prepared, so the row can be prepared again.
+    func testCancellingAQueuedEpisodeRemovesItFromTheQueue() throws {
+        let (_, model, episode) = try automationFixture("cancel-queued")
+        model.setAutomationSettings(WiltedAutomationSettings(
+            refreshPolicy: .manual, downloadPolicy: .manual,
+            processingPolicy: .offPeak(try offPeakWindow()),
+            transcriptPolicy: .alwaysTranscribe, removeAds: false
+        ))
+        model.admitAutomaticPreparation(for: episode, at: try localDate(hour: 12))
+        XCTAssertEqual(model.preparationQueue.entries.map(\.id), [episode.id])
+
+        model.cancelEpisodePreparation(episode)
+
+        XCTAssertTrue(model.preparationQueue.isEmpty, "the queue no longer holds it")
+        XCTAssertFalse(model.isDeferredForOffPeak(episode.id))
+        XCTAssertTrue(model.deferredAutomaticPreparations.isEmpty)
+        XCTAssertFalse(model.episodes.first(where: { $0.id == episode.id })?.preparationState.isRunning == true)
+    }
+
     /// The Mac UI suite reaches Prepare now only through a fixture launch, so
     /// the deferral the fixture seeds has to survive initialisation. It did not:
     /// `installFixture` runs before the stored preferences are read, and a

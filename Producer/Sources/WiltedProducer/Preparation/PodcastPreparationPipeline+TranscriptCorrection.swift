@@ -631,6 +631,7 @@ extension PodcastPreparationPipeline {
         case .usageLimit: "The correction provider usage limit was reached"
         case .unusableAnswer: "The correction provider returned an unusable reply"
         case .commandLineToolUnavailable: "The selected correction tool is unavailable"
+        case .toolsNotDisableable: "The selected correction tool can't be limited to text only"
         }
     }
 

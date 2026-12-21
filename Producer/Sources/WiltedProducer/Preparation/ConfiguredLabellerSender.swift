@@ -41,7 +41,10 @@ public struct ConfiguredLabellerSender: LabellerSending {
         do {
             sender = try factory(provider)
         } catch let refusal as LabellerCommandLineRefusal {
-            throw LabellerFailure.commandLineToolUnavailable(provider: refusal.provider)
+            switch refusal.reason {
+            case .toolsNotDisableable: throw LabellerFailure.toolsNotDisableable(provider: refusal.provider)
+            case .executableNotUsable: throw LabellerFailure.commandLineToolUnavailable(provider: refusal.provider)
+            }
         }
         return try await sender.send(request, onRequestStarted: onRequestStarted, onProgress: onProgress)
     }

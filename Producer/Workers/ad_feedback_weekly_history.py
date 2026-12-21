@@ -13,6 +13,11 @@ IDENTITY_FIELDS = (
     "nearestCut", "engineVersion", "pipelineFingerprint", "createdAt", "deviceID", "source",
     "showTitle", "episodeTitle", "review", "label", "reviewedAt",
 )
+# Row keys regenerated on every run; an annotated row's stale copy never replaces a fresh one.
+GENERATED_FIELDS = frozenset({
+    "id", "identity", "presence", "investigationStatus", "priorRecords",
+    "matchStatus", "matchEvidence", "originalSecondsRecomputed",
+})
 DISPOSITION_RANK = {
     "needs-verification": 0,
     "duplicate-of": 1,

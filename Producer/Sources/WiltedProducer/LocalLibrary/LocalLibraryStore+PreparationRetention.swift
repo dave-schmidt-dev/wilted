@@ -23,7 +23,7 @@ extension LocalLibraryStore {
         let allOutcomes = try context.fetch(FetchDescriptor<LocalLibrarySchemaV10Models.PodcastPreparationOutcomeRecord>())
         let outcomes = allOutcomes.filter { $0.eligibility == current }
         let currentOutcomes = Set(outcomes.map(\.id))
-        let tickets = try context.fetch(FetchDescriptor<LocalLibrarySchemaV22Models.WorkTicketRecord>())
+        let tickets = try context.fetch(FetchDescriptor<LocalLibraryCurrentWorkTicketRecord>())
         var revisionOwners: [String: Set<String>] = [:]
         for row in try context.fetch(FetchDescriptor<LocalLibrarySchemaV3Models.RevisionRecord>()) {
             revisionOwners[row.id, default: []].insert(row.itemID)

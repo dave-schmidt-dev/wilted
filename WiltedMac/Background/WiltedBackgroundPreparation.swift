@@ -184,7 +184,8 @@ extension WiltedMacModel {
                 windowOutcome = .abandoned
                 windowReason = reason?.rawValue
             } else if (error as? PodcastPreparationError)?.isLabellerWaiting == true
-                        || (error as? PodcastPreparationError) == .workerStartupWaiting {
+                        || (error as? PodcastPreparationError) == .workerStartupWaiting
+                        || (error as? PodcastPreparationError) == .speechServiceWaiting {
                 result = .waiting
                 reason = .waitingForRetry
                 windowOutcome = .skipped

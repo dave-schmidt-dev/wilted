@@ -390,6 +390,8 @@ extension WiltedWindowReadiness.Probes {
                 case .ready: return .ready()
                 case .notFound: return .failed("\(provider.displayName) was not found.", fix: fix)
                 case .notSignedIn: return .failed("\(provider.displayName) is not signed in.", fix: fix)
+                case .toolsNotDisableable:
+                    return .failed(LabellerCommandLineRefusal.toolsNotDisableableSentence, fix: fix)
                 case let .failed(reason): return .warning(reason, fix: fix)
                 }
             }
