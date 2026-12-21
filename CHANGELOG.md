@@ -5,6 +5,7 @@ All notable changes to this project are documented in this file.
 ## [Unreleased]
 
 ### Added
+- `make worktree-setup` gives a new worktree a copy-on-write clone of the main checkout's `.build/cloud-server` (pinned cloud wheels, model, sample), so phase 0's cloud legs run there without a fresh download. With none in the main checkout it names `make prepare-cloud-runtime`.
 
 - A read-only `scripts/setup-footprint.py` command measures how much disk space a self-contained Wilted setup needs (app, helper tools and models) so it can be checked on an 8 GB Mac.
 - `scripts/measure-load.py` samples memory, swap, memory pressure and thermal state for a process tree into a JSONL file, read-only, so the 8 GB Mac playback measurement is one command.
@@ -13,6 +14,7 @@ All notable changes to this project are documented in this file.
 - Each completed transcript correction now keeps a private local record of every suggested change and its outcome, including held and refused suggestions, in `<library>.transcript-corrections/YYYY-MM.jsonl` beside the library so you can review them. Only the six newest months are kept and it is never synced or uploaded.
 
 ### Fixed
+- The Mac narrow-layout test failed on some calendar days: its fixture used today's date, and on 2026-12-21 Vision split the one-line readout `1:00 of 30:00` into two boxes that overlap by 2pt, which the test's join refused. The join now accepts a small overlap or gap on the same baseline (with unit tests), and the fixture date is fixed.
 - A failing hosted Mac unit test is reported in seconds again. The test gate now refuses to run hosted Mac tests from a checkout inside ~/Documents, ~/Desktop, ~/Downloads or iCloud Drive, where the test host waited forever for file access while XCTest described the failure.
 - `make validate` no longer fails on its own load: phase 0 runs at most half as many test legs at once as the Mac has cores, a timed-out or interrupted command gets up to 5 seconds to finish its cleanup before it is killed, and test waits that only guard against hangs no longer fail a slow but correct run.
 - A local speech-service stall during transcription now waits for the service to recover and retries the same transcription with the same model and settings, showing "Waiting · Speech service not responding" on the Larder row while it waits. If the model fails repeatedly on the episode or the service does not recover within 30 minutes, the row says why in plain words, including after Prepare Again.
