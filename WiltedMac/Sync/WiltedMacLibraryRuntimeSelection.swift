@@ -141,9 +141,11 @@ enum WiltedMacLibraryTransports {
 #else
             let notebookMode: NotebookCloudWriteMode = .localOnly
 #endif
+            // Held until the account controller seeds the saved owner (see `WiltedMacLibraryAccountSource.seedOwner`),
+            // so the first lookup can never adopt an account the library does not belong to.
             return try CloudKitLibraryTransport(
                 deviceID: deviceID, isLibraryWriter: true, driver: try factory(nil), driverFactory: factory, outbox: outbox,
-                notebookCloudWriteMode: notebookMode
+                awaitingOwnerSeed: true, notebookCloudWriteMode: notebookMode
             )
         } catch {
             return WiltedMacUnavailableLibraryTransport(reason: "iCloud library sync could not start.")

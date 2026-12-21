@@ -37,6 +37,12 @@ public actor CloudKitLibraryTransport: LibraryTransport {
     private var scanCount = 0
     var operationGenerationValue: UInt64 = 0
     var quarantined = false
+    /// A review hold (`initialReviewHold`) outlives the owner seed; a reset clears it.
+    private var reviewHeld: Bool
+    /// Set until `seedKnownOwner(_:)`: nothing is looked up, sent or deleted, and account changes wait
+    /// in `heldAccountChanges`, so no account can be adopted before the saved owner is known.
+    private var awaitingOwnerSeed: Bool
+    private var heldAccountChanges: [(CloudKitAccountChangeType, CloudKitAccountIdentity)] = []
     var knownOwnerToken: String?
     var observedOwnerToken: String?
     /// Moves whenever the current account may have changed (an engine account event, an account
@@ -93,6 +99,7 @@ public actor CloudKitLibraryTransport: LibraryTransport {
     public init(deviceID: String, isLibraryWriter: Bool, driver: any CloudKitEngineDriver,
                 driverFactory: @escaping CloudKitEngineDriverFactory, outbox: CloudKitLibraryOutbox,
                 state: LibraryChangeToken? = nil, knownOwnerToken: String? = nil, initialReviewHold: Bool = false,
+                awaitingOwnerSeed: Bool = false,
                 mapper: LibraryRecordMapper = LibraryRecordMapper(),
                 mediaWatchdogInterval: TimeInterval = 300,
                 counters: CloudKitOperationCounters? = nil,
@@ -123,7 +130,9 @@ public actor CloudKitLibraryTransport: LibraryTransport {
         self.outbox = outbox
         self.mapper = mapper
         self.knownOwnerToken = knownOwnerToken
-        self.quarantined = initialReviewHold
+        self.quarantined = initialReviewHold || awaitingOwnerSeed
+        self.reviewHeld = initialReviewHold
+        self.awaitingOwnerSeed = awaitingOwnerSeed
         self.freshNilDriver = state == nil
         self.enginePosition = try Self.stateData(state)
         self.committedFetchToken = state
@@ -282,12 +291,26 @@ public actor CloudKitLibraryTransport: LibraryTransport {
         committedSentToken = token
     }
 
-    /// Re-enables operations once the owner has reviewed an account change.
-    public func resetAfterAccountChange() async {
+    /// Ends the hold of `awaitingOwnerSeed` once the saved owner is known: `token` is the owner the
+    /// first account must match, or nil when none is saved (the first account seen is adopted). Account
+    /// changes that arrived meanwhile are resolved against it, in order. Later calls do nothing.
+    public func seedKnownOwner(_ token: String?) async {
+        guard awaitingOwnerSeed else { return }
+        awaitingOwnerSeed = false
+        knownOwnerToken = token
+        quarantined = reviewHeld
+        let held = heldAccountChanges
+        heldAccountChanges = []
+        for (changeType, identity) in held { await handleAccountChange(changeType, identity) }
+    }
+
+    /// Re-enables operations once the owner has reviewed an account change. `knownOwner` is the owner
+    /// the controller has just persisted, or nil when the next account seen becomes the owner.
+    public func resetAfterAccountChange(knownOwner: String? = nil) async {
         operationGenerationValue &+= 1
         invalidateOwnerLookup()
         finish(.failure(LibraryTransportError.superseded))
-        knownOwnerToken = nil
+        knownOwnerToken = knownOwner
         observedOwnerToken = nil
         needsFetchRebuild = true
         freshNilDriver = false
@@ -301,7 +324,8 @@ public actor CloudKitLibraryTransport: LibraryTransport {
         cachedOffers = []
         atomicHeadlinePublishRefused = false
         await driver.resetZoneBootstrap()
-        quarantined = false
+        reviewHeld = false
+        quarantined = awaitingOwnerSeed
     }
 
     // MARK: Device records
@@ -525,7 +549,10 @@ public actor CloudKitLibraryTransport: LibraryTransport {
     private func handle(_ event: CloudKitEngineEvent, epoch: Int) async {
         if case let .accountChanged(changeType, identity) = event {
             invalidateOwnerLookup()
-            if epoch == mainEpoch { await handleAccountChange(changeType, identity) }
+            if epoch == mainEpoch {
+                if awaitingOwnerSeed { heldAccountChanges.append((changeType, identity)) }
+                else { await handleAccountChange(changeType, identity) }
+            }
             return
         }
         if epoch == mainEpoch, !quarantined,

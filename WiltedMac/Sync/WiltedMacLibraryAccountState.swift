@@ -69,8 +69,14 @@ enum WiltedMacLibraryAccountProbeResult: Equatable, Sendable {
 /// Where account signals come from and how a reviewed transport is re-enabled.
 struct WiltedMacLibraryAccountSource: Sendable {
     var signals: AsyncStream<CloudKitAccountChangeSignal>
-    /// Clears the raw transport's own quarantine after review.
-    var resetTransport: @Sendable () async -> Void
+    /// Clears the raw transport's own quarantine after review. The argument is the owner the
+    /// controller just persisted (nil: the next account seen becomes the owner), so transport and
+    /// controller never enforce different owners.
+    var resetTransport: @Sendable (_ owner: String?) async -> Void
+    /// Hands a transport that starts held (`awaitingOwnerSeed`) the saved owner, once the binding is
+    /// loaded: nothing is looked up, written or deleted before this runs, and no account is adopted
+    /// that the saved owner does not match. Not called when the binding cannot be read.
+    var seedOwner: @Sendable (_ owner: String?) async -> Void = { _ in }
     /// Account log lines. Never given an account token or identifier.
     var log: @Sendable (String) -> Void = { message in
         libraryAccountLog.notice("\(message, privacy: .public)")
@@ -90,8 +96,9 @@ struct WiltedMacLibraryAccountSource: Sendable {
     ) -> Self? {
         guard let cloudKit = raw as? CloudKitLibraryTransport else { return nil }
         return Self(
-            signals: cloudKit.accountChanges, resetTransport: { await cloudKit.resetAfterAccountChange() },
-            probe: probe)
+            signals: cloudKit.accountChanges,
+            resetTransport: { await cloudKit.resetAfterAccountChange(knownOwner: $0) },
+            seedOwner: { await cloudKit.seedKnownOwner($0) }, probe: probe)
     }
 }
 
@@ -101,7 +108,8 @@ final class WiltedMacLibraryAccountFixture: @unchecked Sendable {
     let signals: AsyncStream<CloudKitAccountChangeSignal>
     private let continuation: AsyncStream<CloudKitAccountChangeSignal>.Continuation
     private let lock = NSLock()
-    private var resetsValue = 0
+    private var resetOwnersValue: [String?] = []
+    private var seedsValue: [String?] = []
     private var linesValue: [String] = []
     private var probeValue: WiltedMacLibraryAccountProbeResult?
     private var probesValue = 0
@@ -111,7 +119,11 @@ final class WiltedMacLibraryAccountFixture: @unchecked Sendable {
 
     init() { (signals, continuation) = AsyncStream<CloudKitAccountChangeSignal>.makeStream() }
 
-    var resets: Int { lock.withLock { resetsValue } }
+    var resets: Int { lock.withLock { resetOwnersValue.count } }
+    /// The owner each transport reset was given, in order.
+    var resetOwners: [String?] { lock.withLock { resetOwnersValue } }
+    /// The owner each transport seed was given, in order.
+    var seeds: [String?] { lock.withLock { seedsValue } }
     var loggedLines: [String] { lock.withLock { linesValue } }
     var probes: Int { lock.withLock { probesValue } }
 
@@ -133,7 +145,8 @@ final class WiltedMacLibraryAccountFixture: @unchecked Sendable {
         }
         return WiltedMacLibraryAccountSource(
             signals: signals,
-            resetTransport: { [self] in lock.withLock { resetsValue += 1 } },
+            resetTransport: { [self] owner in lock.withLock { resetOwnersValue.append(owner) } },
+            seedOwner: { [self] owner in lock.withLock { seedsValue.append(owner) } },
             log: { [self] line in lock.withLock { linesValue.append(line) } },
             probe: answers ? probe : nil,
             probeDelay: probeDelay, probeAttempts: probeAttempts, probeMaxDelay: probeDelay)
@@ -305,6 +318,8 @@ final class WiltedMacLibraryAccountController {
     private func hydrate() async {
         do {
             binding = try await persistence.load()
+            // A transport that starts held is released only for a readable binding.
+            await source.seedOwner(binding?.state == .approved ? nil : binding?.ownerToken)
             hydrated = true
             switch binding?.state {
             case .reviewRequired?, .quarantined?: setStatus(.reviewRequired(binding?.reason ?? .ownerMismatch))
@@ -321,7 +336,15 @@ final class WiltedMacLibraryAccountController {
         guard hydrated else { return }
         switch signal {
         case let .quarantineRequired(type):
-            await quarantine(reason: Self.reason(for: type), candidate: nil)
+            // The signal names no account; a mismatching sign-in's account is the candidate the
+            // owner can approve, so ask directly.
+            var candidate: String?
+            if type == .signIn, case let .signedIn(token)? = await source.probe?(),
+               LocalLibraryAccountBinding.isHashedToken(token), token != binding?.ownerToken {
+                candidate = token
+                sessionAdoptedToken = token
+            }
+            await quarantine(reason: Self.reason(for: type), candidate: candidate)
         case let .ownershipAdopted(token):
             guard LocalLibraryAccountBinding.isHashedToken(token) else {
                 source.log("Library account identity was not hashed; quarantined")
@@ -332,7 +355,11 @@ final class WiltedMacLibraryAccountController {
             sessionAdoptedToken = token
             await adopt(token)
         case .ownershipConfirmed:
-            if let token = sessionAdoptedToken { await adopt(token) }
+            // A transport seeded with the saved owner confirms it before any adoption signal.
+            if let token = sessionAdoptedToken ?? binding?.ownerToken {
+                sessionAdoptedToken = token
+                await adopt(token)
+            }
         }
     }
 
@@ -386,7 +413,7 @@ final class WiltedMacLibraryAccountController {
         }
         source.log("Library account: review approved; waiting for the next account")
         guard await persist(try? LocalLibraryAccountBinding(state: .approved)) else { return false }
-        if wasQuarantined { await source.resetTransport() }
+        if wasQuarantined { await source.resetTransport(nil) }
         return true
     }
 
@@ -404,7 +431,7 @@ final class WiltedMacLibraryAccountController {
     /// Opens only for a persisted owner, after the transport and publisher are reset for it.
     private func open(resetTransport: Bool) async {
         guard !stopped, binding?.state == .bound else { return }
-        if resetTransport { await source.resetTransport() }
+        if resetTransport { await source.resetTransport(binding?.ownerToken) }
         await willOpen?()
         guard !stopped, binding?.state == .bound else { return }
         gate.reopen()
