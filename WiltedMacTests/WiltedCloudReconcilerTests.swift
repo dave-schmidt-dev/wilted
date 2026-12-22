@@ -119,6 +119,25 @@ final class WiltedCloudReconcilerTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(episode.cloudExecutionSeconds), 60, accuracy: 0.001)
     }
 
+    /// Live run 2026-12-21: the cancel command took over 15 s, was cut off, and the job stayed unsettled.
+    func testACancelThatTakesTwentySecondsIsWaitedForAndSettled() async throws {
+        let directory = wiltedTemporaryDirectory("reconcile-slow-cancel")
+        _ = try await reserve(directory, requestID: requestID)
+        let describe = execution(running: true, start: base.addingTimeInterval(10))
+        let moment = base.addingTimeInterval(70)
+        let outcome = await WiltedCloudReconciler(
+            directory: directory, configURL: try writeConfig(directory),
+            runner: { arguments, timeout in
+                if arguments.starts(with: ["run", "jobs", "executions", "describe"]) { return .ok(describe) }
+                if arguments.starts(with: ["run", "jobs", "executions", "cancel"]), timeout < 20 { return .timedOut }
+                return .ok()
+            },
+            reservedBefore: base.addingTimeInterval(50), now: { moment }).reconcile()
+        XCTAssertEqual(outcome.cancelled, 1)
+        XCTAssertEqual(outcome.settled, 1)
+        XCTAssertEqual(outcome.deferred, 0)
+    }
+
     func testARunningExecutionReportingCompletedFalseIsStillCancelled() async throws {
         let directory = wiltedTemporaryDirectory("reconcile-running-false")
         _ = try await reserve(directory, requestID: requestID)

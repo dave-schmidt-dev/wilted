@@ -16,6 +16,8 @@ import WiltedProducer
 /// Nothing here logs a configuration value, an account or a token.
 struct WiltedCloudReconciler: Sendable {
     static let callTimeout: TimeInterval = 15
+    /// `executions cancel` returns only once the execution has stopped, which took over 15 s live.
+    static let cancelTimeout: TimeInterval = 60
     static let passTimeout: TimeInterval = 120
     /// After this long an unnamed job is past the longest possible run (3 h task timeout plus margin).
     static let unnamedJobExpiry: TimeInterval = TimeInterval(WiltedCloudPricing.taskTimeoutCapSeconds) + 3_600
@@ -113,11 +115,12 @@ struct WiltedCloudReconciler: Sendable {
                 outcome.deferred += 1
                 continue
             }
-            let call: ([String]) async -> WiltedGcloudResponse = { arguments in
+            let bounded: ([String], TimeInterval) async -> WiltedGcloudResponse = { arguments, limit in
                 let remaining = deadline.timeIntervalSince(now())
                 guard remaining > 0 else { return .timedOut }
-                return await runner(arguments, min(Self.callTimeout, remaining))
+                return await runner(arguments, min(limit, remaining))
             }
+            let call: ([String]) async -> WiltedGcloudResponse = { await bounded($0, Self.callTimeout) }
             let described = await call([
                 "run", "jobs", "executions", "describe", name, "--region", config.region,
                 "--project", config.project, "--format=json",
@@ -152,10 +155,10 @@ struct WiltedCloudReconciler: Sendable {
                 continue
             }
             if !execution.isFinished {
-                let cancelResponse = await call([
+                let cancelResponse = await bounded([
                     "run", "jobs", "executions", "cancel", name, "--region", config.region,
                     "--project", config.project, "--quiet",
-                ])
+                ], Self.cancelTimeout)
                 if case .finished(0, _, _) = cancelResponse {
                     outcome.cancelled += 1
                     status("Cancelled a Cloud job that was still running")
