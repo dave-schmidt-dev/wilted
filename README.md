@@ -114,7 +114,7 @@ a Codex worktree) before its gates. The runtime lock and the release wrappers
 resolve the `speech-stack` and `apple_developer` projects beside the checkout, so
 the target links each one beside the worktree to the main checkout's sibling,
 syncs `Producer/Runtime/.venv` from `uv.lock`, and fails unless the speech
-stack's GPU lock resolves to the shared `~/Documents/Projects/speech-stack/.state`.
+stack's GPU lock resolves to the shared `~/Developer/Projects/speech-stack/.state`.
 It is idempotent and never replaces an existing entry that resolves elsewhere.
 
 ## Test tiers
@@ -225,7 +225,7 @@ Wilted waits up to four minutes for correction after the audio worker finishes. 
 
 ## Python preparation runtime
 
-`Producer/Runtime` owns the Python package used by podcast preparation together with its `pyproject.toml` and locked dependency graph. From the project root, `uv sync --project Producer/Runtime --locked` generates the ignored `Producer/Runtime/.venv`; a virtual environment is never copied or committed. The lock deliberately retains an editable dependency on the shared speech stack at `~/Documents/Projects/speech-stack`, which is an explicit host prerequisite: its source location keeps the canonical cross-process GPU lock shared. A linked worktree uses `make worktree-setup` instead, which links that sibling beside it before syncing. `WILTED_PIPELINE_PYTHON`, `WILTED_PIPELINE_WORKER`, and `WILTED_PIPELINE_PYTHONPATH` remain available for test and recovery overrides.
+`Producer/Runtime` owns the Python package used by podcast preparation together with its `pyproject.toml` and locked dependency graph. From the project root, `uv sync --project Producer/Runtime --locked` generates the ignored `Producer/Runtime/.venv`; a virtual environment is never copied or committed. The lock deliberately retains an editable dependency on the shared speech stack at `~/Developer/Projects/speech-stack`, which is an explicit host prerequisite: its source location keeps the canonical cross-process GPU lock shared. A linked worktree uses `make worktree-setup` instead, which links that sibling beside it before syncing. `WILTED_PIPELINE_PYTHON`, `WILTED_PIPELINE_WORKER`, and `WILTED_PIPELINE_PYTHONPATH` remain available for test and recovery overrides.
 
 Explicitly excluded from the active Mac milestone: automatic classification, radio mode, email, social drafting, and full TUI/CLI parity. Feed management is the exception: see [Feed commands](#feed-commands).
 
@@ -424,7 +424,7 @@ Online ad finding starts off. In Mac Settings > Ads & Providers, turn it on unde
 - Every push or install of a new build raises the version (owner rule, 2026-11-22). Bump the patch number (`MARKETING_VERSION` in `project.yml`, for example 0.7.1 to 0.7.2) and the build number (`CURRENT_PROJECT_VERSION`) together. Update every version expectation, such as `tests/test_wilted_release_bridge.py`, without loosening it, and move `[Unreleased]` changes into a dated section for the new version in `CHANGELOG.md`. The Mac, iPhone and Watch targets read both numbers from `project.yml`.
 - A reported ad-labelling failure becomes a corpus case before it becomes a fix. The corpus stores labels and pointers, never episode audio or transcript text.
 - UX changes are designed and reviewed in the native app itself. Do not build HTML prototypes or mockups as a gate before native work.
-- Keep all Wilted-owned project files self-contained under this directory. The preparation runtime may use only its documented shared `~/Documents/Projects/speech-stack` prerequisite. The reference-only archive is not an active dependency.
+- Keep all Wilted-owned project files self-contained under this directory. The preparation runtime may use only its documented shared `~/Developer/Projects/speech-stack` prerequisite. The reference-only archive is not an active dependency.
 - Secrets belong in BWS and never in committed files.
 - UI code does not write producer state directly. Shared domain contracts own identity, transfer, and playback reconciliation.
 - Native UI follows the canonical Zero Delta structure with Wilted's restrained lettuce identity. Use literal navigation labels and reserve semantic colors for state.

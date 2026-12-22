@@ -62,7 +62,7 @@ DEFAULT_AD_CORPUS_INPUTS = (
 # variable with the same fallback when it spawns the worker, in
 # `PodcastPreparationPipeline.Configuration.resolved`; a replay that resolved
 # it differently would be measuring a detector the app does not run.
-DEFAULT_RUNTIME_SOURCES = Path.home() / "Documents" / "Projects" / "wilted" / "Producer" / "Runtime" / "src"
+DEFAULT_RUNTIME_SOURCES = Path.home() / "Developer" / "Projects" / "wilted" / "Producer" / "Runtime" / "src"
 
 # A cut boundary lands on a transcript segment edge, and the labelled truth was
 # read off those same edges, so a second of slack absorbs rounding without
