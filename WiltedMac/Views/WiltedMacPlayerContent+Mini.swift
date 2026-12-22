@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import WiltedDomain
 
@@ -17,6 +18,10 @@ extension WiltedMacPlayerContent {
         miniNowPlaying
         #endif
     }
+
+    /// Play/Pause takes focus on its own so Space works at once. A ring nobody asked for reads as a
+    /// stray box, so it is drawn only for people who move through controls with the keyboard.
+    var hidesTransportFocusRing: Bool { !NSApplication.shared.isFullKeyboardAccessEnabled }
 
     private var miniNowPlaying: some View {
         HStack(spacing: WiltedTheme.Spacing.medium) {
@@ -67,6 +72,7 @@ extension WiltedMacPlayerContent {
             }
             .focusable()
             .focused($primaryTransportFocused)
+            .focusEffectDisabled(hidesTransportFocusRing)
             .onKeyPress(.space) {
                 model.togglePlayback()
                 return .handled

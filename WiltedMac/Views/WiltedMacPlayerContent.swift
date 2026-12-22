@@ -191,6 +191,7 @@ struct WiltedMacPlayerContent: View {
                 .disabled(!model.hasCurrentPlayback)
                 .focusable()
                 .focused($primaryTransportFocused)
+                .focusEffectDisabled(hidesTransportFocusRing)
                 .onKeyPress(.space) {
                     guard model.hasCurrentPlayback else { return .ignored }
                     model.togglePlayback()

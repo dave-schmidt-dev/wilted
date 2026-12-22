@@ -16,6 +16,7 @@ All notable changes to this project are documented in this file.
 - Each completed transcript correction now keeps a private local record of every suggested change and its outcome, including held and refused suggestions, in `<library>.transcript-corrections/YYYY-MM.jsonl` beside the library so you can review them. Only the six newest months are kept and it is never synced or uploaded.
 
 ### Fixed
+- The Mac player no longer draws a box around Play/Pause when it opens. Space still plays and pauses, and the focus ring still shows when Keyboard navigation is on in macOS Settings.
 - Refreshing feeds no longer keeps a processor core busy for minutes. Cleaning up show notes that hold long web addresses rescanned each address once per character, which took over a minute for one feed alone; the notes read the same as before.
 - When Wilted reopens after quitting during a Google Cloud job, it now waits long enough for Google to confirm the cancellation, so the job's real cost is recorded right away instead of its worst-case cost.
 - When a feed fails during an automatic refresh, the message now names it, for example "Fark.com RSS could not be read (the site refused access)", instead of saying the whole refresh could not finish.
