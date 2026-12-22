@@ -16,6 +16,7 @@ All notable changes to this project are documented in this file.
 - Each completed transcript correction now keeps a private local record of every suggested change and its outcome, including held and refused suggestions, in `<library>.transcript-corrections/YYYY-MM.jsonl` beside the library so you can review them. Only the six newest months are kept and it is never synced or uploaded.
 
 ### Fixed
+- Refreshing feeds no longer keeps a processor core busy for minutes. Cleaning up show notes that hold long web addresses rescanned each address once per character, which took over a minute for one feed alone; the notes read the same as before.
 - When Wilted reopens after quitting during a Google Cloud job, it now waits long enough for Google to confirm the cancellation, so the job's real cost is recorded right away instead of its worst-case cost.
 - When a feed fails during an automatic refresh, the message now names it, for example "Fark.com RSS could not be read (the site refused access)", instead of saying the whole refresh could not finish.
 - An automatic feed refresh now reads the library once at the end instead of once for every followed feed, so Wilted no longer keeps a processor core busy for minutes after launch.

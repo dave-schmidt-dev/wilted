@@ -21,6 +21,9 @@ private enum HTMLPlainTextRegex {
     static let blockOpen = compile(#"<\s*(p|div|h[1-6]|tr|blockquote|pre|table)\b[^>]*>"#)
     static let anyTag = compile(#"<[^>]+>"#)
     static let duplicateLinkText = compile(#"(\S+) \(\s*(https?://)?(www\.)?\1/?\s*\)"#)
+    /// A " (" with, in group 1, everything a repeated address after it could occupy: optional
+    /// spaces, one unbroken run (group 2), optional spaces and a closing parenthesis.
+    static let parenthesizedRun = compile(#" \((?=(\s*(\S+)\s*\)?))"#)
     // ICU spells a code point `\x{...}`; Swift's `\u{...}` is not a regex
     // escape and an invalid pattern silently replaces nothing.
     static let inlineWhitespace = compile(#"[ \t\x{00A0}]+"#, options: [])
@@ -79,7 +82,7 @@ func plainText(fromHTML html: String) -> String {
 
     // "text (url)" where the text already is the address reads twice; keep one.
     if text.contains(" (") {
-        text = HTMLPlainTextRegex.duplicateLinkText.replacingMatches(in: text, with: "$1")
+        text = removingDuplicateLinkText(text)
     }
 
     let lines = text.components(separatedBy: "\n").map { line in
@@ -99,6 +102,34 @@ func plainText(fromHTML html: String) -> String {
         collapsed.append(line)
     }
     return collapsed.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+/// Turns "address (address)" into "address", where the repeat may add a scheme, "www." or a slash.
+///
+/// `duplicateLinkText` run over a whole text rescans each unbroken run once per character, and show
+/// notes full of long tracking addresses made that minutes of CPU for one feed. The repeated text
+/// is part of the one word before " (" and no longer than the run inside the parentheses, so the
+/// pattern is only tried from inside that word.
+private func removingDuplicateLinkText(_ text: String) -> String {
+    let source = text as NSString
+    var result = ""
+    var copied = 0
+    let whole = NSRange(location: 0, length: source.length)
+    for opening in HTMLPlainTextRegex.parenthesizedRun.matches(in: text, range: whole) {
+        let earliest = max(copied, opening.range.location - opening.range(at: 2).length)
+        var start = opening.range.location
+        while start > earliest, ![0x20, 0x0A, 0x09].contains(source.character(at: start - 1)) { start -= 1 }
+        let end = NSMaxRange(opening.range(at: 1))
+        guard let match = (start..<opening.range.location).lazy.compactMap({
+            HTMLPlainTextRegex.duplicateLinkText.firstMatch(
+                in: text, options: .anchored, range: NSRange(location: $0, length: end - $0)
+            )
+        }).first else { continue }
+        result += source.substring(with: NSRange(location: copied, length: match.range.location - copied))
+        result += source.substring(with: match.range(at: 1))
+        copied = NSMaxRange(match.range)
+    }
+    return copied == 0 ? text : result + source.substring(from: copied)
 }
 
 private let namedHTMLEntities: [String: String] = [
