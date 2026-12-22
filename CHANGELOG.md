@@ -5,6 +5,7 @@ All notable changes to this project are documented in this file.
 ## [Unreleased]
 
 ### Added
+- Shrink the Mac window's height and it becomes a mini player: artwork, title, show, time, and back, play and forward buttons above the headline ticker. Make it taller to return to where you were.
 - `scripts/wilted-ctl` lists, follows, unfollows, renames, replaces and refreshes feeds in the running Mac app from the command line, and turns Headlines only on or off. Unfollowing or replacing a feed needs `--yes`.
 - `make worktree-setup` gives a new worktree a copy-on-write clone of the main checkout's `.build/cloud-server` (pinned cloud wheels, model, sample), so phase 0's cloud legs run there without a fresh download. With none in the main checkout it names `make prepare-cloud-runtime`.
 
@@ -15,7 +16,6 @@ All notable changes to this project are documented in this file.
 - Each completed transcript correction now keeps a private local record of every suggested change and its outcome, including held and refused suggestions, in `<library>.transcript-corrections/YYYY-MM.jsonl` beside the library so you can review them. Only the six newest months are kept and it is never synced or uploaded.
 
 ### Fixed
-- The Mac window can no longer be shrunk until only the headline ticker shows. It now keeps room for the list and the player.
 - When Wilted reopens after quitting during a Google Cloud job, it now waits long enough for Google to confirm the cancellation, so the job's real cost is recorded right away instead of its worst-case cost.
 - When a feed fails during an automatic refresh, the message now names it, for example "Fark.com RSS could not be read (the site refused access)", instead of saying the whole refresh could not finish.
 - An automatic feed refresh now reads the library once at the end instead of once for every followed feed, so Wilted no longer keeps a processor core busy for minutes after launch.

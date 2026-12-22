@@ -27,13 +27,15 @@ enum WiltedMacPlayerSection: String, Hashable, CaseIterable {
 enum WiltedMacPlayerLayout: Equatable {
     case rail
     case fullWindow
+    /// One row, for a window too short for a destination.
+    case mini
 
     /// Larder owns the outer destination scroll view. The inline transcript
     /// needs its own viewport so it can reveal an off-screen active cue.
     var synchronizedTranscriptViewportHeight: CGFloat? {
         switch self {
         case .rail: 280
-        case .fullWindow: nil
+        case .fullWindow, .mini: nil
         }
     }
 }
@@ -78,6 +80,24 @@ struct WiltedMacCompactPlayer: View {
 
     @Environment(\.colorScheme) private var colorScheme
 
+}
+
+/// All a short window shows above the headline ticker: what is playing and its transport.
+struct WiltedMacMiniPlayer: View {
+    @Bindable var model: WiltedMacModel
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        WiltedMacPlayerContent(
+            model: model, presentation: .constant(nil), layout: .mini, focusRequest: nil, onCollapse: { _ in }
+        )
+        .padding(.horizontal, WiltedTheme.Spacing.medium)
+        .padding(.vertical, WiltedTheme.Spacing.small)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(WiltedTheme.color(.card, scheme: colorScheme))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("wilted-mini-player")
+    }
 }
 
 /// A presentation layer over the selected work destination, not a destination

@@ -71,8 +71,18 @@ struct WiltedMacShellLayout: Equatable {
         railWidth + WiltedTheme.scaled(WiltedMacLarderLayout.listMinimumWidth, scale: scale) + slack
     }
 
-    /// The shortest window: a few rows above the player bar. The headline ticker sits below it.
-    static let windowMinimumHeight: CGFloat = 480
+    /// Below this height no destination fits above the player, so the window becomes the mini player.
+    static let miniPlayerHeight: CGFloat = 320
+
+    /// The shortest window: the mini player's one row. The headline ticker sits below it.
+    static func windowMinimumHeight(scale: WiltedTheme.TextScale = .standard) -> CGFloat {
+        WiltedTheme.scaled(64, scale: scale)
+    }
+
+    /// Zero is a window that has not been measured yet, never a short one.
+    static func showsMiniPlayer(windowHeight: CGFloat) -> Bool {
+        windowHeight > 0 && windowHeight < miniPlayerHeight
+    }
 
     private static func sideContentWidth(scale: WiltedTheme.TextScale) -> CGFloat {
         WiltedTheme.scaled(WiltedMacLarderLayout.listMinimumWidth, scale: scale)

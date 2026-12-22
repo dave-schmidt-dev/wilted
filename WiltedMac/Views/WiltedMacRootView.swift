@@ -27,6 +27,7 @@ struct WiltedMacRootView: View {
     @State private var playerPresentation: WiltedMacPlayerSection?
     @State private var playerFocusRequest: WiltedMacPlayerSection?
     @State private var windowWidth: CGFloat = 0
+    @State private var windowHeight: CGFloat = 0
     @State private var paneState = WiltedMacPaneState()
     @State private var headlineToastState = WiltedMacHeadlineToastState()
     @State private var isHoveringHeadlineToast = false
@@ -40,6 +41,7 @@ struct WiltedMacRootView: View {
             for: model.selectedNavigation, windowWidth: windowWidth,
             scale: model.textScale, sidebarVisible: model.isSidebarVisible)
     }
+    private var showsMiniPlayer: Bool { WiltedMacShellLayout.showsMiniPlayer(windowHeight: windowHeight) }
     /// All destinations share the same placement at the same window width.
     private var showsBottomBar: Bool {
         playerPresentation == nil && shell.pane == .bottom
@@ -85,10 +87,13 @@ struct WiltedMacRootView: View {
                 splitView
                     .onChange(of: proxy.size.width, initial: true) { _, width in windowWidth = width }
             }
-            headlineToast
+            // The mini player reads out a spoken headline itself, and has no room for the card.
+            if !showsMiniPlayer { headlineToast }
         }
+        // The whole height, so a toast appearing cannot itself switch the window to the mini player.
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { windowHeight = $0 }
         .frame(minWidth: WiltedMacShellLayout.windowMinimumWidth(scale: model.textScale),
-               minHeight: WiltedMacShellLayout.windowMinimumHeight)
+               minHeight: WiltedMacShellLayout.windowMinimumHeight(scale: model.textScale))
         .task(id: model.subscriptions.map(\.id)) {
             // Feeds used to start this load on its first visit. The window's
             // board now loads with the ready window, in the background, so the
@@ -334,6 +339,12 @@ struct WiltedMacRootView: View {
             Divider()
             detail
         }
+        // Kept mounted, so growing the window returns to the same place.
+        .opacity(showsMiniPlayer ? 0 : 1)
+        .allowsHitTesting(!showsMiniPlayer)
+        .accessibilityHidden(showsMiniPlayer)
+        .disabled(showsMiniPlayer)
+        .overlay { if showsMiniPlayer { WiltedMacMiniPlayer(model: model) } }
         .tint(WiltedTheme.color(.wiltedLeaf, scheme: colorScheme))
         .toolbar { wordmark; sidebarToggle; addButton }
         .sheet(isPresented: $model.isPresentingAddSheet) {

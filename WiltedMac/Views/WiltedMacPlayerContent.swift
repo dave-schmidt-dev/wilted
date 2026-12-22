@@ -11,7 +11,7 @@ struct WiltedMacPlayerContent: View {
     private let focusRequest: WiltedMacPlayerSection?
     let onCollapse: (WiltedMacPlayerSection) -> Void
     private let onSelect: (WiltedMacPlayerSection) -> Void
-    @FocusState private var primaryTransportFocused: Bool
+    @FocusState var primaryTransportFocused: Bool
     @FocusState private var keyboardFocus: WiltedMacPlayerSection?
     @AccessibilityFocusState private var accessibilityFocus: WiltedMacPlayerSection?
 
@@ -106,7 +106,9 @@ struct WiltedMacPlayerContent: View {
                         .accessibilityIdentifier("wilted-player-collapse")
                 }
             }
-            if model.hasCurrentPlayback {
+            if layout == .mini {
+                miniRow
+            } else if model.hasCurrentPlayback {
                 #if canImport(WiltedProducer)
                 if let bulletin = model.speakingBulletin, bulletin.kind == .alert {
                     WiltedMacBulletinBanner(
@@ -296,7 +298,7 @@ struct WiltedMacPlayerContent: View {
         .task(id: model.hasCurrentPlayback) {
             guard model.hasCurrentPlayback else { return }
             await Task.yield()
-            if layout == .rail, presentation == nil, keyboardFocus == nil {
+            if layout != .fullWindow, presentation == nil, keyboardFocus == nil {
                 primaryTransportFocused = true
             }
             await model.subscribeToPlaybackReadout()
@@ -326,7 +328,7 @@ struct WiltedMacPlayerContent: View {
         .accessibilityIdentifier("wilted-player-scrubber")
     }
 
-    private var progressReadout: some View {
+    var progressReadout: some View {
         Text(model.playbackProgressLabel)
             .wiltedFont(.utility)
             .lineLimit(1)
