@@ -37,6 +37,8 @@ prepare_integration_root() {
   mkdir -p "$integration_root/Producer/Runtime"
   cp -R "$repo_root/Producer/Runtime/src" "$integration_root/Producer/Runtime/"
   cp "$repo_root/scripts/stage-worker-sources.sh" "$integration_root/scripts/stage-worker-sources.sh"
+  # WiltedMacControlEndToEndTests runs the shipped client, so it has to be staged beside the sources.
+  cp "$repo_root/scripts/wilted-ctl" "$integration_root/scripts/wilted-ctl"
   cp "$repo_root/CloudSync/Package.swift" "$integration_root/CloudSync/Package.swift"
   cp -R "$repo_root/CloudSync/Sources" "$repo_root/CloudSync/Tests" "$integration_root/CloudSync/"
   cp "$repo_root/Playback/Package.swift" "$integration_root/Playback/Package.swift"

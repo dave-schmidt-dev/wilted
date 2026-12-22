@@ -96,6 +96,10 @@ struct WiltedMacRootView: View {
             guard !WiltedMacModel.hostsTests else { return }
             await feedPolicyBoard.reload()
         }
+        .task(id: model.newsWriteRevision) {
+            guard !WiltedMacModel.hostsTests, model.newsWriteRevision > 0 else { return }
+            await feedPolicyBoard.reload()
+        }
 #if canImport(WiltedProducer)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if model.headlineTickerEnabled {

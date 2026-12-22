@@ -254,6 +254,7 @@ final class WiltedMacFeedPolicyBoard {
             showStartOffsetConflictFeedIDs = []
             showPlaybackSpeedConflictFeedIDs = []
             let readRevision = mutationRevision
+            let readNewsRevision = model.newsWriteRevision
             await reloadReadHookForTesting?()
             guard isActiveReload(reloadID) else { return }
             let articleFeeds: [ArticleFeed]
@@ -303,7 +304,8 @@ final class WiltedMacFeedPolicyBoard {
                     throw LoadError.feedRead(subscription.title)
                 }
                 guard isActiveReload(reloadID) else { return }
-                guard mutationRevision == readRevision else {
+                guard mutationRevision == readRevision,
+                      model.newsWriteRevision == readNewsRevision else {
                     // A write landed during this read. Its optimistic value and durable write win;
                     // start a fresh read after the write settles instead of publishing stale data.
                     await reload()
@@ -319,7 +321,8 @@ final class WiltedMacFeedPolicyBoard {
             }
             await settle()
             guard isActiveReload(reloadID) else { return }
-            guard mutationRevision == readRevision else {
+            guard mutationRevision == readRevision,
+                  model.newsWriteRevision == readNewsRevision else {
                 await reload()
                 return
             }

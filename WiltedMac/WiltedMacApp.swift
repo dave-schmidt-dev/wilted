@@ -28,8 +28,10 @@ struct WiltedMacApp: App {
         _host = State(initialValue: host)
         // Tests and fixtures are excluded because they have their own temporary state and their own archive instances.
         if !WiltedMacModel.hostsTests && !WiltedMacModel.isFixtureLaunch(arguments: arguments) {
-            WiltedMacLogArchive.startForLaunch(stateDirectory: model.libraryURL.deletingLastPathComponent())
-            WiltedMacPlaybackJournal.startForLaunch(stateDirectory: model.libraryURL.deletingLastPathComponent())
+            let stateDirectory = model.libraryURL.deletingLastPathComponent()
+            WiltedMacLogArchive.startForLaunch(stateDirectory: stateDirectory)
+            WiltedMacPlaybackJournal.startForLaunch(stateDirectory: stateDirectory)
+            WiltedMacControlServer.startForLaunch(model: model, stateDirectory: stateDirectory)
         }
         WiltedMacAppDelegate.windowLifecycleTrace = WiltedMacTerminationJournal.windowLifecycleTraceForLaunch(
             arguments: arguments,

@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""Control the feeds of the running Wilted Mac app from the command line.
+
+Speaks control protocol v1 over the app's Unix socket: one JSON request line
+per connection, one JSON response line back. Exit codes: 0 ok, 1 failure,
+2 usage, 3 Wilted is not running.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import socket
+import stat
+import sys
+import time
+from typing import Any, Dict, List, NoReturn, Optional
+
+PROTOCOL_VERSION = 1
+MAX_REQUEST_BYTES = 64 * 1024
+MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+# A refresh or follow fetches feeds, so it can take a while. Say so after 2 s
+# and give up after 3 minutes without claiming the app stopped.
+NOTICE_SECONDS = 2.0
+TIMEOUT_SECONDS = 180.0
+
+EXIT_OK, EXIT_FAILURE, EXIT_USAGE, EXIT_NOT_RUNNING = 0, 1, 2, 3
+NOT_RUNNING_MESSAGE = "Wilted is not running. Open it and try again."
+DEFAULT_SOCKET = os.path.join(
+    os.path.expanduser("~"), "Library", "Application Support", "Wilted", "control", "ctl.sock"
+)
+
+
+class CtlError(Exception):
+    """A failure the client reports itself, with its exit status and a stable code."""
+
+    def __init__(self, code: str, message: str, status: int = EXIT_FAILURE) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status = status
+
+
+def check_private(socket_path: str) -> None:
+    """Refuse a socket the current user does not exclusively control.
+
+    Another user could plant a socket or swap the folder for a symlink, and
+    commands such as unfollow must only ever reach the user's own app.
+    """
+    uid = os.geteuid()
+    folder = os.path.dirname(socket_path) or "."
+    try:
+        folder_info = os.lstat(folder)
+    except FileNotFoundError:
+        raise CtlError("not-running", NOT_RUNNING_MESSAGE, EXIT_NOT_RUNNING)
+    except OSError as error:
+        raise CtlError("unsafe-socket", f"Cannot inspect the control folder: {error.strerror}.")
+    if stat.S_ISLNK(folder_info.st_mode) or not stat.S_ISDIR(folder_info.st_mode):
+        raise CtlError("unsafe-socket", "The control folder is not a plain folder. Not connecting.")
+    if folder_info.st_uid != uid:
+        raise CtlError("unsafe-socket", "The control folder is not owned by you. Not connecting.")
+    if folder_info.st_mode & 0o077:
+        raise CtlError("unsafe-socket", "The control folder is open to other users. Not connecting.")
+    try:
+        socket_info = os.lstat(socket_path)
+    except FileNotFoundError:
+        raise CtlError("not-running", NOT_RUNNING_MESSAGE, EXIT_NOT_RUNNING)
+    except OSError as error:
+        raise CtlError("unsafe-socket", f"Cannot inspect the control socket: {error.strerror}.")
+    if not stat.S_ISSOCK(socket_info.st_mode):
+        raise CtlError("unsafe-socket", "The control socket is not a socket. Not connecting.")
+    if socket_info.st_uid != uid:
+        raise CtlError("unsafe-socket", "The control socket is not owned by you. Not connecting.")
+
+
+def encode_request(request: Dict[str, Any]) -> bytes:
+    payload = json.dumps(request, separators=(",", ":"), ensure_ascii=False).encode("utf-8") + b"\n"
+    if len(payload) > MAX_REQUEST_BYTES:
+        raise CtlError("bad-usage", "That request is too long to send.", EXIT_USAGE)
+    return payload
+
+
+def read_line(sock: socket.socket, started: float) -> bytes:
+    """Read one newline-terminated response, within the size and time limits."""
+    notified = False
+    buffer = bytearray()
+    while True:
+        elapsed = time.monotonic() - started
+        if elapsed >= TIMEOUT_SECONDS:
+            raise CtlError(
+                "timeout",
+                f"No answer after {TIMEOUT_SECONDS:g} seconds. The command may still finish; "
+                "run `wilted-ctl list` to check.",
+            )
+        wait = TIMEOUT_SECONDS - elapsed
+        if not notified:
+            if elapsed >= NOTICE_SECONDS:
+                print("Waiting for Wilted to finish...", file=sys.stderr, flush=True)
+                notified = True
+            else:
+                wait = min(wait, NOTICE_SECONDS - elapsed)
+        sock.settimeout(wait)
+        try:
+            chunk = sock.recv(65536)
+        except socket.timeout:
+            continue
+        if not chunk:
+            return bytes(buffer)
+        buffer += chunk
+        newline = buffer.find(b"\n")
+        if newline >= 0:
+            if newline > MAX_RESPONSE_BYTES:
+                raise CtlError("bad-response", "Wilted's answer is too large to read.")
+            return bytes(buffer[:newline])
+        if len(buffer) > MAX_RESPONSE_BYTES:
+            raise CtlError("bad-response", "Wilted's answer is too large to read.")
+
+
+def exchange(socket_path: str, request: Dict[str, Any]) -> bytes:
+    """Send one request and return the raw response line."""
+    payload = encode_request(request)
+    check_private(socket_path)
+    started = time.monotonic()
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        try:
+            sock.settimeout(TIMEOUT_SECONDS)
+            sock.connect(socket_path)
+            sock.sendall(payload)
+        except (FileNotFoundError, ConnectionRefusedError):
+            # A leftover socket file with no app behind it looks the same.
+            raise CtlError("not-running", NOT_RUNNING_MESSAGE, EXIT_NOT_RUNNING)
+        except socket.timeout:
+            raise CtlError("timeout", "Wilted did not accept the request in time.")
+        except OSError as error:
+            raise CtlError("connect-failed", f"Cannot talk to Wilted: {error.strerror or error}.")
+        try:
+            return read_line(sock, started)
+        except OSError as error:
+            raise CtlError("connect-failed", f"Lost the connection to Wilted: {error.strerror or error}.")
+    finally:
+        sock.close()
+
+
+def parse_response(line: bytes) -> Dict[str, Any]:
+    """Decode and check a response; anything off-protocol is a failure."""
+    bad = CtlError("bad-response", "Wilted sent an answer this tool cannot read.")
+    try:
+        response = json.loads(line.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise bad
+    if not isinstance(response, dict):
+        raise bad
+    version = response.get("v")
+    if isinstance(version, bool) or version != PROTOCOL_VERSION:
+        raise CtlError("bad-response", "Wilted speaks a different protocol version than this tool.")
+    if not isinstance(response.get("ok"), bool):
+        raise bad
+    for key in ("message", "code"):
+        if key in response and not isinstance(response[key], str):
+            raise bad
+    feeds = response.get("feeds")
+    if feeds is not None and not (isinstance(feeds, list) and all(isinstance(row, dict) for row in feeds)):
+        raise bad
+    return response
+
+
+def plain(value: Any) -> str:
+    """Text safe for a terminal: control characters in feed data become '?'."""
+    return "".join(c if c.isprintable() else "?" for c in str(value))
+
+
+def feed_table(feeds: List[Dict[str, Any]]) -> str:
+    header = ["ID", "TITLE", "KIND", "HEADLINES ONLY", "SHOWN", "EPISODES", "URL"]
+
+    def yes_no(value: Any) -> str:
+        return "yes" if value is True else "no" if value is False else "-"
+
+    rows = [header] + [
+        [
+            plain(row.get("id", "-")),
+            plain(row.get("title", "-")),
+            plain(row.get("kind", "-")),
+            yes_no(row.get("headlinesOnly")),
+            yes_no(row.get("shown")),
+            plain(row.get("episodes", "-")),
+            plain(row.get("url", "-")),
+        ]
+        for row in feeds
+    ]
+    widths = [max(len(row[i]) for row in rows) for i in range(len(header) - 1)]
+    return "\n".join(
+        "  ".join(cell.ljust(widths[i]) for i, cell in enumerate(row[:-1])) + "  " + row[-1] for row in rows
+    )
+
+
+def render(response: Dict[str, Any], as_json: bool, raw: bytes) -> int:
+    ok = response["ok"]
+    if as_json:
+        print(raw.decode("utf-8").strip())
+        return EXIT_OK if ok else EXIT_FAILURE
+    message = plain(response.get("message") or ("Done." if ok else "The command failed."))
+    if ok:
+        print(message)
+        feeds = response.get("feeds")
+        if feeds:
+            print(feed_table(feeds))
+        return EXIT_OK
+    print(message, file=sys.stderr)
+    if response.get("code") == "needs-confirm":
+        print("Nothing was changed. Run the command again with --yes to go ahead.", file=sys.stderr)
+    return EXIT_FAILURE
+
+
+def non_blank(value: str) -> str:
+    if not value.strip():
+        raise argparse.ArgumentTypeError("must not be empty")
+    return value
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        self.print_usage(sys.stderr)
+        print(f"wilted-ctl: error: {message}", file=sys.stderr)
+        raise SystemExit(EXIT_USAGE)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = Parser(prog="wilted-ctl", description="Control feeds in the running Wilted Mac app.")
+    parser.add_argument("--json", action="store_true", help="print the app's raw JSON response")
+    parser.add_argument("--socket", dest="socket_path", default=DEFAULT_SOCKET, help=argparse.SUPPRESS)
+    # Repeated on each subcommand so the flags work on either side of its name.
+    shared = argparse.ArgumentParser(add_help=False)
+    shared.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    shared.add_argument("--socket", dest="socket_path", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND", parser_class=Parser)
+    commands.required = True
+
+    def add(name: str, help_text: str) -> argparse.ArgumentParser:
+        return commands.add_parser(name, parents=[shared], help=help_text, description=help_text)
+
+    feed_help = "feed ID or exact feed URL"
+    add("list", "list followed feeds")
+    follow = add("follow", "follow a feed")
+    follow.add_argument("url", metavar="URL", type=non_blank)
+    follow.add_argument("--headlines-only", action="store_true", help="follow as Headlines only")
+    unfollow = add("unfollow", "unfollow a feed and delete its episodes (needs --yes)")
+    unfollow.add_argument("feed", metavar="FEED", type=non_blank, help=feed_help)
+    unfollow.add_argument("--yes", action="store_true", help="confirm the deletion")
+    rename = add("rename", "rename a feed")
+    rename.add_argument("feed", metavar="FEED", type=non_blank, help=feed_help)
+    rename.add_argument("name", metavar="NAME", type=non_blank)
+    headlines = add("headlines", "turn Headlines only on or off for an article feed")
+    headlines.add_argument("feed", metavar="FEED", type=non_blank, help=feed_help)
+    headlines.add_argument("state", choices=["on", "off"])
+    replace = add("replace", "swap a Headlines-only feed for a new address (needs --yes)")
+    replace.add_argument("feed", metavar="FEED", type=non_blank, help=feed_help)
+    replace.add_argument("new_url", metavar="NEW_URL", type=non_blank)
+    replace.add_argument("--yes", action="store_true", help="confirm the swap")
+    add("refresh", "refresh all feeds")
+    return parser
+
+
+def build_request(args: argparse.Namespace) -> Dict[str, Any]:
+    request: Dict[str, Any] = {"v": PROTOCOL_VERSION, "command": args.command}
+    if args.command == "follow":
+        request.update(url=args.url, headlinesOnly=args.headlines_only)
+    elif args.command == "unfollow":
+        request.update(feed=args.feed, confirm=args.yes)
+    elif args.command == "rename":
+        request.update(feed=args.feed, name=args.name)
+    elif args.command == "headlines":
+        request.update(feed=args.feed, on=args.state == "on")
+    elif args.command == "replace":
+        request.update(feed=args.feed, newURL=args.new_url, confirm=args.yes)
+    return request
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        raw = exchange(args.socket_path, build_request(args))
+        return render(parse_response(raw), args.json, raw)
+    except CtlError as error:
+        if args.json:
+            print(json.dumps({"v": PROTOCOL_VERSION, "ok": False, "code": error.code, "message": error.message}))
+        else:
+            print(error.message, file=sys.stderr)
+        return error.status
+
+
+if __name__ == "__main__":
+    sys.exit(main())

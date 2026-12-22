@@ -65,26 +65,46 @@ extension WiltedMacModel {
 
 #if canImport(WiltedProducer)
     /// Projects the name before the writer's first suspension. The existing finite ledger owns saving.
-    func renameSubscription(_ subscription: WiltedMacSubscription, to displayName: String) async throws {
-        guard let store, !isClosingTemporaryState, pendingFeedWrites[subscription.id] == nil,
+    /// Pass `preservingPendingWrite: true` when a caller (such as `replace`) already owns `.updating`
+    /// on `pendingFeedWrites` across a multi-step write and will release it and drain queued toggles.
+    func renameSubscription(
+        _ subscription: WiltedMacSubscription,
+        to displayName: String,
+        preservingPendingWrite: Bool = false
+    ) async throws {
+        guard let store, !isClosingTemporaryState,
               let before = subscriptions.first(where: { $0.id == subscription.id }) else {
             throw WiltedMacRemovalUnavailable()
         }
+        if preservingPendingWrite {
+            guard case .updating = pendingFeedWrites[subscription.id] else {
+                throw WiltedMacRemovalUnavailable()
+            }
+        } else {
+            guard pendingFeedWrites[subscription.id] == nil else {
+                throw WiltedMacRemovalUnavailable()
+            }
+        }
         let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = trimmed.isEmpty ? nil : trimmed
-        pendingFeedWrites[subscription.id] = .updating(enabled: before.enabled)
+        if !preservingPendingWrite {
+            pendingFeedWrites[subscription.id] = .updating(enabled: before.enabled)
+        }
         pendingFeedRenames[subscription.id] = WiltedMacFeedRenameState(displayName: name)
         invalidateFeedRenameReads()
         showFeedName(subscription.id, displayName: name)
         defer {
             pendingFeedRenames[subscription.id] = nil
-            pendingFeedWrites[subscription.id] = nil
+            if !preservingPendingWrite {
+                pendingFeedWrites[subscription.id] = nil
+            }
             invalidateFeedRenameReads()
             if pendingFeedRenames.isEmpty, feedRenameNeedsReload {
                 feedRenameNeedsReload = false
                 trackSubscriptionWrite { await self.reloadLibraryRows() }
             }
-            if let queued = queuedFeedEnabled.removeValue(forKey: subscription.id),
+            if !preservingPendingWrite,
+               let queued = queuedFeedEnabled.removeValue(forKey: subscription.id),
                let latest = subscriptions.first(where: { $0.id == subscription.id }) {
                 setSubscription(latest, enabled: queued)
             }

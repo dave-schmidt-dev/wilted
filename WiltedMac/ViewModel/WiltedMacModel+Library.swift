@@ -13,6 +13,15 @@ import WiltedProducer
 import CloudKit
 #endif
 
+/// Terminal outcome of one manual `refreshPodcastFeeds` call.
+enum WiltedMacPodcastRefreshOutcome: Equatable, Sendable {
+    case busy
+    case unavailable
+    case finished(refreshed: Int, failed: Int, newEpisodes: Int)
+    case cancelled
+    case failed
+}
+
 /// The phases the retired article sync card named. Kept so the visual system
 /// can still assert that every phase writes its own name and tone.
 enum WiltedMacSyncPhase: String, Sendable {
@@ -481,28 +490,57 @@ extension WiltedMacModel {
         selectedNavigation = .feeds
     }
 
-    func refreshPodcastFeeds() {
+    func refreshPodcastFeeds(
+        completion: (@MainActor (WiltedMacPodcastRefreshOutcome) -> Void)? = nil
+    ) {
 #if canImport(WiltedProducer)
-        guard store != nil, !isClosingTemporaryState, podcastRefreshTask == nil else { return }
+        guard store != nil, !isClosingTemporaryState else {
+            completion?(.unavailable)
+            return
+        }
+        guard podcastRefreshTask == nil else {
+            completion?(.busy)
+            return
+        }
         isRefreshingPodcasts = true
         podcastOperationMessage = "Refreshing subscribed podcasts…"
         let operationID = UUID()
         let ledgerToken = UUID()
+        var pendingCompletion = completion
+        let finish: @MainActor (WiltedMacPodcastRefreshOutcome) -> Void = { outcome in
+            guard let callback = pendingCompletion else { return }
+            pendingCompletion = nil
+            callback(outcome)
+        }
         podcastRefreshOperationID = operationID
+        podcastRefreshCompletion = finish
         podcastRefreshTask = Task { [weak self] in
-            guard let self else { return }
+            var outcome: WiltedMacPodcastRefreshOutcome = .cancelled
             defer {
-                self.subscriptionWriteTasks[ledgerToken] = nil
-                if self.podcastRefreshOperationID == operationID {
-                    self.isRefreshingPodcasts = false
-                    self.podcastRefreshTask = nil
-                    self.podcastRefreshOperationID = nil
-                    self.settleFeedRefreshStates()
+                if let self {
+                    self.subscriptionWriteTasks[ledgerToken] = nil
+                    if self.podcastRefreshOperationID == operationID {
+                        self.podcastRefreshCompletion = nil
+                        self.isRefreshingPodcasts = false
+                        self.podcastRefreshTask = nil
+                        self.podcastRefreshOperationID = nil
+                        self.settleFeedRefreshStates()
+                    }
                 }
+                finish(outcome)
+            }
+            guard let self else {
+                outcome = .unavailable
+                return
             }
             do {
                 let urls = try await self.automationFeedURLs()
                 let result = try await self.refreshPodcastURLs(urls, subscribing: false)
+                outcome = .finished(
+                    refreshed: result.successfulFeedCount,
+                    failed: result.failedFeedCount,
+                    newEpisodes: result.newEpisodeIDs.count
+                )
                 guard self.podcastRefreshOperationID == operationID else { return }
                 self.lastPodcastRefreshNewEpisodeIDs = result.newEpisodeIDs.map(\.rawValue)
                 if result.successfulFeedCount > 0 { self.setLastAutomationRefresh(Date()) }
@@ -513,27 +551,39 @@ extension WiltedMacModel {
                     ? update
                     : "\(update) \(result.failedFeedCount) feed\(result.failedFeedCount == 1 ? "" : "s") could not be refreshed."
             } catch is CancellationError {
+                outcome = .cancelled
                 guard self.podcastRefreshOperationID == operationID else { return }
                 self.podcastOperationMessage = "Podcast refresh cancelled."
             } catch PodcastFeedClientError.cancelled {
+                outcome = .cancelled
                 guard self.podcastRefreshOperationID == operationID else { return }
                 self.podcastOperationMessage = "Podcast refresh cancelled."
             } catch {
+                outcome = .failed
                 guard self.podcastRefreshOperationID == operationID else { return }
                 self.podcastOperationMessage = "Podcasts could not be refreshed. Check your connection and retry."
             }
         }
         if let podcastRefreshTask { subscriptionWriteTasks[ledgerToken] = podcastRefreshTask }
+#else
+        completion?(.unavailable)
 #endif
     }
 
     func cancelPodcastRefresh() {
+#if canImport(WiltedProducer)
+        let finish = podcastRefreshCompletion
+        podcastRefreshCompletion = nil
+#endif
         podcastRefreshTask?.cancel()
         podcastRefreshOperationID = nil
         podcastRefreshTask = nil
         isRefreshingPodcasts = false
         settleFeedRefreshStates()
         podcastOperationMessage = "Podcast refresh cancelled."
+#if canImport(WiltedProducer)
+        finish?(.cancelled)
+#endif
     }
 
 }

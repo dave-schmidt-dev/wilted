@@ -394,17 +394,16 @@ final class WiltedMacModel {
     var offeredArticles: [WiltedMacOfferedArticle] = []
     /// Article feeds marked News: headline sources only. Their posts are never offered or kept.
     var newsFeedIDs: Set<String> = []
+    /// Bumped synchronously when `saveHeadlinesOnly` confirms a write, so boards restart stale reloads.
+    var newsWriteRevision: UInt64 = 0
     /// The last Feed writer in admission order: Feed decisions await it; other subscription work stays live.
     var feedDecisionWriteTailToken: UUID?
-    /// Nil in production. Regression tests use these deterministic seams to
-    /// observe the pre-write and committed-but-not-published boundaries.
+    /// Nil in production. Regression seams for pre-write and committed-but-not-published boundaries.
     var feedDecisionBeforeCommitForTesting: (@Sendable () async throws -> Void)?
     var feedDecisionAfterDurableCommitForTesting: (@Sendable () async -> Void)?
     var podcastQueueReadBarrierForTesting: (@Sendable () async -> Void)?
     var librarySnapshotReadBarrierForTesting: (@Sendable () async -> Void)?
-    /// Runs before each Larder queue write the owner drives -- sort, reorder,
-    /// or group clear; a test holds it open to delay the write, or throws to
-    /// fail it.
+    /// Runs before each owner-driven Larder queue write; tests hold or throw here.
     var larderSortWriteHookForTesting: (@Sendable () async throws -> Void)?
     /// Runs before feed enable or rename writes; a test holds it open or throws to fail the write.
     var subscriptionWriteHookForTesting: (@Sendable () async throws -> Void)?
@@ -444,9 +443,9 @@ final class WiltedMacModel {
     var preparationRun: PreparationRun?
     var preparationTask: Task<Void, Never>?
     var podcastRefreshTask: Task<Void, Never>?
-    /// Every refresh task carries this identity so a cancelled predecessor
-    /// cannot clear a replacement's visible work state when it returns late.
+    /// Refresh identity so a cancelled predecessor cannot clear a replacement's state.
     var podcastRefreshOperationID: UUID?
+    @ObservationIgnored var podcastRefreshCompletion: (@MainActor (WiltedMacPodcastRefreshOutcome) -> Void)?
     var bootstrapRecoveryTask: Task<Void, Never>?
     /// The system's media widget, and the media keys that drive it. Both are
     /// injected and both are optional: they are process-global system state, so

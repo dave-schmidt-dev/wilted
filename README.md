@@ -195,6 +195,24 @@ The Larder projection (`loadLibrary`) reads one full `podcastLibrarySnapshot()` 
 
 The former `wilted-old` directory was deleted on 2026-09-16 once everything still needed from it (the Python preparation runtime, its test suite, and the operator's `data/` library) had been carried into this tree. It was reference-only and non-runnable by then: absolute paths, legacy runtime bindings, an SQLite database, a shell alias, and retired launchd jobs. On 2026-08-17 the owner approved transferring the existing GitHub repository to this fresh project; the old Git history was not migrated, and the parts never ported (its Phase-0 spikes, plans, reports, and verification records) are gone with it. Retired nightly/hourly scheduling is disabled. The current `wilted` shell alias is stale and must not be treated as an installation.
 
+## Feed commands
+
+`scripts/wilted-ctl` manages feeds in the running Mac app from the command line. It uses the app's own code, so a change made here shows up in Feeds at once, and it never opens the library itself.
+
+```sh
+scripts/wilted-ctl list
+scripts/wilted-ctl follow https://example.com/feed.xml --headlines-only
+scripts/wilted-ctl rename FEED "New name"
+scripts/wilted-ctl headlines FEED on               # article feeds only
+scripts/wilted-ctl replace FEED NEW_URL --yes      # Headlines-only feeds only
+scripts/wilted-ctl unfollow FEED --yes             # also deletes its episodes
+scripts/wilted-ctl refresh
+```
+
+`FEED` is an ID or the exact address from `list`. Without `--yes`, `unfollow` and `replace` say what they would remove and change nothing. `replace` follows the new address, checks it was saved, carries over a custom name, and only then unfollows the old one. If a step fails, it keeps the old feed. To undo a replacement, run `follow OLD_URL --headlines-only`, then `unfollow NEW_URL --yes`. Add `--json` for the raw answer. Exit codes are 0 for success, 1 for failure, 2 for wrong usage and 3 when Wilted is not running.
+
+The app listens on `control/ctl.sock` in its library folder. Only your own macOS account can reach it, and there is no `wilted://` link that triggers these commands (W-INV-057).
+
 ## Transcript correction
 
 **Settings → Ads & Providers → Providers → Name and spelling correction** offers Gemma 4 E4B or cloud correction, independent of ad finding. Correction starts off on new installations. On upgrade, Wilted keeps an explicitly selected OpenCode CLI or Go provider and honors the correction switch. If the older setup used Go by default without storing a provider, Wilted keeps correction on only when it finds a saved correction opt-in and evidence of that Go setup. Otherwise, select a destination and turn correction on here. Changing the ad provider or saving a key leaves the correction choice alone. OpenCode defaults to DeepSeek V4.1 Flash at Low.
@@ -209,7 +227,7 @@ Wilted waits up to four minutes for correction after the audio worker finishes. 
 
 `Producer/Runtime` owns the Python package used by podcast preparation together with its `pyproject.toml` and locked dependency graph. From the project root, `uv sync --project Producer/Runtime --locked` generates the ignored `Producer/Runtime/.venv`; a virtual environment is never copied or committed. The lock deliberately retains an editable dependency on the shared speech stack at `~/Documents/Projects/speech-stack`, which is an explicit host prerequisite: its source location keeps the canonical cross-process GPU lock shared. A linked worktree uses `make worktree-setup` instead, which links that sibling beside it before syncing. `WILTED_PIPELINE_PYTHON`, `WILTED_PIPELINE_WORKER`, and `WILTED_PIPELINE_PYTHONPATH` remain available for test and recovery overrides.
 
-Explicitly excluded from the active Mac milestone: automatic classification, radio mode, email, social drafting, and TUI/CLI parity.
+Explicitly excluded from the active Mac milestone: automatic classification, radio mode, email, social drafting, and full TUI/CLI parity. Feed management is the exception: see [Feed commands](#feed-commands).
 
 ## Layout
 
