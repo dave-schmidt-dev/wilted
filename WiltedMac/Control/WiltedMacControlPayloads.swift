@@ -54,3 +54,11 @@ struct WiltedMacControlStatus: Codable, Sendable, Equatable {
     let downloads: [WiltedMacControlDownload]
     let refreshRunning: Bool
 }
+
+/// One setting as the control socket reports it. `customised` is set for a show's settings and
+/// absent for the app's own.
+struct WiltedMacControlSettingRow: Codable, Sendable, Equatable {
+    let key: String
+    let value: String
+    let customised: Bool?
+}

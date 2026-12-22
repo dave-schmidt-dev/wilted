@@ -14,7 +14,9 @@ final class WiltedMacControlCommands {
     let model: WiltedMacModel
     private var tail: Task<Void, Never>?
 
-    /// Test seams for deterministic failure/race coverage during `replace`. Nil in production.
+    /// Test seams for deterministic failure/race coverage (`replace`, settings commands). Nil in production.
+    var configureBoardForTesting: (@MainActor (WiltedMacFeedPolicyBoard) -> Void)?
+    var managedAssetsForTesting: WiltedManagedAssets?
     var beforeReplaceDestinationConfirmForTesting: (@MainActor () async throws -> Void)?
     var beforeReplaceFinalUnfollowForTesting: (@MainActor () async throws -> Void)?
 
@@ -70,6 +72,8 @@ final class WiltedMacControlCommands {
         case .status, .episodes, .download, .prepare, .prepareAgain, .cancel, .remove,
              .play, .pause, .rewind, .forward, .next, .previous, .seek:
             return await runEpisodeOrPlayback(request, store: store)
+        case .show, .showSet, .settings, .set:
+            return await runSettingsCommand(request)
         }
 #else
         return .error(.unavailable, "Library is not available.")

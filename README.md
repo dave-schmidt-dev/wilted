@@ -234,6 +234,26 @@ scripts/wilted-ctl seek SECONDS
 
 `download` and `prepare` answer once the app accepts the work. They do not wait for it to finish: the answer says started or queued. `prepare` needs a downloaded episode. `prepare-again` is offered only for an episode prepared with an older engine or different settings. `cancel` stops a running or waiting download or preparation. Without `--yes`, `remove` says what it would remove and changes nothing. `play` with no episode resumes the loaded item. `seek` takes an absolute position in seconds and refuses a value past the duration.
 
+`show FEED` lists one show's settings: each key, its value and whether it is customised. `show-set FEED KEY VALUE` changes one. `settings` lists the app's automation settings and `set KEY VALUE` changes one. The app judges the value, so an unusable value changes nothing and says why. A change is reported only after a fresh read of the saved value matches. A choice the app itself refuses, such as Cohere when it is not installed or Cloud when it is not set up, fails with the reason.
+
+```sh
+scripts/wilted-ctl show FEED
+scripts/wilted-ctl show-set FEED auto-keep on
+scripts/wilted-ctl show-set FEED kept-limit 5
+scripts/wilted-ctl show-set FEED ad-finding on --yes    # sends the show's transcripts to the online ad finder
+scripts/wilted-ctl settings
+scripts/wilted-ctl set processing off-peak
+scripts/wilted-ctl set off-peak-window 22:00-06:00
+scripts/wilted-ctl set transcription cloud --yes        # can spend money
+scripts/wilted-ctl set cloud-window-limit 1.00 --yes    # raising a limit can spend money
+```
+
+Show keys and values: `auto-keep`, `auto-download` and `auto-prepare` take `on`, `off` or `default`. `kept-limit` takes a number of 1 or more, or `default`; a show has no unlimited setting. `ad-free`, `remove-self-promotion` and `ad-finding` take `on` or `off`. `loudness` takes `on`, `off` or `default`. `start-offset` takes seconds, 0 or more. `speed` takes one of 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2 or `default`. An article feed has only `auto-keep`, `auto-prepare` and `kept-limit`, and the others are refused. Turning `ad-free` off does what the Show settings picker does, so it also withdraws that show's ad-finding consent.
+
+App keys and values: `transcription` takes `cloud`, `mac`, `parakeet` or `cohere`. `processing` takes `immediate`, `manual` or `off-peak`; off-peak keeps the saved window, or uses 22:00-06:00. `off-peak-window` takes `HH:MM-HH:MM` and works only while processing is off-peak. `refresh` takes `manual`, `on-launch` or 6, 12 or 24 hours. `download` takes `manual`, `newest-1`, `newest-3` or `all-new`. `remove-ads`, `level-voices`, `auto-keep`, `prepare-downloaded` and `download-larder` take `on` or `off`. `kept-limit` takes a number of 1 or more, or `none`. `cloud-window-limit` and `cloud-30-day-limit` take US dollars from 0 to 1000.
+
+Without `--yes`, `show-set FEED ad-finding on`, `set transcription cloud` and raising either cloud limit say what they would change and change nothing. Lowering a limit needs no `--yes`. The client checks only that KEY is known (exit 2 otherwise).
+
 The app listens on `control/ctl.sock` in its library folder. Only your own macOS account can reach it, and there is no `wilted://` link that triggers these commands (W-INV-057).
 
 ## Transcript correction

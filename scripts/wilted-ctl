@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Control the running Wilted Mac app from the command line.
 
-Manages feeds and episodes, reports status, and controls playback over control
+Manages feeds, episodes and settings, reports status, and controls playback over control
 protocol v1 on the app's Unix socket: one JSON request line per connection, one
 JSON response line back. Exit codes: 0 ok, 1 failure, 2 usage, 3 Wilted is not
 running.
@@ -28,6 +28,16 @@ NOTICE_SECONDS = 2.0
 TIMEOUT_SECONDS = 180.0
 
 EXIT_OK, EXIT_FAILURE, EXIT_USAGE, EXIT_NOT_RUNNING = 0, 1, 2, 3
+# The keys the app knows. The client checks only the key; the app judges the value.
+SHOW_KEYS = (
+    "auto-keep", "auto-download", "auto-prepare", "kept-limit", "ad-free",
+    "remove-self-promotion", "loudness", "ad-finding", "start-offset", "speed",
+)
+APP_KEYS = (
+    "transcription", "processing", "off-peak-window", "refresh", "download", "remove-ads",
+    "level-voices", "auto-keep", "prepare-downloaded", "download-larder", "kept-limit",
+    "cloud-window-limit", "cloud-30-day-limit",
+)
 NOT_RUNNING_MESSAGE = "Wilted is not running. Open it and try again."
 DEFAULT_SOCKET = os.path.join(
     os.path.expanduser("~"), "Library", "Application Support", "Wilted", "control", "ctl.sock"
@@ -171,6 +181,9 @@ def parse_response(line: bytes) -> Dict[str, Any]:
     status = response.get("status")
     if status is not None and not _valid_status(status):
         raise bad
+    settings = response.get("settings")
+    if settings is not None and not _valid_settings(settings):
+        raise bad
     return response
 
 
@@ -242,6 +255,16 @@ def _valid_status(value: Any) -> bool:
     return True
 
 
+def _valid_setting_row(row: Any) -> bool:
+    if not isinstance(row, dict) or not _is_text(row.get("key")) or not _is_text(row.get("value")):
+        return False
+    return "customised" not in row or isinstance(row["customised"], bool)
+
+
+def _valid_settings(value: Any) -> bool:
+    return isinstance(value, list) and all(_valid_setting_row(row) for row in value)
+
+
 def plain(value: Any) -> str:
     """Text safe for a terminal: control characters in server data become '?'."""
     return "".join(c if c.isprintable() else "?" for c in str(value))
@@ -269,6 +292,19 @@ def feed_table(feeds: List[Dict[str, Any]]) -> str:
     return "\n".join(
         "  ".join(cell.ljust(widths[i]) for i, cell in enumerate(row[:-1])) + "  " + row[-1] for row in rows
     )
+
+
+def settings_table(rows: List[Dict[str, Any]]) -> str:
+    """Key and value columns, with a customised column when the rows carry one."""
+    show_custom = any("customised" in row for row in rows)
+    header = ["KEY", "VALUE"] + (["CUSTOMISED"] if show_custom else [])
+    body = [
+        [plain(row["key"]), plain(row["value"])] + ([yes_no(row.get("customised"))] if show_custom else [])
+        for row in rows
+    ]
+    table = [header] + body
+    widths = [max(len(row[i]) for row in table) for i in range(len(header))]
+    return "\n".join("  ".join(cell.ljust(widths[i]) for i, cell in enumerate(row)).rstrip() for row in table)
 
 
 def length_label(seconds: Any) -> str:
@@ -375,6 +411,9 @@ def render(response: Dict[str, Any], as_json: bool, raw: bytes) -> int:
         status = response.get("status")
         if status is not None:
             print(status_text(status))
+        settings = response.get("settings")
+        if settings:
+            print(settings_table(settings))
         return EXIT_OK
     print(message, file=sys.stderr)
     if response.get("code") == "needs-confirm":
@@ -398,6 +437,17 @@ def episode_limit(value: str) -> int:
     return parsed
 
 
+def known_key(keys: tuple) -> Any:
+    """An argparse type that accepts only a key from `keys`, so a typo is a usage error."""
+
+    def check(value: str) -> str:
+        if value not in keys:
+            raise argparse.ArgumentTypeError(f"unknown key {value!r}; known keys: {', '.join(keys)}")
+        return value
+
+    return check
+
+
 def seek_seconds(value: str) -> float:
     try:
         parsed = float(value)
@@ -418,7 +468,7 @@ class Parser(argparse.ArgumentParser):
 def build_parser() -> argparse.ArgumentParser:
     parser = Parser(
         prog="wilted-ctl",
-        description="Control feeds, episodes and playback in the running Wilted Mac app.",
+        description="Control feeds, episodes, settings and playback in the running Wilted Mac app.",
     )
     parser.add_argument("--json", action="store_true", help="print the app's raw JSON response")
     parser.add_argument("--socket", dest="socket_path", default=DEFAULT_SOCKET, help=argparse.SUPPRESS)
@@ -484,6 +534,25 @@ def build_parser() -> argparse.ArgumentParser:
         add(name, help_text)
     seek = add("seek", "move playback to a position in seconds")
     seek.add_argument("seconds", metavar="SECONDS", type=seek_seconds)
+    show = add("show", "list one show's settings and which are customised")
+    show.add_argument("feed", metavar="FEED", type=non_blank, help=feed_help)
+    show_set = add(
+        "show-set",
+        "change one show's setting (ad-finding on needs --yes). Keys: " + ", ".join(SHOW_KEYS),
+    )
+    show_set.add_argument("feed", metavar="FEED", type=non_blank, help=feed_help)
+    show_set.add_argument("key", metavar="KEY", type=known_key(SHOW_KEYS))
+    show_set.add_argument("value", metavar="VALUE")
+    show_set.add_argument("--yes", action="store_true", help="confirm sending the show for ad finding")
+    add("settings", "list the app's automation settings")
+    set_command = add(
+        "set",
+        "change an app setting (switching to cloud or raising a cloud limit needs --yes). Keys: "
+        + ", ".join(APP_KEYS),
+    )
+    set_command.add_argument("key", metavar="KEY", type=known_key(APP_KEYS))
+    set_command.add_argument("value", metavar="VALUE")
+    set_command.add_argument("--yes", action="store_true", help="confirm a change that can spend money")
     return parser
 
 
@@ -516,6 +585,12 @@ def build_request(args: argparse.Namespace) -> Dict[str, Any]:
             request["episode"] = args.episode
     elif args.command == "seek":
         request["seconds"] = args.seconds
+    elif args.command == "show":
+        request["feed"] = args.feed
+    elif args.command == "show-set":
+        request.update(feed=args.feed, key=args.key, value=args.value, confirm=args.yes)
+    elif args.command == "set":
+        request.update(key=args.key, value=args.value, confirm=args.yes)
     return request
 
 

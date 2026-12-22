@@ -36,11 +36,9 @@ final class WiltedMacModel {
     var advertisedFeed: URL?
     var podcastFeedDraftStatus: String?
     var isCheckingPodcastSubscription = false
-    /// The current subscription request owns composer feedback until it
-    /// finishes or is cancelled; an older task may never overwrite it.
+    /// The current subscription request owns composer feedback; an older task may never overwrite it.
     var podcastSubscriptionRequestID: UUID?
-    /// Request-local first-load cap captured before a pasted page is classified.
-    /// It never changes the saved automation default.
+    /// Request-local first-load cap captured before a pasted page is classified; never saved.
     var pendingPodcastSubscriptionInitialMetadataCount: Int?
     /// Identifies the in-flight subscription check, so a cancelled one cannot
     /// write over its successor's state when it finally resumes.
@@ -396,6 +394,8 @@ final class WiltedMacModel {
     var newsFeedIDs: Set<String> = []
     /// Bumped synchronously when `saveHeadlinesOnly` confirms a write, so boards restart stale reloads.
     var newsWriteRevision: UInt64 = 0
+    /// Bumped when a control command changes a show's settings, so each feed policy board reloads.
+    var controlSettingsRevision: UInt64 = 0
     /// The last Feed writer in admission order: Feed decisions await it; other subscription work stays live.
     var feedDecisionWriteTailToken: UUID?
     /// Nil in production. Regression seams for pre-write and committed-but-not-published boundaries.

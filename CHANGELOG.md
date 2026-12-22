@@ -8,6 +8,7 @@ All notable changes to this project are documented in this file.
 - Shrink the Mac window's height and it becomes a mini player: artwork, title, show, time, and back, play and forward buttons above the headline ticker. Make it taller to return to where you were.
 - `scripts/wilted-ctl` lists, follows, unfollows, renames, replaces and refreshes feeds in the running Mac app from the command line, and turns Headlines only on or off. Unfollowing or replacing a feed needs `--yes`.
 - `scripts/wilted-ctl` now shows status and episodes, downloads, prepares, re-prepares, cancels and removes episodes, and controls playback.
+- `scripts/wilted-ctl` also reads and changes one show's settings (`show`, `show-set`) and the app's automation settings (`settings`, `set`). Sending a show to the online ad finder, switching transcription to Cloud and raising a Cloud limit need `--yes`.
 - `make worktree-setup` gives a new worktree a copy-on-write clone of the main checkout's `.build/cloud-server` (pinned cloud wheels, model, sample), so phase 0's cloud legs run there without a fresh download. With none in the main checkout it names `make prepare-cloud-runtime`.
 
 - A read-only `scripts/setup-footprint.py` command measures how much disk space a self-contained Wilted setup needs (app, helper tools and models) so it can be checked on an 8 GB Mac.
@@ -17,6 +18,8 @@ All notable changes to this project are documented in this file.
 - Each completed transcript correction now keeps a private local record of every suggested change and its outcome, including held and refused suggestions, in `<library>.transcript-corrections/YYYY-MM.jsonl` beside the library so you can review them. Only the six newest months are kept and it is never synced or uploaded.
 
 ### Fixed
+- Turning "Remove the show's own promotion" on or off now updates which episodes offer Prepare Again, as the ad-free and loudness switches do.
+- Changing another setting in Settings no longer resets the Google Cloud spending limits to their defaults.
 - The Mac player no longer draws a box around Play/Pause when it opens. Space still plays and pauses, and the focus ring still shows when Keyboard navigation is on in macOS Settings.
 - Refreshing feeds no longer keeps a processor core busy for minutes. Cleaning up show notes that hold long web addresses rescanned each address once per character, which took over a minute for one feed alone; the notes read the same as before.
 - When Wilted reopens after quitting during a Google Cloud job, it now waits long enough for Google to confirm the cancellation, so the job's real cost is recorded right away instead of its worst-case cost.

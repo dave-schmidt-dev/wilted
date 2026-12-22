@@ -55,6 +55,10 @@ enum WiltedMacControlCommand: String, Codable, Sendable, Equatable {
     case next
     case previous
     case seek
+    case show
+    case showSet = "show-set"
+    case settings
+    case set
 }
 
 enum WiltedMacControlErrorCode: String, Codable, Sendable, Equatable {
@@ -89,23 +93,25 @@ struct WiltedMacControlResponse: Codable, Sendable, Equatable {
     let feeds: [WiltedMacControlFeedRow]?
     let episodes: [WiltedMacControlEpisodeRow]?
     let status: WiltedMacControlStatus?
+    let settings: [WiltedMacControlSettingRow]?
 
     static func ok(
         _ message: String,
         feeds: [WiltedMacControlFeedRow]? = nil,
         episodes: [WiltedMacControlEpisodeRow]? = nil,
-        status: WiltedMacControlStatus? = nil
+        status: WiltedMacControlStatus? = nil,
+        settings: [WiltedMacControlSettingRow]? = nil
     ) -> Self {
         Self(
             v: WiltedMacControlProtocol.version, ok: true, code: nil, message: message,
-            feeds: feeds, episodes: episodes, status: status
+            feeds: feeds, episodes: episodes, status: status, settings: settings
         )
     }
 
     static func error(_ code: WiltedMacControlErrorCode, _ message: String) -> Self {
         Self(
             v: WiltedMacControlProtocol.version, ok: false, code: code, message: message,
-            feeds: nil, episodes: nil, status: nil
+            feeds: nil, episodes: nil, status: nil, settings: nil
         )
     }
 }
@@ -137,6 +143,10 @@ enum WiltedMacControlRequest: Equatable, Sendable {
     case next
     case previous
     case seek(seconds: Double)
+    case show(feed: String)
+    case showSet(feed: String, key: String, value: String, confirm: Bool)
+    case settings
+    case set(key: String, value: String, confirm: Bool)
 
     var command: WiltedMacControlCommand {
         switch self {
@@ -161,6 +171,10 @@ enum WiltedMacControlRequest: Equatable, Sendable {
         case .next: .next
         case .previous: .previous
         case .seek: .seek
+        case .show: .show
+        case .showSet: .showSet
+        case .settings: .settings
+        case .set: .set
         }
     }
 }
@@ -204,7 +218,7 @@ extension WiltedMacControlRequest: Decodable {
 
         let allowedKeys: Set<String>
         switch command {
-        case .list, .refresh, .status, .pause, .rewind, .forward, .next, .previous:
+        case .list, .refresh, .status, .pause, .rewind, .forward, .next, .previous, .settings:
             allowedKeys = ["v", "command"]
         case .follow:
             allowedKeys = ["v", "command", "url", "headlinesOnly"]
@@ -226,6 +240,12 @@ extension WiltedMacControlRequest: Decodable {
             allowedKeys = ["v", "command", "episode"]
         case .seek:
             allowedKeys = ["v", "command", "seconds"]
+        case .show:
+            allowedKeys = ["v", "command", "feed"]
+        case .showSet:
+            allowedKeys = ["v", "command", "feed", "key", "value", "confirm"]
+        case .set:
+            allowedKeys = ["v", "command", "key", "value", "confirm"]
         }
         let presentKeys = Set(container.allKeys.map(\.stringValue))
         guard presentKeys.isSubset(of: allowedKeys) else {
@@ -292,6 +312,23 @@ extension WiltedMacControlRequest: Decodable {
             self = .previous
         case .seek:
             self = .seek(seconds: try Self.decodeSeconds(container, key: "seconds"))
+        case .show:
+            self = .show(feed: try Self.decodeFeedTarget(container, key: "feed"))
+        case .showSet:
+            self = .showSet(
+                feed: try Self.decodeFeedTarget(container, key: "feed"),
+                key: try Self.decodeFeedTarget(container, key: "key"),
+                value: try Self.decodeString(container, key: "value"),
+                confirm: try Self.decodeOptionalBool(container, key: "confirm")
+            )
+        case .settings:
+            self = .settings
+        case .set:
+            self = .set(
+                key: try Self.decodeFeedTarget(container, key: "key"),
+                value: try Self.decodeString(container, key: "value"),
+                confirm: try Self.decodeOptionalBool(container, key: "confirm")
+            )
         }
     }
 

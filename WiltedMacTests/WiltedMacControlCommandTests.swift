@@ -56,6 +56,10 @@ final class WiltedMacControlCommandTests: XCTestCase {
             .next,
             .previous,
             .seek(seconds: 1),
+            .show(feed: "item-missing"),
+            .showSet(feed: "item-missing", key: "auto-keep", value: "on", confirm: true),
+            .settings,
+            .set(key: "remove-ads", value: "off", confirm: true),
         ]
         for request in requests {
             let response = await commands.execute(request)

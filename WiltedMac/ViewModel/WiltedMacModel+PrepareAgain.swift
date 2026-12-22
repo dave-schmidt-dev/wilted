@@ -92,16 +92,21 @@ extension WiltedMacModel {
 
     /// Re-reads prepare-again candidates after the ad-free set changes, so cuts
     /// on a newly marked show appear and disappear with the switch.
-    func adFreeFeedsDidChange() {
-        guard let store else { return }
-        let readEpoch = libraryReadEpoch
-        Task { await refreshEpisodesToPrepareAgain(from: store, readEpoch: readEpoch) }
-    }
+    func adFreeFeedsDidChange() { refreshPrepareAgainOffers() }
 
-    func loudnessFeedsDidChange() {
+    func loudnessFeedsDidChange() { refreshPrepareAgainOffers() }
+
+    /// Removing the show's own promotion changes the preparation policy digest too.
+    func selfPromotionFeedsDidChange() { refreshPrepareAgainOffers() }
+
+    /// Queued on the library lane so a test can drain the refresh.
+    private func refreshPrepareAgainOffers() {
         guard let store else { return }
         let readEpoch = libraryReadEpoch
-        Task { await refreshEpisodesToPrepareAgain(from: store, readEpoch: readEpoch) }
+        libraryFollowUps.enqueue { [weak self] in
+            guard let self, !self.isClosingTemporaryState else { return }
+            await self.refreshEpisodesToPrepareAgain(from: store, readEpoch: readEpoch)
+        }
     }
 
     /// Reads the episodes the current engine has not prepared, as part of a

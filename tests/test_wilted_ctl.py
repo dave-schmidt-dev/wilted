@@ -180,6 +180,29 @@ class RequestTests(CtlTestCase):
             (["next"], {"v": 1, "command": "next"}),
             (["previous"], {"v": 1, "command": "previous"}),
             (["seek", "12.5"], {"v": 1, "command": "seek", "seconds": 12.5}),
+            (["show", "feed-1"], {"v": 1, "command": "show", "feed": "feed-1"}),
+            (
+                ["show-set", "feed-1", "auto-keep", "on"],
+                {"v": 1, "command": "show-set", "feed": "feed-1", "key": "auto-keep", "value": "on", "confirm": False},
+            ),
+            (
+                ["show-set", "feed-1", "ad-finding", "on", "--yes"],
+                {"v": 1, "command": "show-set", "feed": "feed-1", "key": "ad-finding", "value": "on", "confirm": True},
+            ),
+            (
+                ["show-set", "https://a.test/f", "speed", "1.25"],
+                {"v": 1, "command": "show-set", "feed": "https://a.test/f", "key": "speed", "value": "1.25", "confirm": False},
+            ),
+            (["settings"], {"v": 1, "command": "settings"}),
+            (["set", "refresh", "12"], {"v": 1, "command": "set", "key": "refresh", "value": "12", "confirm": False}),
+            (
+                ["set", "transcription", "cloud", "--yes"],
+                {"v": 1, "command": "set", "key": "transcription", "value": "cloud", "confirm": True},
+            ),
+            (
+                ["set", "cloud-30-day-limit", "7.50"],
+                {"v": 1, "command": "set", "key": "cloud-30-day-limit", "value": "7.50", "confirm": False},
+            ),
         ]
         self.serve()
         for argv, expected in cases:
@@ -219,6 +242,27 @@ class RequestTests(CtlTestCase):
                 self.assertEqual(status, 1)
                 self.assertEqual(out, "")
                 self.assertIn(explanation, err)
+                self.assertIn("--yes", err)
+                self.assertEqual(self.sent(), [expected])
+
+    def test_settings_commands_send_confirm_false_without_yes(self) -> None:
+        refusal = {"v": 1, "ok": False, "code": "needs-confirm", "message": "Confirm raising the limit."}
+        self.serve(line(refusal))
+        for argv, expected in [
+            (
+                ["show-set", "feed-1", "ad-finding", "on"],
+                {"v": 1, "command": "show-set", "feed": "feed-1", "key": "ad-finding", "value": "on", "confirm": False},
+            ),
+            (
+                ["set", "cloud-window-limit", "2"],
+                {"v": 1, "command": "set", "key": "cloud-window-limit", "value": "2", "confirm": False},
+            ),
+        ]:
+            with self.subTest(argv=argv):
+                self.server.requests.clear()
+                status, out, err = self.run_ctl(*argv)
+                self.assertEqual((status, out), (1, ""))
+                self.assertIn("Confirm raising the limit.", err)
                 self.assertIn("--yes", err)
                 self.assertEqual(self.sent(), [expected])
 
@@ -307,6 +351,47 @@ class OutputTests(CtlTestCase):
         self.assertIn("Refresh: not running", out)
         self.assertNotIn("\x1b", out)
 
+    def test_show_prints_keys_values_and_customised(self) -> None:
+        rows = [
+            {"key": "auto-keep", "value": "on", "customised": True},
+            {"key": "kept-limit", "value": "default", "customised": False},
+            {"key": "start-offset", "value": "30", "customised": True},
+        ]
+        self.serve(line({"v": 1, "ok": True, "message": "3 settings for Show.", "settings": rows}))
+        status, out, err = self.run_ctl("show", "feed-1")
+        self.assertEqual((status, err), (0, ""))
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "3 settings for Show.",
+                "KEY           VALUE    CUSTOMISED",
+                "auto-keep     on       yes",
+                "kept-limit    default  no",
+                "start-offset  30       yes",
+            ],
+        )
+
+    def test_settings_prints_a_two_column_listing_and_neutralises_control_characters(self) -> None:
+        rows = [{"key": "processing", "value": "off-peak"}, {"key": "off-peak-window", "value": "22:00-06:00\x1b[2J"}]
+        self.serve(line({"v": 1, "ok": True, "message": "2 settings.", "settings": rows}))
+        status, out, _ = self.run_ctl("settings")
+        self.assertEqual(status, 0)
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "2 settings.",
+                "KEY              VALUE",
+                "processing       off-peak",
+                "off-peak-window  22:00-06:00?[2J",
+            ],
+        )
+
+    def test_settings_json_is_the_raw_answer(self) -> None:
+        reply = {"v": 1, "ok": True, "message": "1 settings.", "settings": [{"key": "refresh", "value": "12"}]}
+        self.serve(line(reply))
+        status, out, _ = self.run_ctl("--json", "settings")
+        self.assertEqual((status, json.loads(out)), (0, reply))
+
     def test_status_with_nothing_loaded_reads_plainly(self) -> None:
         reply = {
             "v": 1,
@@ -352,6 +437,11 @@ class ExitCodeTests(CtlTestCase):
             ["episodes", "--state", "ready"], ["episodes", "--feed", "  "],
             ["seek"], ["seek", "-1"], ["seek", "nan"], ["seek", "inf"], ["seek", "soon"],
             ["play", "a", "b"], ["download"], ["remove", "ep-1", "--nope"],
+            ["show"], ["show", "  "], ["show-set", "f", "auto-keep"], ["show-set", "f", "colour", "on"],
+            ["show-set", "f", "Auto-Keep", "on"], ["show-set", "f", "transcription", "cloud"],
+            ["show-set", "  ", "speed", "1"], ["settings", "extra"], ["set", "refresh"],
+            ["set", "colour", "on"], ["set", "speed", "1"], ["set", "auto-download", "on"],
+            ["set", "transcription", "cloud", "--nope"],
         ):
             with self.subTest(argv=argv):
                 status, out, err = self.run_ctl(*argv)
@@ -502,6 +592,17 @@ class ResponseTests(CtlTestCase):
                     "preparing": [], "waiting": {"count": 0, "titles": []},
                     "downloads": [], "refreshRunning": "no",
                 },
+            }),
+            "settings not a list": line({"v": 1, "ok": True, "settings": "x"}),
+            "settings row not an object": line({"v": 1, "ok": True, "settings": [3]}),
+            "settings row missing value": line({"v": 1, "ok": True, "settings": [{"key": "refresh"}]}),
+            "settings row key not text": line({"v": 1, "ok": True, "settings": [{"key": 1, "value": "x"}]}),
+            "settings row value not text": line({"v": 1, "ok": True, "settings": [{"key": "a", "value": 5}]}),
+            "settings row customised not bool": line({
+                "v": 1, "ok": True, "settings": [{"key": "a", "value": "b", "customised": "yes"}],
+            }),
+            "settings customised null": line({
+                "v": 1, "ok": True, "settings": [{"key": "a", "value": "b", "customised": None}],
             }),
             "bad utf-8": b"\xff\xfe\n",
         }

@@ -63,6 +63,10 @@ final class WiltedMacFeedPolicyBoard {
     @ObservationIgnored private var policyEdits: [String: UInt64] = [:]
     @ObservationIgnored private var ruleEdits: [String: UInt64] = [:]
     @ObservationIgnored private var newsEdits: [String: UInt64] = [:]
+    /// The reload a control command's change started; tests await it.
+    @ObservationIgnored var controlReloadTask: Task<Void, Never>?
+    @ObservationIgnored let observesControlChanges: Bool
+    @ObservationIgnored var isObservingControlChanges = false
     @ObservationIgnored var reloadReadHookForTesting: (@MainActor () async -> Void)?
     @ObservationIgnored var afterFeedPolicyReadHookForTesting: (@MainActor (String) async throws -> Void)?
     @ObservationIgnored var beforeFeedPolicySaveHookForTesting: (@MainActor (String) async throws -> Void)?
@@ -86,8 +90,13 @@ final class WiltedMacFeedPolicyBoard {
     }
 
     /// `hasProviderKey` is for tests; the app reads the presence Settings already holds.
-    init(model: WiltedMacModel, hasProviderKey: (@MainActor () -> Bool)? = nil) {
+    /// A board the control socket makes for one command passes `observesControlChanges: false`.
+    init(
+        model: WiltedMacModel, hasProviderKey: (@MainActor () -> Bool)? = nil,
+        observesControlChanges: Bool = true
+    ) {
         self.model = model
+        self.observesControlChanges = observesControlChanges
         self.hasProviderKey = hasProviderKey ?? { [weak model] in model?.adFinding.hasKey ?? false }
         refreshAdPreferences()
     }
@@ -228,6 +237,7 @@ final class WiltedMacFeedPolicyBoard {
     func reload() async {
         let reloadID = UUID()
         activeReloadID = reloadID
+        startObservingControlChanges()
         loadState = .loading
         refreshAdPreferences()
         await settle()
@@ -485,6 +495,7 @@ final class WiltedMacFeedPolicyBoard {
         guard isLoaded(feedID), !isArticleFeed(feedID) else { return false }
         WiltedMacSelfPromotionPreference(preferences: model.preferences).set(feedID: feedID, enabled: value)
         if value { selfPromotionFeedIDs.insert(feedID) } else { selfPromotionFeedIDs.remove(feedID) }
+        model.selfPromotionFeedsDidChange()
         return true
     }
 

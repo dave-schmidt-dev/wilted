@@ -643,9 +643,10 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
         }
     }
 
-    /// These settings with the Reports fields of `other`; used where a rebuild goes through `init`.
+    /// These settings with the Reports fields and Cloud limits of `other`; used where a rebuild goes through `init`.
     func carryingReports(of other: Self) -> Self {
         updatingReports { $0 = ReportsFields(other) }
+            .updatingCloudCaps(windowUSD: other.cloudWindowCapUSD, rollingUSD: other.cloudRollingCapUSD)
     }
 
     private static func clamped(_ value: Int?, _ range: ClosedRange<Int>, default fallback: Int) -> Int {
