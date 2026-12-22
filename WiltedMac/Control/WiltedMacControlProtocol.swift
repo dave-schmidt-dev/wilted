@@ -41,6 +41,20 @@ enum WiltedMacControlCommand: String, Codable, Sendable, Equatable {
     case headlines
     case replace
     case refresh
+    case status
+    case episodes
+    case download
+    case prepare
+    case prepareAgain = "prepare-again"
+    case cancel
+    case remove
+    case play
+    case pause
+    case rewind
+    case forward
+    case next
+    case previous
+    case seek
 }
 
 enum WiltedMacControlErrorCode: String, Codable, Sendable, Equatable {
@@ -73,13 +87,26 @@ struct WiltedMacControlResponse: Codable, Sendable, Equatable {
     let code: WiltedMacControlErrorCode?
     let message: String
     let feeds: [WiltedMacControlFeedRow]?
+    let episodes: [WiltedMacControlEpisodeRow]?
+    let status: WiltedMacControlStatus?
 
-    static func ok(_ message: String, feeds: [WiltedMacControlFeedRow]? = nil) -> Self {
-        Self(v: WiltedMacControlProtocol.version, ok: true, code: nil, message: message, feeds: feeds)
+    static func ok(
+        _ message: String,
+        feeds: [WiltedMacControlFeedRow]? = nil,
+        episodes: [WiltedMacControlEpisodeRow]? = nil,
+        status: WiltedMacControlStatus? = nil
+    ) -> Self {
+        Self(
+            v: WiltedMacControlProtocol.version, ok: true, code: nil, message: message,
+            feeds: feeds, episodes: episodes, status: status
+        )
     }
 
     static func error(_ code: WiltedMacControlErrorCode, _ message: String) -> Self {
-        Self(v: WiltedMacControlProtocol.version, ok: false, code: code, message: message, feeds: nil)
+        Self(
+            v: WiltedMacControlProtocol.version, ok: false, code: code, message: message,
+            feeds: nil, episodes: nil, status: nil
+        )
     }
 }
 
@@ -91,6 +118,25 @@ enum WiltedMacControlRequest: Equatable, Sendable {
     case headlines(feed: String, on: Bool)
     case replace(feed: String, newURL: URL, confirm: Bool)
     case refresh
+    case status
+    case episodes(
+        feed: String?,
+        state: WiltedMacControlEpisodeState?,
+        search: String?,
+        limit: Int
+    )
+    case download(episode: String)
+    case prepare(episode: String)
+    case prepareAgain(episode: String)
+    case cancel(episode: String)
+    case remove(episode: String, confirm: Bool)
+    case play(episode: String?)
+    case pause
+    case rewind
+    case forward
+    case next
+    case previous
+    case seek(seconds: Double)
 
     var command: WiltedMacControlCommand {
         switch self {
@@ -101,6 +147,20 @@ enum WiltedMacControlRequest: Equatable, Sendable {
         case .headlines: .headlines
         case .replace: .replace
         case .refresh: .refresh
+        case .status: .status
+        case .episodes: .episodes
+        case .download: .download
+        case .prepare: .prepare
+        case .prepareAgain: .prepareAgain
+        case .cancel: .cancel
+        case .remove: .remove
+        case .play: .play
+        case .pause: .pause
+        case .rewind: .rewind
+        case .forward: .forward
+        case .next: .next
+        case .previous: .previous
+        case .seek: .seek
         }
     }
 }
@@ -144,7 +204,7 @@ extension WiltedMacControlRequest: Decodable {
 
         let allowedKeys: Set<String>
         switch command {
-        case .list, .refresh:
+        case .list, .refresh, .status, .pause, .rewind, .forward, .next, .previous:
             allowedKeys = ["v", "command"]
         case .follow:
             allowedKeys = ["v", "command", "url", "headlinesOnly"]
@@ -156,6 +216,16 @@ extension WiltedMacControlRequest: Decodable {
             allowedKeys = ["v", "command", "feed", "on"]
         case .replace:
             allowedKeys = ["v", "command", "feed", "newURL", "confirm"]
+        case .episodes:
+            allowedKeys = ["v", "command", "feed", "state", "search", "limit"]
+        case .download, .prepare, .prepareAgain, .cancel:
+            allowedKeys = ["v", "command", "episode"]
+        case .remove:
+            allowedKeys = ["v", "command", "episode", "confirm"]
+        case .play:
+            allowedKeys = ["v", "command", "episode"]
+        case .seek:
+            allowedKeys = ["v", "command", "seconds"]
         }
         let presentKeys = Set(container.allKeys.map(\.stringValue))
         guard presentKeys.isSubset(of: allowedKeys) else {
@@ -188,6 +258,40 @@ extension WiltedMacControlRequest: Decodable {
             let newURL = try Self.decodeHTTPSURL(container, key: "newURL")
             let confirm = try Self.decodeOptionalBool(container, key: "confirm")
             self = .replace(feed: feed, newURL: newURL, confirm: confirm)
+        case .status:
+            self = .status
+        case .episodes:
+            let feed = try Self.decodeOptionalFeedTarget(container, key: "feed")
+            let state = try Self.decodeOptionalState(container, key: "state")
+            let search = try Self.decodeOptionalString(container, key: "search")
+            let limit = try Self.decodeLimit(container, key: "limit")
+            self = .episodes(feed: feed, state: state, search: search, limit: limit)
+        case .download:
+            self = .download(episode: try Self.decodeEpisodeTarget(container, key: "episode"))
+        case .prepare:
+            self = .prepare(episode: try Self.decodeEpisodeTarget(container, key: "episode"))
+        case .prepareAgain:
+            self = .prepareAgain(episode: try Self.decodeEpisodeTarget(container, key: "episode"))
+        case .cancel:
+            self = .cancel(episode: try Self.decodeEpisodeTarget(container, key: "episode"))
+        case .remove:
+            let episode = try Self.decodeEpisodeTarget(container, key: "episode")
+            let confirm = try Self.decodeOptionalBool(container, key: "confirm")
+            self = .remove(episode: episode, confirm: confirm)
+        case .play:
+            self = .play(episode: try Self.decodeOptionalEpisodeTarget(container, key: "episode"))
+        case .pause:
+            self = .pause
+        case .rewind:
+            self = .rewind
+        case .forward:
+            self = .forward
+        case .next:
+            self = .next
+        case .previous:
+            self = .previous
+        case .seek:
+            self = .seek(seconds: try Self.decodeSeconds(container, key: "seconds"))
         }
     }
 
@@ -250,5 +354,91 @@ extension WiltedMacControlRequest: Decodable {
         } catch {
             throw WiltedMacControlDecodeError("Invalid \(key).")
         }
+    }
+
+    private static func decodeEpisodeTarget(
+        _ container: KeyedDecodingContainer<AnyKey>,
+        key: String
+    ) throws -> String {
+        try decodeFeedTarget(container, key: key)
+    }
+
+    private static func decodeOptionalEpisodeTarget(
+        _ container: KeyedDecodingContainer<AnyKey>,
+        key: String
+    ) throws -> String? {
+        let codingKey = AnyKey.key(key)
+        guard container.contains(codingKey) else { return nil }
+        return try decodeEpisodeTarget(container, key: key)
+    }
+
+    private static func decodeOptionalFeedTarget(
+        _ container: KeyedDecodingContainer<AnyKey>,
+        key: String
+    ) throws -> String? {
+        let codingKey = AnyKey.key(key)
+        guard container.contains(codingKey) else { return nil }
+        return try decodeFeedTarget(container, key: key)
+    }
+
+    private static func decodeOptionalString(
+        _ container: KeyedDecodingContainer<AnyKey>,
+        key: String
+    ) throws -> String? {
+        let codingKey = AnyKey.key(key)
+        guard container.contains(codingKey) else { return nil }
+        do {
+            return try container.decode(String.self, forKey: codingKey)
+        } catch {
+            throw WiltedMacControlDecodeError("Invalid \(key).")
+        }
+    }
+
+    private static func decodeOptionalState(
+        _ container: KeyedDecodingContainer<AnyKey>,
+        key: String
+    ) throws -> WiltedMacControlEpisodeState? {
+        let codingKey = AnyKey.key(key)
+        guard container.contains(codingKey) else { return nil }
+        let raw = try decodeString(container, key: key)
+        guard let state = WiltedMacControlEpisodeState(rawValue: raw) else {
+            throw WiltedMacControlDecodeError("Invalid state.")
+        }
+        return state
+    }
+
+    private static func decodeLimit(
+        _ container: KeyedDecodingContainer<AnyKey>,
+        key: String
+    ) throws -> Int {
+        let codingKey = AnyKey.key(key)
+        guard container.contains(codingKey) else { return 50 }
+        let value: Int
+        do {
+            value = try container.decode(Int.self, forKey: codingKey)
+        } catch {
+            throw WiltedMacControlDecodeError("Invalid limit.")
+        }
+        guard (1...500).contains(value) else {
+            throw WiltedMacControlDecodeError("Limit must be between 1 and 500.")
+        }
+        return value
+    }
+
+    private static func decodeSeconds(
+        _ container: KeyedDecodingContainer<AnyKey>,
+        key: String
+    ) throws -> Double {
+        let codingKey = AnyKey.key(key)
+        let value: Double
+        do {
+            value = try container.decode(Double.self, forKey: codingKey)
+        } catch {
+            throw WiltedMacControlDecodeError("Missing or invalid seconds.")
+        }
+        guard value.isFinite, value >= 0 else {
+            throw WiltedMacControlDecodeError("Seconds must be finite and 0 or more.")
+        }
+        return value
     }
 }

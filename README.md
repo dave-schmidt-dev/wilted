@@ -195,9 +195,9 @@ The Larder projection (`loadLibrary`) reads one full `podcastLibrarySnapshot()` 
 
 The former `wilted-old` directory was deleted on 2026-09-16 once everything still needed from it (the Python preparation runtime, its test suite, and the operator's `data/` library) had been carried into this tree. It was reference-only and non-runnable by then: absolute paths, legacy runtime bindings, an SQLite database, a shell alias, and retired launchd jobs. On 2026-08-17 the owner approved transferring the existing GitHub repository to this fresh project; the old Git history was not migrated, and the parts never ported (its Phase-0 spikes, plans, reports, and verification records) are gone with it. Retired nightly/hourly scheduling is disabled. The current `wilted` shell alias is stale and must not be treated as an installation.
 
-## Feed commands
+## Command line control
 
-`scripts/wilted-ctl` manages feeds in the running Mac app from the command line. It uses the app's own code, so a change made here shows up in Feeds at once, and it never opens the library itself.
+`scripts/wilted-ctl` controls feeds, episodes and playback in the running Mac app from the command line. It uses the app's own code, so a change made here shows up at once, and it never opens the library itself.
 
 ```sh
 scripts/wilted-ctl list
@@ -210,6 +210,29 @@ scripts/wilted-ctl refresh
 ```
 
 `FEED` is an ID or the exact address from `list`. Without `--yes`, `unfollow` and `replace` say what they would remove and change nothing. `replace` follows the new address, checks it was saved, carries over a custom name, and only then unfollows the old one. If a step fails, it keeps the old feed. To undo a replacement, run `follow OLD_URL --headlines-only`, then `unfollow NEW_URL --yes`. Add `--json` for the raw answer. Exit codes are 0 for success, 1 for failure, 2 for wrong usage and 3 when Wilted is not running.
+
+`status` shows what is loaded, what is preparing or waiting, downloads in progress and whether a feed refresh is running. `episodes` lists episodes newest first, with optional `--feed FEED`, `--state STATE`, `--search TEXT` and `--limit N`. `STATE` is `available`, `downloading`, `downloaded`, `preparing`, `prepared` or `failed`.
+
+`EPISODE` is an episode ID or part of a title that matches exactly one episode. An exact ID always wins. If a title part matches several episodes, the command names them and changes nothing.
+
+```sh
+scripts/wilted-ctl status
+scripts/wilted-ctl episodes --state downloaded --limit 20
+scripts/wilted-ctl download EPISODE
+scripts/wilted-ctl prepare EPISODE
+scripts/wilted-ctl prepare-again EPISODE
+scripts/wilted-ctl cancel EPISODE
+scripts/wilted-ctl remove EPISODE --yes
+scripts/wilted-ctl play [EPISODE]
+scripts/wilted-ctl pause
+scripts/wilted-ctl rewind
+scripts/wilted-ctl forward
+scripts/wilted-ctl next
+scripts/wilted-ctl previous
+scripts/wilted-ctl seek SECONDS
+```
+
+`download` and `prepare` answer once the app accepts the work. They do not wait for it to finish: the answer says started or queued. `prepare` needs a downloaded episode. `prepare-again` is offered only for an episode prepared with an older engine or different settings. `cancel` stops a running or waiting download or preparation. Without `--yes`, `remove` says what it would remove and changes nothing. `play` with no episode resumes the loaded item. `seek` takes an absolute position in seconds and refuses a value past the duration.
 
 The app listens on `control/ctl.sock` in its library folder. Only your own macOS account can reach it, and there is no `wilted://` link that triggers these commands (W-INV-057).
 
@@ -227,7 +250,7 @@ Wilted waits up to four minutes for correction after the audio worker finishes. 
 
 `Producer/Runtime` owns the Python package used by podcast preparation together with its `pyproject.toml` and locked dependency graph. From the project root, `uv sync --project Producer/Runtime --locked` generates the ignored `Producer/Runtime/.venv`; a virtual environment is never copied or committed. The lock deliberately retains an editable dependency on the shared speech stack at `~/Developer/Projects/speech-stack`, which is an explicit host prerequisite: its source location keeps the canonical cross-process GPU lock shared. A linked worktree uses `make worktree-setup` instead, which links that sibling beside it before syncing. `WILTED_PIPELINE_PYTHON`, `WILTED_PIPELINE_WORKER`, and `WILTED_PIPELINE_PYTHONPATH` remain available for test and recovery overrides.
 
-Explicitly excluded from the active Mac milestone: automatic classification, radio mode, email, social drafting, and full TUI/CLI parity. Feed management is the exception: see [Feed commands](#feed-commands).
+Explicitly excluded from the active Mac milestone: automatic classification, radio mode, email, social drafting, and full TUI/CLI parity. Command-line control is the exception: see [Command line control](#command-line-control).
 
 ## Layout
 

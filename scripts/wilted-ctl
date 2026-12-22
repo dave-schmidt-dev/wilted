@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Control the feeds of the running Wilted Mac app from the command line.
+"""Control the running Wilted Mac app from the command line.
 
-Speaks control protocol v1 over the app's Unix socket: one JSON request line
-per connection, one JSON response line back. Exit codes: 0 ok, 1 failure,
-2 usage, 3 Wilted is not running.
+Manages feeds and episodes, reports status, and controls playback over control
+protocol v1 on the app's Unix socket: one JSON request line per connection, one
+JSON response line back. Exit codes: 0 ok, 1 failure, 2 usage, 3 Wilted is not
+running.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import socket
 import stat
@@ -163,20 +165,94 @@ def parse_response(line: bytes) -> Dict[str, Any]:
     feeds = response.get("feeds")
     if feeds is not None and not (isinstance(feeds, list) and all(isinstance(row, dict) for row in feeds)):
         raise bad
+    episodes = response.get("episodes")
+    if episodes is not None and not _valid_episodes(episodes):
+        raise bad
+    status = response.get("status")
+    if status is not None and not _valid_status(status):
+        raise bad
     return response
 
 
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_text(value: Any) -> bool:
+    return isinstance(value, str)
+
+
+def _valid_episode_row(row: Any) -> bool:
+    if not isinstance(row, dict):
+        return False
+    for key in ("id", "title", "feedID", "feed", "state", "status"):
+        if not _is_text(row.get(key)):
+            return False
+    if not isinstance(row.get("canPrepareAgain"), bool):
+        return False
+    if "published" in row and row["published"] is not None and not _is_text(row["published"]):
+        return False
+    if "durationSeconds" in row and row["durationSeconds"] is not None and not _is_number(row["durationSeconds"]):
+        return False
+    return True
+
+
+def _valid_episodes(value: Any) -> bool:
+    return isinstance(value, list) and all(_valid_episode_row(row) for row in value)
+
+
+def _valid_status(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    loaded = value.get("loaded")
+    if loaded is not None:
+        if not isinstance(loaded, dict):
+            return False
+        for key in ("id", "title", "feed"):
+            if not _is_text(loaded.get(key)):
+                return False
+        for key in ("positionSeconds", "durationSeconds"):
+            if not _is_number(loaded.get(key)):
+                return False
+        if not isinstance(loaded.get("playing"), bool):
+            return False
+    preparing = value.get("preparing")
+    if not isinstance(preparing, list):
+        return False
+    for row in preparing:
+        if not isinstance(row, dict) or not all(_is_text(row.get(key)) for key in ("id", "title", "stage")):
+            return False
+    waiting = value.get("waiting")
+    if not isinstance(waiting, dict):
+        return False
+    count = waiting.get("count")
+    if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+        return False
+    titles = waiting.get("titles")
+    if not isinstance(titles, list) or not all(_is_text(title) for title in titles):
+        return False
+    downloads = value.get("downloads")
+    if not isinstance(downloads, list):
+        return False
+    for row in downloads:
+        if not isinstance(row, dict) or not all(_is_text(row.get(key)) for key in ("id", "title")):
+            return False
+    if not isinstance(value.get("refreshRunning"), bool):
+        return False
+    return True
+
+
 def plain(value: Any) -> str:
-    """Text safe for a terminal: control characters in feed data become '?'."""
+    """Text safe for a terminal: control characters in server data become '?'."""
     return "".join(c if c.isprintable() else "?" for c in str(value))
+
+
+def yes_no(value: Any) -> str:
+    return "yes" if value is True else "no" if value is False else "-"
 
 
 def feed_table(feeds: List[Dict[str, Any]]) -> str:
     header = ["ID", "TITLE", "KIND", "HEADLINES ONLY", "SHOWN", "EPISODES", "URL"]
-
-    def yes_no(value: Any) -> str:
-        return "yes" if value is True else "no" if value is False else "-"
-
     rows = [header] + [
         [
             plain(row.get("id", "-")),
@@ -195,6 +271,93 @@ def feed_table(feeds: List[Dict[str, Any]]) -> str:
     )
 
 
+def length_label(seconds: Any) -> str:
+    if not _is_number(seconds) or not math.isfinite(seconds) or seconds < 0:
+        return "-"
+    total = int(round(seconds))
+    hours, remainder = divmod(total, 3600)
+    minutes, remaining = divmod(remainder, 60)
+    if hours > 0:
+        return f"{hours}h {minutes:02d}m"
+    if minutes > 0:
+        return f"{minutes}m {remaining:02d}s"
+    return f"{remaining}s"
+
+
+def episode_table(episodes: List[Dict[str, Any]]) -> str:
+    header = ["ID", "TITLE", "FEED", "LENGTH", "STATE", "PREPARE AGAIN"]
+    rows = [header] + [
+        [
+            plain(row.get("id", "-")),
+            plain(row.get("title", "-")),
+            plain(row.get("feed", "-")),
+            plain(length_label(row.get("durationSeconds"))),
+            plain(row.get("state", "-")),
+            yes_no(row.get("canPrepareAgain")),
+        ]
+        for row in episodes
+    ]
+    widths = [max(len(row[i]) for row in rows) for i in range(len(header) - 1)]
+    return "\n".join(
+        "  ".join(cell.ljust(widths[i]) for i, cell in enumerate(row[:-1])) + "  " + row[-1] for row in rows
+    )
+
+
+def number_text(value: Any) -> str:
+    if not _is_number(value):
+        return "-"
+    if float(value).is_integer():
+        return str(int(value))
+    return f"{value:g}"
+
+
+def status_text(status: Dict[str, Any]) -> str:
+    lines: List[str] = []
+    loaded = status.get("loaded")
+    if isinstance(loaded, dict):
+        state = "playing" if loaded.get("playing") else "paused"
+        lines.append(
+            "Loaded: "
+            f"{plain(loaded.get('title', '-'))} ({plain(loaded.get('id', '-'))}) - "
+            f"{plain(loaded.get('feed', '-'))} - "
+            f"{plain(number_text(loaded.get('positionSeconds')))}s of "
+            f"{plain(number_text(loaded.get('durationSeconds')))}s - {state}"
+        )
+    else:
+        lines.append("Loaded: none")
+
+    preparing = status.get("preparing", [])
+    if preparing:
+        lines.append("Preparing:")
+        for row in preparing:
+            lines.append(
+                f"  {plain(row.get('title', '-'))} ({plain(row.get('id', '-'))}): "
+                f"{plain(row.get('stage', '-'))}"
+            )
+    else:
+        lines.append("Preparing: none")
+
+    waiting = status.get("waiting", {})
+    titles = waiting.get("titles", [])
+    if titles:
+        lines.append(f"Waiting ({plain(waiting.get('count', len(titles)))}):")
+        for title in titles:
+            lines.append(f"  {plain(title)}")
+    else:
+        lines.append("Waiting: none")
+
+    downloads = status.get("downloads", [])
+    if downloads:
+        lines.append("Downloads:")
+        for row in downloads:
+            lines.append(f"  {plain(row.get('title', '-'))} ({plain(row.get('id', '-'))})")
+    else:
+        lines.append("Downloads: none")
+
+    lines.append("Refresh: running" if status.get("refreshRunning") else "Refresh: not running")
+    return "\n".join(lines)
+
+
 def render(response: Dict[str, Any], as_json: bool, raw: bytes) -> int:
     ok = response["ok"]
     if as_json:
@@ -206,6 +369,12 @@ def render(response: Dict[str, Any], as_json: bool, raw: bytes) -> int:
         feeds = response.get("feeds")
         if feeds:
             print(feed_table(feeds))
+        episodes = response.get("episodes")
+        if episodes:
+            print(episode_table(episodes))
+        status = response.get("status")
+        if status is not None:
+            print(status_text(status))
         return EXIT_OK
     print(message, file=sys.stderr)
     if response.get("code") == "needs-confirm":
@@ -219,6 +388,26 @@ def non_blank(value: str) -> str:
     return value
 
 
+def episode_limit(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a whole number from 1 to 500")
+    if not 1 <= parsed <= 500:
+        raise argparse.ArgumentTypeError("must be from 1 to 500")
+    return parsed
+
+
+def seek_seconds(value: str) -> float:
+    try:
+        parsed = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a number")
+    if not math.isfinite(parsed) or parsed < 0:
+        raise argparse.ArgumentTypeError("must be finite and 0 or more")
+    return parsed
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:
         self.print_usage(sys.stderr)
@@ -227,7 +416,10 @@ class Parser(argparse.ArgumentParser):
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = Parser(prog="wilted-ctl", description="Control feeds in the running Wilted Mac app.")
+    parser = Parser(
+        prog="wilted-ctl",
+        description="Control feeds, episodes and playback in the running Wilted Mac app.",
+    )
     parser.add_argument("--json", action="store_true", help="print the app's raw JSON response")
     parser.add_argument("--socket", dest="socket_path", default=DEFAULT_SOCKET, help=argparse.SUPPRESS)
     # Repeated on each subcommand so the flags work on either side of its name.
@@ -241,6 +433,7 @@ def build_parser() -> argparse.ArgumentParser:
         return commands.add_parser(name, parents=[shared], help=help_text, description=help_text)
 
     feed_help = "feed ID or exact feed URL"
+    episode_help = "episode ID or part of its title"
     add("list", "list followed feeds")
     follow = add("follow", "follow a feed")
     follow.add_argument("url", metavar="URL", type=non_blank)
@@ -259,6 +452,38 @@ def build_parser() -> argparse.ArgumentParser:
     replace.add_argument("new_url", metavar="NEW_URL", type=non_blank)
     replace.add_argument("--yes", action="store_true", help="confirm the swap")
     add("refresh", "refresh all feeds")
+    add("status", "show what is loaded, preparing, downloading and refreshing")
+    episodes = add("episodes", "list episodes, newest first")
+    episodes.add_argument("--feed", metavar="FEED", type=non_blank, help=feed_help)
+    episodes.add_argument(
+        "--state",
+        choices=["available", "downloading", "downloaded", "preparing", "prepared", "failed"],
+    )
+    episodes.add_argument("--search", metavar="TEXT", help="match the title or show")
+    episodes.add_argument("--limit", type=episode_limit, default=50, metavar="N")
+    for name, help_text in (
+        ("download", "start downloading an episode"),
+        ("prepare", "start preparing a downloaded episode"),
+        ("prepare-again", "prepare an episode again with the current engine"),
+        ("cancel", "cancel a download or preparation"),
+    ):
+        command = add(name, help_text)
+        command.add_argument("episode", metavar="EPISODE", type=non_blank, help=episode_help)
+    remove = add("remove", "remove an episode from the Larder (needs --yes)")
+    remove.add_argument("episode", metavar="EPISODE", type=non_blank, help=episode_help)
+    remove.add_argument("--yes", action="store_true", help="confirm the removal")
+    play = add("play", "play an episode, or resume the loaded item")
+    play.add_argument("episode", metavar="EPISODE", type=non_blank, nargs="?", help=episode_help)
+    for name, help_text in (
+        ("pause", "pause playback"),
+        ("rewind", "go back 15 seconds"),
+        ("forward", "skip ahead 30 seconds"),
+        ("next", "play the next queued episode"),
+        ("previous", "play the previous queued episode"),
+    ):
+        add(name, help_text)
+    seek = add("seek", "move playback to a position in seconds")
+    seek.add_argument("seconds", metavar="SECONDS", type=seek_seconds)
     return parser
 
 
@@ -274,6 +499,23 @@ def build_request(args: argparse.Namespace) -> Dict[str, Any]:
         request.update(feed=args.feed, on=args.state == "on")
     elif args.command == "replace":
         request.update(feed=args.feed, newURL=args.new_url, confirm=args.yes)
+    elif args.command == "episodes":
+        if args.feed is not None:
+            request["feed"] = args.feed
+        if args.state is not None:
+            request["state"] = args.state
+        if args.search is not None:
+            request["search"] = args.search
+        request["limit"] = args.limit
+    elif args.command in ("download", "prepare", "prepare-again", "cancel"):
+        request["episode"] = args.episode
+    elif args.command == "remove":
+        request.update(episode=args.episode, confirm=args.yes)
+    elif args.command == "play":
+        if args.episode is not None:
+            request["episode"] = args.episode
+    elif args.command == "seek":
+        request["seconds"] = args.seconds
     return request
 
 

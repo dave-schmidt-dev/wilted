@@ -7,6 +7,7 @@ All notable changes to this project are documented in this file.
 ### Added
 - Shrink the Mac window's height and it becomes a mini player: artwork, title, show, time, and back, play and forward buttons above the headline ticker. Make it taller to return to where you were.
 - `scripts/wilted-ctl` lists, follows, unfollows, renames, replaces and refreshes feeds in the running Mac app from the command line, and turns Headlines only on or off. Unfollowing or replacing a feed needs `--yes`.
+- `scripts/wilted-ctl` now shows status and episodes, downloads, prepares, re-prepares, cancels and removes episodes, and controls playback.
 - `make worktree-setup` gives a new worktree a copy-on-write clone of the main checkout's `.build/cloud-server` (pinned cloud wheels, model, sample), so phase 0's cloud legs run there without a fresh download. With none in the main checkout it names `make prepare-cloud-runtime`.
 
 - A read-only `scripts/setup-footprint.py` command measures how much disk space a self-contained Wilted setup needs (app, helper tools and models) so it can be checked on an 8 GB Mac.

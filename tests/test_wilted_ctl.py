@@ -153,6 +153,33 @@ class RequestTests(CtlTestCase):
                 ["replace", "feed-1", "https://b.test/f", "--yes"],
                 {"v": 1, "command": "replace", "feed": "feed-1", "newURL": "https://b.test/f", "confirm": True},
             ),
+            (["status"], {"v": 1, "command": "status"}),
+            (["episodes"], {"v": 1, "command": "episodes", "limit": 50}),
+            (
+                ["episodes", "--feed", "feed-1", "--state", "prepared", "--search", "show", "--limit", "7"],
+                {
+                    "v": 1,
+                    "command": "episodes",
+                    "feed": "feed-1",
+                    "state": "prepared",
+                    "search": "show",
+                    "limit": 7,
+                },
+            ),
+            (["download", "ep-1"], {"v": 1, "command": "download", "episode": "ep-1"}),
+            (["prepare", "ep-1"], {"v": 1, "command": "prepare", "episode": "ep-1"}),
+            (["prepare-again", "ep-1"], {"v": 1, "command": "prepare-again", "episode": "ep-1"}),
+            (["cancel", "ep-1"], {"v": 1, "command": "cancel", "episode": "ep-1"}),
+            (["remove", "ep-1"], {"v": 1, "command": "remove", "episode": "ep-1", "confirm": False}),
+            (["remove", "ep-1", "--yes"], {"v": 1, "command": "remove", "episode": "ep-1", "confirm": True}),
+            (["play"], {"v": 1, "command": "play"}),
+            (["play", "ep-1"], {"v": 1, "command": "play", "episode": "ep-1"}),
+            (["pause"], {"v": 1, "command": "pause"}),
+            (["rewind"], {"v": 1, "command": "rewind"}),
+            (["forward"], {"v": 1, "command": "forward"}),
+            (["next"], {"v": 1, "command": "next"}),
+            (["previous"], {"v": 1, "command": "previous"}),
+            (["seek", "12.5"], {"v": 1, "command": "seek", "seconds": 12.5}),
         ]
         self.serve()
         for argv, expected in cases:
@@ -180,6 +207,10 @@ class RequestTests(CtlTestCase):
             (
                 ["replace", "feed-1", "https://b.test/f"],
                 {"v": 1, "command": "replace", "feed": "feed-1", "newURL": "https://b.test/f", "confirm": False},
+            ),
+            (
+                ["remove", "ep-1"],
+                {"v": 1, "command": "remove", "episode": "ep-1", "confirm": False},
             ),
         ]:
             with self.subTest(argv=argv):
@@ -215,6 +246,89 @@ class OutputTests(CtlTestCase):
         self.serve(line({"v": 1, "ok": True, "message": "hi\x1b[31m"}))
         self.assertEqual(self.run_ctl("refresh")[1], "hi?[31m\n")
 
+    def test_episodes_table_and_status_are_readable_and_neutralise_control_characters(self) -> None:
+        row = {
+            "id": "e1",
+            "title": "Episode\x1b[31m One",
+            "feedID": "f1",
+            "feed": "Show",
+            "published": "2024-01-01T12:00:00Z",
+            "durationSeconds": 605,
+            "state": "prepared",
+            "status": "Prepared",
+            "canPrepareAgain": True,
+        }
+        episodes_reply = {"v": 1, "ok": True, "message": "1 episode.", "episodes": [row]}
+        self.serve(line(episodes_reply))
+        status, out, err = self.run_ctl("episodes")
+        self.assertEqual((status, err), (0, ""))
+        lines = out.splitlines()
+        self.assertEqual(lines[0], "1 episode.")
+        header = lines[1]
+        for column in ("ID", "TITLE", "FEED", "LENGTH", "STATE", "PREPARE AGAIN"):
+            self.assertIn(column, header)
+        first = lines[2]
+        for text in ("e1", "Episode?[31m One", "Show", "10m 05s", "prepared", "yes"):
+            self.assertIn(text, first)
+        self.assertNotIn("\x1b", out)
+
+        self.stop_server()
+        if os.path.exists(self.sock_path):
+            os.unlink(self.sock_path)
+        status_reply = {
+            "v": 1,
+            "ok": True,
+            "message": "Loaded Loaded\x1b[31m.",
+            "status": {
+                "loaded": {
+                    "id": "e1",
+                    "title": "Loaded\x1b[31m",
+                    "feed": "Show",
+                    "positionSeconds": 12.5,
+                    "durationSeconds": 600,
+                    "playing": True,
+                },
+                "preparing": [{"id": "e2", "title": "Working", "stage": "Transcribing\x1b[31m"}],
+                "waiting": {"count": 2, "titles": ["First", "Second\x1b[31m"]},
+                "downloads": [{"id": "e3", "title": "Fetching"}],
+                "refreshRunning": False,
+            },
+        }
+        self.serve(line(status_reply))
+        status, out, err = self.run_ctl("status")
+        self.assertEqual((status, err), (0, ""))
+        self.assertIn("Loaded Loaded?[31m.", out)
+        self.assertIn("Loaded: Loaded?[31m (e1) - Show - 12.5s of 600s - playing", out)
+        self.assertIn("Preparing:", out)
+        self.assertIn("Working (e2): Transcribing?[31m", out)
+        self.assertIn("Waiting (2):", out)
+        self.assertIn("Second?[31m", out)
+        self.assertIn("Fetching (e3)", out)
+        self.assertIn("Refresh: not running", out)
+        self.assertNotIn("\x1b", out)
+
+    def test_status_with_nothing_loaded_reads_plainly(self) -> None:
+        reply = {
+            "v": 1,
+            "ok": True,
+            "message": "Nothing loaded.",
+            "status": {
+                "preparing": [],
+                "waiting": {"count": 0, "titles": []},
+                "downloads": [],
+                "refreshRunning": True,
+            },
+        }
+        self.serve(line(reply))
+        status, out, err = self.run_ctl("status")
+        self.assertEqual((status, err), (0, ""))
+        self.assertIn("Nothing loaded.", out)
+        self.assertIn("Loaded: none", out)
+        self.assertIn("Preparing: none", out)
+        self.assertIn("Waiting: none", out)
+        self.assertIn("Downloads: none", out)
+        self.assertIn("Refresh: running", out)
+
     def test_json_prints_the_raw_response_and_failures_still_exit_1(self) -> None:
         failure = {"v": 1, "ok": False, "code": "not-found", "message": "No such feed."}
         self.serve(line(failure))
@@ -234,6 +348,10 @@ class ExitCodeTests(CtlTestCase):
             [], ["bogus"], ["follow"], ["unfollow"], ["rename", "f"], ["headlines", "f", "maybe"],
             ["replace", "f"], ["follow", "https://a.test/f", "--yes"], ["list", "extra"],
             ["rename", "f", "  "], ["list", "--nope"],
+            ["episodes", "--limit", "0"], ["episodes", "--limit", "501"], ["episodes", "--limit", "x"],
+            ["episodes", "--state", "ready"], ["episodes", "--feed", "  "],
+            ["seek"], ["seek", "-1"], ["seek", "nan"], ["seek", "inf"], ["seek", "soon"],
+            ["play", "a", "b"], ["download"], ["remove", "ep-1", "--nope"],
         ):
             with self.subTest(argv=argv):
                 status, out, err = self.run_ctl(*argv)
@@ -337,6 +455,54 @@ class ResponseTests(CtlTestCase):
             "message not text": line({"v": 1, "ok": True, "message": 5}),
             "feeds not a list": line({"v": 1, "ok": True, "feeds": "x"}),
             "feed row not an object": line({"v": 1, "ok": True, "feeds": [3]}),
+            "episodes not a list": line({"v": 1, "ok": True, "episodes": "x"}),
+            "episode row not an object": line({"v": 1, "ok": True, "episodes": [3]}),
+            "episode row missing fields": line({"v": 1, "ok": True, "episodes": [{"id": "e1"}]}),
+            "episode row wrong flag": line({
+                "v": 1,
+                "ok": True,
+                "episodes": [{
+                    "id": "e1", "title": "T", "feedID": "f", "feed": "F", "state": "prepared",
+                    "status": "Prepared", "canPrepareAgain": "yes",
+                }],
+            }),
+            "status not an object": line({"v": 1, "ok": True, "status": "x"}),
+            "status loaded not an object": line({
+                "v": 1, "ok": True, "status": {
+                    "loaded": 4, "preparing": [], "waiting": {"count": 0, "titles": []},
+                    "downloads": [], "refreshRunning": False,
+                },
+            }),
+            "status preparing not a list": line({
+                "v": 1, "ok": True, "status": {
+                    "preparing": "x", "waiting": {"count": 0, "titles": []},
+                    "downloads": [], "refreshRunning": False,
+                },
+            }),
+            "status waiting count wrong": line({
+                "v": 1, "ok": True, "status": {
+                    "preparing": [], "waiting": {"count": "1", "titles": []},
+                    "downloads": [], "refreshRunning": False,
+                },
+            }),
+            "status waiting titles wrong": line({
+                "v": 1, "ok": True, "status": {
+                    "preparing": [], "waiting": {"count": 1, "titles": [3]},
+                    "downloads": [], "refreshRunning": False,
+                },
+            }),
+            "status downloads wrong": line({
+                "v": 1, "ok": True, "status": {
+                    "preparing": [], "waiting": {"count": 0, "titles": []},
+                    "downloads": [{"id": 1}], "refreshRunning": False,
+                },
+            }),
+            "status refresh flag wrong": line({
+                "v": 1, "ok": True, "status": {
+                    "preparing": [], "waiting": {"count": 0, "titles": []},
+                    "downloads": [], "refreshRunning": "no",
+                },
+            }),
             "bad utf-8": b"\xff\xfe\n",
         }
         for name, reply in cases.items():

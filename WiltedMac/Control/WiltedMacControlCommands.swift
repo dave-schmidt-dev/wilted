@@ -11,12 +11,15 @@ import WiltedProducer
 final class WiltedMacControlCommands {
     private static let log = Logger(subsystem: "com.zerodelta.wilted.mac", category: "Control")
 
-    private let model: WiltedMacModel
+    let model: WiltedMacModel
     private var tail: Task<Void, Never>?
 
     /// Test seams for deterministic failure/race coverage during `replace`. Nil in production.
     var beforeReplaceDestinationConfirmForTesting: (@MainActor () async throws -> Void)?
     var beforeReplaceFinalUnfollowForTesting: (@MainActor () async throws -> Void)?
+
+    /// How long `play` and `pause` wait for playback to reach the requested state.
+    var playbackWaitTimeout: TimeInterval = 5
 
     init(model: WiltedMacModel) {
         self.model = model
@@ -64,6 +67,9 @@ final class WiltedMacControlCommands {
             return await runReplace(feed: feed, newURL: newURL, confirm: confirm, store: store)
         case .refresh:
             return await runRefresh()
+        case .status, .episodes, .download, .prepare, .prepareAgain, .cancel, .remove,
+             .play, .pause, .rewind, .forward, .next, .previous, .seek:
+            return await runEpisodeOrPlayback(request, store: store)
         }
 #else
         return .error(.unavailable, "Library is not available.")
@@ -71,13 +77,6 @@ final class WiltedMacControlCommands {
     }
 
 #if canImport(WiltedProducer)
-    private func resolveFeed(_ query: String) -> WiltedMacSubscription? {
-        if let byID = model.subscriptions.first(where: { $0.id == query }) {
-            return byID
-        }
-        return model.subscriptions.first(where: { $0.feedURL.absoluteString == query })
-    }
-
     private func runList(store: LocalLibraryStore) async -> WiltedMacControlResponse {
         let articleFeeds: [ArticleFeed]
         do {

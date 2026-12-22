@@ -41,6 +41,21 @@ final class WiltedMacControlCommandTests: XCTestCase {
             .headlines(feed: "item-missing", on: true),
             .replace(feed: "item-missing", newURL: Self.newArticleURL, confirm: true),
             .refresh,
+            .status,
+            .episodes(feed: nil, state: nil, search: nil, limit: 50),
+            .download(episode: "item-missing"),
+            .prepare(episode: "item-missing"),
+            .prepareAgain(episode: "item-missing"),
+            .cancel(episode: "item-missing"),
+            .remove(episode: "item-missing", confirm: true),
+            .play(episode: nil),
+            .play(episode: "item-missing"),
+            .pause,
+            .rewind,
+            .forward,
+            .next,
+            .previous,
+            .seek(seconds: 1),
         ]
         for request in requests {
             let response = await commands.execute(request)
