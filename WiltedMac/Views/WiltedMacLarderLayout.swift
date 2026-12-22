@@ -71,6 +71,9 @@ struct WiltedMacShellLayout: Equatable {
         railWidth + WiltedTheme.scaled(WiltedMacLarderLayout.listMinimumWidth, scale: scale) + slack
     }
 
+    /// The shortest window: a few rows above the player bar. The headline ticker sits below it.
+    static let windowMinimumHeight: CGFloat = 480
+
     private static func sideContentWidth(scale: WiltedTheme.TextScale) -> CGFloat {
         WiltedTheme.scaled(WiltedMacLarderLayout.listMinimumWidth, scale: scale)
             + WiltedMacLarderLayout.paneWidth.lowerBound

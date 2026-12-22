@@ -148,6 +148,9 @@ final class WiltedMacRedesignTests: XCTestCase {
         XCTAssertTrue(root.contains(".frame(width: sidebarColumnWidth)"))
         XCTAssertFalse(root.contains("shell.sidebar != .hidden"), "collapse never removes navigation")
         XCTAssertTrue(root.contains(".frame(minWidth: WiltedMacShellLayout.windowMinimumWidth("))
+        // Reported 2026-12-21: with no minimum height the window shrank to the headline ticker alone.
+        XCTAssertTrue(root.contains("minHeight: WiltedMacShellLayout.windowMinimumHeight)"))
+        XCTAssertGreaterThanOrEqual(WiltedMacShellLayout.windowMinimumHeight, 480)
         XCTAssertFalse(larder.contains("Hide Now Playing"))
         XCTAssertTrue(larder.contains("paneMode: WiltedMacPaneMode"))
     }

@@ -87,7 +87,8 @@ struct WiltedMacRootView: View {
             }
             headlineToast
         }
-        .frame(minWidth: WiltedMacShellLayout.windowMinimumWidth(scale: model.textScale))
+        .frame(minWidth: WiltedMacShellLayout.windowMinimumWidth(scale: model.textScale),
+               minHeight: WiltedMacShellLayout.windowMinimumHeight)
         .task(id: model.subscriptions.map(\.id)) {
             // Feeds used to start this load on its first visit. The window's
             // board now loads with the ready window, in the background, so the
