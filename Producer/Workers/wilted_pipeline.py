@@ -512,6 +512,25 @@ def _main() -> int:
                        "code": error.code, "message": str(error)}, sys.stdout)
             return 1
 
+    if request.get("operation") in ("cloud-start", "cloud-check", "cloud-collect", "cloud-discard"):
+        # One structured answer for the prepare job's start, check, collect and discard operations.
+        from wilted_worker.cloud_prepare import cloud_prepare
+        try:
+            answer = cloud_prepare(request)
+            json.dump(answer, sys.stdout, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            return 0 if answer.get("ok") is True else 1
+        except WorkerError as error:
+            answer = {"ok": False, "operation": request["operation"],
+                      "protocolVersion": PROTOCOL_VERSION, "code": error.code,
+                      "message": "The cloud operation failed."}
+            if request["operation"] == "cloud-start":
+                answer["submitted"] = False
+            if request["operation"] == "cloud-collect":
+                answer["bytesTransferred"] = 0
+            json.dump(answer, sys.stdout, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False)
+            return 1
+
     if request.get("operation") in ("summary", "correctTranscript"):
         if request["operation"] == "summary":
             from wilted_worker.transcript_summary import summary_request_id

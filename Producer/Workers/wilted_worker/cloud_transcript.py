@@ -124,20 +124,25 @@ def task_timeout_seconds(duration: float) -> int:
     return int(min(CLOUD_TASK_TIMEOUT_CAP_S, max(CLOUD_TASK_TIMEOUT_FLOOR_S, math.ceil(duration / 3 + 300))))
 
 def _bounded(command: list[str], *, timeout: float, stage: str, failure: str,
-             env: dict | None = None, heartbeat: float = HEARTBEAT_S) -> str:
+             env: dict | None = None, heartbeat: float = HEARTBEAT_S,
+             input_text: str | None = None) -> str:
     """Run one child with a hard bound. It stays in this process group and never outlives us."""
     try:
-        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, text=True, env=env)
+        process = subprocess.Popen(
+            command, stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     except OSError as error:
         raise _fail(failure, f"cannot start {Path(command[0]).name}: {error}") from error
     started = _monotonic()
+    pending = input_text.encode("utf-8") if input_text is not None else None
     try:
         while True:
             try:
-                stdout, stderr = process.communicate(timeout=min(heartbeat, max(0.01, timeout - (_monotonic() - started))))
+                stdout, stderr = process.communicate(
+                    input=pending, timeout=min(heartbeat, max(0.01, timeout - (_monotonic() - started))))
                 break
             except subprocess.TimeoutExpired:
+                pending = None
                 elapsed = _monotonic() - started
                 if elapsed >= timeout:
                     raise _fail(failure if failure == "audio-decode-failed" else "cloud-timeout",
@@ -149,11 +154,15 @@ def _bounded(command: list[str], *, timeout: float, stage: str, failure: str,
             with contextlib.suppress(Exception):
                 process.communicate(timeout=5)
     if process.returncode != 0:
-        tail = " ".join((stderr or "").split())[-300:]
-        if _AUTH.search(stderr or ""):
+        message = stderr.decode("utf-8", "replace")
+        tail = " ".join(message.split())[-300:]
+        if _AUTH.search(message):
             raise _fail("cloud-auth", f"gcloud is not signed in or not allowed: {tail}")
         raise _fail(failure, f"{Path(command[0]).name} exited {process.returncode}: {tail}")
-    return stdout
+    try:
+        return stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        raise _fail("cloud-result-invalid", f"{Path(command[0]).name} returned text that is not UTF-8") from None
 
 class _Gcloud:
     def __init__(self, config: CloudConfig) -> None:
@@ -162,11 +171,13 @@ class _Gcloud:
         self.path = path if path and os.access(path, os.X_OK) else None
         self.env = {**os.environ, "CLOUDSDK_CORE_DISABLE_PROMPTS": "1"}
 
-    def run(self, args: list[str], *, timeout: float, stage: str, failure: str) -> str:
+    def run(self, args: list[str], *, timeout: float, stage: str, failure: str,
+            input_text: str | None = None) -> str:
         if not self.path:
             raise _fail("cloud-auth", "gcloud is not installed")
         project = ["--project", self.config.project] if self.config.project else []
-        return _bounded([self.path, *args, *project], timeout=timeout, stage=stage, failure=failure, env=self.env)
+        return _bounded([self.path, *args, *project], timeout=timeout, stage=stage, failure=failure,
+                        env=self.env, input_text=input_text)
 
     def uri(self, prefix: str, request_id: str) -> str:
         return f"gs://{self.config.bucket}/{prefix}/{request_id}.{'raw' if prefix == 'in' else 'json'}"
@@ -341,11 +352,11 @@ def _json(text: str, what: str) -> dict:
         raise _fail("cloud-result-invalid", f"gcloud returned an unreadable {what}")
     return value
 
-def deployed_digest(gcloud: _Gcloud) -> str:
+def deployed_digest(gcloud: _Gcloud, timeout: float = CALL_TIMEOUT_S) -> str:
     """The image digest the job runs now, or ``cloud-image-changed`` when it cannot be proven."""
     config = gcloud.config
     described = _json(gcloud.run(["run", "jobs", "describe", config.job, "--region", config.region, "--format=json"],
-                                 timeout=CALL_TIMEOUT_S, stage="cloud.image", failure="cloud-job-failed"), "job description")
+                                 timeout=timeout, stage="cloud.image", failure="cloud-job-failed"), "job description")
     try:
         match = _IMAGE_DIGEST.search(described["spec"]["template"]["spec"]["template"]["spec"]["containers"][0]["image"])
     except (KeyError, IndexError, TypeError):
@@ -354,7 +365,7 @@ def deployed_digest(gcloud: _Gcloud) -> str:
         raise _fail("cloud-image-changed", "the deployed job image has no readable digest")
     return match.group(1)
 
-def _execution_state(text: str, name: str) -> dict:
+def _execution_state(text: str, name: str, *, require_seconds: bool = True) -> dict:
     """One poll: ``running``, ``succeeded``, ``failed`` or ``timeout``, with seconds when known."""
     document = _json(text, "execution")
     try:
@@ -371,7 +382,7 @@ def _execution_state(text: str, name: str) -> dict:
     if flag == "True":
         # Cloud Run omits a count that is zero (proto3 JSON), so absent means 0.
         counts = [status.get(key, 0) for key in ("succeededCount", "failedCount", "cancelledCount")]
-        if seconds is None or any(type(count) is not int or count < 0 for count in counts):
+        if (require_seconds and seconds is None) or any(type(count) is not int or count < 0 for count in counts):
             raise _fail("cloud-result-invalid", "the finished execution is missing timing or counts")
         if counts[0] < 1 or counts[1] or counts[2]:
             return {"state": "failed", "seconds": seconds}

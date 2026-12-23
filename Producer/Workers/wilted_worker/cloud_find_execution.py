@@ -78,33 +78,49 @@ def _items(text: str) -> list | None:
     return document if isinstance(document, list) else None
 
 
-def find_execution(gcloud: _Gcloud, request_id: str, started_at: float | None) -> dict:
-    """``found`` (with the name), ``absent`` or ``unknown`` for one request ID."""
-    config = gcloud.config
+def list_execution_items(gcloud: _Gcloud, timeout: float = CALL_TIMEOUT_S) -> tuple[list | None, str | None]:
+    """The job's execution list, or ``None`` with the reason it could not be read."""
     try:
-        text = gcloud.run(["run", "jobs", "executions", "list", "--job", config.job, "--region", config.region,
-                           "--format=json"], timeout=CALL_TIMEOUT_S, stage="cloud.find", failure="cloud-job-failed")
+        text = gcloud.run(["run", "jobs", "executions", "list", "--job", gcloud.config.job,
+                           "--region", gcloud.config.region, "--format=json"],
+                          timeout=timeout, stage="cloud.find", failure="cloud-job-failed")
     except WorkerError as error:
-        return {"outcome": "unknown", "reason": error.code}
+        return None, error.code
     items = _items(text) if len(text) <= MAX_RESULT_BYTES else None
-    if items is None:
-        return {"outcome": "unknown", "reason": "unreadable-list"}
-    unreadable_after_start = False
+    return (items, None) if items is not None else (None, "unreadable-list")
+
+
+def match_executions(items: list, request_id: str, started_at: float | None = None) -> tuple[list[dict], bool]:
+    """Every execution list item carrying ``request_id``, and whether any entry was unreadable."""
+    found: list[dict] = []
+    unreadable = False
     for item in items:
         metadata = item.get("metadata") if isinstance(item, dict) else None
         name = metadata.get("name") if isinstance(metadata, dict) else None
         if not isinstance(name, str) or not _NAME.match(name):
             # An entry with no usable name could be the one we look for.
-            unreadable_after_start = True
+            unreadable = True
             continue
         readable, matches = _inspect(item, request_id)
         if matches:
-            return {"outcome": "found", "executionName": name}
+            found.append(item)
+            continue
         created = _parse_time(metadata.get("creationTimestamp"))
         after_start = created is None or started_at is None or created >= started_at - CLOCK_SLACK_S
         if after_start and not readable:
-            unreadable_after_start = True
-    if unreadable_after_start:
+            unreadable = True
+    return found, unreadable
+
+
+def find_execution(gcloud: _Gcloud, request_id: str, started_at: float | None) -> dict:
+    """``found`` (with the name), ``absent`` or ``unknown`` for one request ID."""
+    items, reason = list_execution_items(gcloud)
+    if items is None:
+        return {"outcome": "unknown", "reason": reason}
+    matches, unreadable = match_executions(items, request_id, started_at)
+    if matches:
+        return {"outcome": "found", "executionName": matches[0]["metadata"]["name"]}
+    if unreadable:
         return {"outcome": "unknown", "reason": "unreadable-args"}
     return {"outcome": "absent"}
 

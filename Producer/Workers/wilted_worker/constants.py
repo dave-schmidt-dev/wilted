@@ -74,6 +74,31 @@ CLOUD_MAX_AUDIO_SECONDS = 4 * 60 * 60
 CLOUD_TASK_TIMEOUT_FLOOR_S = 600
 CLOUD_TASK_TIMEOUT_CAP_S = 3 * 60 * 60
 
+# The prepare job's run limit adds every stage to the transcription limit:
+# max(600 s, audio / 3 + 300 s) for transcription (the smallest model run is
+# about ten minutes), 600 s for downloading, 600 s for AI retries, and
+# audio / 10 + 300 s for rendering. That limit is also the reserved compute time.
+CLOUD_PREPARE_TRANSCRIPTION_FLOOR_S = 600
+CLOUD_PREPARE_TRANSCRIPTION_AUDIO_DIVISOR = 3
+CLOUD_PREPARE_TRANSCRIPTION_BASE_S = 300
+CLOUD_PREPARE_DOWNLOAD_TIMEOUT_S = 600
+CLOUD_PREPARE_AI_RETRY_TIMEOUT_S = 600
+CLOUD_PREPARE_RENDER_AUDIO_DIVISOR = 10
+CLOUD_PREPARE_RENDER_BASE_S = 300
+
+# Gemini pricing for the prepare job, per million tokens (published list price):
+# its reservation counts 9 input tokens per audio second (6.2 measured) and at
+# most 8,192 output tokens per request including thinking.
+CLOUD_PREPARE_MODEL_USD_PER_MILLION_INPUT = 1.50
+CLOUD_PREPARE_MODEL_USD_PER_MILLION_OUTPUT = 7.50
+CLOUD_PREPARE_TOKENS_PER_AUDIO_SECOND = 9
+CLOUD_PREPARE_MAX_OUTPUT_TOKENS = 8192
+
+# Download egress is billed at $0.12 per GiB, and the job refuses source audio
+# larger than 250 MB before downloading it.
+CLOUD_TRANSFER_USD_PER_GIB = 0.12
+CLOUD_PREPARE_MAX_SOURCE_BYTES = 250_000_000
+
 # A saved cloud transcript is kept this long, and the store never exceeds this many bytes.
 CLOUD_STORE_RETENTION_S = 30 * 24 * 60 * 60
 CLOUD_STORE_MAX_BYTES = 256 * 1024 * 1024
