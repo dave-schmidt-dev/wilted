@@ -554,7 +554,7 @@ class BoundaryTests(CloudPrepareTestCase):
         self.assertEqual(CLOUD_PREPARE_TOKENS_PER_AUDIO_SECOND, 9)
         self.assertEqual(CLOUD_PREPARE_MAX_OUTPUT_TOKENS, 8192)
         self.assertEqual(CLOUD_TRANSFER_USD_PER_GIB, 0.12)
-        self.assertEqual(CLOUD_PREPARE_MAX_SOURCE_BYTES, 250_000_000)
+        self.assertEqual(CLOUD_PREPARE_MAX_SOURCE_BYTES, 262_144_000)
 
     def test_terminated_start_or_check_sends_no_cancel(self):
         self.fake.configure(delay={"execute": 15.0})

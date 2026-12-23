@@ -378,4 +378,281 @@ final class WiltedCloudSpendCapTests: XCTestCase {
         XCTAssertEqual(entry.requestID, id)
         XCTAssertFalse(entry.isPaidUnsaved)
     }
+
+    // MARK: Prepare pricing and ledger
+
+    private func constant(_ name: String, in source: String) -> String? {
+        source.split(separator: "\n").first { $0.hasPrefix(name + " = ") }
+            .map { String($0.dropFirst(name.count + 3)).trimmingCharacters(in: .whitespaces) }
+    }
+
+    func testPreparePricingMirrorsWorkerConstantsAndTimeoutExamples() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(
+            contentsOf: root.appendingPathComponent("Producer/Workers/wilted_worker/constants.py"), encoding: .utf8)
+        func value(_ name: String) -> String? { constant(name, in: source) }
+        XCTAssertEqual(value("CLOUD_USD_PER_EXECUTION_SECOND").flatMap(Double.init), WiltedCloudPricing.usdPerExecutionSecond)
+        XCTAssertEqual(value("CLOUD_PREPARE_TRANSCRIPTION_FLOOR_S").flatMap(Double.init), WiltedCloudPreparePricing.transcriptionFloorSeconds)
+        XCTAssertEqual(value("CLOUD_PREPARE_TRANSCRIPTION_AUDIO_DIVISOR").flatMap(Double.init), WiltedCloudPreparePricing.transcriptionAudioDivisor)
+        XCTAssertEqual(value("CLOUD_PREPARE_TRANSCRIPTION_BASE_S").flatMap(Double.init), WiltedCloudPreparePricing.transcriptionBaseSeconds)
+        XCTAssertEqual(value("CLOUD_PREPARE_DOWNLOAD_TIMEOUT_S").flatMap(Double.init), WiltedCloudPreparePricing.downloadTimeoutSeconds)
+        XCTAssertEqual(value("CLOUD_PREPARE_AI_RETRY_TIMEOUT_S").flatMap(Double.init), WiltedCloudPreparePricing.aiRetryTimeoutSeconds)
+        XCTAssertEqual(value("CLOUD_PREPARE_RENDER_AUDIO_DIVISOR").flatMap(Double.init), WiltedCloudPreparePricing.renderAudioDivisor)
+        XCTAssertEqual(value("CLOUD_PREPARE_RENDER_BASE_S").flatMap(Double.init), WiltedCloudPreparePricing.renderBaseSeconds)
+        XCTAssertEqual(value("CLOUD_PREPARE_MODEL_USD_PER_MILLION_INPUT").flatMap(Double.init), WiltedCloudPreparePricing.modelInputUSDPerMillionTokens)
+        XCTAssertEqual(value("CLOUD_PREPARE_MODEL_USD_PER_MILLION_OUTPUT").flatMap(Double.init), WiltedCloudPreparePricing.modelOutputUSDPerMillionTokens)
+        XCTAssertEqual(value("CLOUD_PREPARE_TOKENS_PER_AUDIO_SECOND").flatMap(Double.init), WiltedCloudPreparePricing.tokensPerAudioSecond)
+        XCTAssertEqual(value("CLOUD_PREPARE_MAX_OUTPUT_TOKENS").flatMap(Int.init), WiltedCloudPreparePricing.maxOutputTokens)
+        XCTAssertEqual(value("CLOUD_TRANSFER_USD_PER_GIB").flatMap(Double.init), WiltedCloudPreparePricing.transferUSDPerGiB)
+        let sourceBytes = value("CLOUD_PREPARE_MAX_SOURCE_BYTES")?
+            .replacingOccurrences(of: "_", with: "")
+        XCTAssertEqual(sourceBytes.flatMap { Int($0) }, WiltedCloudPreparePricing.maxSourceBytes)
+        XCTAssertEqual(value("CLOUD_MAX_AUDIO_SECONDS"), "4 * 60 * 60")
+        XCTAssertEqual(WiltedCloudPreparePricing.maximumStatedAudioSeconds, 4 * 60 * 60)
+
+        XCTAssertEqual(WiltedCloudPreparePricing.taskTimeoutSeconds(audioSeconds: 600), 2_160)
+        XCTAssertEqual(WiltedCloudPreparePricing.taskTimeoutSeconds(audioSeconds: 3_600), 3_360)
+        XCTAssertEqual(WiltedCloudPreparePricing.taskTimeoutSeconds(audioSeconds: 14_400), 8_040)
+        XCTAssertEqual(WiltedCloudPreparePricing.reservedAudioSeconds(statedAudioSeconds: 600), 1_050)
+        XCTAssertEqual(WiltedCloudPreparePricing.reservedAudioSeconds(statedAudioSeconds: nil), 14_400)
+        XCTAssertEqual(WiltedCloudPreparePricing.reservedAudioSeconds(statedAudioSeconds: 0), 14_400)
+        XCTAssertEqual(WiltedCloudPreparePricing.reservedAudioSeconds(statedAudioSeconds: -10), 14_400)
+        XCTAssertEqual(WiltedCloudPreparePricing.reservedAudioSeconds(statedAudioSeconds: .nan), 14_400)
+        XCTAssertEqual(WiltedCloudPreparePricing.reservedAudioSeconds(statedAudioSeconds: 14_400), 14_400)
+
+        let media = try String(contentsOf: root.appendingPathComponent("Server/media_shims.py"), encoding: .utf8)
+        let render = try String(contentsOf: root.appendingPathComponent("Server/prepare_render.py"), encoding: .utf8)
+        XCTAssertTrue(media.contains("MAX_INPUT_BYTES = 250 * 1024 * 1024 * 5 // 4 + 1024 * 1024"))
+        XCTAssertTrue(render.contains("min(MAX_INPUT_BYTES, limit + 1_000_000)"))
+        let largest = WiltedCloudPreparePricing.largestFileBytes(reservedAudioSeconds: 14_400)
+        XCTAssertEqual(largest, 328_680_000)
+        XCTAssertLessThanOrEqual(largest, 250 * 1024 * 1024 * 5 / 4 + 1024 * 1024)
+    }
+
+    func testPrepareReservationEqualsComputeModelAndTransferWorstCases() async throws {
+        let directory = wiltedTemporaryDirectory("cloud-prepare-reserve")
+        let ledger = WiltedCloudSpendLedger(directory: directory)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let id = "0b1f6c1e-3a52-4c64-9d3a-0a1b2c3d4e5f"
+        let reservation = try await ledger.reservePrepare(
+            episodeID: "ep-prepare", requestID: id, statedAudioSeconds: 600, modelRequests: 3,
+            caps: WiltedCloudSpendCaps(perThirtyDaysUSD: 5), now: now)
+        let foundEntry = try await ledger.prepareEntry(requestID: id, now: now)
+        let entry = try XCTUnwrap(foundEntry)
+        // The request carries the reserved length, so the run limit follows it.
+        let reserved = WiltedCloudPreparePricing.reservedAudioSeconds(statedAudioSeconds: 600)
+        let timeout = WiltedCloudPreparePricing.taskTimeoutSeconds(audioSeconds: reserved)
+        XCTAssertEqual(timeout, 2_255)
+        let compute = Double(timeout) * WiltedCloudPricing.usdPerExecutionSecond
+        let model = 3 * (9 * reserved / 1_000_000 * 1.50 + 8_192 / 1_000_000 * 7.50)
+        let bytes = Double(WiltedCloudPreparePricing.largestFileBytes(reservedAudioSeconds: reserved))
+        let transfer = 2 * bytes / 1_073_741_824 * 0.12
+        XCTAssertEqual(entry.worstCaseUSD, compute + model + transfer, accuracy: 1e-12)
+        XCTAssertEqual(reservation.worstCaseUSD, entry.worstCaseUSD, accuracy: 1e-12)
+        XCTAssertEqual(entry.kind, "prepare")
+        XCTAssertEqual(entry.requestID, id)
+        XCTAssertEqual(entry.reservedAudioSeconds, reserved)
+        XCTAssertEqual(entry.modelRequests, 3)
+        XCTAssertEqual(entry.startState, "reserved")
+        XCTAssertEqual(entry.startAttempts, 0)
+        XCTAssertEqual(entry.downloads, 0)
+        let totals = try await ledger.totals(now: now)
+        XCTAssertEqual(totals.reserved, entry.worstCaseUSD, accuracy: 1e-12)
+
+        let unknown = try await ledger.reservePrepare(
+            episodeID: "ep-unknown", requestID: "1b1f6c1e-3a52-4c64-9d3a-0a1b2c3d4e5f",
+            statedAudioSeconds: nil, modelRequests: 1, caps: .defaults, now: now)
+        let foundUnknown = try await ledger.prepareEntry(
+            requestID: "1b1f6c1e-3a52-4c64-9d3a-0a1b2c3d4e5f", now: now)
+        let unknownEntry = try XCTUnwrap(foundUnknown)
+        XCTAssertEqual(unknownEntry.reservedAudioSeconds, 14_400)
+        XCTAssertEqual(unknownEntry.prepareTimeoutSeconds, 8_040)
+        XCTAssertEqual(unknown.worstCaseUSD, unknownEntry.worstCaseUSD, accuracy: 1e-12)
+    }
+
+    func testPrepareRefusesStatedAudioOverFourHoursBeforeReserving() async throws {
+        let directory = wiltedTemporaryDirectory("cloud-prepare-four-hours")
+        let ledger = WiltedCloudSpendLedger(directory: directory)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        do {
+            _ = try await ledger.reservePrepare(
+                episodeID: "ep", requestID: "0b1f6c1e-3a52-4c64-9d3a-0a1b2c3d4e5f",
+                statedAudioSeconds: 14_401, modelRequests: 1, caps: .defaults, now: now)
+            XCTFail("over four hours must be refused")
+        } catch let refusal as WiltedCloudSpendRefusal {
+            XCTAssertEqual(refusal.kind, .overFourHours)
+        }
+        let entriesAfterRefusal = try await ledger.entries(now: now)
+        XCTAssertTrue(entriesAfterRefusal.isEmpty)
+        _ = try await ledger.reservePrepare(
+            episodeID: "ep", requestID: "2b1f6c1e-3a52-4c64-9d3a-0a1b2c3d4e5f",
+            statedAudioSeconds: 14_400, modelRequests: 1, caps: .defaults, now: now)
+        let entriesAfterLimit = try await ledger.entries(now: now)
+        XCTAssertEqual(entriesAfterLimit.count, 1)
+    }
+
+    func testPrepareSettlementUsesReportedSecondsTokensAndBytes() async throws {
+        let directory = wiltedTemporaryDirectory("cloud-prepare-settle")
+        let ledger = WiltedCloudSpendLedger(directory: directory)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let id = "0b1f6c1e-3a52-4c64-9d3a-0a1b2c3d4e5f"
+        _ = try await ledger.reservePrepare(
+            episodeID: "ep", requestID: id, statedAudioSeconds: 600, modelRequests: 2,
+            caps: .defaults, now: now)
+        _ = try await ledger.updatePrepare(requestID: id, now: now) { entry in
+            entry.bytesTransferred = 500_000
+        }
+        let executions = [
+            WiltedCloudPrepareExecution(
+                name: "exec-one", startedAt: now, completedAt: now.addingTimeInterval(40), state: "succeeded"),
+            WiltedCloudPrepareExecution(
+                name: "exec-two", startedAt: now.addingTimeInterval(5),
+                completedAt: now.addingTimeInterval(25), state: "succeeded"),
+        ]
+        let usage = [
+            WiltedCloudPrepareUsage(promptTokens: 1_000, answerTokens: 100, thinkingTokens: 50),
+            WiltedCloudPrepareUsage(promptTokens: 500, answerTokens: 20, thinkingTokens: 0),
+        ]
+        let settledValue = try await ledger.settlePrepare(
+            requestID: id, executions: executions, usage: usage, unansweredRequests: 1, now: now)
+        let settled = try XCTUnwrap(settledValue)
+        let reserved = WiltedCloudPreparePricing.reservedAudioSeconds(statedAudioSeconds: 600)
+        let perRequest = WiltedCloudPreparePricing.modelRequestWorstCaseUSD(reservedAudioSeconds: reserved)
+        let compute = 60 * WiltedCloudPricing.usdPerExecutionSecond
+        let billed = 1_000.0 / 1_000_000 * 1.50 + 150.0 / 1_000_000 * 7.50
+            + 500.0 / 1_000_000 * 1.50 + 20.0 / 1_000_000 * 7.50
+        let transfer = 500_000.0 / 1_073_741_824 * 0.12
+        let expected = compute + billed + perRequest + transfer
+        XCTAssertEqual(try XCTUnwrap(settled.settledUSD), expected, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(settled.seconds), 60, accuracy: 0.001)
+        XCTAssertEqual(settled.executionNames, ["exec-one", "exec-two"])
+        XCTAssertTrue(settled.succeeded == nil || settled.succeeded == false)
+        let totals = try await ledger.totals(now: now)
+        XCTAssertEqual(totals.settled, expected, accuracy: 1e-12)
+        XCTAssertEqual(totals.reserved, 0, accuracy: 1e-12)
+    }
+
+    func testPrepareSettlementMissingCountsKeepTheirWorstCase() async throws {
+        let directory = wiltedTemporaryDirectory("cloud-prepare-worst")
+        let ledger = WiltedCloudSpendLedger(directory: directory)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let id = "3b1f6c1e-3a52-4c64-9d3a-0a1b2c3d4e5f"
+        _ = try await ledger.reservePrepare(
+            episodeID: "ep", requestID: id, statedAudioSeconds: 600, modelRequests: 2,
+            caps: .defaults, now: now)
+        _ = try await ledger.claimDownload(requestID: id, caps: .defaults, now: now)
+        let foundEntry = try await ledger.prepareEntry(requestID: id, now: now)
+        let entry = try XCTUnwrap(foundEntry)
+        let executions = [WiltedCloudPrepareExecution(
+            name: "exec-no-times", startedAt: nil, completedAt: nil, state: "failed")]
+        let settledValue = try await ledger.settlePrepare(
+            requestID: id, executions: executions, usage: nil, unansweredRequests: nil, now: now)
+        let settled = try XCTUnwrap(settledValue)
+        let timeout = Double(entry.prepareTimeoutSeconds)
+        let reserved = WiltedCloudPreparePricing.reservedAudioSeconds(statedAudioSeconds: 600)
+        let perRequest = WiltedCloudPreparePricing.modelRequestWorstCaseUSD(reservedAudioSeconds: reserved)
+        let largest = Double(WiltedCloudPreparePricing.largestFileBytes(reservedAudioSeconds: reserved))
+        let expected = timeout * WiltedCloudPricing.usdPerExecutionSecond + 2 * perRequest
+            + largest / 1_073_741_824 * 0.12
+        XCTAssertEqual(try XCTUnwrap(settled.settledUSD), expected, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(settled.seconds), timeout, accuracy: 0.001)
+
+        let unknownID = "4b1f6c1e-3a52-4c64-9d3a-0a1b2c3d4e5f"
+        _ = try await ledger.reservePrepare(
+            episodeID: "ep2", requestID: unknownID, statedAudioSeconds: 600, modelRequests: 1,
+            caps: .defaults, now: now)
+        let unknownEntry = try await ledger.prepareEntry(requestID: unknownID, now: now)
+        let reservedWorst = try XCTUnwrap(unknownEntry).worstCaseUSD
+        let unknownValue = try await ledger.settlePrepare(
+            requestID: unknownID, executions: nil, usage: nil, unansweredRequests: nil, now: now)
+        let unknown = try XCTUnwrap(unknownValue)
+        XCTAssertEqual(try XCTUnwrap(unknown.settledUSD), reservedWorst, accuracy: 1e-12)
+    }
+
+    func testLedgerWrittenByTheCurrentBuildStillLoadsAndEncodesTheSame() async throws {
+        let directory = wiltedTemporaryDirectory("cloud-prepare-legacy")
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let legacyRow: [String: Any] = [
+            "id": "legacy-prepare", "episodeID": "ep-legacy",
+            "reservedAt": now.timeIntervalSince1970, "worstCaseUSD": 0.25,
+            "settledUSD": 0.20, "seconds": 100.0, "executionName": "wilted-transcription-x",
+            "settledAt": now.timeIntervalSince1970, "requestID": "5b1f6c1e-3a52-4c64-9d3a-0a1b2c3d4e5f",
+            "sourceHash": "sha256:one", "imageDigest": digest, "succeeded": true, "saved": false,
+        ]
+        let line = try JSONSerialization.data(withJSONObject: legacyRow, options: [.sortedKeys]) + Data([0x0A])
+        let path = directory.appendingPathComponent(WiltedCloudSpendLedger.fileName)
+        try line.write(to: path)
+        _ = Darwin.chmod(path.path, 0o600)
+        let ledger = WiltedCloudSpendLedger(directory: directory)
+        let loaded = try await ledger.entries(now: now)
+        let entry = try XCTUnwrap(loaded.first)
+        XCTAssertEqual(entry.entryKind, .transcribe)
+        XCTAssertNil(entry.kind)
+        XCTAssertNil(entry.reservedAudioSeconds)
+        XCTAssertTrue(entry.isTranscribe)
+        let totals = try await ledger.totals(now: now)
+        XCTAssertEqual(totals.settled, 0.20, accuracy: 1e-12)
+        XCTAssertEqual(totals.reserved, 0, accuracy: 1e-12)
+
+        try ledger.write([entry])
+        let encoded = try String(contentsOf: path, encoding: .utf8)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(encoded.utf8)) as? [String: Any])
+        XCTAssertEqual(Set(object.keys), Set(legacyRow.keys), "another build's line encodes unchanged")
+    }
+
+    func testUnknownKindIsKeptAndCountedAndNobodyActsOnIt() async throws {
+        let directory = wiltedTemporaryDirectory("cloud-prepare-unknown-kind")
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let ledger = WiltedCloudSpendLedger(directory: directory)
+        try ledger.write([WiltedCloudSpendEntry(
+            id: "future", episodeID: "ep", windowOpening: nil, reservedAt: now, worstCaseUSD: 0.5,
+            requestID: "r", kind: "future-kind")])
+        try await ledger.settle(id: "future", seconds: 1, executionName: "x", now: now)
+        try await ledger.release(id: "future", now: now)
+        let entries = try await ledger.entries(now: now)
+        XCTAssertEqual(entries.map(\.kind), ["future-kind"])
+        XCTAssertNil(entries.first?.settledUSD)
+        let totals = try await ledger.totals(now: now)
+        XCTAssertEqual(totals.reserved, 0.5, accuracy: 1e-12)
+        let found = try await ledger.prepareEntry(requestID: "r", now: now)
+        XCTAssertNil(found)
+    }
+
+    func testASecondReservationForTheSameRequestIDReservesNothing() async throws {
+        let directory = wiltedTemporaryDirectory("cloud-prepare-duplicate")
+        let ledger = WiltedCloudSpendLedger(directory: directory)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        async let first = ledger.reservePrepare(
+            episodeID: "ep", requestID: "same", statedAudioSeconds: 600, modelRequests: 1,
+            caps: .defaults, now: now)
+        async let second = ledger.reservePrepare(
+            episodeID: "ep", requestID: "same", statedAudioSeconds: 600, modelRequests: 1,
+            caps: .defaults, now: now)
+        let ids = try await (first.id, second.id)
+        XCTAssertEqual(ids.0, ids.1)
+        let entries = try await ledger.entries(now: now)
+        XCTAssertEqual(entries.count, 1)
+    }
+
+    func testPrepareMatchingUsesRequestIDAndExistingWritersSkipPrepareEntries() async throws {
+        let directory = wiltedTemporaryDirectory("cloud-prepare-match")
+        let ledger = WiltedCloudSpendLedger(directory: directory)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let id = "0b1f6c1e-3a52-4c64-9d3a-0a1b2c3d4e5f"
+        _ = try await ledger.reservePrepare(
+            episodeID: "ep", requestID: id, statedAudioSeconds: 600, modelRequests: 1,
+            caps: .defaults, now: now)
+        let beforeValue = try await ledger.prepareEntry(requestID: id, now: now)
+        let before = try XCTUnwrap(beforeValue)
+        try await ledger.noteJob(
+            episodeID: "ep", executionName: "wrong-name", requestID: "other-id",
+            sourceHash: "sha256:wrong", imageDigest: digest, saved: true, succeeded: true, now: now)
+        try await ledger.annotate(
+            id: before.id, note: WiltedCloudJobNote(executionName: "wrong", requestID: "other"), now: now)
+        try await ledger.settle(id: before.id, seconds: 10, executionName: "wrong", now: now)
+        try await ledger.release(id: before.id, now: now)
+        let afterValue = try await ledger.prepareEntry(requestID: id, now: now)
+        let after = try XCTUnwrap(afterValue)
+        XCTAssertEqual(after, before, "transcription writers skip prepare entries")
+    }
 }

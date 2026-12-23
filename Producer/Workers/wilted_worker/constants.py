@@ -95,9 +95,9 @@ CLOUD_PREPARE_TOKENS_PER_AUDIO_SECOND = 9
 CLOUD_PREPARE_MAX_OUTPUT_TOKENS = 8192
 
 # Download egress is billed at $0.12 per GiB, and the job refuses source audio
-# larger than 250 MB before downloading it.
+# larger than 250 MiB before downloading it.
 CLOUD_TRANSFER_USD_PER_GIB = 0.12
-CLOUD_PREPARE_MAX_SOURCE_BYTES = 250_000_000
+CLOUD_PREPARE_MAX_SOURCE_BYTES = 262_144_000
 
 # A saved cloud transcript is kept this long, and the store never exceeds this many bytes.
 CLOUD_STORE_RETENTION_S = 30 * 24 * 60 * 60

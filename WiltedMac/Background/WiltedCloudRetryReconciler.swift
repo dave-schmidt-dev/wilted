@@ -77,7 +77,7 @@ struct WiltedCloudRetryReconciler: Sendable {
               let first = try? await ledger.entries(now: now()) else { return .proceed(counts) }
 
         // 1. Unconfirmed submits: ask before anything is released.
-        for entry in first where entry.episodeID == episodeID && entry.isUnconfirmed {
+        for entry in first where entry.episodeID == episodeID && entry.isTranscribe && entry.isUnconfirmed {
             guard let requestID = entry.requestID else { continue }
             switch await ask(PodcastCloudReconcileRequest(
                 mode: .findExecution, requestID: requestID, startedAt: entry.jobStartedAt ?? entry.reservedAt,
@@ -103,7 +103,7 @@ struct WiltedCloudRetryReconciler: Sendable {
 
         // 2. Named jobs that are still open: describe, cancel and settle them.
         if (try? await ledger.entries(now: now()))?.contains(where: {
-            $0.episodeID == episodeID && !$0.isSettled && $0.executionName != nil
+            $0.episodeID == episodeID && $0.isTranscribe && !$0.isSettled && $0.executionName != nil
         }) == true {
             await WiltedCloudReconciler(
                 directory: directory, configURL: configURL, runner: gcloud, reservedBefore: now(),
@@ -111,7 +111,7 @@ struct WiltedCloudRetryReconciler: Sendable {
             ).reconcile()
         }
         guard let second = try? await ledger.entries(now: now()) else { return .blocked(WiltedCloudRetryBlocked()) }
-        if second.contains(where: { $0.episodeID == episodeID && !$0.isSettled && $0.executionName != nil }) {
+        if second.contains(where: { $0.episodeID == episodeID && $0.isTranscribe && !$0.isSettled && $0.executionName != nil }) {
             return .blocked(WiltedCloudRetryBlocked(
                 reason: "An earlier Cloud job for this episode may still be running, so Wilted waits."))
         }
@@ -119,7 +119,8 @@ struct WiltedCloudRetryReconciler: Sendable {
         // 3. Paid results nobody saved: reuse them for this very source and image.
         guard let sourceHash, let audioURL, let imageDigest else { return .proceed(counts) }
         let paid = second.filter {
-            $0.episodeID == episodeID && $0.isPaidUnsaved && $0.sourceHash == sourceHash && $0.imageDigest == imageDigest
+            $0.episodeID == episodeID && $0.isTranscribe && $0.isPaidUnsaved
+                && $0.sourceHash == sourceHash && $0.imageDigest == imageDigest
         }.sorted { $0.reservedAt > $1.reservedAt }
         for entry in paid {
             guard let requestID = entry.requestID else { continue }

@@ -47,7 +47,7 @@ struct WiltedCloudSpendEntry: Codable, Equatable, Sendable {
     let episodeID: String
     let windowOpening: Date?
     let reservedAt: Date
-    let worstCaseUSD: Double
+    var worstCaseUSD: Double
     var settledUSD: Double?
     var seconds: Double?
     var executionName: String?
@@ -68,6 +68,50 @@ struct WiltedCloudSpendEntry: Codable, Equatable, Sendable {
     /// The transcript was saved, or can never be saved (the result is gone or
     /// unusable). A succeeded entry that is not saved is "paid, unsaved".
     var saved: Bool?
+
+    // MARK: Prepare job fields. All optional so older lines load and encode unchanged.
+
+    /// `transcribe` or `prepare`. Missing reads as `transcribe`; an unknown
+    /// value keeps the line and counts it, and nobody acts on it.
+    var kind: String?
+    var reservedAudioSeconds: Double?
+    var modelRequests: Int?
+    /// `reserved`, `starting`, `started` or `uncertain`.
+    var startState: String?
+    var startAttempts: Int?
+    var downloads: Int?
+    var bytesTransferred: Int?
+    var restartOf: String?
+    var restartReason: String?
+    /// True when Cancel, Skip or Remove asked for this run to be discarded.
+    var discard: Bool?
+    var failure: String?
+    var executionNames: [String]?
+    var lastCheckedAt: Date?
+    var uncertainSince: Date?
+    /// The new request ID of a restart that is decided but not yet reserved, so
+    /// a quit or a full limit between the two cannot lose it.
+    var restartPending: String?
+    /// `cloud-discard` has not yet answered "discarded"; kept open until it does.
+    var discardUnfinished: Bool?
+    /// The first of an unbroken series of unreadable checks.
+    var unreadableSince: Date?
+    /// Saved with each launch, so a relaunch does not repeat one too soon.
+    var lastStartAttemptAt: Date?
+    /// The failure code and hand-over route of a failure being closed, saved
+    /// first so a quit cannot lose the answer.
+    var failing: String?
+    var failingRoute: String?
+
+    var entryKind: EntryKind {
+        guard let kind else { return .transcribe }
+        return EntryKind(rawValue: kind) ?? .unknown
+    }
+
+    enum EntryKind: String, Sendable { case transcribe, prepare, unknown }
+
+    var isPrepare: Bool { entryKind == .prepare }
+    var isTranscribe: Bool { entryKind == .transcribe }
 
     /// A paid result that no saved transcript holds yet: a retry reuses it
     /// instead of submitting a second job.
@@ -94,6 +138,8 @@ struct WiltedCloudSpendRefusal: Error, Equatable, Sendable {
         /// wait and try Google Cloud again when one settles.
         case limitBusy
         case imageChanged, ledgerUnavailable
+        /// Stated audio is longer than the four-hour Cloud limit: this Mac prepares it.
+        case overFourHours
     }
 
     static let maximumReasonCharacters = 120
@@ -113,6 +159,10 @@ struct WiltedCloudSpendRefusal: Error, Equatable, Sendable {
     static let ledgerUnavailable = WiltedCloudSpendRefusal(
         kind: .ledgerUnavailable,
         reason: "Cloud spending could not be checked, so the job was not started."
+    )
+    static let overFourHours = WiltedCloudSpendRefusal(
+        kind: .overFourHours,
+        reason: "The episode is longer than the four-hour Cloud limit."
     )
 
     static func money(_ amount: Double) -> String { String(format: "$%.2f", max(0, amount)) }
@@ -183,27 +233,44 @@ struct WiltedCloudSpendLedger: Sendable {
         caps: WiltedCloudSpendCaps, now: Date = Date(), id: String = UUID().uuidString
     ) async throws -> WiltedCloudSpendReservation {
         let worstCase = WiltedCloudPricing.worstCaseUSD(duration: duration)
-        return try await file.perform { _ in
+        let entry = WiltedCloudSpendEntry(
+            id: id, episodeID: episodeID, windowOpening: windowOpening,
+            reservedAt: now, worstCaseUSD: worstCase
+        )
+        return try await admitNewEntry(entry, caps: caps, now: now)
+    }
+
+    /// Shared admission for both kinds: appends `entry` only when settled plus
+    /// open reservations plus its worst case fits the 30-day limit.
+    func admitNewEntry(
+        _ entry: WiltedCloudSpendEntry, caps: WiltedCloudSpendCaps, now: Date
+    ) async throws -> WiltedCloudSpendReservation {
+        try await file.perform { _ in
             try file.withLock {
-                var entries = try Self.prune(try readEntries(), now: now)
-                let totals = Self.totals(entries, now: now)
-                if totals.settled + worstCase > caps.perThirtyDaysUSD + 1e-9 {
-                    try write(entries)
-                    throw WiltedCloudSpendRefusal.limitReached(
-                        cap: caps.perThirtyDaysUSD, spent: totals.settled, worstCase: worstCase)
-                }
-                if totals.rolling + worstCase > caps.perThirtyDaysUSD + 1e-9 {
-                    try write(entries)
-                    throw WiltedCloudSpendRefusal.limitBusy(
-                        cap: caps.perThirtyDaysUSD, used: totals.rolling, worstCase: worstCase)
-                }
-                entries.append(WiltedCloudSpendEntry(
-                    id: id, episodeID: episodeID, windowOpening: windowOpening,
-                    reservedAt: now, worstCaseUSD: worstCase
-                ))
+                var entries = Self.prune(try readEntries(), now: now)
+                try admitWorstCase(entry.worstCaseUSD, caps: caps, entries: &entries, now: now)
+                entries.append(entry)
                 try write(entries)
-                return WiltedCloudSpendReservation(id: id, episodeID: episodeID, worstCaseUSD: worstCase)
+                return WiltedCloudSpendReservation(
+                    id: entry.id, episodeID: entry.episodeID, worstCaseUSD: entry.worstCaseUSD)
             }
+        }
+    }
+
+    /// The one limit check both kinds share. Writes pruned entries on refusal.
+    func admitWorstCase(
+        _ worstCase: Double, caps: WiltedCloudSpendCaps, entries: inout [WiltedCloudSpendEntry], now: Date
+    ) throws {
+        let totals = Self.totals(entries, now: now)
+        if totals.settled + worstCase > caps.perThirtyDaysUSD + 1e-9 {
+            try write(entries)
+            throw WiltedCloudSpendRefusal.limitReached(
+                cap: caps.perThirtyDaysUSD, spent: totals.settled, worstCase: worstCase)
+        }
+        if totals.rolling + worstCase > caps.perThirtyDaysUSD + 1e-9 {
+            try write(entries)
+            throw WiltedCloudSpendRefusal.limitBusy(
+                cap: caps.perThirtyDaysUSD, used: totals.rolling, worstCase: worstCase)
         }
     }
 
@@ -215,8 +282,9 @@ struct WiltedCloudSpendLedger: Sendable {
         guard seconds.isFinite, seconds >= 0 else { return }
         let changed: Bool = try await file.perform { _ in
             try file.withLock {
-                var entries = try Self.prune(try readEntries(), now: now)
+                var entries = Self.prune(try readEntries(), now: now)
                 guard let index = entries.firstIndex(where: { $0.id == id }),
+                      entries[index].isTranscribe,
                       !entries[index].isSettled else { return false }
                 entries[index].settledUSD = WiltedCloudPricing.settledUSD(seconds: seconds)
                 entries[index].seconds = seconds
@@ -242,9 +310,9 @@ struct WiltedCloudSpendLedger: Sendable {
     ) async throws {
         try await file.perform { _ in
             try file.withLock {
-                var entries = try Self.prune(try readEntries(), now: now)
+                var entries = Self.prune(try readEntries(), now: now)
                 guard let index = entries.indices.filter({
-                    entries[$0].episodeID == episodeID && !entries[$0].isSettled
+                    entries[$0].episodeID == episodeID && entries[$0].isTranscribe && !entries[$0].isSettled
                 }).max(by: { entries[$0].reservedAt < entries[$1].reservedAt }) else { return }
                 var entry = entries[index]
                 if entry.jobStartedAt == nil { entry.jobStartedAt = now }
@@ -265,8 +333,8 @@ struct WiltedCloudSpendLedger: Sendable {
     func release(id: String, now: Date = Date()) async throws {
         let changed: Bool = try await file.perform { _ in
             try file.withLock {
-                let entries = try Self.prune(try readEntries(), now: now)
-                let remaining = entries.filter { $0.id != id }
+                let entries = Self.prune(try readEntries(), now: now)
+                let remaining = entries.filter { $0.id != id || !$0.isTranscribe }
                 try write(remaining)
                 return remaining.count != entries.count
             }
@@ -274,7 +342,7 @@ struct WiltedCloudSpendLedger: Sendable {
         if changed { postSettled() }
     }
 
-    private func postSettled() {
+    func postSettled() {
         NotificationCenter.default.post(
             name: Self.didSettleNotification,
             object: nil,

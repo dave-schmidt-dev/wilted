@@ -15,6 +15,7 @@ public enum RemoteLabellingNotSent: String, Sendable, Equatable, CaseIterable {
     case switchOff = "switch-off"
     case noKey = "no-key"
     case notConfirmed = "not-confirmed"
+    case cloudNotConfirmed = "cloud-not-confirmed"
 
     /// The warning reason for a not-sent route. Nil for ad removal off and the daily cap.
     public init?(_ reason: RemoteLabellingNotSentReason) {
@@ -35,6 +36,7 @@ public enum RemoteLabellingNotSent: String, Sendable, Equatable, CaseIterable {
         case .switchOff: "Online ad finding is off."
         case .noKey: "Wilted can’t use the selected key or model. Check Providers in Settings."
         case .notConfirmed: "This show is not sent for ad finding. Turn it on in the show's settings."
+        case .cloudNotConfirmed: "Google Cloud ad finding is not confirmed yet. Confirm it in Settings."
         }
     }
 

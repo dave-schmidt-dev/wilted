@@ -209,4 +209,122 @@ extension PodcastPreparationPipeline {
             return .failed
         }
     }
+
+    // MARK: - Cloud prepare request
+
+    private static let maximumCloudTitleScalars = 4_096
+    private static let maximumCloudNotesScalars = 32_768
+    private static let maximumCloudSpellingNotesScalars = 16_384
+    private static let maximumCloudTokenBudget = 10_000_000
+    private static let maximumCloudAddressBytes = 4_096
+
+    /// Builds the allowlisted Cloud prepare request document and the resolved policy
+    /// snapshot (carrying its request mark) to store on the pending ticket before start.
+    public func cloudRequest(
+        episodeID: ItemID, requestID: String, policy: PodcastPreparationPolicySnapshot,
+        audioSeconds: Double, cloudConsent: Bool
+    ) async throws -> PodcastCloudPrepareStart {
+        try await store.requirePodcastEpisodeLocalAdmission(episodeID: episodeID)
+        try Self.requireCurrentTranscriptionRevision(policy)
+        let cloud = try Self.requireCloudTranscription(policy)
+        guard PodcastCloudRequestMark.isLowercaseUUID(requestID),
+              audioSeconds.isFinite, audioSeconds > 0 else {
+            throw PodcastCloudSaveError.malformed
+        }
+        let budgetValue = (audioSeconds * 9).rounded(.up)
+        guard budgetValue.isFinite, budgetValue >= 1,
+              budgetValue <= Double(Self.maximumCloudTokenBudget) else {
+            throw PodcastCloudSaveError.malformed
+        }
+        guard let episode = try await store.podcastEpisode(for: episodeID) else {
+            throw PodcastDownloadCoordinatorError.episodeNotFound
+        }
+        let address = episode.enclosureURL.absoluteString
+        guard PodcastDownloadCoordinator.isHTTPS(episode.enclosureURL),
+              !address.isEmpty, address.utf8.count <= Self.maximumCloudAddressBytes,
+              address.unicodeScalars.allSatisfy({ $0.value > 0x20 && $0.value < 0x7f }) else {
+            throw PodcastDownloadCoordinatorError.invalidURL
+        }
+
+        let adFinding = cloudAdFindingMark(episode: episode, policy: policy, cloudConsent: cloudConsent)
+        let spelling = cloudSpellingMark(cloudConsent: cloudConsent)
+        let mark = PodcastCloudRequestMark(requestID: requestID, adFinding: adFinding, spelling: spelling)
+
+        let boundedTitle = Self.boundedCloudText(episode.title, maximumScalars: Self.maximumCloudTitleScalars)
+        var options: [String: Any] = ["episodeTitle": boundedTitle]
+        if let notes = episode.notes {
+            options["episodeNotes"] = Self.boundedCloudText(notes, maximumScalars: Self.maximumCloudNotesScalars)
+        }
+        if adFinding == .requested {
+            let showTitle = (try? await store.podcastFeed(for: episode.feedID))?.title ?? ""
+            let boundedShow = Self.boundedCloudText(showTitle, maximumScalars: Self.maximumCloudTitleScalars)
+            options["adPromptHeader"] = EpisodeLabeller.promptHeader(showTitle: boundedShow)
+            options["labellerPromptVersion"] = EpisodeLabeller.promptVersion
+        }
+        if spelling == .requested {
+            options["spellingPromptHeader"] = TranscriptCorrection.promptHeader(
+                episodeTitle: boundedTitle,
+                // The header must end in its transcript marker, so bound the input:
+                // the job refuses a header over 32,768 code points.
+                showNotes: episode.notes.map {
+                    Self.boundedCloudText($0, maximumScalars: Self.maximumCloudSpellingNotesScalars)
+                })
+        }
+        if policy.removeSelfPromotion { options["removeSelfPromotion"] = true }
+        if policy.evenOutVoiceLoudness, adFinding == .requested || adFinding == .adRemovalOff {
+            options["evenOutVoiceLoudness"] = true
+        }
+
+        let document: [String: Any] = [
+            "schema": 1, "enclosureAddress": address, "audioSeconds": audioSeconds,
+            "tokenBudget": Int(budgetValue), "options": options,
+        ]
+        let prepareRequest = try JSONSerialization.data(withJSONObject: document, options: [.sortedKeys])
+        let modelRequests = (adFinding == .requested ? 1 : 0) + (spelling == .requested ? 2 : 0)
+        return PodcastCloudPrepareStart(
+            requestID: requestID, policy: policy.withCloudRequest(mark),
+            prepareRequest: prepareRequest, modelRequests: modelRequests, cloud: cloud)
+    }
+
+    private func cloudAdFindingMark(
+        episode: PodcastEpisode, policy: PodcastPreparationPolicySnapshot, cloudConsent: Bool
+    ) -> PodcastCloudRequestMark.AdFinding {
+        let input = RemoteLabellingInput(feedID: episode.feedID.rawValue, removeAds: policy.removeAds)
+        let context = labelling.map {
+            RemoteLabellingContext(
+                switchOn: $0.preferences.isEnabled, hasKey: true,
+                confirmedFeedIDs: Set($0.preferences.confirmedFeedIDs),
+                adFreeFeedIDs: Set($0.preferences.adFreeFeedIDs), dailyCapReached: false)
+        } ?? RemoteLabellingContext(
+            switchOn: false, hasKey: true, confirmedFeedIDs: [], adFreeFeedIDs: [], dailyCapReached: false)
+        switch RemoteLabellingPolicy.route(for: input, context: context) {
+        case .notSent(.adRemovalOff): return .adRemovalOff
+        case .notSent(.switchOff): return .switchOff
+        case .notSent(.notConfirmed): return .notConfirmed
+        case .notSent(.noKey), .notSent(.dailyCapReached): return .switchOff
+        case .remote: return cloudConsent ? .requested : .cloudNotConfirmed
+        }
+    }
+
+    private func cloudSpellingMark(cloudConsent: Bool) -> PodcastCloudRequestMark.Spelling {
+        switch correctionDestinationSelection(requireProviderKey: false) {
+        case .disabled: return .off
+        case .skipped: return .skipped
+        case .local: return .local
+        case .provider: return cloudConsent ? .requested : .skipped
+        }
+    }
+
+    private static func boundedCloudText(_ value: String, maximumScalars: Int) -> String {
+        guard value.unicodeScalars.count > maximumScalars else { return value }
+        var result = ""
+        var count = 0
+        for character in value {
+            let next = count + character.unicodeScalars.count
+            if next > maximumScalars { break }
+            result.append(character)
+            count = next
+        }
+        return result
+    }
 }

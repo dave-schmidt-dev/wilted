@@ -169,10 +169,9 @@ extension WiltedMacModel {
                 from: settings, feedID: id, preferences: preferences, cloudConfigURL: cloudConfigURL)
             let alternate = Self.prepareAgainAlternateVoiceLevelPolicy(policy)
             func digest(_ value: PodcastPreparationPolicySnapshot) -> String {
-                LabelledPolicyDigestInForce.digest(
+                LabelledPolicyDigestInForce.policyDigests(
                     policy: value, input: RemoteLabellingInput(feedID: id, removeAds: value.removeAds),
-                    preferences: labeller, hasKey: hasKey
-                ) ?? PodcastPreparationPipeline.policyDigest(value)
+                    preferences: labeller, hasKey: hasKey)
             }
             return (id, (digest(policy), digest(alternate)))
         }, uniquingKeysWith: { first, _ in first })

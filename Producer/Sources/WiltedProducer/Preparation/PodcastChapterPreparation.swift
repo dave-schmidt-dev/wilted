@@ -8,6 +8,17 @@ extension PodcastPreparationPipeline {
     /// Valid linked JSON wins; failed or malformed optional metadata falls
     /// back to the downloaded enclosure's ID3 CHAP frames.
     func chapterMarks(for episode: PodcastEpisode, audioURL: URL) async throws -> [PodcastChapterMark] {
+        try await chapterMarks(for: episode) {
+            ID3PodcastChapterReader.read(from: audioURL) ?? []
+        }
+    }
+
+    /// Valid linked JSON wins; failed or malformed optional metadata falls
+    /// back to the caller's embedded chapter marks.
+    func chapterMarks(
+        for episode: PodcastEpisode,
+        fallback: () -> [PodcastChapterMark]
+    ) async throws -> [PodcastChapterMark] {
         if let source = episode.chapterSource {
             do {
                 let data = try await chapterLoader.load(
@@ -17,10 +28,10 @@ extension PodcastPreparationPipeline {
                 throw CancellationError()
             } catch {
                 if Task.isCancelled { throw CancellationError() }
-                chapterPreparationLogger.error("Publisher chapters were unavailable; checking the downloaded audio")
+                chapterPreparationLogger.error("Publisher chapters were unavailable; using embedded chapter marks")
             }
         }
-        return ID3PodcastChapterReader.read(from: audioURL) ?? []
+        return fallback()
     }
 
     /// Chapter persistence is optional metadata. A sidecar failure leaves the

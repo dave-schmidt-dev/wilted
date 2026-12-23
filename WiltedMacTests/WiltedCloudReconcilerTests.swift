@@ -488,6 +488,34 @@ final class WiltedCloudReconcilerTests: XCTestCase {
         XCTAssertFalse(model.isProcessingForTermination)
         model.podcastPreparationTasks[episode.id] = nil
     }
+
+    func testPrepareReservationsAreIgnoredByTheReconciler() async throws {
+        let directory = wiltedTemporaryDirectory("reconcile-prepare-ignored")
+        let ledger = WiltedCloudSpendLedger(directory: directory)
+        let requestID = "0b1f6c1e-3a52-4c64-9d3a-0a1b2c3d4e5f"
+        _ = try await ledger.reservePrepare(
+            episodeID: "ep-prepare", requestID: requestID, statedAudioSeconds: 600, modelRequests: 1,
+            caps: .defaults, now: base)
+        _ = try await ledger.updatePrepare(requestID: requestID, now: base) { entry in
+            entry.startState = "started"
+            entry.executionName = "wilted-prepare-started"
+            entry.executionNames = ["wilted-prepare-started"]
+        }
+        let fake = FakeGcloud { _ in
+            XCTFail("the reconciler must not act on a prepare entry")
+            return .ok()
+        }
+        let outcome = await (try reconciler(directory, fake)).reconcile()
+        XCTAssertEqual(outcome, WiltedCloudReconciler.Outcome())
+        XCTAssertTrue(fake.calls.isEmpty)
+        let found = try await ledger.prepareEntry(requestID: requestID, now: base.addingTimeInterval(70))
+        let entry = try XCTUnwrap(found)
+        XCTAssertFalse(entry.isSettled)
+        XCTAssertEqual(entry.kind, "prepare")
+        XCTAssertTrue(entry.isOpenPrepare)
+        let totals = try await ledger.totals(now: base.addingTimeInterval(70))
+        XCTAssertEqual(totals.reserved, entry.worstCaseUSD, accuracy: 1e-12)
+    }
 }
 
 private final class LockedLines: @unchecked Sendable {
@@ -517,4 +545,5 @@ private actor WaitingCloudRunner: PodcastPipelineRunning {
         }
         throw CancellationError()
     }
+
 }

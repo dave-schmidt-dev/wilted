@@ -512,21 +512,33 @@ extension PodcastPreparationPipeline {
             episode: episode, audioURL: audioURL, preparedURL: preparedURL, sourceHash: sourceHash,
             policy: requestPolicy, onStatus: onStatus)
         var payload = try Self.decode(try await runner.run(request: request, onProgress: onStatus))
+        try Self.applyWholeOriginalFallback(
+            to: &payload, outcome: outcome, warning: warning,
+            keepingOriginal: !requestPolicy.evenOutVoiceLoudness)
+        return payload
+    }
+
+    /// Rewrites a plain worker payload into an unedited fallback (uncertain or not-sent).
+    static func applyWholeOriginalFallback(
+        to payload: inout WorkerPayload,
+        outcome: String,
+        warning: String?,
+        keepingOriginal: Bool
+    ) throws {
         payload.adRemovalOutcome = outcome
         payload.warning = warning
         payload.adsMayRemain = outcome == "uncertain"
         payload.adSegments = []
         payload.removedSeconds = 0
         payload.silenceTrims = []
-        if !requestPolicy.evenOutVoiceLoudness {
+        if keepingOriginal {
             payload.audioChanged = false
             payload.keepIntervals = []
             payload.timeline = try PreparationStatus.PreparationTimeline(removed: [], kept: [])
         }
-        return payload
     }
 
-    private func reportLeftInBreaks(
+    func reportLeftInBreaks(
         workerLeftIn: [LabelledLeftInBreak],
         rejected: [RejectedBreak],
         cues: [LabellerCue],

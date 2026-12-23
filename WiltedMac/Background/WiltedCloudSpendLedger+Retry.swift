@@ -13,7 +13,7 @@ extension WiltedCloudSpendLedger {
         try await file.perform { _ in
             try file.withLock {
                 var entries = Self.prune(try readEntries(), now: now)
-                guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+                guard let index = entries.firstIndex(where: { $0.id == id && $0.isTranscribe }) else { return }
                 var entry = entries[index]
                 if markStarted, entry.jobStartedAt == nil { entry.jobStartedAt = now }
                 if entry.executionName == nil, let name = note.executionName { entry.executionName = name }

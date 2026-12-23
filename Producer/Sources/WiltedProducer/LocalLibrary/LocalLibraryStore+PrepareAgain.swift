@@ -171,7 +171,8 @@ extension LocalLibraryStore {
                           let digests = preparationPolicyDigestsInForce(feedID, enclosureURL) else { return false }
                     let recorded = newest.policyDigest ?? outcome.policyDigest
                     guard !recorded.isEmpty else { return false }
-                    return recorded != digests.current && recorded != digests.alternateVoiceLevel
+                    return !LabelledPolicyDigestInForce.accepts(recorded, digestInForce: digests.current)
+                        && !LabelledPolicyDigestInForce.accepts(recorded, digestInForce: digests.alternateVoiceLevel)
                 }()
                 guard restoreCuts || digestStale || preparationPolicyStale else { continue }
             }

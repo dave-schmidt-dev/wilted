@@ -183,17 +183,9 @@ extension LocalLibraryStore {
         lifetimeStatistics: [LifetimeStatisticContribution] = []
     ) throws {
         try requirePodcastEpisodeLocalAdmission(episodeID: revision.itemID)
-        guard transcript.itemID == revision.itemID, transcript.revisionID == revision.revisionID else {
-            throw LocalLibraryStoreError.revisionBelongsToDifferentItem
-        }
-        guard outcome.episodeID == revision.itemID, outcome.revisionID == revision.revisionID else {
-            throw LocalLibraryStoreError.revisionBelongsToDifferentItem
-        }
-        guard revision.itemID == download.episodeID, download.status == .completed,
-              download.localURL == mediaURL, download.contentHash == revision.contentHash,
-              download.bytesReceived == revision.byteCount else {
-            throw LocalLibraryStoreError.invalidPodcastState("prepared download revision")
-        }
+        try validatePreparedRecords(
+            revision: revision, mediaURL: mediaURL, transcript: transcript,
+            download: download, outcome: outcome)
         guard playback == nil || (playback?.itemID == revision.itemID && playback?.revisionID == revision.revisionID) else {
             throw LocalLibraryStoreError.revisionBelongsToDifferentItem
         }
@@ -207,16 +199,7 @@ extension LocalLibraryStore {
             throw SupersededPlaybackMoved()
         }
         let context = ModelContext(container)
-        let revisions = try context.fetch(FetchDescriptor<LocalLibrarySchemaV3Models.RevisionRecord>())
-        if let existing = revisions.first(where: { $0.id == revision.revisionID.rawValue }) {
-            guard existing.itemID == revision.itemID.rawValue,
-                  existing.contentHash == revision.contentHash,
-                  existing.mediaURL == mediaURL.absoluteString else {
-                throw LocalLibraryStoreError.immutableRevision(revision.revisionID, site: .replacement)
-            }
-        } else {
-            context.insert(LocalLibrarySchemaV3Models.RevisionRecord(revision, mediaURL: mediaURL))
-        }
+        try upsertRevisionRecord(revision, mediaURL: mediaURL, site: .replacement, in: context)
         try upsert(transcript, in: context)
 
         try deleteRevisionScopedRecords(
@@ -230,6 +213,56 @@ extension LocalLibraryStore {
             context.insert(LocalLibrarySchemaV21Models.PlaybackRecord(playback))
         }
 
+        try upsertDownloadRecord(download, in: context)
+        try upsertPreparationOutcome(outcome, in: context)
+        try appendLifetimeStatistics(lifetimeStatistics, in: context)
+        try checkBackgroundPreparation(for: revision.itemID)
+        try context.save()
+    }
+
+    /// Validates identity and byte consistency across a prepared revision, its
+    /// transcript, completed download and outcome before staging any write.
+    func validatePreparedRecords(
+        revision: AudioRevision,
+        mediaURL: URL,
+        transcript: Transcript,
+        download: PodcastDownload,
+        outcome: PodcastPreparationOutcome
+    ) throws {
+        guard transcript.itemID == revision.itemID, transcript.revisionID == revision.revisionID else {
+            throw LocalLibraryStoreError.revisionBelongsToDifferentItem
+        }
+        guard outcome.episodeID == revision.itemID, outcome.revisionID == revision.revisionID else {
+            throw LocalLibraryStoreError.revisionBelongsToDifferentItem
+        }
+        guard revision.itemID == download.episodeID, download.status == .completed,
+              download.localURL == mediaURL, download.contentHash == revision.contentHash,
+              download.bytesReceived == revision.byteCount else {
+            throw LocalLibraryStoreError.invalidPodcastState("prepared download revision")
+        }
+    }
+
+    /// Stages one immutable revision record, refusing to overwrite mismatched bytes.
+    func upsertRevisionRecord(
+        _ revision: AudioRevision,
+        mediaURL: URL,
+        site: ImmutableRevisionSite,
+        in context: ModelContext
+    ) throws {
+        let revisions = try context.fetch(FetchDescriptor<LocalLibrarySchemaV3Models.RevisionRecord>())
+        if let existing = revisions.first(where: { $0.id == revision.revisionID.rawValue }) {
+            guard existing.itemID == revision.itemID.rawValue,
+                  existing.contentHash == revision.contentHash,
+                  existing.mediaURL == mediaURL.absoluteString else {
+                throw LocalLibraryStoreError.immutableRevision(revision.revisionID, site: site)
+            }
+        } else {
+            context.insert(LocalLibrarySchemaV3Models.RevisionRecord(revision, mediaURL: mediaURL))
+        }
+    }
+
+    /// Stages one podcast download row without committing the context.
+    func upsertDownloadRecord(_ download: PodcastDownload, in context: ModelContext) throws {
         let downloads = try context.fetch(FetchDescriptor<LocalLibrarySchemaV10Models.PodcastDownloadRecord>())
         if let existing = downloads.first(where: { $0.episodeID == download.episodeID.rawValue }) {
             existing.status = download.status.rawValue
@@ -242,10 +275,6 @@ extension LocalLibraryStore {
         } else {
             context.insert(LocalLibrarySchemaV10Models.PodcastDownloadRecord(download))
         }
-        try upsertPreparationOutcome(outcome, in: context)
-        try appendLifetimeStatistics(lifetimeStatistics, in: context)
-        try checkBackgroundPreparation(for: revision.itemID)
-        try context.save()
     }
 
     /// Stages deletion of revision audio and playback rows scoped to `revisionIDs`.

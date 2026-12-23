@@ -73,7 +73,8 @@ struct WiltedCloudReconciler: Sendable {
             atPath: directory.appendingPathComponent(WiltedCloudSpendLedger.fileName).path),
               let entries = try? await ledger.entries(now: now()) else { return outcome }
         let pending = entries.filter {
-            !$0.isSettled && $0.reservedAt < reservedBefore && !liveEpisodeIDs.contains($0.episodeID)
+            $0.isTranscribe && !$0.isSettled && $0.reservedAt < reservedBefore
+                && !liveEpisodeIDs.contains($0.episodeID)
                 && (onlyEpisodeID == nil || $0.episodeID == onlyEpisodeID)
         }
         guard !pending.isEmpty else { return outcome }

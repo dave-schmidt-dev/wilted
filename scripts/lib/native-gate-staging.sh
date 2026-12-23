@@ -36,6 +36,11 @@ prepare_integration_root() {
   cp -R "$repo_root/Producer/Workers" "$integration_root/Producer/"
   mkdir -p "$integration_root/Producer/Runtime"
   cp -R "$repo_root/Producer/Runtime/src" "$integration_root/Producer/Runtime/"
+  # The Cloud prepare tests check their failure codes and size bounds against the job's sources.
+  if [[ -d "$repo_root/Server" ]]; then
+    mkdir -p "$integration_root/Server"
+    cp "$repo_root/Server/"*.py "$integration_root/Server/"
+  fi
   cp "$repo_root/scripts/stage-worker-sources.sh" "$integration_root/scripts/stage-worker-sources.sh"
   # WiltedMacControlEndToEndTests runs the shipped client, so it has to be staged beside the sources.
   cp "$repo_root/scripts/wilted-ctl" "$integration_root/scripts/wilted-ctl"

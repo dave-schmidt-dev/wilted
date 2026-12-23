@@ -205,6 +205,7 @@ extension WiltedMacModel {
             case .limitBusy: return "Waiting for another Cloud job to settle"
             case .imageChanged: return "Cloud image changed"
             case .ledgerUnavailable: return "Cloud spending could not be checked"
+            case .overFourHours: return "Longer than the Cloud limit"
             }
         }
         if let guidance = cohereFailureGuidance(for: error) { return guidance }

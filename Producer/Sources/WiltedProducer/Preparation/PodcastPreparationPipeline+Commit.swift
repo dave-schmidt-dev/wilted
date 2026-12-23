@@ -16,13 +16,6 @@ extension PodcastPreparationPipeline {
         sourceChapters: [PodcastChapterMark] = [],
         onStatus: @escaping @Sendable (PodcastPreparationProgress) -> Void
     ) async throws -> PodcastPreparationResult {
-        let sourceContribution = LifetimeStatisticContribution(
-            id: LifetimeStatisticEventID.podcastAudioProcessed(
-                sourceRevisionID: downloadedRevision.revisionID
-            ),
-            kind: .audioProcessed,
-            seconds: downloadedRevision.durationSeconds
-        )
         if payload.adRemovalOutcome == "uncertain" || payload.warning != nil {
             guard URL(fileURLWithPath: payload.audioPath).resolvingSymlinksInPath().standardizedFileURL
                     == audioURL.resolvingSymlinksInPath().standardizedFileURL,
@@ -31,17 +24,19 @@ extension PodcastPreparationPipeline {
             }
         }
         guard payload.audioChanged else {
+            let savedAt = Timestamp(now())
             let transcript = try Self.transcript(from: payload, itemID: episode.itemID,
                                                  revisionID: downloadedRevision.revisionID,
-                                                 updatedAt: Timestamp(now()))
-            let outcome = PodcastPreparationOutcome(
+                                                 updatedAt: savedAt)
+            let outcome = Self.makePreparationOutcome(
                 episodeID: episode.itemID, revisionID: downloadedRevision.revisionID,
-                policyDigest: Self.policyDigest(policy, labelled: labelledProvenance),
-                pipelineFingerprint: Self.semanticFingerprintResolution,
-                semanticVersion: Self.semanticVersion, producedAt: Timestamp(now())
-            )
+                policy: policy, labelledProvenance: labelledProvenance, producedAt: savedAt)
+            let lifetimeStatistics = Self.lifetimeStatistics(
+                payload: payload, sourceRevisionID: downloadedRevision.revisionID,
+                sourceDurationSeconds: downloadedRevision.durationSeconds,
+                revisionID: downloadedRevision.revisionID)
             try await store.saveReadyRevision(downloadedRevision, mediaURL: audioURL, transcript: transcript,
-                                              outcome: outcome, lifetimeStatistics: [sourceContribution])
+                                              outcome: outcome, lifetimeStatistics: lifetimeStatistics)
             await savePreparedChapterMarks(sourceChapters, for: episode.itemID,
                                            revisionID: downloadedRevision.revisionID,
                                            keepIntervals: payload.keepIntervals)
@@ -83,35 +78,27 @@ extension PodcastPreparationPipeline {
                 try FileManager.default.moveItem(at: preparedURL, to: finalURL)
             }
         }
+        let savedAt = Timestamp(now())
         let revision = try AudioRevision(itemID: episode.itemID, revisionID: revisionID,
                                          durationSeconds: duration, byteCount: byteCount,
                                          contentHash: hash, mediaType: downloadedRevision.mediaType,
-                                         createdAt: Timestamp(now()), schemaVersion: 3)
+                                         createdAt: savedAt, schemaVersion: 3)
         let prepared = try PodcastDownload(episodeID: episode.itemID, status: .completed,
                                            bytesReceived: byteCount, expectedByteCount: byteCount,
                                            localURL: finalURL, contentHash: hash,
-                                           updatedAt: Timestamp(now()))
+                                           updatedAt: savedAt)
         let transcript = try Self.transcript(from: payload, itemID: episode.itemID, revisionID: revisionID,
-                                             updatedAt: Timestamp(now()))
+                                             updatedAt: savedAt)
         let carried = try await carriedPlayback(from: downloadedRevision, to: revision,
                                                 keeps: payload.keepIntervals, silence: payload.silenceTrims,
                                                 duration: duration)
-        let outcome = PodcastPreparationOutcome(
+        let outcome = Self.makePreparationOutcome(
             episodeID: episode.itemID, revisionID: revisionID,
-            policyDigest: Self.policyDigest(policy, labelled: labelledProvenance),
-            pipelineFingerprint: Self.semanticFingerprintResolution,
-            semanticVersion: Self.semanticVersion, producedAt: Timestamp(now())
-        )
-
-        var lifetimeStatistics = [sourceContribution]
-        if payload.adRemovalOutcome == "cut", payload.audioChanged,
-           payload.removedSeconds.isFinite, payload.removedSeconds > 0 {
-            lifetimeStatistics.append(LifetimeStatisticContribution(
-                id: LifetimeStatisticEventID.podcastAdRemoved(revisionID: revision.revisionID),
-                kind: .confirmedAdTimeRemoved,
-                seconds: payload.removedSeconds
-            ))
-        }
+            policy: policy, labelledProvenance: labelledProvenance, producedAt: savedAt)
+        let lifetimeStatistics = Self.lifetimeStatistics(
+            payload: payload, sourceRevisionID: downloadedRevision.revisionID,
+            sourceDurationSeconds: downloadedRevision.durationSeconds,
+            revisionID: revision.revisionID)
         try await store.replaceReadyRevision(
             revision,
             mediaURL: finalURL,
@@ -130,6 +117,91 @@ extension PodcastPreparationPipeline {
         // find again, and a crash after it leaves an idempotent no-op.
         await reclaimSupersededPodcastAudio(at: audioURL, keeping: finalURL)
         return finish(payload, revision: revision, mediaURL: finalURL, transcript: transcript, onStatus: onStatus)
+    }
+
+    /// Builds the durable outcome record for one completed preparation.
+    static func makePreparationOutcome(
+        episodeID: ItemID,
+        revisionID: RevisionID,
+        policy: PodcastPreparationPolicySnapshot,
+        labelledProvenance: LabelledRunProvenance?,
+        producedAt: Timestamp
+    ) -> PodcastPreparationOutcome {
+        PodcastPreparationOutcome(
+            episodeID: episodeID, revisionID: revisionID,
+            policyDigest: Self.policyDigest(policy, labelled: labelledProvenance),
+            pipelineFingerprint: Self.semanticFingerprintResolution,
+            semanticVersion: Self.semanticVersion, producedAt: producedAt
+        )
+    }
+
+    /// Deterministic lifetime statistics for one prepared episode so a later
+    /// run over the same source or revision never double-counts.
+    static func lifetimeStatistics(
+        payload: WorkerPayload,
+        sourceRevisionID: RevisionID,
+        sourceDurationSeconds: Double,
+        revisionID: RevisionID
+    ) -> [LifetimeStatisticContribution] {
+        var contributions = [LifetimeStatisticContribution(
+            id: LifetimeStatisticEventID.podcastAudioProcessed(sourceRevisionID: sourceRevisionID),
+            kind: .audioProcessed,
+            seconds: sourceDurationSeconds
+        )]
+        if payload.adRemovalOutcome == "cut", payload.audioChanged,
+           payload.removedSeconds.isFinite, payload.removedSeconds > 0 {
+            contributions.append(LifetimeStatisticContribution(
+                id: LifetimeStatisticEventID.podcastAdRemoved(revisionID: revisionID),
+                kind: .confirmedAdTimeRemoved,
+                seconds: payload.removedSeconds
+            ))
+        }
+        return contributions
+    }
+
+    /// Emits the dropped-cue warning, worker result summary and per-ad spans.
+    static func reportWorkerResults(
+        _ payload: WorkerPayload,
+        onStatus: @escaping @Sendable (PodcastPreparationProgress) -> Void
+    ) {
+        if payload.droppedCueCount > 0 {
+            let totalCues = payload.cues.count + payload.droppedCueCount
+            onStatus(PodcastPreparationProgress(
+                stage: "transcript.cues.dropped",
+                detail: "\(payload.droppedCueCount) of \(totalCues) transcript cues were malformed and left out"
+            ))
+        }
+        onStatus(Self.resultProgress(payload))
+        for (index, ad) in payload.adSegments.enumerated() {
+            onStatus(Self.adProgress(ad, ordinal: index + 1))
+        }
+    }
+
+    /// Builds a terminal succeeded journal row carrying provenance and timeline.
+    func makeSucceededTerminalEntry(
+        episodeID: ItemID, requestID: String, attempt: PreparationAttemptIdentity,
+        revisionID: RevisionID, summary: String, sourceRevisionID: RevisionID, sourceHash: String,
+        timeline: PreparationStatus.PreparationTimeline, codeRevision: String?,
+        policyDigest: String, alignedTranscriptModel: String, emittedAt: Timestamp
+    ) -> PreparationJournalEntry? {
+        let evidence = Self.semanticFingerprintResolution.flatMap { value -> PreparationEvidence? in
+            var fields = [
+                "fingerprint": value, "sourceRevisionID": sourceRevisionID.rawValue,
+                "sourceHash": sourceHash, "engineVersion": engineVersion,
+            ]
+            if let appVersion { fields["appVersion"] = appVersion }
+            if let codeRevision { fields["codeRevision"] = codeRevision }
+            Self.attachPolicyDigest(policyDigest, to: &fields)
+            fields["alignedTranscriptModel"] = alignedTranscriptModel
+            return try? PreparationEvidence(kind: LocalLibraryStore.pipelineProvenanceEvidenceKind, fields: fields)
+        }
+        guard let terminal = try? PreparationTerminalResult(outcome: .succeeded, revisionID: revisionID, error: nil),
+              let status = try? PreparationStatus(
+                stage: .completed, detail: summary, cancellable: false,
+                terminalResult: terminal, emittedAt: emittedAt, evidence: evidence,
+                timeline: timeline, attempt: attempt) else { return nil }
+        return PreparationJournalEntry(
+            id: "\(requestID)|\(attempt.key)|terminal", itemID: episodeID, requestID: requestID, status: status)
     }
 
     /// Deletes a superseded episode's source audio once its replacement is

@@ -14,6 +14,13 @@ extension PodcastPreparationPipeline {
         let sender: (any LabellerSending)?
     }
 
+    enum CorrectionDestinationSelection {
+        case disabled
+        case skipped(TranscriptCorrectionAttempt.Metadata, String)
+        case local(TranscriptCorrectionAttempt.Metadata)
+        case provider(TranscriptCorrectionPreferences.Resolved, TranscriptCorrectionAttempt.Metadata)
+    }
+
     private enum TranscriptCorrectionSelection {
         case disabled
         case skipped(TranscriptCorrectionAttempt.Metadata, String)
@@ -189,17 +196,7 @@ extension PodcastPreparationPipeline {
                 return
             }
             _ = await attempt.startLocal(cueTexts: cueTexts, metadata: metadata) { [runner] in
-                do {
-                    let (first, second) = try await LocalTranscriptCorrection.run(
-                        episodeTitle: episode.title, showNotes: episode.notes, cues: cues,
-                        configuration: self.transcriptCorrectionLocalConfiguration ?? .resolved(),
-                        runner: runner, onStatus: onStatus)
-                    return (first, second, nil)
-                } catch is CancellationError {
-                    return (nil, nil, "Local correction was cancelled")
-                } catch {
-                    return (nil, nil, Self.safeLocalCorrectionFailure(error))
-                }
+                await self.runLocalCorrectionPass(episode: episode, cues: cues, runner: runner, onStatus: onStatus)
             }
             let result = await attempt.wait(limit: TranscriptCorrection.waitAfterCut, onStatus: onStatus)
             await attempt.awaitLocalCleanup()
@@ -295,9 +292,9 @@ extension PodcastPreparationPipeline {
         }
     }
 
-    private func correctionSelection(
-        episode: PodcastEpisode, cues: [LabellerCue], buildSender: Bool = true
-    ) -> TranscriptCorrectionSelection {
+    /// Shared destination and model eligibility check. Cloud prepare sets
+    /// `requireProviderKey: false` because Google runs the requests itself.
+    func correctionDestinationSelection(requireProviderKey: Bool) -> CorrectionDestinationSelection {
         guard let preferences = effectiveTranscriptCorrectionPreferences else { return .disabled }
         if preferences.hasUnsupportedSavedDestination {
             return .skipped(.init(destination: "unavailable", provider: nil, modelID: nil, level: nil),
@@ -314,7 +311,12 @@ extension PodcastPreparationPipeline {
         case .provider(let provider):
             let baseMetadata = TranscriptCorrectionAttempt.Metadata(
                 destination: "provider", provider: provider.rawValue, modelID: nil, level: nil)
-            guard let services = labelling else {
+            let adLabellerPreferences: AdLabellerPreferences
+            if let services = labelling {
+                adLabellerPreferences = services.preferences
+            } else if !requireProviderKey {
+                adLabellerPreferences = AdLabellerPreferences(preferences: preferences.preferences)
+            } else {
                 return .skipped(baseMetadata, "Correction services are unavailable")
             }
             let correctionModelKey = TranscriptCorrectionPreferences.providerModelKeyPrefix + provider.rawValue
@@ -324,16 +326,58 @@ extension PodcastPreparationPipeline {
                     return .skipped(baseMetadata, "The saved correction model is unavailable")
                 }
             }
-            guard let setting = preferences.resolved(adLabeller: services.preferences), setting.provider == provider else {
+            guard let setting = preferences.resolved(adLabeller: adLabellerPreferences),
+                  setting.provider == provider else {
                 return .skipped(baseMetadata, "The selected correction model is unavailable")
             }
-            let keyStore = (services.keyStore as? ActiveProviderKeyStore)?.slot(for: provider) ?? services.keyStore
-            if provider.requiresSavedKey, !keyStore.hasKey() {
-                let metadata = TranscriptCorrectionAttempt.Metadata(
-                    destination: "provider", provider: provider.rawValue,
-                    modelID: setting.modelID, level: setting.level)
-                return .skipped(metadata, "The saved key for the selected correction provider is unavailable")
+            let metadata = TranscriptCorrectionAttempt.Metadata(
+                destination: "provider", provider: provider.rawValue,
+                modelID: setting.modelID, level: setting.level)
+            if requireProviderKey, let services = labelling {
+                let keyStore = (services.keyStore as? ActiveProviderKeyStore)?.slot(for: provider) ?? services.keyStore
+                if provider.requiresSavedKey, !keyStore.hasKey() {
+                    return .skipped(metadata, "The saved key for the selected correction provider is unavailable")
+                }
             }
+            return .provider(setting, metadata)
+        }
+    }
+
+    func runLocalCorrectionPass(
+        episode: PodcastEpisode,
+        cues: [LabellerCue],
+        runner: any PodcastPipelineRunning,
+        onStatus: @escaping @Sendable (PodcastPreparationProgress) -> Void
+    ) async -> (first: [TranscriptCorrection.Replacement]?, second: [TranscriptCorrection.Replacement]?, failureReason: String?) {
+        do {
+            let (first, second) = try await LocalTranscriptCorrection.run(
+                episodeTitle: episode.title, showNotes: episode.notes, cues: cues,
+                configuration: transcriptCorrectionLocalConfiguration ?? .resolved(),
+                runner: runner, onStatus: onStatus)
+            return (first, second, nil)
+        } catch is CancellationError {
+            return (nil, nil, "Local correction was cancelled")
+        } catch {
+            return (nil, nil, Self.safeLocalCorrectionFailure(error))
+        }
+    }
+
+    private func correctionSelection(
+        episode: PodcastEpisode, cues: [LabellerCue], buildSender: Bool = true
+    ) -> TranscriptCorrectionSelection {
+        switch correctionDestinationSelection(requireProviderKey: true) {
+        case .disabled:
+            return .disabled
+        case .skipped(let metadata, let reason):
+            return .skipped(metadata, reason)
+        case .local(let metadata):
+            return .local(metadata)
+        case .provider(let setting, let metadata):
+            guard let services = labelling else {
+                return .skipped(metadata, "Correction services are unavailable")
+            }
+            let provider = setting.provider
+            let keyStore = (services.keyStore as? ActiveProviderKeyStore)?.slot(for: provider) ?? services.keyStore
             let shouldBuildSender = buildSender && Self.correctionInputFits(cues)
             var sender: (any LabellerSending)?
             if shouldBuildSender {
@@ -345,23 +389,14 @@ extension PodcastPreparationPipeline {
                     } else if services.keyStore is ActiveProviderKeyStore {
                         sender = try LabellerSenderFactory.make(provider: provider, keyStore: keyStore)
                     } else {
-                        return .skipped(.init(destination: "provider", provider: provider.rawValue,
-                                              modelID: setting.modelID, level: setting.level),
-                                        "No provider-bound correction sender is configured")
+                        return .skipped(metadata, "No provider-bound correction sender is configured")
                     }
                 } catch let failure as LabellerFailure {
-                    return .skipped(.init(destination: "provider", provider: provider.rawValue,
-                                          modelID: setting.modelID, level: setting.level),
-                                    Self.safeCorrectionFailure(failure))
+                    return .skipped(metadata, Self.safeCorrectionFailure(failure))
                 } catch {
-                    return .skipped(.init(destination: "provider", provider: provider.rawValue,
-                                          modelID: setting.modelID, level: setting.level),
-                                    "The selected correction provider is unavailable")
+                    return .skipped(metadata, "The selected correction provider is unavailable")
                 }
             }
-            let metadata = TranscriptCorrectionAttempt.Metadata(
-                destination: "provider", provider: provider.rawValue,
-                modelID: setting.modelID, level: setting.level)
             let prompt = shouldBuildSender
                 ? TranscriptCorrection.prompt(episodeTitle: episode.title, showNotes: episode.notes, cues: cues)
                 : ""
@@ -445,7 +480,7 @@ extension PodcastPreparationPipeline {
         return TranscriptCorrectionRequestOutcome(failure)
     }
 
-    private static func correctionInputFits(_ cues: [LabellerCue]) -> Bool {
+    static func correctionInputFits(_ cues: [LabellerCue]) -> Bool {
         guard !cues.isEmpty, cues.count <= Transcript.maximumCueCount else { return false }
         var bytes = 0
         for cue in cues {
@@ -461,7 +496,7 @@ extension PodcastPreparationPipeline {
         (result.first == nil ? 0 : 1) + (result.second == nil ? 0 : 1)
     }
 
-    private static func applyTranscriptCorrections(
+    static func applyTranscriptCorrections(
         _ result: TranscriptCorrectionAttempt.Outcome,
         cues: [LabellerCue],
         to payload: inout WorkerPayload,
@@ -543,7 +578,7 @@ extension PodcastPreparationPipeline {
             outcome: outcome)
     }
 
-    private static func reportTranscriptCorrectionSkipped(
+    static func reportTranscriptCorrectionSkipped(
         onStatus: @escaping @Sendable (PodcastPreparationProgress) -> Void,
         reason: String,
         metadata: TranscriptCorrectionAttempt.Metadata?,
