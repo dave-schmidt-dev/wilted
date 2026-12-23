@@ -1,8 +1,8 @@
 # Cloud transcription and preparation job image. The build context is
 # assembled by tests/test-cloud-server.sh (and by the owner-run deploy step) and
-# holds Server/*.py, Server/speech-requirements.lock, speech-wheels/ and model/.
-# The build needs no network: every package comes from the local wheel set and
-# pip refuses anything whose hash is not in the lock.
+# holds Server/*.py, Server/speech-requirements.lock, speech-wheels/, model/,
+# worker/ and dict/words. The build needs no network: every package comes from
+# the local wheel set and pip refuses anything whose hash is not in the lock.
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS deps
 
 COPY speech-wheels /speech-wheels
@@ -17,8 +17,13 @@ WORKDIR /
 COPY --from=deps /deps /deps
 COPY Server/*.py /Server/
 COPY model /model
-RUN chmod -R a+rX,a-w /Server /deps /model
-ENV PYTHONPATH=/deps:/ \
+COPY worker /worker
+COPY dict/words /usr/share/dict/words
+RUN printf '%s\n' '#!/bin/sh' 'exec /usr/local/bin/python -P -B -m Server.media_shims ffmpeg "$@"' > /usr/local/bin/ffmpeg \
+    && printf '%s\n' '#!/bin/sh' 'exec /usr/local/bin/python -P -B -m Server.media_shims ffprobe "$@"' > /usr/local/bin/ffprobe \
+    && chmod 755 /usr/local/bin/ffmpeg /usr/local/bin/ffprobe \
+    && chmod -R a+rX,a-w /Server /deps /model /worker /usr/share/dict
+ENV PYTHONPATH=/worker/runtime:/worker:/deps:/ \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     OMP_NUM_THREADS=2 \

@@ -17,31 +17,37 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterator, Mapping, Sequence
 
-from Server import chapters, ffmpeg, gemini, transcribe_job
+from Server import chapters, ffmpeg, gemini, media_shims, prepare_render, transcribe_job
 from Server.audio import AudioRejected
-from Server.cues import cue_digest
 from Server.enclosure_fetch import EnclosureFetcher
 from Server.public_fetch import FetchRejected
 from Server.runtime import RuntimeRejected
 from Server.speech import OfflineSpeechEngine, SAMPLE_RATE
 from Server.transcribe_job import (
-    MAX_AUDIO_SECONDS, HttpTransport, JobRejected, ObjectExists,
+    MAX_AUDIO_SECONDS, JobRejected, ObjectExists,
     TransportError, validated_cues,
 )
 
 
 OUTPUT_SCHEMA = 1
-MAX_REQUEST_BYTES = 64 * 1024
+MAX_REQUEST_BYTES = 512 * 1024
 MAX_RESULT_BYTES = 16 * 1024 * 1024
 MAX_CHILD_BYTES = 16 * 1024 * 1024
 MAX_TOKEN_BUDGET = 10_000_000
 MAX_HEADER_CHARACTERS = 32_768
+MAX_TITLE_CHARACTERS = 4_096
+MAX_NOTES_CHARACTERS = 32_768
 AUDIO_LENGTH_TOLERANCE = 0.05
 _OPTION_HEADERS = ("adPromptHeader", "spellingPromptHeader")
+_OPTION_KEYS = frozenset({
+    "adPromptHeader", "spellingPromptHeader", "labellerPromptVersion",
+    "removeSelfPromotion", "evenOutVoiceLoudness", "episodeTitle", "episodeNotes",
+})
 _HEADER_SUFFIX = "TRANSCRIPT:\n"
 _REQUEST_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 _EXECUTION = re.compile(r"[a-z][a-z0-9-]{0,62}\Z")
 _FAILURE_CODE = re.compile(r"[a-z][a-z0-9_-]{0,63}\Z")
+_PROMPT_VERSION = re.compile(r"[a-z0-9-]{1,64}\Z")
 _BUCKET = re.compile(r"[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]\Z")
 _IMAGE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 
@@ -97,14 +103,29 @@ def parse_prepare_request(raw: bytes) -> PrepareRequest:
     if type(token_budget) is not int or not 0 < token_budget <= MAX_TOKEN_BUDGET:
         raise JobRejected("request_invalid")
     options = document["options"]
-    if type(options) is not dict:
+    if type(options) is not dict or any(key not in _OPTION_KEYS for key in options):
         raise JobRejected("request_invalid")
-    if any(key not in _OPTION_HEADERS for key in options):
-        raise JobRejected("request_invalid")
-    for value in options.values():
-        if (type(value) is not str or len(value) > MAX_HEADER_CHARACTERS
-                or not value.endswith(_HEADER_SUFFIX)):
+    for key in _OPTION_HEADERS:
+        if key in options:
+            value = options[key]
+            if (type(value) is not str or len(value) > MAX_HEADER_CHARACTERS
+                    or not value.endswith(_HEADER_SUFFIX)):
+                raise JobRejected("request_invalid")
+    if "adPromptHeader" in options:
+        version = options.get("labellerPromptVersion")
+        if type(version) is not str or not _PROMPT_VERSION.fullmatch(version):
             raise JobRejected("request_invalid")
+    elif "labellerPromptVersion" in options:
+        raise JobRejected("request_invalid")
+    for key in ("removeSelfPromotion", "evenOutVoiceLoudness"):
+        if key in options and type(options[key]) is not bool:
+            raise JobRejected("request_invalid")
+    for key, limit in (("episodeTitle", MAX_TITLE_CHARACTERS),
+                       ("episodeNotes", MAX_NOTES_CHARACTERS)):
+        if key in options:
+            value = options[key]
+            if type(value) is not str or len(value) > limit:
+                raise JobRejected("request_invalid")
     return PrepareRequest(address, float(audio_seconds), token_budget, dict(options))
 
 
@@ -181,10 +202,14 @@ class PrepObjects:
         except TransportError:
             raise JobRejected("result_write_failed") from None
 
+    def publish_ready(self, path: Path, byte_count: int) -> None:
+        prepare_render.publish_ready(
+            self._transport, self._bucket, self.request_id, path, byte_count)
+
 
 _FAILURE_TYPES = (
     JobRejected, FetchRejected, TransportError, RuntimeRejected,
-    ffmpeg.FFmpegRejected, AudioRejected,
+    ffmpeg.FFmpegRejected, AudioRejected, prepare_render.RenderRejected,
 )
 
 
@@ -235,6 +260,24 @@ def _signal_group(process: multiprocessing.Process, number: int) -> None:
             os.kill(process.pid, number)
 
 
+def _probe_length(source: Path) -> float:
+    """The length the worker will measure for ``source``, which ad breaks are checked against."""
+    try:
+        seconds = media_shims.measure_duration(source)
+    except (media_shims.ShimRejected, ffmpeg.FFmpegRejected, OSError):
+        raise JobRejected("duration_unreadable") from None
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise JobRejected("duration_unreadable")
+    return seconds
+
+
+def _exit_on_stop(_number: int, _frame: object) -> None:
+    """Unwind through the ``finally`` blocks, which stop the children; write no result."""
+    # A second signal must not interrupt that cleanup.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise SystemExit(128 + signal.SIGTERM)
+
+
 def _transcribe_in_child(source: Path, model_dir: Path, audio_seconds: float,
                          engine_factory: Callable[[Path], OfflineSpeechEngine],
                          timeout: float) -> dict[str, object]:
@@ -283,6 +326,8 @@ def _transcribe_in_child(source: Path, model_dir: Path, audio_seconds: float,
 
 def _transcription_child(connection, source: str, model_dir: str, audio_seconds: float,
                          engine_factory: Callable[[Path], OfflineSpeechEngine]) -> None:
+    # The parent's stop handler must not run here: a stop should simply end this process.
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
     try:
         os.setpgid(0, 0)
         try:
@@ -331,20 +376,6 @@ def _transcription_child(connection, source: str, model_dir: str, audio_seconds:
             pass
 
 
-def _rounded_cues(cues: list[dict[str, object]], duration: float) -> list[dict[str, object]]:
-    """Round times to 3 decimals once, for prompts, validation and the result.
-
-    The last cue ends exactly at ``duration``; rounding it up would place it, and
-    any ad break ending there, outside the episode.
-    """
-    limit = math.floor(duration * 1000) / 1000
-    return [
-        {"id": cue["id"], "start": min(round(float(cue["start"]), 3), limit),
-         "end": min(round(float(cue["end"]), 3), limit), "text": cue["text"]}
-        for cue in cues
-    ]
-
-
 def _pause_model(model: gemini.GeminiClient) -> None:
     pause = getattr(model, "pause_budget", None)
     if callable(pause):
@@ -360,7 +391,7 @@ def _failed_document(model: gemini.GeminiClient, code: str) -> dict[str, object]
 
 
 def _prepare_owned(objects: PrepObjects, env: Mapping[str, str], image_digest: str,
-                   fetcher: EnclosureFetcher | None,
+                   execution: str, fetcher: EnclosureFetcher | None,
                    engine_factory: Callable[[Path], OfflineSpeechEngine],
                    clock: Callable[[], float], report: Callable[[str], None],
                    transcription_limit: float | None,
@@ -385,6 +416,7 @@ def _prepare_owned(objects: PrepObjects, env: Mapping[str, str], image_digest: s
             prefix="wilted-prepare-", dir=env.get("TMPDIR") or None) as temporary:
         source = Path(temporary) / "source.mp3"
         fetched = downloader.fetch(request.enclosure_address, source)
+        probed = _probe_length(source)
         objects.write_status("chapters")
         marks = chapters.read_embedded_id3_chapters(source)
         chapter_rows = [] if marks is None else [
@@ -394,13 +426,22 @@ def _prepare_owned(objects: PrepObjects, env: Mapping[str, str], image_digest: s
         transcript = _transcribe_in_child(
             source, Path(env.get("WILTED_MODEL_DIR", "/model")), request.audio_seconds,
             engine_factory, transcription_limit or _transcription_limit(request.audio_seconds))
-        duration = float(transcript["durationSeconds"])
-        cues = _rounded_cues(transcript["cues"], duration)
+        # The piped decode can read a few ms past the file; the worker measures the file.
+        duration = min(float(transcript["durationSeconds"]), probed)
+        labelled = prepare_render.labeller_transcript(transcript["cues"], duration)
+        cues = labelled.cues
         model_result = gemini.analyze_episode(
             model, cues, duration, request.token_budget,
             ad_header=ad_header, spelling_header=spelling_header,
             stage=objects.write_status)
         objects.write_status("finishing")
+        rendered = prepare_render.render_worker(
+            source=source, source_sha256=fetched.sha256,
+            source_byte_count=fetched.byte_count, audio_seconds=duration,
+            options=request.options, ads=model_result["ads"], transcript=labelled,
+            execution=execution, image_digest=image_digest, env=env,
+            work_root=Path(temporary))
+        objects.publish_ready(rendered.path, rendered.byte_count)
         document: dict[str, object] = {
             "schema": OUTPUT_SCHEMA,
             "ok": True,
@@ -409,7 +450,7 @@ def _prepare_owned(objects: PrepObjects, env: Mapping[str, str], image_digest: s
             "byteCount": fetched.byte_count,
             "audioSeconds": duration,
             "cues": cues,
-            "cueDigest": cue_digest(cues),
+            "cueDigest": labelled.digest,
             "chapters": chapter_rows,
             "modelHashes": transcript["modelHashes"],
             "imageDigest": image_digest or None,
@@ -418,6 +459,12 @@ def _prepare_owned(objects: PrepObjects, env: Mapping[str, str], image_digest: s
             "usage": list(getattr(model, "usage", [])),
             "unansweredRequests": int(getattr(model, "unanswered_requests", 0)),
             "model": gemini.MODEL,
+            "worker": rendered.worker,
+            "output": {
+                "sha256": rendered.sha256,
+                "byteCount": rendered.byte_count,
+                "changed": rendered.changed,
+            },
         }
         objects.write_result(document)
     report(f"cloud-prepare.done cues={len(document['cues'])}")
@@ -442,7 +489,7 @@ def run(argv: Sequence[str], env: Mapping[str, str], *,
     image_digest = env.get("WILTED_IMAGE_DIGEST", "")
     if image_digest and not _IMAGE_DIGEST.match(image_digest):
         raise JobRejected("image_digest_invalid")
-    storage = transport if transport is not None else HttpTransport()
+    storage = transport if transport is not None else prepare_render.PrepareTransport()
     objects = PrepObjects(storage, bucket, request_id)
     try:
         claimed = objects.create_claim(execution)
@@ -454,7 +501,7 @@ def run(argv: Sequence[str], env: Mapping[str, str], *,
         clock=clock, sleep=sleep if sleep is not None else time.sleep)
     report("cloud-prepare.claimed")
     try:
-        return _prepare_owned(objects, env, image_digest, fetcher, engine_factory,
+        return _prepare_owned(objects, env, image_digest, execution, fetcher, engine_factory,
                               clock, report, transcription_limit_seconds, model)
     except Exception as error:
         code = _failure_code(error, fallback="prepare_failed")
@@ -472,11 +519,15 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     arguments = list(sys.argv[1:] if argv is None else argv)
     environment = os.environ if env is None else env
     if arguments[:1] == ["prepare"]:
+        # As PID 1 in the job, an unhandled SIGTERM would be ignored outright.
+        previous = signal.signal(signal.SIGTERM, _exit_on_stop)
         try:
             document = run(arguments, environment, **options)
         except Exception as error:
             print(f"error: {_failure_code(error)}", flush=True)
             return 2
+        finally:
+            signal.signal(signal.SIGTERM, previous)
         if document is None:
             return 0
         if document.get("ok") is True:

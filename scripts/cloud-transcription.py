@@ -10,7 +10,7 @@ confirmation phrase.
 
 from __future__ import annotations
 
-import argparse, datetime, json, os, re, shutil, stat, subprocess, sys, tempfile, time
+import argparse, datetime, hashlib, json, os, re, shutil, stat, subprocess, sys, tempfile, time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence, TextIO
@@ -19,9 +19,20 @@ DEFAULT_REGION = "us-central1"
 DEFAULT_JOB = DEFAULT_REPOSITORY = DEFAULT_SERVICE_ACCOUNT = "wilted-transcription"
 BUCKET_PREFIX = "wilted-transcription-"
 IMAGE_NAME, ROLE = "worker", "roles/storage.objectUser"
+CUSTOM_ROLE_ID = "wiltedCloudPrepare"
+CUSTOM_ROLE_PERMISSION = "aiplatform.endpoints.predict"
 CONFIG_NAME, EVENTS_NAME = "cloud-transcription.json", "cloud-transcription-events.jsonl"
 CONFIG_FIELDS = ("version", "project", "region", "bucket", "repository", "job", "serviceAccount", "imageDigest")
 MODEL_FILES = ("tokens.txt", "encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx")
+LIFECYCLE_RULES = (
+    {"action": {"type": "Delete"},
+     "condition": {"age": 1, "matchesPrefix": ["in/", "out/", "req/", "probe/"]}},
+    {"action": {"type": "Delete"}, "condition": {"age": 14, "matchesPrefix": ["prep/"]}},
+)
+EXPECTED_LIFECYCLE = (("Delete", 1, ("in/", "out/", "probe/", "req/")),
+                      ("Delete", 14, ("prep/",)))
+WORD_LIST_PATH = Path("/usr/share/dict/words")
+WORD_LIST_SHA256 = "be41ad97963bf8dabedd5871d5d691596175269d540956b0f9965a885c2bbab9"
 SPEECH_WHEEL_FILES = (
     "imageio_ffmpeg-0.8.2-py3-none-manylinux_2_28_x86_64.whl",
     "numpy-2.5.5-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
@@ -40,7 +51,7 @@ _IMAGE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 _PUSH_DIGEST = re.compile(r"digest:\s*(sha256:[0-9a-f]{64})(?![0-9a-f])")
 _CONFIG_PATTERNS = {"project": _PROJECT, "region": _REGION, "bucket": _BUCKET, "repository": _RESOURCE_NAME,
                     "job": _RESOURCE_NAME, "imageDigest": _IMAGE_DIGEST}
-_MISSING_MARKERS = ("not found", "does not exist", "not_found", "no urls matched", "404")
+_MISSING_MARKERS = ("not found", "does not exist", "not_found", "no urls matched", "404", "already deleted", "not bound")
 _EXISTS_MARKERS = ("already exists", "already_exists", "alreadyexists", "409")
 _AUTH_MARKERS = ("permission denied", "permission_denied", "unauthorized", "not authorized", "authentication", "not logged in", "invalid_grant", "forbidden", "401", "403")
 _GCLOUD_HINT = "install Google Cloud CLI and run `gcloud auth login`"
@@ -265,8 +276,8 @@ def require_field(document: Any, *path: str | int) -> Any:
             current = current[step]
     return current
 
-def parse_bucket_document(document: dict[str, Any]) -> tuple[int, int | None]:
-    """Return ``(soft_delete_seconds, delete_age_days)`` from describe JSON.
+def parse_bucket_document(document: dict[str, Any]) -> tuple[int, tuple[tuple[str, int, tuple[str, ...]], ...]]:
+    """Return ``(soft_delete_seconds, lifecycle_rules)`` from describe JSON.
 
     gcloud 594 nests ``retentionDurationSeconds`` and names the lifecycle
     ``lifecycle_config``; older releases used ``retention_duration_seconds``
@@ -277,32 +288,56 @@ def parse_bucket_document(document: dict[str, Any]) -> tuple[int, int | None]:
         else "retention_duration_seconds"
     retention = require_field(policy, retention_key) if isinstance(policy, dict) else None
     if not isinstance(retention, str) or not retention.isascii() or not retention.isdigit(): raise CloudError("invalid-response", _INVALID_SHAPE_HINT)
-    delete_days: int | None = None
+    rules: list[tuple[str, int, tuple[str, ...]]] = []
     lifecycle = document.get("lifecycle_config", document.get("lifecycle"))
     if lifecycle is not None:
-        rules = require_field(lifecycle, "rule") if isinstance(lifecycle, dict) else None
-        if not isinstance(rules, list): raise CloudError("invalid-response", _INVALID_SHAPE_HINT)
-        for rule in rules:
+        raw_rules = require_field(lifecycle, "rule") if isinstance(lifecycle, dict) else None
+        if not isinstance(raw_rules, list): raise CloudError("invalid-response", _INVALID_SHAPE_HINT)
+        for rule in raw_rules:
             action = require_field(rule, "action") if isinstance(rule, dict) else None
             condition = require_field(rule, "condition") if isinstance(rule, dict) else None
             if not isinstance(action, dict) or not isinstance(condition, dict): raise CloudError("invalid-response", _INVALID_SHAPE_HINT)
             action_type, age = require_field(action, "type"), require_field(condition, "age")
-            if not isinstance(action_type, str) or type(age) is not int: raise CloudError("invalid-response", _INVALID_SHAPE_HINT)
-            if action_type == "Delete" and age == 1: delete_days = 1
-    return int(retention), delete_days
+            # A bucket set up before the prefixes has a rule without them; status must still read it.
+            prefixes = condition.get("matchesPrefix", condition.get("matches_prefix", []))
+            if (not isinstance(action_type, str) or type(age) is not int or not isinstance(prefixes, list)
+                    or any(not isinstance(item, str) or not item for item in prefixes)):
+                raise CloudError("invalid-response", _INVALID_SHAPE_HINT)
+            rules.append((action_type, age, tuple(sorted(prefixes))))
+    return int(retention), tuple(sorted(rules))
 
 def parse_binding_present(document: dict[str, Any], role: str, member: str) -> bool:
     """Return whether the IAM policy binds the exact role and principal."""
     bindings = document.get("bindings", [])
     if not isinstance(bindings, list): raise CloudError("invalid-response", _INVALID_SHAPE_HINT)
+    unconditional = False
     for binding in bindings:
         binding_role = require_field(binding, "role") if isinstance(binding, dict) else None
         members = require_field(binding, "members") if isinstance(binding, dict) else None
         if (not isinstance(binding_role, str) or not isinstance(members, list)
                 or any(not isinstance(item, str) for item in members)):
             raise CloudError("invalid-response", _INVALID_SHAPE_HINT)
-        if binding_role == role and member in members: return True
-    return False
+        if binding_role == role and member in members:
+            if binding.get("condition") in (None, {}, ""): unconditional = True
+    return unconditional
+
+def _role_resource(project: str) -> str:
+    return f"projects/{project}/roles/{CUSTOM_ROLE_ID}"
+
+def _describe_role(gcloud: Any, project: str) -> dict[str, Any] | None:
+    result = gcloud.run("iam", "roles", "describe", CUSTOM_ROLE_ID, f"--project={project}", "--format=json", check=False)
+    if result.returncode != 0:
+        if _matches(result, _MISSING_MARKERS): return None
+        raise _command_failure(result)
+    document = parse_json_object(result.stdout)
+    permissions = require_field(document, "includedPermissions")
+    if not isinstance(permissions, list) or any(not isinstance(item, str) for item in permissions):
+        raise CloudError("invalid-response", _INVALID_SHAPE_HINT)
+    return {"deleted": document.get("deleted") is True, "permissions": list(permissions)}
+
+def _describe_project_policy(gcloud: Any, project: str) -> dict[str, Any]:
+    result = gcloud.run("projects", "get-iam-policy", project, "--format=json")
+    return parse_json_object(result.stdout)
 
 def parse_object_count(text: str) -> int:
     """Count the JSON array returned by a bucket object listing."""
@@ -354,6 +389,16 @@ def _copy_required_files(source: Path, destination: Path, names: tuple[str, ...]
     for name in names:
         _copy_regular(source / name, destination / name)
 
+def _copy_word_list(destination: Path) -> None:
+    hint = "the macOS word list at /usr/share/dict/words is missing or differs from the expected list"
+    try: source = WORD_LIST_PATH.resolve(strict=True)
+    except OSError as error: raise CloudError("local-assets-missing", hint) from error
+    if not source.is_file(): raise CloudError("local-assets-missing", hint)
+    data = source.read_bytes()
+    if hashlib.sha256(data).hexdigest() != WORD_LIST_SHA256: raise CloudError("local-assets-missing", hint)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(data)
+
 def stage_build_context(repo_root: Path, destination: Path) -> None:
     """Assemble the offline Dockerfile.transcribe build context from pinned caches."""
     server = repo_root / "Server"
@@ -364,6 +409,17 @@ def stage_build_context(repo_root: Path, destination: Path) -> None:
         _copy_regular(path, destination / "Server" / path.name)
     _copy_regular(server / "speech-requirements.lock", destination / "Server" / "speech-requirements.lock")
     _copy_regular(server / "Dockerfile.transcribe", destination / "Dockerfile.transcribe")
+    workers, runtime = repo_root / "Producer" / "Workers", repo_root / "Producer" / "Runtime" / "src" / "wilted"
+    _copy_regular(workers / "wilted_pipeline.py", destination / "worker" / "wilted_pipeline.py")
+    worker_package = workers / "wilted_worker"
+    if worker_package.is_symlink() or not worker_package.is_dir(): raise CloudError("local-assets-missing", _LOCAL_ASSETS_HINT)
+    worker_files = sorted(worker_package.glob("*.py"))
+    if not worker_files: raise CloudError("local-assets-missing", _LOCAL_ASSETS_HINT)
+    for path in worker_files:
+        _copy_regular(path, destination / "worker" / "wilted_worker" / path.name)
+    for name in ("__init__.py", "execution_capability.py"):
+        _copy_regular(runtime / name, destination / "worker" / "runtime" / "wilted" / name)
+    _copy_word_list(destination / "dict" / "words")
     cache = repo_root / ".build" / "cloud-server"
     _copy_required_files(cache / "speech-wheels", destination / "speech-wheels", SPEECH_WHEEL_FILES)
     _copy_required_files(cache / "model", destination / "model", MODEL_FILES)
@@ -385,25 +441,69 @@ def print_setup_plan(params: Config, config_path: Path) -> None:
     """Print every resource setup would create without running any command."""
     email = _service_account_email(params.service_account, params.project)
     repository_path = _image_repository_path(params.project, params.region, params.repository)
+    role = _role_resource(params.project)
     print("cloud-transcription.setup.plan dry_run=true")
-    print(f"resource=bucket name={params.bucket} location={params.region} uniform_access=true public_access_prevention=true lifecycle_delete_days=1 soft_delete=disabled")
+    print(f"resource=bucket name={params.bucket} location={params.region} uniform_access=true public_access_prevention=true lifecycle_delete_days=1 lifecycle_rules=1d:in/,out/,req/,probe/;14d:prep/ soft_delete=disabled")
     print(f"resource=image_repository name={params.repository} location={params.region}")
     print(f"resource=image_build builder=local_docker platform=linux/amd64 network=none tag={repository_path}:<utc-timestamp> digest=recorded_after_push")
     print(f"resource=runtime_identity name={email}"); print(f"resource=iam_binding bucket={params.bucket} role={ROLE} member=serviceAccount:{email}")
+    print("resource=api service=aiplatform.googleapis.com")
+    print(f"resource=custom_role role={role} permissions={CUSTOM_ROLE_PERMISSION}")
+    print(f"resource=project_iam_binding project={params.project} role={role} member=serviceAccount:{email} condition=None")
     print(f"resource=job name={params.job} region={params.region} cpu=2 memory=4Gi tasks=1 max_retries=0 bucket={params.bucket}")
     print(f"resource=config path={config_path}"); print(f"hint=run with --apply and type `{CONFIRMATIONS['setup']}` to create these resources")
 
 def print_teardown_plan(config: Config, config_path: Path) -> None:
     """Print only the resources recorded in the config; run no command."""
+    role = _role_resource(config.project)
     print("cloud-transcription.teardown.plan dry_run=true")
     print(f"resource=job name={config.job} region={config.region} action=delete"); print(f"resource=bucket name={config.bucket} action=delete")
     print(f"resource=image_repository name={config.repository} location={config.region} action=delete")
+    print(f"resource=project_iam_binding project={config.project} role={role} member=serviceAccount:{config.service_account} action=remove")
+    print(f"resource=custom_role role={role} action=delete")
     print(f"resource=runtime_identity name={config.service_account} action=delete"); print(f"resource=config path={config_path} action=remove")
     print(f"hint=run with --apply and type `{CONFIRMATIONS['teardown']}` to remove these recorded resources")
 
 def _record_failure(log_path: Path, action: str, error: CloudError) -> None:
     try: append_event(log_path, action, "failed", {"code": error.code})
     except CloudError: pass
+
+def _ensure_custom_role(project: str, gcloud: Gcloud, emit: Any) -> None:
+    role = _role_resource(project)
+    current = _describe_role(gcloud, project)
+    if current is None:
+        created = gcloud.run("iam", "roles", "create", CUSTOM_ROLE_ID, f"--project={project}",
+                             "--title=Wilted cloud preparation", "--description=Wilted cloud preparation model access",
+                             f"--permissions={CUSTOM_ROLE_PERMISSION}", check=False)
+        if created.returncode != 0 and not _matches(created, _EXISTS_MARKERS): raise _command_failure(created)
+        emit("custom_role_created", role=role)
+    elif current["deleted"]:
+        gcloud.run("iam", "roles", "undelete", CUSTOM_ROLE_ID, f"--project={project}")
+        emit("custom_role_undeleted", role=role)
+        gcloud.run("iam", "roles", "update", CUSTOM_ROLE_ID, f"--project={project}",
+                   f"--permissions={CUSTOM_ROLE_PERMISSION}")
+        emit("custom_role_updated", role=role)
+    elif current["permissions"] != [CUSTOM_ROLE_PERMISSION]:
+        gcloud.run("iam", "roles", "update", CUSTOM_ROLE_ID, f"--project={project}",
+                   f"--permissions={CUSTOM_ROLE_PERMISSION}")
+        emit("custom_role_updated", role=role)
+    readback = _describe_role(gcloud, project)
+    if (readback is None or readback["deleted"]
+            or readback["permissions"] != [CUSTOM_ROLE_PERMISSION]):
+        raise CloudError("readback-mismatch", "the project custom role did not read back; rerun setup --apply")
+    emit("custom_role_ready", role=role, permissions=CUSTOM_ROLE_PERMISSION)
+
+def _ensure_project_binding(project: str, email: str, member: str, gcloud: Gcloud, emit: Any) -> None:
+    role = _role_resource(project)
+    policy = _describe_project_policy(gcloud, project)
+    if not parse_binding_present(policy, role, member):
+        _run_after_propagation(gcloud, "projects", "add-iam-policy-binding", project,
+                               f"--member={member}", f"--role={role}", "--condition=None")
+        emit("project_iam_binding_added", role=role, member=member)
+    readback = _describe_project_policy(gcloud, project)
+    if not parse_binding_present(readback, role, member):
+        raise CloudError("readback-mismatch", "the project role binding did not read back; rerun setup --apply")
+    emit("project_iam_binding_ready", role=role, member=member)
 
 def _apply_setup(params: Config, gcloud: Gcloud, docker: Docker, config_path: Path, log_path: Path, repo_root: Path) -> Config:
     def emit(event: str, **fields: object) -> None:
@@ -412,7 +512,7 @@ def _apply_setup(params: Config, gcloud: Gcloud, docker: Docker, config_path: Pa
     try:
         with tempfile.TemporaryDirectory(prefix="wilted-cloud-transcription-") as temporary:
             lifecycle = Path(temporary) / "lifecycle.json"
-            lifecycle.write_text(json.dumps({"rule": [{"action": {"type": "Delete"}, "condition": {"age": 1}}]}) + "\n", encoding="utf-8")
+            lifecycle.write_text(json.dumps({"rule": list(LIFECYCLE_RULES)}) + "\n", encoding="utf-8")
             os.chmod(lifecycle, 0o600)
             context = Path(temporary) / "context"
             stage_build_context(repo_root, context)
@@ -421,8 +521,8 @@ def _apply_setup(params: Config, gcloud: Gcloud, docker: Docker, config_path: Pa
             create = gcloud.run("storage", "buckets", "create", bucket_url, f"--project={params.project}", f"--location={params.region}", "--uniform-bucket-level-access", "--public-access-prevention", f"--lifecycle-file={lifecycle}", check=False)
             if create.returncode != 0 and not _matches(create, _EXISTS_MARKERS): raise _command_failure(create)
             gcloud.run("storage", "buckets", "update", bucket_url, f"--project={params.project}", "--uniform-bucket-level-access", "--public-access-prevention", f"--lifecycle-file={lifecycle}", "--clear-soft-delete")
-            soft_delete, delete_days = _describe_bucket_state(gcloud, params.project, params.bucket)
-            if soft_delete != 0 or delete_days != 1:
+            soft_delete, rules = _describe_bucket_state(gcloud, params.project, params.bucket)
+            if soft_delete != 0 or rules != EXPECTED_LIFECYCLE:
                 raise CloudError("readback-mismatch", "bucket settings did not read back as requested; rerun setup --apply")
             emit("bucket_ready", bucket=params.bucket, soft_delete="disabled", lifecycle_delete_days=1)
             created_repo = gcloud.run("artifacts", "repositories", "create", params.repository, f"--project={params.project}", f"--location={params.region}", "--repository-format=docker", "--description=Wilted cloud transcription job", check=False)
@@ -459,6 +559,10 @@ def _apply_setup(params: Config, gcloud: Gcloud, docker: Docker, config_path: Pa
             if not parse_binding_present(policy, ROLE, member):
                 raise CloudError("readback-mismatch", "the bucket role binding did not read back; rerun setup --apply")
             emit("iam_binding_ready", role=ROLE, member=member)
+            gcloud.run("services", "enable", "aiplatform.googleapis.com", f"--project={params.project}")
+            emit("api_enabled", service="aiplatform.googleapis.com")
+            _ensure_custom_role(params.project, gcloud, emit)
+            _ensure_project_binding(params.project, email, member, gcloud, emit)
             digest_ref = f"{repository_path}@{digest}"
             env_vars = f"WILTED_TRANSCRIBE_BUCKET={params.bucket},WILTED_IMAGE_DIGEST={digest}"
             _run_after_propagation(gcloud, "run", "jobs", "deploy", params.job, f"--project={params.project}", f"--region={params.region}", f"--image={digest_ref}", "--tasks=1", "--max-retries=0", "--cpu=2", "--memory=4Gi", f"--service-account={email}", f"--set-env-vars={env_vars}")
@@ -475,27 +579,61 @@ def _apply_setup(params: Config, gcloud: Gcloud, docker: Docker, config_path: Pa
         _record_failure(log_path, "setup", error)
         raise
 
-def _run_status(config: Config, gcloud: Gcloud) -> int:
-    state, delete_days = _describe_bucket_state(gcloud, config.project, config.bucket)
+def _describe_job_image(config: Config, gcloud: Gcloud) -> str:
+    result = gcloud.run("run", "jobs", "describe", config.job, f"--project={config.project}",
+                        f"--region={config.region}", "--format=json", check=False)
+    if result.returncode != 0:
+        if _matches(result, _MISSING_MARKERS): return ""
+        raise _command_failure(result)
+    return parse_job_image(result.stdout)
+
+def _run_status(config: Config, gcloud: Gcloud, check: bool = False) -> int:
+    state, rules = _describe_bucket_state(gcloud, config.project, config.bucket)
     policy = _describe_policy(gcloud, config.project, config.bucket)
     present = parse_binding_present(policy, ROLE, f"serviceAccount:{config.service_account}")
+    role_name = _role_resource(config.project)
+    role = _describe_role(gcloud, config.project)
+    project_policy = _describe_project_policy(gcloud, config.project)
+    member = f"serviceAccount:{config.service_account}"
+    project_binding = parse_binding_present(project_policy, role_name, member)
+    deployed = _describe_job_image(config, gcloud)
     listed = gcloud.run("storage", "objects", "list", f"gs://{config.bucket}", f"--project={config.project}", "--format=json")
     print("cloud-transcription.status")
     print(f"project={config.project} region={config.region} bucket={config.bucket} job={config.job}")
-    print(f"image_digest={config.image_digest}"); print(f"soft_delete={'disabled' if state == 0 else 'enabled'} retention_seconds={state}")
-    print(f"lifecycle_delete_days={'1' if delete_days == 1 else 'missing'}"); print(f"role_object_user={'present' if present else 'missing'}")
+    print(f"image_digest={config.image_digest}"); print(f"deployed_image_digest={deployed}")
+    print(f"soft_delete={'disabled' if state == 0 else 'enabled'} retention_seconds={state}")
+    print(f"lifecycle_delete_days={'1' if any(r[1] == 1 for r in rules) else 'missing'}")
+    for action, age, prefixes in rules:
+        print(f"lifecycle_rule action={action} age={age} prefixes={','.join(prefixes) or 'all'}")
+    print(f"role_object_user={'present' if present else 'missing'}")
+    if role is None:
+        print(f"role_custom={role_name} state=missing")
+    else:
+        permissions = ",".join(role["permissions"])
+        print(f"role_custom={role_name} state={'deleted' if role['deleted'] else 'present'} permissions={permissions}")
+    print(f"project_role_binding={'present' if project_binding else 'missing'} role={role_name} member={member}")
     print(f"object_count={parse_object_count(listed.stdout)}")
-    return 0
+    if not check: return 0
+    expected_image = f"{_image_repository_path(config.project, config.region, config.repository)}@{config.image_digest}"
+    match = (deployed == expected_image and state == 0 and present and rules == EXPECTED_LIFECYCLE
+             and role is not None and not role["deleted"]
+             and role["permissions"] == [CUSTOM_ROLE_PERMISSION] and project_binding)
+    print(f"cloud-transcription.status.check result={'match' if match else 'mismatch'}")
+    return 0 if match else 1
 
 def _apply_teardown(config: Config, config_path: Path, log_path: Path, gcloud: Gcloud) -> None:
     def emit(event: str, **fields: object) -> None:
         _emit("teardown", event, log_path, **fields)
     emit("begin", project=config.project, region=config.region, job=config.job, bucket=config.bucket)
+    role = _role_resource(config.project)
+    member = f"serviceAccount:{config.service_account}"
     try:
         commands = (
             ("delete_job", ("run", "jobs", "delete", config.job, f"--project={config.project}", f"--region={config.region}", "--quiet"), {"job": config.job}),
             ("delete_bucket", ("storage", "rm", "--recursive", f"gs://{config.bucket}", f"--project={config.project}", "--quiet"), {"bucket": config.bucket}),
             ("delete_repository", ("artifacts", "repositories", "delete", config.repository, f"--project={config.project}", f"--location={config.region}", "--quiet"), {"repository": config.repository}),
+            ("remove_project_binding", ("projects", "remove-iam-policy-binding", config.project, f"--member={member}", f"--role={role}", "--condition=None", "--quiet"), {"role": role, "member": member}),
+            ("delete_custom_role", ("iam", "roles", "delete", CUSTOM_ROLE_ID, f"--project={config.project}", "--quiet"), {"role": role}),
             ("delete_runtime_identity", ("iam", "service-accounts", "delete", config.service_account, f"--project={config.project}", "--quiet"), {"service_account": config.service_account}),
         )
         for event, arguments, fields in commands:
@@ -532,13 +670,14 @@ def _build_parser() -> argparse.ArgumentParser:
     setup.add_argument("--project", required=True, help="Google Cloud project ID")
     setup.add_argument("--bucket", help="globally unique bucket name")
     setup.add_argument("--apply", action="store_true", help="create or update resources after typed confirmation")
-    commands.add_parser("status", help="report bucket settings, role binding and object count")
+    commands.add_parser("status", help="report bucket settings, custom role, bindings and object count")
     teardown = commands.add_parser("teardown", help="remove only resources recorded in the config")
     teardown.add_argument("--apply", action="store_true", help="remove resources after typed confirmation")
     for command in (setup, commands.choices["status"], teardown):
         command.add_argument("--gcloud", default="gcloud", help=argparse.SUPPRESS)
         command.add_argument("--docker", default="docker", help=argparse.SUPPRESS)
         command.add_argument("--repo-root", type=Path, help=argparse.SUPPRESS)
+    commands.choices["status"].add_argument("--check", action="store_true", help="exit 1 when deployed state differs from the config")
     return parser
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -556,7 +695,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             _apply_setup(params, gcloud, docker, config_path, log_path, repo_root)
             return 0
         config = read_config(config_path)
-        if args.action == "status": return _run_status(config, gcloud)
+        if args.action == "status": return _run_status(config, gcloud, check=args.check)
         if not args.apply:
             print_teardown_plan(config, config_path)
             return 0

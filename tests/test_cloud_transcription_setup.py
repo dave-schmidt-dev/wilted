@@ -15,6 +15,10 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))  # run as a file or with -m unittest
+
+from cloud_setup_fakes import FAKE_DOCKER, FAKE_GCLOUD  # noqa: E402
+
 SCRIPT = ROOT / "scripts" / "cloud-transcription.py"
 PROJECT = "wilted-test-project"
 REGION = "us-central1"
@@ -36,130 +40,18 @@ MODEL_FILES = ("tokens.txt", "encoder.int8.onnx", "decoder.int8.onnx", "joiner.i
 CONFIG_RELATIVE = Path("Library/Application Support/Wilted/cloud-transcription.json")
 EVENTS_RELATIVE = Path("Library/Application Support/Wilted/cloud-transcription-events.jsonl")
 ROLE = "roles/storage.objectUser"
+CUSTOM_ROLE = f"projects/{PROJECT}/roles/wiltedCloudPrepare"
+PERMISSION = "aiplatform.endpoints.predict"
 SECRET = "SECRET_FAKE_GCLOUD_TOKEN=should-never-print"
 SECRET_JSON = "SECRET_JSON_TOKEN=should-never-print"
 SECRET_DOCKER = "SECRET_DOCKER_TOKEN=should-never-print"
 
-FAKE_GCLOUD = '''#!/usr/bin/env python3
-import json
-import os
-import sys
-
-args = sys.argv[1:]
-with open(os.environ["FAKE_GCLOUD_LOG"], "a", encoding="utf-8") as log:
-    log.write(json.dumps(args) + "\\n")
-sys.stderr.write(os.environ.get("FAKE_GCLOUD_SECRET", "SECRET_FAKE_GCLOUD_TOKEN=should-never-print") + "\\n")
-bad = os.environ.get("FAKE_GCLOUD_BAD", "")
-if bad == "auth":
-    sys.stderr.write("PERMISSION_DENIED: not authorized\\n")
-    raise SystemExit(1)
-if args[:2] == ["builds", "submit"]:
-    sys.stderr.write("builds submit must not be called\\n")
-    raise SystemExit(97)
-if args[:3] == ["storage", "buckets", "describe"]:
-    if bad == "not-json":
-        print("not json")
-        raise SystemExit(0)
-    document = {
-        "name": "bucket",
-        # The shape gcloud 594 returns (captured 2026-12-19).
-        "soft_delete_policy": {"retentionDurationSeconds": os.environ.get("FAKE_GCLOUD_SOFT_DELETE", "0")},
-        "lifecycle_config": {"rule": [{"action": {"type": "Delete"}, "condition": {"age": 1}}]},
-        "access_token": os.environ.get("FAKE_GCLOUD_SECRET_JSON", "SECRET_JSON_TOKEN=should-never-print"),
-    }
-    if bad == "no-soft-delete":
-        document.pop("soft_delete_policy")
-    print(json.dumps(document))
-    raise SystemExit(0)
-if args[:3] == ["storage", "buckets", "get-iam-policy"]:
-    print(json.dumps({"bindings": [{"role": "roles/storage.objectUser",
-                                    "members": ["serviceAccount:" + os.environ["FAKE_GCLOUD_SA"]]}],
-                      "access_token": "SECRET_JSON_TOKEN=should-never-print"}))
-    raise SystemExit(0)
-if args[:3] == ["storage", "objects", "list"]:
-    print(json.dumps([{"name": "in/a.raw"}, {"name": "out/a.json"}]))
-    raise SystemExit(0)
-if args[:4] == ["artifacts", "docker", "images", "describe"]:
-    print(json.dumps({"image_summary": {"digest": os.environ["FAKE_GCLOUD_DIGEST"]}}))
-    raise SystemExit(0)
-if args[:3] == ["run", "jobs", "describe"]:
-    if bad == "no-job-image":
-        print(json.dumps({"spec": {"template": {"spec": {"template": {"spec": {"containers": [{}]}}}}}}))
-    else:
-        print(json.dumps({"spec": {"template": {"spec": {"template": {"spec": {
-            "containers": [{"image": os.environ["FAKE_GCLOUD_IMAGE"]}]}}}}}}))
-    raise SystemExit(0)
-raise SystemExit(0)
-'''
-
-FAKE_DOCKER = '''#!/usr/bin/env python3
-import json
-import os
-import sys
-
-args = sys.argv[1:]
-with open(os.environ["FAKE_DOCKER_LOG"], "a", encoding="utf-8") as log:
-    log.write(json.dumps(args) + "\\n")
-if "--config" in args:
-    config_dir = args[args.index("--config") + 1]
-    config_file = os.path.join(config_dir, "config.json")
-    try:
-        with open(config_file, encoding="utf-8") as stream:
-            config = json.load(stream)
-    except OSError:
-        config = None
-    with open(os.environ["FAKE_DOCKER_CONFIG_LOG"], "a", encoding="utf-8") as log:
-        log.write(json.dumps({"dir": config_dir, "config": config, "exists": os.path.exists(config_file)}) + "\\n")
-sys.stderr.write(os.environ.get("FAKE_DOCKER_SECRET", "SECRET_DOCKER_TOKEN=should-never-print") + "\\n")
-command = []
-index = 0
-while index < len(args):
-    if args[index] in ("--host", "--config"):
-        index += 2
-    else:
-        command = args[index:]
-        break
-bad = os.environ.get("FAKE_DOCKER_BAD", "")
-if bad == "fail":
-    sys.stderr.write("build failed\\n")
-    raise SystemExit(1)
-if bad == "auth":
-    sys.stderr.write("UNAUTHORIZED: authentication required\\n")
-    raise SystemExit(1)
-if command and command[0] == "build":
-    context = command[-1]
-    files = []
-    for root, directories, names in os.walk(context):
-        directories.sort()
-        for name in sorted(names):
-            files.append(os.path.relpath(os.path.join(root, name), context))
-    with open(os.environ["FAKE_DOCKER_CONTEXT_LOG"], "w", encoding="utf-8") as log:
-        json.dump(sorted(files), log)
-    raise SystemExit(0)
-if command and command[0] == "push":
-    if bad == "no-digest":
-        print("push finished without a digest")
-        raise SystemExit(0)
-    if bad == "two-digests":
-        print("a: digest: sha256:" + "b" * 64)
-        print("b: digest: sha256:" + "c" * 64)
-        raise SystemExit(0)
-    print("tag: digest: " + os.environ["FAKE_DOCKER_DIGEST"] + " size: 1234")
-    raise SystemExit(0)
-if command[:2] == ["image", "rm"]:
-    print("untagged")
-    raise SystemExit(0)
-raise SystemExit(0)
-'''
-
-
 def load_script():
     spec = importlib.util.spec_from_file_location("cloud_transcription_setup_test", SCRIPT)
     assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
+    module = sys.modules[spec.name] = importlib.util.module_from_spec(spec)  # slots dataclasses need it
     spec.loader.exec_module(module)
     return module
-
 
 class CloudTranscriptionSetupTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -174,15 +66,14 @@ class CloudTranscriptionSetupTests(unittest.TestCase):
         self.fake_docker.write_text(FAKE_DOCKER, encoding="utf-8")
         self.fake_docker.chmod(0o755)
         self.log = self.root / "gcloud.log"
+        self.state = self.root / "gcloud-state.json"
         self.docker_log = self.root / "docker.log"
         self.docker_config_log = self.root / "docker_config.log"
         self.docker_context_log = self.root / "docker_context.log"
         self.config_path = self.home / CONFIG_RELATIVE
         self.events_path = self.home / EVENTS_RELATIVE
-
     def tearDown(self) -> None:
         self.temporary.cleanup()
-
     def environment(self, **overrides: str) -> dict[str, str]:
         environment = os.environ.copy()
         environment.pop("FAKE_GCLOUD_BAD", None)
@@ -190,6 +81,7 @@ class CloudTranscriptionSetupTests(unittest.TestCase):
         environment.update({
             "HOME": str(self.home),
             "FAKE_GCLOUD_LOG": str(self.log),
+            "FAKE_GCLOUD_STATE": str(self.state),
             "FAKE_GCLOUD_DIGEST": DIGEST,
             "FAKE_GCLOUD_SA": SERVICE_ACCOUNT,
             "FAKE_GCLOUD_IMAGE": IMAGE_REF,
@@ -204,27 +96,22 @@ class CloudTranscriptionSetupTests(unittest.TestCase):
         })
         environment.update(overrides)
         return environment
-
     def run_script(self, *arguments: str, stdin: str = "", **environment: str):
         return subprocess.run(
             [sys.executable, "-B", str(SCRIPT), *arguments], input=stdin, text=True,
             capture_output=True, env=self.environment(**environment), timeout=30, cwd=ROOT)
-
     def commands(self) -> list[list[str]]:
         if not self.log.exists():
             return []
         return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines() if line.strip()]
-
     def find_command(self, *prefix: str) -> list[str]:
         matches = [command for command in self.commands() if command[:len(prefix)] == list(prefix)]
         self.assertEqual(len(matches), 1, matches)
         return matches[0]
-
     def docker_commands(self) -> list[list[str]]:
         if not self.docker_log.exists():
             return []
         return [json.loads(line) for line in self.docker_log.read_text(encoding="utf-8").splitlines() if line.strip()]
-
     def docker_subcommands(self) -> list[list[str]]:
         subcommands = []
         for command in self.docker_commands():
@@ -233,26 +120,29 @@ class CloudTranscriptionSetupTests(unittest.TestCase):
                 index += 2
             subcommands.append(command[index:])
         return subcommands
-
     def find_docker_command(self, *prefix: str) -> list[str]:
         matches = [command for command in self.docker_subcommands() if command[:len(prefix)] == list(prefix)]
         self.assertEqual(len(matches), 1, matches)
         return matches[0]
-
     def docker_configs(self) -> list[dict[str, object]]:
         if not self.docker_config_log.exists():
             return []
         return [json.loads(line) for line in self.docker_config_log.read_text(encoding="utf-8").splitlines() if line.strip()]
-
     def docker_context_files(self) -> list[str]:
         if not self.docker_context_log.exists():
             return []
         return json.loads(self.docker_context_log.read_text(encoding="utf-8"))
-
     def reset_logs(self) -> None:
-        for path in (self.log, self.docker_log, self.docker_config_log, self.docker_context_log, self.events_path):
+        for path in (self.log, self.state, self.docker_log, self.docker_config_log,
+                     self.docker_context_log, self.events_path):
             path.unlink(missing_ok=True)
-
+    def write_state(self, *, role=None, project_bindings=None) -> None:
+        self.state.write_text(json.dumps({"role": role, "project_bindings": project_bindings or [],
+                                          "lifecycle": None}), encoding="utf-8")
+    def write_deployed_state(self) -> None:
+        self.write_state(role={"deleted": False, "permissions": [PERMISSION]},
+                         project_bindings=[{"role": CUSTOM_ROLE,
+                                            "members": [f"serviceAccount:{SERVICE_ACCOUNT}"]}])
     def write_config(self, **overrides: str) -> dict[str, object]:
         document: dict[str, object] = {
             "version": 1, "project": PROJECT, "region": REGION, "bucket": BUCKET,
@@ -264,13 +154,17 @@ class CloudTranscriptionSetupTests(unittest.TestCase):
         self.config_path.write_text(json.dumps(document) + "\n", encoding="utf-8")
         os.chmod(self.config_path, 0o600)
         return document
-
     def write_fake_repo(self, directory: str = "repo") -> Path:
         repo = self.root / directory
         files = {
             "Server/transcribe_job.py": "pass\n",
             "Server/speech-requirements.lock": "lock\n",
             "Server/Dockerfile.transcribe": "FROM scratch\n",
+            "Producer/Workers/wilted_pipeline.py": "pipeline\n",
+            "Producer/Workers/wilted_worker/__init__.py": "",
+            "Producer/Workers/wilted_worker/glossary.py": "glossary\n",
+            "Producer/Runtime/src/wilted/__init__.py": "",
+            "Producer/Runtime/src/wilted/execution_capability.py": "capability\n",
         }
         for wheel in SPEECH_WHEELS:
             files[f".build/cloud-server/speech-wheels/{wheel}"] = "wheel\n"
@@ -281,12 +175,10 @@ class CloudTranscriptionSetupTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8")
         return repo
-
     def assert_no_secret(self, *values: str) -> None:
         combined = "\n".join(values)
         for secret in (SECRET, SECRET_JSON, SECRET_DOCKER):
             self.assertNotIn(secret, combined)
-
     def test_setup_dry_run_prints_planned_resources_and_runs_no_write_command(self) -> None:
         completed = self.run_script("setup", "--project", PROJECT, "--gcloud", str(self.fake), "--docker", str(self.fake_docker))
         self.assertEqual(completed.returncode, 0, completed.stderr)
@@ -295,7 +187,12 @@ class CloudTranscriptionSetupTests(unittest.TestCase):
         for expected in (
                 BUCKET, REPOSITORY, JOB, SERVICE_ACCOUNT, str(self.config_path),
                 "uniform_access=true", "public_access_prevention=true",
-                "lifecycle_delete_days=1", "soft_delete=disabled",
+                "lifecycle_delete_days=1",
+                "lifecycle_rules=1d:in/,out/,req/,probe/;14d:prep/", "soft_delete=disabled",
+                "service=aiplatform.googleapis.com", "resource=custom_role",
+                f"permissions={PERMISSION}",
+                f"resource=project_iam_binding project={PROJECT} role={CUSTOM_ROLE}",
+                "condition=None",
                 f"tag={IMAGE_REPOSITORY}:<utc-timestamp>", "builder=local_docker",
                 "platform=linux/amd64", "network=none",
                 "--apply", "apply setup"):
@@ -308,7 +205,6 @@ class CloudTranscriptionSetupTests(unittest.TestCase):
         self.assertFalse(self.config_path.exists())
         self.assertFalse(self.events_path.exists())
         self.assert_no_secret(completed.stdout, completed.stderr)
-
     def test_setup_apply_writes_private_config_and_pinned_resources(self) -> None:
         repo = self.write_fake_repo()
         completed = self.run_script(
@@ -369,6 +265,9 @@ class CloudTranscriptionSetupTests(unittest.TestCase):
         self.assertEqual(build[build.index("-f") + 1], str(Path(build[-1]) / "Dockerfile.transcribe"))
         self.assertEqual(self.docker_context_files(), sorted([
             "Dockerfile.transcribe", "Server/speech-requirements.lock", "Server/transcribe_job.py",
+            "dict/words", "worker/wilted_pipeline.py", "worker/wilted_worker/__init__.py",
+            "worker/wilted_worker/glossary.py", "worker/runtime/wilted/__init__.py",
+            "worker/runtime/wilted/execution_capability.py",
             *[f"speech-wheels/{wheel}" for wheel in SPEECH_WHEELS],
             *[f"model/{model}" for model in MODEL_FILES],
         ]))
@@ -403,11 +302,66 @@ class CloudTranscriptionSetupTests(unittest.TestCase):
             self.assertIn(expected, deploy)
         described = self.find_command("run", "jobs", "describe", JOB)
         self.assertIn(f"--region={REGION}", described)
-        self.assertFalse(any(command[:2] == ["projects", "add-iam-policy-binding"] for command in self.commands()))
+        self.find_command("services", "enable", "aiplatform.googleapis.com")
+        role_create = self.find_command("iam", "roles", "create", "wiltedCloudPrepare")
+        self.assertIn(f"--project={PROJECT}", role_create)
+        self.assertIn(f"--permissions={PERMISSION}", role_create)
+        project_binding = self.find_command("projects", "add-iam-policy-binding", PROJECT)
+        self.assertIn(f"--member=serviceAccount:{SERVICE_ACCOUNT}", project_binding)
+        self.assertIn(f"--role={CUSTOM_ROLE}", project_binding)
+        self.assertIn("--condition=None", project_binding)
+        state = json.loads(self.state.read_text(encoding="utf-8"))
+        self.assertEqual(state["lifecycle"], [
+            {"action": {"type": "Delete"},
+             "condition": {"age": 1, "matchesPrefix": ["in/", "out/", "req/", "probe/"]}},
+            {"action": {"type": "Delete"},
+             "condition": {"age": 14, "matchesPrefix": ["prep/"]}},
+        ])
+        self.assertEqual(state["role"], {"deleted": False, "permissions": [PERMISSION]})
         self.assert_no_secret(completed.stdout, completed.stderr,
                               self.config_path.read_text(encoding="utf-8"),
                               self.events_path.read_text(encoding="utf-8"))
-
+    def test_second_setup_changes_no_role_or_binding(self) -> None:
+        repo = self.write_fake_repo()
+        arguments = ("setup", "--project", PROJECT, "--gcloud", str(self.fake),
+                     "--docker", str(self.fake_docker), "--repo-root", str(repo),
+                     "--apply")
+        first = self.run_script(*arguments, stdin="apply setup\n")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        state_after_first = json.loads(self.state.read_text(encoding="utf-8"))
+        self.log.unlink(missing_ok=True)
+        second = self.run_script(*arguments, stdin="apply setup\n")
+        self.assertEqual(second.returncode, 0, second.stderr)
+        commands = self.commands()
+        self.assertFalse(any(command[:3] in (
+            ["iam", "roles", "create"], ["iam", "roles", "update"],
+            ["iam", "roles", "undelete"]) for command in commands), commands)
+        self.assertFalse(any(command[:2] == ["projects", "add-iam-policy-binding"]
+                             for command in commands), commands)
+        self.assertEqual(json.loads(self.state.read_text(encoding="utf-8")), state_after_first)
+    def test_deleted_custom_role_is_undeleted_then_updated(self) -> None:
+        repo = self.write_fake_repo()
+        self.write_state(role={"deleted": True, "permissions": ["storage.objects.get"]})
+        completed = self.run_script(
+            "setup", "--project", PROJECT, "--gcloud", str(self.fake),
+            "--docker", str(self.fake_docker), "--repo-root", str(repo),
+            "--apply", stdin="apply setup\n")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        commands = self.commands()
+        undelete = next(index for index, command in enumerate(commands)
+                        if command[:3] == ["iam", "roles", "undelete"])
+        update = next(index for index, command in enumerate(commands)
+                      if command[:3] == ["iam", "roles", "update"])
+        self.assertLess(undelete, update)
+        self.assertFalse(any(command[:3] == ["iam", "roles", "create"] for command in commands))
+        state = json.loads(self.state.read_text(encoding="utf-8"))
+        self.assertEqual(state["role"], {"deleted": False, "permissions": [PERMISSION]})
+    def test_teardown_tolerates_missing_role_and_binding(self) -> None:
+        self.write_config()
+        completed = self.run_script("teardown", "--gcloud", str(self.fake),
+                                    "--apply", stdin="apply teardown\n")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertFalse(self.config_path.exists())
     def test_setup_fails_typed_when_pinned_build_assets_are_missing(self) -> None:
         missing = (
             "Server/transcribe_job.py", "Server/speech-requirements.lock", "Server/Dockerfile.transcribe",
@@ -427,7 +381,6 @@ class CloudTranscriptionSetupTests(unittest.TestCase):
             self.assertEqual(self.docker_commands(), [])
             self.assertFalse(self.config_path.exists())
             self.assert_no_secret(completed.stdout, completed.stderr)
-
     def test_setup_fails_typed_without_one_push_digest_or_matching_describe(self) -> None:
         for bad in ("no-digest", "two-digests"):
             repo = self.write_fake_repo(f"repo-{bad}")
@@ -456,7 +409,6 @@ class CloudTranscriptionSetupTests(unittest.TestCase):
         self.assertFalse(any(command[:3] == ["run", "jobs", "deploy"] for command in self.commands()))
         self.assertEqual(self.find_docker_command("image", "rm")[0:2], ["image", "rm"])
         self.assert_no_secret(completed.stdout, completed.stderr)
-
     def test_apply_requires_exact_typed_confirmation_and_writes_nothing(self) -> None:
         repo = self.write_fake_repo()
         for wrong in ("", "apply\n", "yes\n"):
@@ -475,30 +427,78 @@ class CloudTranscriptionSetupTests(unittest.TestCase):
         self.assertIn("error: cloud-transcription.confirmation-mismatch", completed.stderr)
         self.assertEqual(self.commands(), [])
         self.assertTrue(self.config_path.exists())
-
     def test_status_is_read_only_and_reports_soft_delete_lifecycle_role_and_objects(self) -> None:
         self.write_config()
+        self.write_deployed_state()
         before = self.config_path.read_bytes()
         completed = self.run_script("status", "--gcloud", str(self.fake))
         self.assertEqual(completed.returncode, 0, completed.stderr)
         for expected in (
                 "cloud-transcription.status",
                 f"project={PROJECT} region={REGION} bucket={BUCKET} job={JOB}",
-                f"image_digest={DIGEST}",
+                f"image_digest={DIGEST}", f"deployed_image_digest={IMAGE_REF}",
                 "soft_delete=disabled retention_seconds=0",
                 "lifecycle_delete_days=1",
+                "lifecycle_rule action=Delete age=1 prefixes=in/,out/,probe/,req/",
+                "lifecycle_rule action=Delete age=14 prefixes=prep/",
                 "role_object_user=present",
+                f"role_custom={CUSTOM_ROLE} state=present permissions={PERMISSION}",
+                f"project_role_binding=present role={CUSTOM_ROLE} "
+                f"member=serviceAccount:{SERVICE_ACCOUNT}",
                 "object_count=2"):
             self.assertIn(expected, completed.stdout)
         self.assertEqual(self.commands(), [
             ["storage", "buckets", "describe", f"gs://{BUCKET}", f"--project={PROJECT}", "--format=json"],
             ["storage", "buckets", "get-iam-policy", f"gs://{BUCKET}", f"--project={PROJECT}", "--format=json"],
+            ["iam", "roles", "describe", "wiltedCloudPrepare", f"--project={PROJECT}", "--format=json"],
+            ["projects", "get-iam-policy", PROJECT, "--format=json"],
+            ["run", "jobs", "describe", JOB, f"--project={PROJECT}", f"--region={REGION}", "--format=json"],
             ["storage", "objects", "list", f"gs://{BUCKET}", f"--project={PROJECT}", "--format=json"],
         ])
         self.assertEqual(self.config_path.read_bytes(), before)
         self.assertFalse(self.events_path.exists())
         self.assert_no_secret(completed.stdout, completed.stderr)
-
+    def test_status_check_exits_zero_when_deployed_state_matches(self) -> None:
+        self.write_config()
+        self.write_deployed_state()
+        completed = self.run_script("status", "--check", "--gcloud", str(self.fake))
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("cloud-transcription.status.check result=match", completed.stdout)
+    def test_status_check_exits_one_when_digest_rules_role_or_binding_differ(self) -> None:
+        other_image = f"{IMAGE_REPOSITORY}@sha256:" + "b" * 64
+        cases = (
+            ("digest", {}, {"FAKE_GCLOUD_IMAGE": other_image}),
+            ("rule", {}, {"FAKE_GCLOUD_BAD": "wrong-rule"}),
+            ("rule-without-prefixes", {}, {"FAKE_GCLOUD_BAD": "old-rule"}),
+            ("role", {}, {"FAKE_GCLOUD_BAD": "wrong-permission"}),
+            ("deleted-role", {}, {"FAKE_GCLOUD_BAD": "role-deleted"}),
+            ("binding", {}, {"FAKE_GCLOUD_BAD": "wrong-binding"}),
+            ("bucket-binding", {}, {"FAKE_GCLOUD_BAD": "wrong-bucket-binding"}),
+            ("soft-delete", {}, {"FAKE_GCLOUD_SOFT_DELETE": "604800"}),
+        )
+        for name, state, environment in cases:
+            with self.subTest(case=name):
+                self.reset_logs()
+                self.write_config()
+                if state:
+                    self.write_state(**state)
+                else:
+                    self.write_deployed_state()
+                completed = self.run_script("status", "--check", "--gcloud", str(self.fake),
+                                            **environment)
+                self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+                self.assertIn("cloud-transcription.status.check result=mismatch", completed.stdout)
+                self.assert_no_secret(completed.stdout, completed.stderr)
+        self.reset_logs()
+        self.write_config()
+        self.write_deployed_state()
+        completed = self.run_script("status", "--gcloud", str(self.fake), FAKE_GCLOUD_BAD="old-rule")
+        self.assertEqual(completed.returncode, 0, completed.stderr)  # a bucket from before this setup
+        completed = self.run_script("status", "--check", "--gcloud", str(self.fake),
+                                    FAKE_GCLOUD_BAD="role-missing")
+        self.assertEqual(completed.returncode, 1, completed.stderr)
+        self.assertIn("role_custom=projects/wilted-test-project/roles/wiltedCloudPrepare state=missing",
+                      completed.stdout)
     def test_status_fails_typed_on_missing_fields_and_auth_without_leaking_output(self) -> None:
         self.write_config()
         for bad in ("no-soft-delete", "not-json"):
@@ -517,13 +517,12 @@ class CloudTranscriptionSetupTests(unittest.TestCase):
 
         module = load_script()
         self.assertEqual(module.parse_push_digest(f"image: digest: {DIGEST} size: 1\n"), DIGEST)
-        import subprocess as _sp
         class _Fake:
             def __init__(self, replies): self.replies, self.calls = list(replies), 0
             def run(self, *arguments, check=True):
                 self.calls += 1
                 code, err = self.replies.pop(0)
-                return _sp.CompletedProcess(list(arguments), code, "", err)
+                return subprocess.CompletedProcess(list(arguments), code, "", err)
         waits = []
         fake = _Fake([(1, "ERROR: Service account wilted@p.iam.gserviceaccount.com does not exist."), (0, "")])
         module._run_after_propagation(fake, "x", delay=0, sleep=waits.append)
@@ -532,12 +531,21 @@ class CloudTranscriptionSetupTests(unittest.TestCase):
             module._run_after_propagation(_Fake([(1, "ERROR: PERMISSION_DENIED")]), "x", delay=0, sleep=waits.append)
         with self.assertRaises(module.CloudError):
             module._run_after_propagation(_Fake([(1, "does not exist")] * 3), "x", attempts=3, delay=0, sleep=waits.append)
-        rule = {"rule": [{"action": {"type": "Delete"}, "condition": {"age": 1}}]}
+        rules = {"rule": [
+            {"action": {"type": "Delete"},
+             "condition": {"age": 1, "matchesPrefix": ["in/", "out/", "req/", "probe/"]}},
+            {"action": {"type": "Delete"},
+             "condition": {"age": 14, "matchesPrefix": ["prep/"]}},
+        ]}
+        expected_rules = (("Delete", 1, ("in/", "out/", "probe/", "req/")),
+                          ("Delete", 14, ("prep/",)))
         # gcloud 594 (captured 2026-12-19) and the older snake_case shape both read back.
         self.assertEqual(module.parse_bucket_document(
-            {"soft_delete_policy": {"retentionDurationSeconds": "0"}, "lifecycle_config": rule}), (0, 1))
+            {"soft_delete_policy": {"retentionDurationSeconds": "0"},
+             "lifecycle_config": rules}), (0, expected_rules))
         self.assertEqual(module.parse_bucket_document(
-            {"soft_delete_policy": {"retention_duration_seconds": "0"}, "lifecycle": rule}), (0, 1))
+            {"soft_delete_policy": {"retention_duration_seconds": "0"},
+             "lifecycle": rules}), (0, expected_rules))
         for call in (
                 lambda: module.parse_job_image('{"spec": {}}'),
                 lambda: module.parse_image_digest('{"image_summary": {}}'),
@@ -545,13 +553,16 @@ class CloudTranscriptionSetupTests(unittest.TestCase):
                 lambda: module.parse_push_digest(f"digest: {DIGEST}\ndigest: {DIGEST}"),
                 lambda: module.parse_push_digest("digest: sha256:" + "a" * 64 + "\ndigest: sha256:" + "b" * 64),
                 lambda: module.parse_bucket_document({"soft_delete_policy": {}}),
+                lambda: module.parse_bucket_document({
+                    "soft_delete_policy": {"retentionDurationSeconds": "0"},
+                    "lifecycle_config": {"rule": [{"action": {"type": "Delete"},
+                                                    "condition": {"age": 1, "matchesPrefix": "in/"}}]}}),
                 lambda: module.parse_object_count("{}"),
                 lambda: module.parse_json_object("[]")):
             with self.assertRaises(module.CloudError) as caught:
                 call()
             self.assertEqual(caught.exception.code, "invalid-response")
             self.assertTrue(caught.exception.hint)
-
     def test_config_must_be_private_regular_and_opened_without_links(self) -> None:
         completed = self.run_script("status", "--gcloud", str(self.fake))
         self.assertEqual(completed.returncode, 2, completed.stderr)
@@ -576,7 +587,6 @@ class CloudTranscriptionSetupTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 2, completed.stderr)
         self.assertIn("error: cloud-transcription.config-unsafe", completed.stderr)
         self.assertEqual(self.commands(), [])
-
     def test_teardown_dry_run_prints_only_recorded_names_and_runs_no_command(self) -> None:
         self.write_config(project="wilted-recorded-project", bucket="recorded-cloud-bucket",
                           repository="recorded-repo", job="recorded-job",
@@ -593,23 +603,34 @@ class CloudTranscriptionSetupTests(unittest.TestCase):
         self.assertTrue(self.config_path.exists())
         self.assertFalse(self.events_path.exists())
         self.assert_no_secret(completed.stdout, completed.stderr)
-
     def test_teardown_with_fake_cli_removes_only_recorded_resources(self) -> None:
         project = "wilted-recorded-project"
         bucket = "recorded-cloud-bucket"
         repository = "recorded-repo"
         job = "recorded-job"
         account = f"recorded-identity@{project}.iam.gserviceaccount.com"
+        custom_role = f"projects/{project}/roles/wiltedCloudPrepare"
         self.write_config(project=project, bucket=bucket, repository=repository, job=job,
                           serviceAccount=account)
+        self.write_state(role={"deleted": False, "permissions": [PERMISSION]},
+                         project_bindings=[{
+                             "role": custom_role,
+                             "members": [f"serviceAccount:{account}"],
+                         }])
         completed = self.run_script("teardown", "--gcloud", str(self.fake), "--apply", stdin="apply teardown\n")
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(self.commands(), [
             ["run", "jobs", "delete", job, f"--project={project}", f"--region={REGION}", "--quiet"],
             ["storage", "rm", "--recursive", f"gs://{bucket}", f"--project={project}", "--quiet"],
             ["artifacts", "repositories", "delete", repository, f"--project={project}", f"--location={REGION}", "--quiet"],
+            ["projects", "remove-iam-policy-binding", project, f"--member=serviceAccount:{account}",
+             f"--role={custom_role}", "--condition=None", "--quiet"],
+            ["iam", "roles", "delete", "wiltedCloudPrepare", f"--project={project}", "--quiet"],
             ["iam", "service-accounts", "delete", account, f"--project={project}", "--quiet"],
         ])
+        state = json.loads(self.state.read_text(encoding="utf-8"))
+        self.assertIsNone(state["role"])
+        self.assertEqual(state["project_bindings"], [])
         self.assertFalse(self.config_path.exists())
         self.assertTrue(self.events_path.is_file())
         self.assertEqual(stat.S_IMODE(self.events_path.stat().st_mode), 0o600)
@@ -618,7 +639,6 @@ class CloudTranscriptionSetupTests(unittest.TestCase):
         self.assertIn("cloud-transcription.teardown.complete", completed.stdout)
         self.assert_no_secret(completed.stdout, completed.stderr,
                               self.events_path.read_text(encoding="utf-8"))
-
     def test_script_uses_direct_argv_without_shell_or_credential_printing(self) -> None:
         source = SCRIPT.read_text(encoding="utf-8")
         for forbidden in ("shell=True", "os.system", "print-access-token", "print-identity-token", "auth print",

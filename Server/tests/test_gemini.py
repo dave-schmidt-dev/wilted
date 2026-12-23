@@ -411,6 +411,8 @@ class PrepareJobGeminiTests(unittest.TestCase):
         clock = clock or FakeClock()
         sleep = sleep or FakeSleep(clock)
         client = gemini.GeminiClient(opener=opener, clock=clock, sleep=sleep)
+        if "adPromptHeader" in options and "labellerPromptVersion" not in options:
+            options = {**options, "labellerPromptVersion": "v1"}
         request = json.dumps({
             "schema": 1, "enclosureAddress": base.ADDRESS,
             "audioSeconds": audio_seconds, "tokenBudget": token_budget,
@@ -418,15 +420,22 @@ class PrepareJobGeminiTests(unittest.TestCase):
         }).encode("utf-8")
         storage = base.FakeStorage({base.REQUEST: request})
         stdout, stderr = io.StringIO(), io.StringIO()
+        render = list(base.render_patches())
         with patch.object(
                 prepare_job.ffmpeg, "iter_pcm_windows",
                 lambda path, media_type: iter([(0, base._pcm(pcm_seconds))])), \
                 redirect_stdout(stdout), redirect_stderr(stderr):
-            status = prepare_job.main(
-                ["prepare", base.REQUEST_ID], base._env(), transport=storage,
-                fetcher=fetcher or base.FakeDownload(),
-                engine_factory=engine_factory or (lambda _path: base.FakeEngine()),
-                clock=clock, sleep=sleep, gemini_client=client)
+            for context in render:
+                context.start()
+            try:
+                status = prepare_job.main(
+                    ["prepare", base.REQUEST_ID], base._env(), transport=storage,
+                    fetcher=fetcher or base.FakeDownload(),
+                    engine_factory=engine_factory or (lambda _path: base.FakeEngine()),
+                    clock=clock, sleep=sleep, gemini_client=client)
+            finally:
+                for context in reversed(render):
+                    context.stop()
         document = json.loads(storage.objects.get(base.RESULT, b"{}"))
         return status, stdout.getvalue(), stderr.getvalue(), storage, client, document
 
@@ -707,10 +716,12 @@ class ParseOptionsTests(unittest.TestCase):
             "schema": 1, "enclosureAddress": base.ADDRESS, "audioSeconds": 5.0,
             "tokenBudget": 8192,
             "options": {"adPromptHeader": AD_HEADER,
-                        "spellingPromptHeader": SPELL_HEADER},
+                        "spellingPromptHeader": SPELL_HEADER,
+                        "labellerPromptVersion": "v1"},
         }).encode())
         self.assertEqual(valid.options, {
-            "adPromptHeader": AD_HEADER, "spellingPromptHeader": SPELL_HEADER})
+            "adPromptHeader": AD_HEADER, "spellingPromptHeader": SPELL_HEADER,
+            "labellerPromptVersion": "v1"})
         bad_options = [
             {"unknown": AD_HEADER},
             {"adPromptHeader": 3},

@@ -18,7 +18,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import quote
 
-from Server import ffmpeg, prepare_job, transcribe_job
+from Server import ffmpeg, labeller_reply, prepare_job, prepare_render, transcribe_job
 from Server.cues import TimedToken, build_cues, cue_digest
 from Server.enclosure_fetch import EnclosureFetcher, FetchedEnclosure
 from Server.prepare_job import PrepareRequest, main, parse_prepare_request
@@ -139,6 +139,18 @@ class FakeStorage:
         self.generations.pop(name, None)
         return existed
 
+    def stream_create(self, bucket: str, name: str, source, length: int,
+                      content_type: str) -> None:
+        self.events.append(("stream_create", name, length, content_type))
+        if name in self.objects:
+            raise ObjectExists("object_exists")
+        payload = source.read()
+        if len(payload) != length:
+            raise TransportError("gcs_read_short")
+        self.objects[name] = bytes(payload)
+        self.generations[name] = str(self.next_generation)
+        self.next_generation += 1
+
 
 class FakeEngine:
     def transcribe_windows(self, windows, *, progress=None) -> SpeechTranscript:
@@ -149,6 +161,64 @@ class FakeEngine:
         tokens = [TimedToken("spoken", 0.0, duration)]
         cues = build_cues(tokens, duration)
         return SpeechTranscript(duration, tuple(tokens), tuple(cues), "spoken", {"model": "hash"})
+
+
+def fake_build_cues(segments):
+    return [
+        {"id": index, "start": round(float(segment.start_s), 3),
+         "end": round(float(segment.end_s), 3), "text": str(segment.text).strip()}
+        for index, segment in enumerate(segments)
+    ]
+
+
+def fake_serialize_cues(cues):
+    payload = json.dumps([dict(cue) for cue in cues], sort_keys=True, separators=(",", ":"),
+                         ensure_ascii=False, allow_nan=False).encode("utf-8")
+    return payload, hashlib.sha256(payload).hexdigest()
+
+
+def fake_save_store(records):
+    def save(store_directory, source_hash, image_digest, segments, execution):
+        records.append({
+            "store_directory": str(store_directory), "source_hash": source_hash,
+            "image_digest": image_digest,
+            "segments": [(segment.text, segment.start_s, segment.end_s) for segment in segments],
+            "execution": execution,
+        })
+    return save
+
+
+def fake_run_child(records=None, *, changed=False):
+    def run(request, child_environment, timeout_seconds, work_dir):
+        if records is not None:
+            records.append({"request": request, "env": child_environment,
+                            "timeout": timeout_seconds, "work_dir": str(work_dir)})
+        audio_path = request["audioPath"]
+        if changed:
+            audio_path = request["outputPath"]
+            Path(audio_path).write_bytes(b"rendered audio bytes")
+        answer = {
+            "ok": True, "protocolVersion": 2, "durationSeconds": 5.0, "timing": "aligned",
+            "cues": [], "text": "", "languageCode": None,
+            "audioPath": audio_path, "audioChanged": bool(changed),
+            "adSegments": [], "keepIntervals": [], "removedSeconds": 0.0,
+            "silenceTrims": [], "report": {"outcome": "cut" if changed else "disabled",
+                                           "rawNominations": [], "audit": None},
+        }
+        return 0, json.dumps(answer).encode("utf-8")
+    return run
+
+
+def render_patches(records: list | None = None, *, changed: bool = False):
+    records = [] if records is None else records
+    return (
+        patch.object(prepare_render, "_build_cues", fake_build_cues),
+        patch.object(prepare_render, "_serialize_cues", fake_serialize_cues),
+        patch.object(prepare_render, "_save_store", fake_save_store(records)),
+        patch.object(prepare_render, "_run_child", fake_run_child(records, changed=changed)),
+        # Fake audio cannot be probed; a long answer leaves the transcript's length in force.
+        patch.object(prepare_job.media_shims, "measure_duration", lambda _path: 86_400.0),
+    )
 
 
 class FakeDownload:
@@ -253,14 +323,15 @@ class PrepareJobTests(unittest.TestCase):
             patches.append(patch.object(
                 prepare_job.ffmpeg, "iter_pcm_windows",
                 lambda path, media_type: iter([(0, data)])))
+        all_patches = [*render_patches(), *patches]
         with redirect_stdout(stdout), redirect_stderr(stderr):
-            for context in patches:
+            for context in all_patches:
                 context.start()
             try:
                 status = main(argv or ["prepare", REQUEST_ID], env or _env(), transport=storage,
                               fetcher=fetcher, engine_factory=lambda _path: FakeEngine())
             finally:
-                for context in reversed(patches):
+                for context in reversed(all_patches):
                     context.stop()
         return status, stdout.getvalue(), stderr.getvalue()
 
@@ -357,10 +428,17 @@ class PrepareJobTests(unittest.TestCase):
 
     def test_the_last_cue_never_ends_after_the_audio(self) -> None:
         duration = 2_852_170 / SAMPLE_RATE  # 178.260625 s rounds up to 178.261
-        cues = prepare_job._rounded_cues(
-            [{"id": 0, "start": 0.0, "end": duration, "text": "ad"}], duration)
+        with patch.object(prepare_render, "_build_cues", fake_build_cues), \
+                patch.object(prepare_render, "_serialize_cues", fake_serialize_cues):
+            cues = prepare_render.labeller_transcript(
+                [{"id": 0, "start": 0.0, "end": duration, "text": "ad"}], duration).cues
         self.assertEqual(cues[0]["end"], 178.26)
         self.assertLessEqual(cues[0]["end"], duration)
+        reply = labeller_reply.parse_reply(json.dumps({"breaks": [{
+            "startSegment": 0, "endSegment": 0, "kind": "sponsor", "label": "must-cut",
+        }]}), cues, duration)
+        self.assertEqual(reply.rejected, ())
+        self.assertEqual(reply.breaks[0].end_seconds, 178.26)
 
     def test_stopping_the_child_also_stops_what_it_started(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -498,12 +576,19 @@ class PrepareJobTests(unittest.TestCase):
         storage = FakeStorage({REQUEST: _request(audio_seconds=pcm_seconds)})
         env = _env(WILTED_GCS_ENDPOINT="http://127.0.0.1:1",
                    WILTED_METADATA_ENDPOINT="http://127.0.0.1:1")
-        with patch.object(prepare_job, "HttpTransport", return_value=storage) as constructor, \
+        render = list(render_patches())
+        with patch.object(prepare_render, "PrepareTransport", return_value=storage) as constructor, \
                 patch.object(prepare_job.ffmpeg, "iter_pcm_windows",
                              lambda path, media_type: iter([(0, _pcm(pcm_seconds))])), \
                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            status = main(["prepare", REQUEST_ID], env, fetcher=FakeDownload(),
-                          engine_factory=lambda _path: FakeEngine())
+            for context in render:
+                context.start()
+            try:
+                status = main(["prepare", REQUEST_ID], env, fetcher=FakeDownload(),
+                              engine_factory=lambda _path: FakeEngine())
+            finally:
+                for context in reversed(render):
+                    context.stop()
         self.assertEqual(status, 0)
         constructor.assert_called_once_with()
 
@@ -546,24 +631,38 @@ class PrepareJobTests(unittest.TestCase):
 
     def test_options_allow_only_valid_prompt_headers(self) -> None:
         header = "Instructions\nTRANSCRIPT:\n"
+        options = {"adPromptHeader": header, "spellingPromptHeader": header,
+                   "labellerPromptVersion": "v1", "removeSelfPromotion": True,
+                   "evenOutVoiceLoudness": False, "episodeTitle": "Title",
+                   "episodeNotes": "Notes"}
         valid = prepare_job.parse_prepare_request(json.dumps({
             "schema": 1, "enclosureAddress": ADDRESS, "audioSeconds": 5.0,
-            "tokenBudget": 8192,
-            "options": {"adPromptHeader": header, "spellingPromptHeader": header},
+            "tokenBudget": 8192, "options": options,
         }).encode())
-        self.assertEqual(valid.options, {
-            "adPromptHeader": header, "spellingPromptHeader": header})
-        for options in ({"other": header}, {"adPromptHeader": 1},
-                        {"adPromptHeader": None}, {"adPromptHeader": "missing suffix"},
-                        {"spellingPromptHeader": "x" * 32_768},
-                        {"adPromptHeader": header + "x" * 32_768}):
-            with self.subTest(options=list(options)):
+        self.assertEqual(valid.options, options)
+        for bad_options in ({"other": header}, {"adPromptHeader": 1},
+                            {"adPromptHeader": None}, {"adPromptHeader": "missing suffix"},
+                            {"spellingPromptHeader": "x" * 32_768},
+                            {"adPromptHeader": header + "x" * 32_768},
+                            {"adPromptHeader": header},
+                            {"labellerPromptVersion": "v1"},
+                            {"adPromptHeader": header, "labellerPromptVersion": ""},
+                            {"adPromptHeader": header, "labellerPromptVersion": "V1"},
+                            {"adPromptHeader": header, "labellerPromptVersion": "a" * 65},
+                            {"removeSelfPromotion": 1},
+                            {"evenOutVoiceLoudness": "true"},
+                            {"episodeTitle": "x" * 4097},
+                            {"episodeNotes": "x" * 32_769}):
+            with self.subTest(options=list(bad_options)):
                 raw = json.dumps({
                     "schema": 1, "enclosureAddress": ADDRESS, "audioSeconds": 5.0,
-                    "tokenBudget": 8192, "options": options,
+                    "tokenBudget": 8192, "options": bad_options,
                 }).encode()
                 with self.assertRaisesRegex(prepare_job.JobRejected, "request_invalid"):
                     parse_prepare_request(raw)
+
+    def test_request_size_limit_is_512_kib(self) -> None:
+        self.assertEqual(prepare_job.MAX_REQUEST_BYTES, 512 * 1024)
 
 
 def _container_run(sample: Path) -> int:
@@ -583,12 +682,42 @@ def _container_run(sample: Path) -> int:
     if status != 0 or document.get("ok") is not True or "blue mountain coffee" not in text:
         print(f"error: prepare status={status} failure={document.get('failure')}", flush=True)
         return 1
+    ready = storage.objects.get(f"prep/{REQUEST_ID}/ready.mp3")
+    output = document.get("output") or {}
+    worker = document.get("worker") or {}
     if (document["sourceSHA256"] != hashlib.sha256(encoded).hexdigest()
-            or abs(document["audioSeconds"] - seconds) > 0.2 or REQUEST in storage.objects):
+            or abs(document["audioSeconds"] - seconds) > 0.2 or REQUEST in storage.objects
+            or ready != encoded or output.get("changed") is not False
+            or output.get("byteCount") != len(encoded)
+            or output.get("sha256") != hashlib.sha256(encoded).hexdigest()
+            or "audioPath" in worker):
         print("error: prepare result fields differ", flush=True)
+        return 1
+    if not _check_word_list_and_glossary():
         return 1
     print(f"cloud-prepare.job.passed network=none cues={len(document['cues'])}", flush=True)
     return 0
+
+
+def _check_word_list_and_glossary() -> bool:
+    words = Path("/usr/share/dict/words")
+    if not words.is_file() or hashlib.sha256(words.read_bytes()).hexdigest() != (
+            "be41ad97963bf8dabedd5871d5d691596175269d540956b0f9965a885c2bbab9"):
+        print("error: the image word list is missing or differs", flush=True)
+        return False
+    if "/worker" not in sys.path:
+        sys.path.insert(0, "/worker")
+    from wilted_worker.glossary import polish_with_notes
+    # Without the word list the headline would capitalize "force" and "platforms".
+    notes = "Host: Leo Laporte\nWe use NASA systems.\nWill Force Online Platforms"
+    cues = [{"startSeconds": 0.0, "endSeconds": 2.0,
+             "text": "leo laporte talks about nasa. they force online platforms."}]
+    polished = polish_with_notes({"episodeTitle": "Test", "episodeNotes": notes}, cues)
+    expected = "Leo Laporte talks about NASA. they force online platforms."
+    if polished[0]["text"] != expected:
+        print(f"error: glossary fixture produced {polished[0]['text']!r}", flush=True)
+        return False
+    return True
 
 
 if __name__ == "__main__":
