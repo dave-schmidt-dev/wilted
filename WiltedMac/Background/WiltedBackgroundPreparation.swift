@@ -66,21 +66,14 @@ extension WiltedMacModel {
             )
             return
         }
-        // A Cloud run holds the cross-process job lock from before its ticket is
-        // claimed until its spend is concluded. When the app or another helper
-        // keeps it past the wait limit, the ticket stays as it is and a later
-        // pass tries again.
-        var cloudJobLock: WiltedCloudJobLock?
-        defer { cloudJobLock?.release() }
-        switch await takeCloudJobLock(settings: Self.loadAutomationSettings(from: preferences)) {
-        case .notNeeded:
-            break
-        case let .held(lock):
-            cloudJobLock = lock
-        case .busy, .cancelled:
+        // Off-peak windows and the after-Quit helper never start Cloud work.
+        // Only tickets handed over to this Mac because the 30-day Cloud limit
+        // was reached run here while Google Cloud is selected.
+        let currentSettings = Self.loadAutomationSettings(from: preferences)
+        if currentSettings.transcriptionModel.isCloud, !candidate.policy.isCloudLimitTakeover {
             await recordBackgroundWindowOutcome(
                 candidate: candidate, startedAt: nil, finishedAt: now(),
-                outcome: .skipped, reason: "cloud-busy"
+                outcome: .skipped, reason: "cloud-local-only"
             )
             return
         }
@@ -138,20 +131,23 @@ extension WiltedMacModel {
             let guardForRun = BackgroundPreparationGuard(
                 episodeID: itemID, attempt: attempt, stopRequested: session.cancellationCheck(for: event.id)
             )
-            // Where this run transcribes is read now, from the setting this
-            // process loads from its preferences, never from the queued
-            // snapshot. The stored ticket and saved off-peak bytes are not
-            // rewritten. Cloud with no config fails here, before any spend.
+            // Where this run transcribes is read now, from the setting loaded
+            // before claiming the ticket, never from the queued snapshot's
+            // model. A cloud-limit-takeover ticket stays on this Mac even while
+            // Cloud is selected; the helper never starts Cloud work.
+            let takeoverModel = candidate.policy.isCloudLimitTakeover
+                ? await resolveLocalTakeoverModel() : nil
             let resolvedPolicy = try runPolicy(
-                resolving: candidate.policy, settings: Self.loadAutomationSettings(from: preferences))
+                resolving: candidate.policy, settings: currentSettings,
+                localTakeoverModel: takeoverModel)
             if resolvedPolicy.unrecognizedTranscriptionModel == nil,
                resolvedPolicy.transcriptionModel != .cloud {
                 runLocation = .local
             }
-            // The same admission check the app's own runs pass, before any Cloud work.
+            // The same admission check every path passes; local policies return nil.
             let cloudReservation = try await admitCloudSpend(
-                policy: resolvedPolicy, episode: episode, opening: candidate.opening,
-                holdsJobLock: cloudJobLock != nil, pipeline: pipeline, now: now())
+                policy: resolvedPolicy, episode: episode, opening: nil,
+                holdsJobLock: false, pipeline: pipeline, now: now())
             if cloudReservation != nil { runLocation = .cloud }
             let result: PodcastPreparationResult
             do {

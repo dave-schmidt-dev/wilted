@@ -201,7 +201,8 @@ extension WiltedMacModel {
         if error is WiltedCloudRetryBlocked { return WiltedCloudRetryBlocked.cause }
         if let refusal = error as? WiltedCloudSpendRefusal {
             switch refusal.kind {
-            case .windowCap, .rollingCap: return "Cloud spending limit reached"
+            case .limitReached: return "Cloud spending limit reached"
+            case .limitBusy: return "Waiting for another Cloud job to settle"
             case .imageChanged: return "Cloud image changed"
             case .ledgerUnavailable: return "Cloud spending could not be checked"
             }
@@ -292,6 +293,9 @@ extension WiltedMacModel {
     }
 
     func cancelEpisodePreparation(_ episode: WiltedMacEpisode) {
+#if canImport(WiltedProducer)
+        if cancelCloudLimitBusyWaiter(episode.id) { return }
+#endif
         if cancelDeferredPreparation(episode.id) { return }
         podcastPreparationTasks[episode.id]?.cancel()
     }
@@ -301,6 +305,9 @@ extension WiltedMacModel {
     /// a queued caller leave at the moment it is cancelled rather than when
     /// the run ahead of it finishes, so the row clears now.
     func cancelWaitingPreparation(_ waiting: WiltedMacWaitingPreparation) {
+#if canImport(WiltedProducer)
+        if cancelCloudLimitBusyWaiter(waiting.id) { return }
+#endif
         if cancelDeferredPreparation(waiting.id) { return }
         podcastPreparationTasks[waiting.id]?.cancel()
     }
@@ -384,12 +391,12 @@ extension WiltedMacModel {
 // MARK: - Cloud spend admission
 
 extension WiltedMacModel {
-    /// The one admission check every Cloud preparation passes, whichever path
-    /// started it: the off-peak window, Immediate, manual Prepare or Prepare
-    /// Again. A Local policy returns nil and is untouched. A Cloud policy
-    /// reserves its worst-case cost under both spending limits or throws a
-    /// `WiltedCloudSpendRefusal`; the refusal inside a window is also recorded
-    /// in the window record.
+    /// The one admission check every Cloud preparation passes: Immediate,
+    /// manual Prepare and Prepare Again (Off-peak and the after-Quit helper
+    /// never start Cloud work). A Local policy returns nil and is untouched. A
+    /// Cloud policy reserves its worst-case cost under the 30-day limit or
+    /// throws a `WiltedCloudSpendRefusal` (`limitReached` for settled spend,
+    /// `limitBusy` for open reservations).
     ///
     /// Quit safety: a foreground run registers in `cloudPreparationEpisodes`
     /// on the line before it calls this, and this refuses (as a cancellation,
@@ -402,9 +409,6 @@ extension WiltedMacModel {
     /// its ticket is claimed until its spend is concluded. A Cloud policy that
     /// resolved after the lock was skipped (the setting changed in between) throws
     /// `WiltedCloudJobBusy`, so no job ever runs unlocked.
-    ///
-    /// A run with no window (`opening` nil: Immediate, manual, Cloud-immediate) is
-    /// bounded by the 30-day limit only; the per-window limit needs a window.
     func admitCloudSpend(
         policy: PodcastPreparationPolicySnapshot, episode: WiltedMacEpisode, opening: Date?,
         holdsJobLock: Bool = true, pipeline: PodcastPreparationPipeline? = nil,

@@ -464,6 +464,7 @@ final class WiltedMacModel {
     var playbackCheckpointTicker: Task<Void, Never>?
     var arrivalPreparationRetryTicker: Task<Void, Never>?
     @ObservationIgnored var preparationRetryTimers: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var cloudLimitBusyWaiters: [CloudLimitBusyWaiter] = []
 #endif
     var podcastDownloadTasks: [String: Task<PodcastDownloadResult, Error>] = [:]
     var podcastDownloadCoordinator: PodcastDownloadCoordinator?

@@ -88,23 +88,18 @@ extension WiltedMacSettingsView {
     }
 }
 
-// MARK: - Google Cloud spending limits
+// MARK: - Google Cloud spending limit
 
 extension WiltedMacSettingsView {
-    /// The two Google Cloud spending limits, below the transcription status where
-    /// the owner who chose Cloud looks for them. The defaults are the model's;
-    /// each step is saved at once through `setCloudCaps`.
+    /// The 30-day Google Cloud spending limit, below the transcription status
+    /// where the owner who chose Cloud looks for it. The default is the
+    /// model's; each step is saved at once through `setCloudCaps`.
     var cloudSpendLimitControls: some View {
         VStack(alignment: .leading, spacing: WiltedTheme.Spacing.xSmall) {
             cloudCapStepper(
-                title: "Cloud limit per window", amount: model.automationSettings.cloudSpendCaps.perWindowUSD,
-                step: WiltedMacModel.cloudWindowCapStep, identifier: "wilted-automation-cloud-window-cap",
-                help: "The most one off-peak window may spend on Google Cloud. Jobs that would pass it wait for the next window.",
-                set: { model.setCloudCaps(windowUSD: $0) })
-            cloudCapStepper(
                 title: "Cloud limit per 30 days", amount: model.automationSettings.cloudSpendCaps.perThirtyDaysUSD,
                 step: WiltedMacModel.cloudRollingCapStep, identifier: "wilted-automation-cloud-rolling-cap",
-                help: "The most Wilted may spend on Google Cloud in any 30 days, whenever the work runs. A job counts at its worst case until it finishes.",
+                help: "The most Wilted may spend on Google Cloud in any 30 days. When the limit is reached, this Mac takes over.",
                 set: { model.setCloudCaps(rollingUSD: $0) })
         }
         .accessibilityElement(children: .contain)

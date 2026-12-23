@@ -277,7 +277,6 @@ INVENTORY = {
         'wilted-automation-cloud-transcription-setup',
         'wilted-automation-cloud-transcription-setup-command',
         'wilted-automation-cloud-caps',
-        'wilted-automation-cloud-window-cap',
         'wilted-automation-cloud-rolling-cap',
         'wilted-automation-transcription-model',
         'wilted-automation-transcription-precision',

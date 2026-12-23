@@ -65,7 +65,7 @@ final class WiltedCloudReconcilerTests: XCTestCase {
         let ledger = WiltedCloudSpendLedger(directory: directory)
         let reservation = try await ledger.reserve(
             episodeID: episode, windowOpening: opening, duration: 3_600,
-            caps: WiltedCloudSpendCaps(perWindowUSD: 5, perThirtyDaysUSD: 5), now: date ?? base)
+            caps: WiltedCloudSpendCaps(perThirtyDaysUSD: 5), now: date ?? base)
         if job { try await ledger.noteJob(episodeID: episode, executionName: name, requestID: requestID, now: date ?? base) }
         return reservation
     }

@@ -276,26 +276,15 @@ extension WiltedWindowReadinessCoordinator {
         } else {
             runner = WiltedGcloudProcess.runner()
         }
-        // The same checks with or without the window they are for, which the
-        // per-window spending check needs.
-        let makeChecks: @MainActor (
-            WiltedWindowReadiness.Mode, WiltedAutomationSettings, Date?
-        ) -> [WiltedWindowReadiness.Check] = { mode, settings, opening in
-            let cloud = WiltedCloudTranscriptionChecks(
-                configURL: configURL, directory: directory, runner: runner, caps: settings.cloudSpendCaps,
-                windowOpening: opening)
-            return WiltedWindowReadiness.checks(for: mode, probes: .local(
-                settings: settings, directory: directory, assets: assets, preferences: preferences,
-                cloud: cloud
-            ), cloud: cloud.checks())
-        }
         return WiltedWindowReadinessCoordinator(
             directory: directory,
             makeChecks: { mode, settings in
-                makeChecks(mode, settings, nil)
-            },
-            makeChecksForOpening: { mode, settings, opening in
-                makeChecks(mode, settings, opening)
+                let cloud = WiltedCloudTranscriptionChecks(
+                    configURL: configURL, directory: directory, runner: runner, caps: settings.cloudSpendCaps)
+                return WiltedWindowReadiness.checks(for: mode, probes: .local(
+                    settings: settings, directory: directory, assets: assets, preferences: preferences,
+                    cloud: cloud
+                ), cloud: cloud.checks())
             },
             mode: { $0.transcriptionModel.isCloud ? .cloud : .local },
             digest: { mode, settings in

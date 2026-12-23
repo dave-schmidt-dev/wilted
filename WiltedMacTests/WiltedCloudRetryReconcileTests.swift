@@ -85,7 +85,7 @@ final class WiltedCloudRetryReconcileTests: XCTestCase {
         -> WiltedCloudSpendReservation {
         try await WiltedCloudSpendLedger(directory: directory).reserve(
             episodeID: episode, windowOpening: nil, duration: 3_600,
-            caps: WiltedCloudSpendCaps(perWindowUSD: 5, perThirtyDaysUSD: 5), now: date ?? base)
+            caps: WiltedCloudSpendCaps(perThirtyDaysUSD: 5), now: date ?? base)
     }
 
     private func startRecord(_ id: String? = nil) -> WiltedCloudJobNote {
@@ -371,7 +371,7 @@ final class WiltedCloudRetryReconcileTests: XCTestCase {
             ask: { _ in .unknown }, cloud: config)
         let earlier = try await WiltedCloudSpendLedger(directory: state).reserve(
             episodeID: episode.id, windowOpening: nil, duration: 3_600,
-            caps: WiltedCloudSpendCaps(perWindowUSD: 5, perThirtyDaysUSD: 5), now: Date().addingTimeInterval(-60))
+            caps: WiltedCloudSpendCaps(perThirtyDaysUSD: 5), now: Date().addingTimeInterval(-60))
         try await WiltedCloudSpendLedger(directory: state).annotate(
             id: earlier.id, note: startRecord(), markStarted: true, now: Date().addingTimeInterval(-50))
 

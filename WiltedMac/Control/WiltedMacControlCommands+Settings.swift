@@ -137,7 +137,7 @@ extension WiltedMacControlCommands {
         switch setting {
         case .transcription:
             return await setTranscription(value, confirm: confirm)
-        case .cloudWindowLimit, .cloudRollingLimit:
+        case .cloudRollingLimit:
             return setCloudLimit(setting, value, confirm: confirm)
         default:
             let edit: WiltedMacControlAppEdit
@@ -222,19 +222,16 @@ extension WiltedMacControlCommands {
         } catch {
             return .error(.badRequest, "Could not read that value.")
         }
-        let before = model.automationSettings
-        let isWindow = setting == .cloudWindowLimit
-        let current = isWindow ? before.cloudWindowCapUSD : before.cloudRollingCapUSD
-        let name = isWindow ? "per window" : "per 30 days"
+        let current = model.automationSettings.cloudRollingCapUSD
         if requested > current, !confirm {
             return .error(
                 .needsConfirm,
-                "Confirm raising the Cloud limit \(name) from \(WiltedCloudSpendRefusal.money(current)) "
+                "Confirm raising the Cloud limit per 30 days from \(WiltedCloudSpendRefusal.money(current)) "
                     + "to \(WiltedCloudSpendRefusal.money(requested)).")
         }
-        if isWindow { model.setCloudCaps(windowUSD: requested) } else { model.setCloudCaps(rollingUSD: requested) }
+        model.setCloudCaps(rollingUSD: requested)
         guard let confirmed = savedAppValue(setting, expected: WiltedMacControlAppSettings.moneyText(requested)) else {
-            return .error(.failed, "Could not save the Cloud limit \(name).")
+            return .error(.failed, "Could not save the Cloud limit per 30 days.")
         }
         return .ok("\(setting.rawValue) set to \(confirmed).")
     }

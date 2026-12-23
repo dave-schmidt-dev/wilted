@@ -31,13 +31,11 @@ enum WiltedCloudPricing {
     }
 }
 
-/// The owner's spending limits for Google Cloud transcription.
+/// The owner's 30-day spending limit for Google Cloud transcription.
 struct WiltedCloudSpendCaps: Equatable, Sendable {
-    static let defaultWindowUSD = 0.50
     static let defaultRollingUSD = 5.00
-    static let defaults = WiltedCloudSpendCaps(perWindowUSD: defaultWindowUSD, perThirtyDaysUSD: defaultRollingUSD)
+    static let defaults = WiltedCloudSpendCaps(perThirtyDaysUSD: defaultRollingUSD)
 
-    var perWindowUSD: Double
     var perThirtyDaysUSD: Double
 }
 
@@ -89,7 +87,13 @@ struct WiltedCloudSpendEntry: Codable, Equatable, Sendable {
 /// safe to store in the window record (bounded, no configuration values).
 struct WiltedCloudSpendRefusal: Error, Equatable, Sendable {
     enum Kind: String, Sendable {
-        case windowCap, rollingCap, imageChanged, ledgerUnavailable
+        /// Settled 30-day spending plus this job's worst case passes the limit:
+        /// waiting for open runs cannot make room, so this Mac takes over.
+        case limitReached
+        /// Settled spending leaves room, but open reservations are in the way:
+        /// wait and try Google Cloud again when one settles.
+        case limitBusy
+        case imageChanged, ledgerUnavailable
     }
 
     static let maximumReasonCharacters = 120
@@ -113,12 +117,18 @@ struct WiltedCloudSpendRefusal: Error, Equatable, Sendable {
 
     static func money(_ amount: Double) -> String { String(format: "$%.2f", max(0, amount)) }
 
-    static func windowCap(cap: Double, used: Double, worstCase: Double) -> Self {
-        Self(kind: .windowCap, reason: "Cloud limit for this window is \(money(cap)). \(money(used)) is spent or reserved; this job could cost \(money(worstCase)).")
+    static func limitReached(cap: Double, spent: Double, worstCase: Double) -> Self {
+        Self(
+            kind: .limitReached,
+            reason: "Cloud limit for 30 days is \(money(cap)). \(money(spent)) is spent; this job could cost \(money(worstCase))."
+        )
     }
 
-    static func rollingCap(cap: Double, used: Double, worstCase: Double) -> Self {
-        Self(kind: .rollingCap, reason: "Cloud limit for 30 days is \(money(cap)). \(money(used)) is spent or reserved; this job could cost \(money(worstCase)).")
+    static func limitBusy(cap: Double, used: Double, worstCase: Double) -> Self {
+        Self(
+            kind: .limitBusy,
+            reason: "Cloud limit for 30 days is \(money(cap)). \(money(used)) is spent or reserved; waiting for open runs to settle."
+        )
     }
 }
 
@@ -138,10 +148,10 @@ struct WiltedCloudSpendLedger: Sendable {
     static let maximumBytes = 1_048_576
     static let retention: TimeInterval = 40 * 24 * 60 * 60
     static let rollingInterval: TimeInterval = 30 * 24 * 60 * 60
-    /// The per-window total of a job with no window covers the last day. Admission
-    /// does not apply a window cap to such a job; the total is reporting only.
-    static let unscopedInterval: TimeInterval = 24 * 60 * 60
     static let logger = Logger(subsystem: "com.zerodelta.wilted.mac", category: "CloudSpend")
+    /// Posted when an open reservation settles or is released, carrying `"directory"`
+    /// in `userInfo` as the standardized path, so runs waiting on `limitBusy` wake up.
+    static let didSettleNotification = Notification.Name("com.zerodelta.wilted.cloudSpendDidSettle")
 
     let directory: URL
     let file: WiltedLockedFile
@@ -154,34 +164,37 @@ struct WiltedCloudSpendLedger: Sendable {
         )
     }
 
-    /// Settled plus reserved dollars for the window and for the rolling 30 days.
+    /// Settled and open-reserved dollars for the rolling 30 days.
     struct Totals: Equatable, Sendable {
-        let window: Double
-        let rolling: Double
+        /// Settled spending inside the rolling 30 days.
+        let settled: Double
+        /// Unsettled reservations counted at worst case until settled or pruned.
+        let reserved: Double
+        /// Settled plus reserved dollars for the rolling 30 days.
+        var rolling: Double { settled + reserved }
     }
 
-    /// Admits one job or refuses it. Appends a worst-case reservation only when
-    /// settled + reserved + this job's worst case fits under the 30-day cap and,
-    /// for a job in a window, the window cap.
+    /// Admits one job or refuses it under the 30-day limit. Appends a worst-case
+    /// reservation only when settled + reserved + this job's worst case fits.
+    /// Legacy rows carrying `windowOpening` still load and count; no per-window
+    /// limit is applied.
     func reserve(
-        episodeID: String, windowOpening: Date?, duration: TimeInterval?,
+        episodeID: String, windowOpening: Date? = nil, duration: TimeInterval?,
         caps: WiltedCloudSpendCaps, now: Date = Date(), id: String = UUID().uuidString
     ) async throws -> WiltedCloudSpendReservation {
         let worstCase = WiltedCloudPricing.worstCaseUSD(duration: duration)
         return try await file.perform { _ in
             try file.withLock {
                 var entries = try Self.prune(try readEntries(), now: now)
-                let totals = Self.totals(entries, windowOpening: windowOpening, now: now)
-                // A run outside a window (Immediate, manual, Cloud-immediate) has no
-                // window to fill, so only the 30-day limit bounds it.
-                if windowOpening != nil, totals.window + worstCase > caps.perWindowUSD + 1e-9 {
+                let totals = Self.totals(entries, now: now)
+                if totals.settled + worstCase > caps.perThirtyDaysUSD + 1e-9 {
                     try write(entries)
-                    throw WiltedCloudSpendRefusal.windowCap(
-                        cap: caps.perWindowUSD, used: totals.window, worstCase: worstCase)
+                    throw WiltedCloudSpendRefusal.limitReached(
+                        cap: caps.perThirtyDaysUSD, spent: totals.settled, worstCase: worstCase)
                 }
                 if totals.rolling + worstCase > caps.perThirtyDaysUSD + 1e-9 {
                     try write(entries)
-                    throw WiltedCloudSpendRefusal.rollingCap(
+                    throw WiltedCloudSpendRefusal.limitBusy(
                         cap: caps.perThirtyDaysUSD, used: totals.rolling, worstCase: worstCase)
                 }
                 entries.append(WiltedCloudSpendEntry(
@@ -200,19 +213,21 @@ struct WiltedCloudSpendLedger: Sendable {
         id: String, seconds: Double, executionName: String, succeeded: Bool? = nil, now: Date = Date()
     ) async throws {
         guard seconds.isFinite, seconds >= 0 else { return }
-        try await file.perform { _ in
+        let changed: Bool = try await file.perform { _ in
             try file.withLock {
                 var entries = try Self.prune(try readEntries(), now: now)
                 guard let index = entries.firstIndex(where: { $0.id == id }),
-                      !entries[index].isSettled else { return }
+                      !entries[index].isSettled else { return false }
                 entries[index].settledUSD = WiltedCloudPricing.settledUSD(seconds: seconds)
                 entries[index].seconds = seconds
                 entries[index].executionName = executionName
                 entries[index].settledAt = now
                 if succeeded == true { entries[index].succeeded = true }
                 try write(entries)
+                return true
             }
         }
+        if changed { postSettled() }
     }
 
     /// Records which execution an unsettled reservation belongs to, from the
@@ -248,12 +263,23 @@ struct WiltedCloudSpendLedger: Sendable {
 
     /// Drops a reservation for a job that provably never reached the cloud.
     func release(id: String, now: Date = Date()) async throws {
-        try await file.perform { _ in
+        let changed: Bool = try await file.perform { _ in
             try file.withLock {
                 let entries = try Self.prune(try readEntries(), now: now)
-                try write(entries.filter { $0.id != id })
+                let remaining = entries.filter { $0.id != id }
+                try write(remaining)
+                return remaining.count != entries.count
             }
         }
+        if changed { postSettled() }
+    }
+
+    private func postSettled() {
+        NotificationCenter.default.post(
+            name: Self.didSettleNotification,
+            object: nil,
+            userInfo: ["directory": directory.standardizedFileURL.path]
+        )
     }
 
     /// The entries after pruning anything older than the retention.
@@ -268,10 +294,10 @@ struct WiltedCloudSpendLedger: Sendable {
         }
     }
 
-    /// Settled plus reserved totals as an admission would see them now.
-    func totals(windowOpening: Date?, now: Date = Date()) async throws -> Totals {
+    /// Settled and reserved totals as an admission would see them now.
+    func totals(now: Date = Date()) async throws -> Totals {
         let kept = try await entries(now: now)
-        return Self.totals(kept, windowOpening: windowOpening, now: now)
+        return Self.totals(kept, now: now)
     }
 
     // MARK: Pure rules
@@ -283,21 +309,18 @@ struct WiltedCloudSpendLedger: Sendable {
     /// An unsettled reservation counts at its worst case until it is settled,
     /// however old it is (until pruned). A settled entry counts while it is
     /// inside the rolling 30 days.
-    static func totals(_ entries: [WiltedCloudSpendEntry], windowOpening: Date?, now: Date) -> Totals {
-        var window = 0.0
-        var rolling = 0.0
+    static func totals(_ entries: [WiltedCloudSpendEntry], now: Date) -> Totals {
+        var settled = 0.0
+        var reserved = 0.0
         for entry in entries {
             let age = now.timeIntervalSince(entry.reservedAt)
-            if !entry.isSettled || age <= rollingInterval { rolling += entry.countedUSD }
-            let inWindow: Bool
-            if let windowOpening {
-                inWindow = entry.windowOpening.map { abs($0.timeIntervalSince(windowOpening)) < 0.001 } ?? false
+            if let amount = entry.settledUSD {
+                if age <= rollingInterval { settled += amount }
             } else {
-                inWindow = entry.windowOpening == nil && age <= unscopedInterval
+                reserved += entry.worstCaseUSD
             }
-            if inWindow { window += entry.countedUSD }
         }
-        return Totals(window: window, rolling: rolling)
+        return Totals(settled: settled, reserved: reserved)
     }
 
     // MARK: File

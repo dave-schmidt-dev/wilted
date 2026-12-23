@@ -56,10 +56,11 @@ final class WiltedTranscriptionRunStartTests: XCTestCase {
 
     // MARK: Foreground
 
-    /// A Cohere-queued off-peak job runs on Google Cloud when Cloud is selected
+    /// A Cohere-queued foreground job runs on Google Cloud when Cloud is selected
     /// at its start: it passes Cloud spend admission, is registered for the Quit
     /// sweep while running, and its stored ticket bytes are not rewritten.
-    func testForegroundOffPeakRunOfACohereQueuedJobUsesCloudWhenCloudIsSelected() async throws {
+    /// An unflagged Off-peak window job starts no Cloud work when Cloud is selected.
+    func testForegroundRunOfACohereQueuedJobUsesCloudWhenCloudIsSelectedAndOffPeakSkipsCloud() async throws {
         let runner = RunStartRecordingRunner(waits: true)
         let fixture = try await makeForeground("run-start-offpeak", runner: runner)
         let model = fixture.model
@@ -77,10 +78,16 @@ final class WiltedTranscriptionRunStartTests: XCTestCase {
             policySnapshot: policyData, processingPolicy: try JSONEncoder().encode(window),
             requestedAt: Timestamp(now), requestSequence: 1)
 
+        // Off-peak windows never start Cloud work for unflagged tickets.
         try await model.runOffPeakOpening(now, session: nil, now: { now })
+        let offPeakInvocations = await runner.invocations
+        XCTAssertEqual(offPeakInvocations, 0, "an unflagged Off-peak job never starts Cloud work")
+
+        // A direct foreground run still resolves the Cohere-queued snapshot to Cloud at start.
+        XCTAssertTrue(model.prepareEpisode(fixture.episode, policySnapshot: cohereQueued))
         await runner.waitForStart()
         let invocations = await runner.invocations
-        XCTAssertGreaterThan(invocations, 0, "the off-peak run reached the worker")
+        XCTAssertGreaterThan(invocations, 0, "the foreground run reached the worker")
         let sawCloud = await runner.sawCloudRequest
         XCTAssertTrue(sawCloud, "the worker request is a Cloud request")
         let ledgerAtStart = await runner.ledgerEntriesAtFirstCall
@@ -88,7 +95,10 @@ final class WiltedTranscriptionRunStartTests: XCTestCase {
         XCTAssertTrue(model.cloudPreparationEpisodes.contains(fixture.episodeID), "registered while running")
         let ticket = try await fixture.store.workTicket(kind: .podcastPreparation, subjectID: fixture.episodeID)
         XCTAssertEqual(ticket?.state, .running)
-        XCTAssertEqual(ticket?.policySnapshot, policyData, "the stored ticket policy bytes are unchanged")
+        let stored = try ticket?.policySnapshot.map {
+            try JSONDecoder().decode(PodcastPreparationPolicySnapshot.self, from: $0)
+        }
+        XCTAssertEqual(stored, cohereQueued, "the stored ticket policy keeps its queued model")
 
         model.podcastPreparationTasks[fixture.episodeID]?.cancel()
         await model.waitForPodcastPreparationOperationsForTesting()
@@ -197,39 +207,26 @@ final class WiltedTranscriptionRunStartTests: XCTestCase {
 
     // MARK: After Quit
 
-    /// The after-Quit helper resolves a Cohere-queued job to Cloud from the
-    /// setting it loads, passes Cloud spend admission before the worker, and
-    /// leaves the stored ticket bytes unchanged.
-    func testAfterQuitRunOfACohereQueuedJobUsesCloudWhenCloudIsSelected() async throws {
-        let fixture = try await makeBackground("run-start-after-quit", cloudConfig: true)
-        try await fixture.model.runBackgroundPreparation(
-            fixture.candidate, pipeline: try XCTUnwrap(fixture.model.podcastPreparationPipeline),
-            store: fixture.store, session: fixture.session, now: { [now = fixture.now] in now })
+    /// The after-Quit helper never starts Cloud work when Google Cloud is
+    /// selected: an unflagged ticket is skipped without claiming it, reserving
+    /// spend, or calling the worker.
+    func testAfterQuitWithCloudSelectedNeverStartsACloudJob() async throws {
+        for cloudConfig in [true, false] {
+            let fixture = try await makeBackground("run-start-after-quit-\(cloudConfig)", cloudConfig: cloudConfig)
+            try await fixture.model.runBackgroundPreparation(
+                fixture.candidate, pipeline: try XCTUnwrap(fixture.model.podcastPreparationPipeline),
+                store: fixture.store, session: fixture.session, now: { [now = fixture.now] in now })
 
-        let sawCloud = await fixture.runner.sawCloudRequest
-        XCTAssertTrue(sawCloud, "the worker request is a Cloud request")
-        let ledgerAtStart = await fixture.runner.ledgerEntriesAtFirstCall
-        XCTAssertEqual(ledgerAtStart, [fixture.episodeID], "Cloud spend admission reserved before the worker ran")
-        let ticket = try await fixture.store.workTicket(kind: .podcastPreparation, subjectID: fixture.episodeID)
-        XCTAssertEqual(ticket?.policySnapshot, fixture.policyData, "the stored ticket policy bytes are unchanged")
-    }
-
-    func testAfterQuitRunWithCloudSelectedAndNoConfigFailsClosed() async throws {
-        let fixture = try await makeBackground("run-start-after-quit-missing", cloudConfig: false)
-        try await fixture.model.runBackgroundPreparation(
-            fixture.candidate, pipeline: try XCTUnwrap(fixture.model.podcastPreparationPipeline),
-            store: fixture.store, session: fixture.session, now: { [now = fixture.now] in now })
-
-        let invocations = await fixture.runner.invocations
-        XCTAssertEqual(invocations, 0, "no local transcription ran")
-        let record = try WiltedWindowLedger(directory: ledgerDirectory(fixture.model)).current(opening: fixture.now)
-        let episode = record?.episodes.first { $0.itemID == fixture.episodeID }
-        XCTAssertEqual(episode?.outcome, .failed)
-        XCTAssertEqual(episode?.failureReason, "Google Cloud is selected but not set up")
-        let ledger = try await WiltedCloudSpendLedger(directory: ledgerDirectory(fixture.model)).entries()
-        XCTAssertTrue(ledger.isEmpty, "no reservation was written")
-        let ticket = try await fixture.store.workTicket(kind: .podcastPreparation, subjectID: fixture.episodeID)
-        XCTAssertEqual(ticket?.policySnapshot, fixture.policyData)
+            let invocations = await fixture.runner.invocations
+            XCTAssertEqual(invocations, 0, "the after-Quit helper starts no Cloud job (config=\(cloudConfig))")
+            let sawCloud = await fixture.runner.sawCloudRequest
+            XCTAssertFalse(sawCloud)
+            let ledger = try await WiltedCloudSpendLedger(directory: ledgerDirectory(fixture.model)).entries()
+            XCTAssertTrue(ledger.isEmpty, "no reservation was written")
+            let ticket = try await fixture.store.workTicket(kind: .podcastPreparation, subjectID: fixture.episodeID)
+            XCTAssertEqual(ticket?.state, .pending, "the unflagged ticket was not claimed")
+            XCTAssertEqual(ticket?.policySnapshot, fixture.policyData)
+        }
     }
 
     // MARK: Fixtures

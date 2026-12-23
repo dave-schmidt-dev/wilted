@@ -36,7 +36,7 @@ SHOW_KEYS = (
 APP_KEYS = (
     "transcription", "processing", "off-peak-window", "refresh", "download", "remove-ads",
     "level-voices", "auto-keep", "prepare-downloaded", "download-larder", "kept-limit",
-    "cloud-window-limit", "cloud-30-day-limit",
+    "cloud-30-day-limit",
 )
 NOT_RUNNING_MESSAGE = "Wilted is not running. Open it and try again."
 DEFAULT_SOCKET = os.path.join(

@@ -17,8 +17,7 @@ final class WiltedMacControlSettingsCommandTests: XCTestCase {
     ]
     static let appKeys = [
         "transcription", "processing", "off-peak-window", "refresh", "download", "remove-ads", "level-voices",
-        "auto-keep", "prepare-downloaded", "download-larder", "kept-limit", "cloud-window-limit",
-        "cloud-30-day-limit",
+        "auto-keep", "prepare-downloaded", "download-larder", "kept-limit", "cloud-30-day-limit",
     ]
 
     struct Rig {

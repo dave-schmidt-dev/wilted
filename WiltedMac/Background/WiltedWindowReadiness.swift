@@ -210,12 +210,12 @@ struct WiltedWindowReadiness: Sendable {
             "transcript=\(settings.transcriptPolicy.rawValue)", "ads=\(settings.removeAds)",
             "labeller=\(labeller ?? "")", "afterQuit=\(afterQuitEnabled)",
         ]
-        // Cloud results are bound to the admitted image and the spending limits,
+        // Cloud results are bound to the admitted image and the 30-day limit,
         // so a new image or a changed limit reruns the checks. Local digests are
         // unchanged.
         if mode == .cloud {
             lines.append("cloudImage=\(cloudImageDigest ?? "")")
-            lines.append("cloudCaps=\(settings.cloudWindowCapUSD)|\(settings.cloudRollingCapUSD)")
+            lines.append("cloudCaps=\(settings.cloudRollingCapUSD)")
         }
         return SHA256.hash(data: Data(lines.joined(separator: "\n").utf8))
             .map { String(format: "%02x", $0) }.joined()
@@ -530,7 +530,6 @@ struct WiltedWindowReadinessStore: Sendable {
 final class WiltedWindowReadinessCoordinator {
     typealias Mode = WiltedWindowReadiness.Mode
     typealias CheckFactory = @MainActor (Mode, WiltedAutomationSettings) -> [WiltedWindowReadiness.Check]
-    typealias OpeningCheckFactory = @MainActor (Mode, WiltedAutomationSettings, Date) -> [WiltedWindowReadiness.Check]
     private static let claimLease: TimeInterval = 100
     private static let claimWaitLimit: Duration = .seconds(120)
     private static let claimPollInterval: Duration = .milliseconds(50)
@@ -540,9 +539,6 @@ final class WiltedWindowReadinessCoordinator {
     private let engine: WiltedWindowReadiness
     private let store: WiltedWindowReadinessStore
     private let makeChecks: CheckFactory
-    /// Builds the checks for one window when a check needs to know which window
-    /// it is for (the per-window Cloud spending check). Falls back to `makeChecks`.
-    private let makeChecksForOpening: OpeningCheckFactory?
     private let modeFor: @MainActor (WiltedAutomationSettings) -> Mode
     private let digestFor: @MainActor (Mode, WiltedAutomationSettings) -> String
     /// Posts the one-per-failure alert for scheduled checks in either process.
@@ -554,7 +550,6 @@ final class WiltedWindowReadinessCoordinator {
         directory: URL,
         engine: WiltedWindowReadiness = WiltedWindowReadiness(),
         makeChecks: @escaping CheckFactory,
-        makeChecksForOpening: OpeningCheckFactory? = nil,
         mode: @escaping @MainActor (WiltedAutomationSettings) -> Mode = { _ in .local },
         digest: @escaping @MainActor (Mode, WiltedAutomationSettings) -> String = {
             WiltedWindowReadiness.configDigest(mode: $0, settings: $1)
@@ -565,7 +560,6 @@ final class WiltedWindowReadinessCoordinator {
         self.engine = engine
         self.store = WiltedWindowReadinessStore(directory: directory)
         self.makeChecks = makeChecks
-        self.makeChecksForOpening = makeChecksForOpening
         self.modeFor = mode
         self.digestFor = digest
         self.notifier = notifier
@@ -678,8 +672,7 @@ final class WiltedWindowReadinessCoordinator {
     ) async -> WiltedWindowReadiness.Result? {
         let task = Task { @MainActor [self] () -> WiltedWindowReadiness.Result? in
             let progress = self.progress
-            let checks = self.makeChecksForOpening?(binding.mode, settings, binding.opening)
-                ?? self.makeChecks(binding.mode, settings)
+            let checks = self.makeChecks(binding.mode, settings)
             progress.begin(total: checks.count)
             let result = await self.engine.run(checks, binding: binding) { update in
                 Task { @MainActor in progress.apply(update) }

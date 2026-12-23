@@ -16,7 +16,6 @@ enum WiltedMacControlAppKey: String, CaseIterable {
     case prepareDownloaded = "prepare-downloaded"
     case downloadLarder = "download-larder"
     case keptLimit = "kept-limit"
-    case cloudWindowLimit = "cloud-window-limit"
     case cloudRollingLimit = "cloud-30-day-limit"
 }
 
@@ -113,7 +112,6 @@ enum WiltedMacControlAppSettings {
         case .prepareDownloaded: return onOff(settings.prepareEverythingDownloaded)
         case .downloadLarder: return onOff(settings.downloadEverythingOnLarder)
         case .keptLimit: return settings.keptLimitPerFeed.map(String.init) ?? "none"
-        case .cloudWindowLimit: return moneyText(settings.cloudWindowCapUSD)
         case .cloudRollingLimit: return moneyText(settings.cloudRollingCapUSD)
         }
     }
@@ -241,7 +239,7 @@ enum WiltedMacControlAppSettings {
                 throw WiltedMacControlRefusal("kept-limit takes a whole number of 1 or more, or none.")
             }
             return WiltedMacControlAppEdit(expected: String(count)) { $0.settingKeptLimitPerFeed(count) }
-        case .transcription, .cloudWindowLimit, .cloudRollingLimit:
+        case .transcription, .cloudRollingLimit:
             throw WiltedMacControlRefusal("Unsupported setting.")
         }
     }

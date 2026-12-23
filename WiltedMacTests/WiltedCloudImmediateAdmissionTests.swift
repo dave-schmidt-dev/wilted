@@ -194,6 +194,25 @@ final class WiltedCloudImmediateAdmissionTests: XCTestCase {
         await runner.release()
         await model.waitForPodcastPreparationOperationsForTesting()
     }
+
+    func testCloudLimitTakeoverDeferredEpisodeStaysParkedWhenStartDeferredForCloudRuns() async throws {
+        let runner = CloudFakeRunner()
+        let (model, _, _, ids) = try await storeModel(["takeover"], runner: runner)
+        let episode = try XCTUnwrap(model.episodes.first { $0.id == ids["takeover"] })
+        let window = try offPeak()
+        let flagged = PodcastPreparationPolicySnapshot(
+            transcriptPolicy: .noLocalSTT, removeAds: false, cloudLimitTakeover: true)
+        model.deferredAutomaticPreparations = [
+            WiltedMacModel.DeferredAutomaticPreparation(
+                episodeID: episode.id, processingPolicy: window, policySnapshot: flagged,
+                admittedAt: noon, requestSequence: 1)
+        ]
+        await model.selectTranscriptionModel(.cloud)
+        await model.startDeferredPreparationsForCloud(at: noon)
+
+        XCTAssertTrue(model.isDeferredForOffPeak(episode.id), "cloudLimitTakeover stays deferred for Off-peak")
+        XCTAssertNil(model.podcastPreparationTasks[episode.id])
+    }
 }
 
 /// Fake worker: answers every run, optionally holding the first until released.

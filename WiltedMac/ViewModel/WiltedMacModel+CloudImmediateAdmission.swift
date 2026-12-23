@@ -31,8 +31,10 @@ extension WiltedMacModel {
     func startDeferredPreparationsForCloud(at date: Date = Date()) async {
         guard !isClosingTemporaryState else { return }
         await resumeSpeechParkedPreparationsForCloud(at: date)
-        let jobs = deferredAutomaticPreparations.filter { !$0.speechWait }
-            .sorted { ($0.requestSequence ?? Int.max) < ($1.requestSequence ?? Int.max) }
+        let jobs = deferredAutomaticPreparations.filter {
+            !$0.speechWait && !$0.policySnapshot.isCloudLimitTakeover
+                && !isWaitingForCloudLimitSettlement($0.episodeID)
+        }.sorted { ($0.requestSequence ?? Int.max) < ($1.requestSequence ?? Int.max) }
         for deferred in jobs {
             guard podcastPreparationTasks[deferred.episodeID] == nil,
                   !hasDeferredPreparationWithdrawal(deferred.episodeID, sequence: deferred.requestSequence),

@@ -81,6 +81,9 @@ extension WiltedMacModel {
                     offPeakDispatch, subjectID: episode.id,
                     processingPolicy: effectiveProcessingPolicy, at: offPeakDispatch.now()
                   ) else { return false }
+            // Off-peak windows never start Cloud work; only flagged local takeovers run while Cloud is selected.
+            if Self.loadAutomationSettings(from: preferences).transcriptionModel.isCloud,
+               !policySnapshot.isCloudLimitTakeover { return false }
         }
         // Every automatic start passes this one check; the owner's own Prepare never does.
         if automatic, automaticWorkIsHeld(episode.id) || episode.preparationState.isPrepared { return false }
@@ -172,7 +175,10 @@ extension WiltedMacModel {
                     self?.preparationQueue.leave(episode.id)
                 }
                 self?.finishProjectedProcessorRun(for: episode.id)
-                self?.finishPrepareAgainRow(episode.id)
+                // A run waiting for other Cloud jobs to settle keeps its waiting row and Stop.
+                if self?.isWaitingForCloudLimitSettlement(episode.id) != true {
+                    self?.finishPrepareAgainRow(episode.id)
+                }
             }
             guard let gate = self?.preparationGate else { return }
             guard self?.isClosingTemporaryState == false else {
@@ -246,6 +252,11 @@ extension WiltedMacModel {
                     return
                 }
                 let hold = self.automaticWorkGate(episode.id)
+                if Self.loadAutomationSettings(from: self.preferences).transcriptionModel.isCloud,
+                   !policySnapshot.isCloudLimitTakeover {
+                    await windowRecord.finish(.skipped, reason: "cloud-local-only", finishedAt: Date())
+                    return
+                }
                 if Task.isCancelled || hold == .held || !self.canDispatchScheduledPreparation(episode.id) {
                     self.markPreparationCancelled(episode.id, again: false)
                     await self.recordWorkTicketTransition(kind: .podcastPreparation, subjectID: episode.id,
@@ -384,23 +395,32 @@ extension WiltedMacModel {
                     await windowRecord.finish(.abandoned, startedAt: runStartedAt, reason: "released", finishedAt: Date())
                     return
                 }
-                let runPolicySnapshot = try self.runPolicy(
-                    resolving: admittedRunPolicy, settings: self.automationSettings)
+                let takeoverModel = admittedRunPolicy.isCloudLimitTakeover
+                    ? await self.resolveLocalTakeoverModel() : nil
+                var runPolicySnapshot = try self.runPolicy(
+                    resolving: admittedRunPolicy, settings: self.automationSettings,
+                    localTakeoverModel: takeoverModel)
                 resolvedRunPolicy = runPolicySnapshot
-                if runPolicySnapshot.unrecognizedTranscriptionModel == nil,
-                   runPolicySnapshot.transcriptionModel != .cloud {
-                    runLocation = .local
+                if runPolicySnapshot.isCloudLimitTakeover {
+                    self.showCloudLimitTakeoverStatus(for: episode, preservesReady: preservesReady)
                 }
                 try Task.checkCancellation()
-                // Registered on the line before admission, with no suspension
-                // between: the Quit sweep cancels it, or admission refuses it.
-                if runPolicySnapshot.transcriptionModel == .cloud {
-                    self.cloudPreparationEpisodes.insert(episode.id)
+                // Registered before admission with no suspension between: Quit cancels it or admission refuses it.
+                if runPolicySnapshot.transcriptionModel == .cloud { self.cloudPreparationEpisodes.insert(episode.id) }
+                let cloudReservation: WiltedCloudSpendReservation?
+                switch try await self.admitOrHandleForegroundCloudSpend(
+                    policy: runPolicySnapshot, admittedPolicy: admittedRunPolicy,
+                    admittedPolicyData: admittedPolicyData, admittedProcessingData: admittedProcessingData,
+                    processingPolicy: effectiveProcessingPolicy, episode: episode, again: again,
+                    keepsReady: keepsReady, automatic: automatic, scheduledAt: scheduledAt,
+                    cloudJobLock: &cloudJobLock, windowRecord: windowRecord) {
+                case let .proceed(finalPolicy, reservation, location):
+                    runPolicySnapshot = finalPolicy; resolvedRunPolicy = finalPolicy
+                    cloudReservation = reservation; runLocation = location
+                case .parked:
+                    Self.recordForegroundAutomaticOutcome(foregroundHistory, .waiting, reason: .waitingForRetry)
+                    return
                 }
-                // Every path that runs a Cloud job passes this one check first.
-                let cloudReservation = try await self.admitCloudSpend(
-                    policy: runPolicySnapshot, episode: episode, opening: offPeakDispatch?.opening, holdsJobLock: cloudJobLock != nil)
-                if cloudReservation != nil { runLocation = .cloud }
                 let summary: String
                 do {
                     summary = try await self.runPreparation(

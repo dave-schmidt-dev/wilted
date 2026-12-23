@@ -10,7 +10,7 @@ extension WiltedMacControlSettingsCommandTests {
         "transcription": "parakeet", "processing": "immediate", "off-peak-window": "none", "refresh": "manual",
         "download": "manual", "remove-ads": "on", "level-voices": "on", "auto-keep": "off",
         "prepare-downloaded": "off", "download-larder": "off", "kept-limit": "none",
-        "cloud-window-limit": "0.50", "cloud-30-day-limit": "5.00",
+        "cloud-30-day-limit": "5.00",
     ]
 
     private func appRows(_ rig: Rig) async throws -> [String: String] {
@@ -94,7 +94,7 @@ extension WiltedMacControlSettingsCommandTests {
             ("download", "newest-1", "manual"), ("download", "newest-3", "manual"), ("download", "all-new", "manual"),
             ("remove-ads", "off", "on"), ("level-voices", "off", "on"), ("auto-keep", "on", "off"),
             ("prepare-downloaded", "on", "off"), ("download-larder", "on", "off"), ("kept-limit", "5", "none"),
-            ("cloud-window-limit", "0.25", "0.50"), ("cloud-30-day-limit", "2", "5"),
+            ("cloud-30-day-limit", "2", "5"),
         ]
         for step in steps {
             let changed = await set(rig, step.key, step.value)
@@ -162,9 +162,10 @@ extension WiltedMacControlSettingsCommandTests {
             ("refresh", "5"), ("refresh", "0"), ("refresh", "-6"), ("refresh", "soon"), ("refresh", "6.5"),
             ("download", "some"), ("download", "newest-2"), ("remove-ads", "maybe"), ("level-voices", "default"),
             ("auto-keep", "1"), ("download-larder", "yes"), ("kept-limit", "0"), ("kept-limit", "-3"),
-            ("kept-limit", "lots"), ("kept-limit", "unlimited"), ("cloud-window-limit", "-1"),
-            ("cloud-window-limit", "1000.01"), ("cloud-window-limit", "abc"), ("cloud-window-limit", "nan"),
-            ("cloud-30-day-limit", "1.005"), ("cloud-30-day-limit", ""), ("colour", "on"), ("speed", "1"),
+            ("kept-limit", "lots"), ("kept-limit", "unlimited"), ("cloud-window-limit", "0.50"),
+            ("cloud-30-day-limit", "-1"), ("cloud-30-day-limit", "1000.01"), ("cloud-30-day-limit", "abc"),
+            ("cloud-30-day-limit", "nan"), ("cloud-30-day-limit", "1.005"), ("cloud-30-day-limit", ""),
+            ("colour", "on"), ("speed", "1"),
         ]
         for (key, value) in bad {
             let response = await set(rig, key, value, confirm: true)
@@ -176,30 +177,29 @@ extension WiltedMacControlSettingsCommandTests {
 
     func testSpendingChangesNeedConfirmAndLoweringALimitDoesNot() async throws {
         let rig = try await makeRig("ctl-app-spend")
-        for (key, current, raised) in [
-            ("cloud-window-limit", "0.50", "0.75"), ("cloud-30-day-limit", "5.00", "8"),
-        ] {
-            let refused = await set(rig, key, raised)
-            XCTAssertEqual(refused.code, .needsConfirm, key)
-            XCTAssertTrue(refused.message.contains("$\(current)"), refused.message)
-            XCTAssertTrue(refused.message.contains("$\(String(format: "%.2f", Double(raised)!))"), refused.message)
-            let unchanged = try await appRows(rig)
-            XCTAssertEqual(unchanged[key], current)
+        let key = "cloud-30-day-limit"
+        let current = "5.00"
+        let raised = "8"
+        let refused = await set(rig, key, raised)
+        XCTAssertEqual(refused.code, .needsConfirm, key)
+        XCTAssertTrue(refused.message.contains("$\(current)"), refused.message)
+        XCTAssertTrue(refused.message.contains("$\(String(format: "%.2f", Double(raised)!))"), refused.message)
+        let unchanged = try await appRows(rig)
+        XCTAssertEqual(unchanged[key], current)
 
-            let applied = await set(rig, key, raised, confirm: true)
-            XCTAssertTrue(applied.ok, applied.message)
-            let lowered = await set(rig, key, "0.10")
-            XCTAssertTrue(lowered.ok, "lowering a limit needs no confirm: \(lowered.message)")
-            let same = await set(rig, key, "0.1")
-            XCTAssertTrue(same.ok, "keeping a limit needs no confirm: \(same.message)")
-            let rows = try await appRows(rig)
-            XCTAssertEqual(rows[key], "0.10")
-        }
+        let applied = await set(rig, key, raised, confirm: true)
+        XCTAssertTrue(applied.ok, applied.message)
+        let lowered = await set(rig, key, "0.10")
+        XCTAssertTrue(lowered.ok, "lowering a limit needs no confirm: \(lowered.message)")
+        let same = await set(rig, key, "0.1")
+        XCTAssertTrue(same.ok, "keeping a limit needs no confirm: \(same.message)")
+        let rowsAfterLower = try await appRows(rig)
+        XCTAssertEqual(rowsAfterLower[key], "0.10")
+
         let other = await set(rig, "kept-limit", "3")
         XCTAssertTrue(other.ok, other.message)
         let rows = try await appRows(rig)
-        XCTAssertEqual(rows["cloud-window-limit"], "0.10", "another setting never resets a spending limit")
-        XCTAssertEqual(rows["cloud-30-day-limit"], "0.10")
+        XCTAssertEqual(rows["cloud-30-day-limit"], "0.10", "another setting never resets the spending limit")
     }
 
     func testSwitchingTranscriptionToCloudNeedsConfirmAndASetUpAccount() async throws {
@@ -259,7 +259,7 @@ extension WiltedMacControlSettingsCommandTests {
         let response = await set(rig, "remove-ads", "off")
         XCTAssertFalse(response.ok)
         XCTAssertEqual(response.code, .failed)
-        let capLimit = await set(rig, "cloud-window-limit", "0.75", confirm: true)
+        let capLimit = await set(rig, "cloud-30-day-limit", "8.00", confirm: true)
         XCTAssertEqual(capLimit.code, .failed)
         let saved = WiltedMacModel.loadAutomationSettings(from: preferences)
         XCTAssertTrue(saved.removeAds)

@@ -13,9 +13,13 @@ All notable changes to this project are documented in this file.
 
 - A read-only `scripts/setup-footprint.py` command measures how much disk space a self-contained Wilted setup needs (app, helper tools and models) so it can be checked on an 8 GB Mac.
 - `scripts/measure-load.py` samples memory, swap, memory pressure and thermal state for a process tree into a JSONL file, read-only, so the 8 GB Mac playback measurement is one command.
-- Mac Settings → Preparing can send transcription to your own Google Cloud Run job instead of this Mac. It is off until you run `scripts/cloud-transcription.py setup --project PROJECT_ID --apply`, never falls back to local speech, is capped at $0.50 per Off-peak window and $5 per 30 days, and cleans up after each job. Quit stops a Cloud job at once and the next launch cancels anything still running.
+- Mac Settings → Preparing can send transcription to your own Google Cloud Run job instead of this Mac. It is off until you run `scripts/cloud-transcription.py setup --project PROJECT_ID --apply`, is limited to $5 per 30 days unless you change that, and cleans up after each job. Quit stops a Cloud job at once and the next launch cancels anything still running.
 - Wilted checks each Off-peak window's readiness 30 minutes before it opens and alerts once if something will fail. Settings shows the last seven windows with each episode's outcome and, for Google Cloud, its cost.
 - Each completed transcript correction now keeps a private local record of every suggested change and its outcome, including held and refused suggestions, in `<library>.transcript-corrections/YYYY-MM.jsonl` beside the library so you can review them. Only the six newest months are kept and it is never synced or uploaded.
+
+### Changed
+- Off-peak windows and the after-Quit helper are now local only and never start Google Cloud transcription jobs, and the per-window Cloud spending limit is removed (the 30-day limit is the only one; saved per-window limits are ignored and existing spend rows still load and count).
+- When settled 30-day Google Cloud spending plus a job's worst case passes the limit, this Mac takes over that episode with your last local model (Parakeet if unavailable) under your local schedule, showing "Preparing on this Mac: Cloud limit reached" (waiting for Off-peak when Off-peak is chosen, across relaunches, while the next episode tries Google Cloud again). When only open reservations are in the way, the episode waits and retries on Google Cloud once one settles. Missing setup, a changed image or an unreadable spend ledger still fail closed.
 
 ### Fixed
 - Turning "Remove the show's own promotion" on or off now updates which episodes offer Prepare Again, as the ad-free and loudness switches do.

@@ -90,7 +90,7 @@ extension WiltedMacLarderView {
                             .help(startupWait)
                     } else if model.isDeferredForOffPeak(episode.id) {
                         // The button says what it does; this line says the state and where.
-                        Text(deferredPresentation.statusLine)
+                        Text(deferredPresentation(for: episode).statusLine)
                             .wiltedFont(.utility)
                             .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
                             .lineLimit(1)
@@ -211,8 +211,9 @@ extension WiltedMacLarderView {
 
     /// The live narrative status shown in place of idle metadata while work is in flight.
     func activeStatusLabel(for episode: WiltedMacEpisode) -> String {
-        if case .preparing(let stage) = episode.preparationState, stage == WiltedMacModel.preparationQueuedStage {
-            return queuedLabel
+        if case .preparing(let stage) = episode.preparationState {
+            if stage == WiltedMacModel.preparationQueuedStage { return queuedLabel }
+            if stage == WiltedMacModel.cloudLimitTakeoverStage { return stage }
         }
         let lifecycle = episode.lifecyclePresentation.primaryLabel
         if let run = model.processorRuns.first(where: { $0.itemID == episode.id && $0.outcome == .running }),
@@ -291,6 +292,15 @@ extension WiltedMacLarderView {
             location: model.automationSettings.transcriptionModel.location.settingsControlLabel)
     }
 
+    /// Deferred presentation for one episode: a Cloud-limit takeover waits for
+    /// this Mac even while Google Cloud remains selected.
+    func deferredPresentation(for episode: WiltedMacEpisode) -> WiltedMacLarderRowActionPresentation {
+        let location = model.isDeferredCloudLimitTakeover(episode.id)
+            ? WiltedTranscriptionLocation.onThisMac.settingsControlLabel
+            : model.automationSettings.transcriptionModel.location.settingsControlLabel
+        return WiltedMacLarderRowActionPresentation(kind: .deferredForOffPeak, location: location)
+    }
+
     /// Wording for a plain queued row: "Cancel" button, "Queued" status.
     var queuedPresentation: WiltedMacLarderRowActionPresentation {
         WiltedMacLarderRowActionPresentation(
@@ -328,7 +338,7 @@ extension WiltedMacLarderView {
         case .downloaded:
             if model.isDeferredForOffPeak(episode.id) {
                 let startupWait = model.startupRetryHelp(for: episode.id)
-                let presentation = deferredPresentation
+                let presentation = deferredPresentation(for: episode)
                 Button { model.prepareDeferredEpisodeNow(episode) } label: {
                     Text(presentation.buttonTitle).lineLimit(1).minimumScaleFactor(0.8)
                 }

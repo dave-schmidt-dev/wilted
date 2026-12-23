@@ -5,19 +5,18 @@ import WiltedDomain
 import WiltedProducer
 #endif
 
-/// The owner's Google Cloud spending limits, as the Settings control edits them.
+/// The owner's 30-day Google Cloud spending limit, as the Settings control edits it.
 extension WiltedMacModel {
     /// What the stepper in Settings moves by, in US dollars.
-    static let cloudWindowCapStep = 0.25
     static let cloudRollingCapStep = 1.00
     /// The same bounds `WiltedAutomationSettings.updatingCloudCaps` accepts.
     static let cloudCapRange = 0.0...1_000.0
 
-    /// Saves new Cloud spending limits. A value that is not a finite, non-negative
-    /// amount keeps the current limit. A limit left nil is unchanged. The limits
-    /// are part of the readiness digest, so a change reruns the Cloud checks.
-    func setCloudCaps(windowUSD: Double? = nil, rollingUSD: Double? = nil) {
-        updateAutomationSettings { $0.updatingCloudCaps(windowUSD: windowUSD, rollingUSD: rollingUSD) }
+    /// Saves a new 30-day Cloud spending limit. A value that is not a finite,
+    /// non-negative amount keeps the current limit. The limit is part of the
+    /// readiness digest, so a change reruns the Cloud checks.
+    func setCloudCaps(rollingUSD: Double? = nil) {
+        updateAutomationSettings { $0.updatingCloudCaps(rollingUSD: rollingUSD) }
     }
 }
 
@@ -39,13 +38,15 @@ extension WiltedMacModel {
         case cancelled
     }
 
-    /// Takes the cross-process Cloud job lock when `settings` select Google Cloud,
-    /// waiting at most `WiltedCloudJobLock.waitLimit`. A lock file that cannot be
-    /// used counts as busy: the run stays queued and no Cloud job starts.
+    /// Takes the cross-process Cloud job lock when `settings` select Google Cloud
+    /// and the snapshot is not a local Cloud-limit takeover, waiting at most
+    /// `WiltedCloudJobLock.waitLimit`. A lock file that cannot be used counts as
+    /// busy: the run stays queued and no Cloud job starts.
     func takeCloudJobLock(
-        settings: WiltedAutomationSettings, waitLimit: TimeInterval = WiltedCloudJobLock.waitLimit
+        settings: WiltedAutomationSettings, policy: PodcastPreparationPolicySnapshot? = nil,
+        waitLimit: TimeInterval = WiltedCloudJobLock.waitLimit
     ) async -> CloudJobLockOutcome {
-        guard settings.transcriptionModel.isCloud else { return .notNeeded }
+        guard settings.transcriptionModel.isCloud, policy?.isCloudLimitTakeover != true else { return .notNeeded }
         do {
             return .held(try await WiltedCloudJobLock.acquire(
                 directory: libraryURL.deletingLastPathComponent(), waitLimit: waitLimit))
@@ -65,7 +66,7 @@ extension WiltedMacModel {
         _ episode: WiltedMacEpisode, requestSequence: Int, processing: WiltedAutomationProcessingPolicy,
         snapshot: PodcastPreparationPolicySnapshot, preservesReady: Bool, windowRecord: WiltedOffPeakEpisodeRecord
     ) async -> (proceed: Bool, lock: WiltedCloudJobLock?) {
-        switch await takeCloudJobLock(settings: automationSettings) {
+        switch await takeCloudJobLock(settings: automationSettings, policy: snapshot) {
         case .notNeeded:
             return (true, nil)
         case let .held(lock):

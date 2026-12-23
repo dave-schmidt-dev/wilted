@@ -254,8 +254,8 @@ class RequestTests(CtlTestCase):
                 {"v": 1, "command": "show-set", "feed": "feed-1", "key": "ad-finding", "value": "on", "confirm": False},
             ),
             (
-                ["set", "cloud-window-limit", "2"],
-                {"v": 1, "command": "set", "key": "cloud-window-limit", "value": "2", "confirm": False},
+                ["set", "cloud-30-day-limit", "8"],
+                {"v": 1, "command": "set", "key": "cloud-30-day-limit", "value": "8", "confirm": False},
             ),
         ]:
             with self.subTest(argv=argv):

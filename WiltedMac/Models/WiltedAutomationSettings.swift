@@ -392,9 +392,8 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
     /// The listener's own words and phrases whose headlines are skipped; cleaned on every change.
     private(set) var skippedHeadlineWords: [String] = []
 
-    /// Google Cloud spending limits, in US dollars. Absent keys decode to the
-    /// defaults. Change them through `updatingCloudCaps`, which validates.
-    private(set) var cloudWindowCapUSD = WiltedCloudSpendCaps.defaultWindowUSD
+    /// Google Cloud 30-day spending limit, in US dollars. Absent keys decode to
+    /// the default. Change it through `updatingCloudCaps`, which validates.
     private(set) var cloudRollingCapUSD = WiltedCloudSpendCaps.defaultRollingUSD
 
     static let skippedHeadlineWordLimit = 30
@@ -442,7 +441,7 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
         case interruptionsEnabled, alertsEnabled, headlinesEnabled, waitLimitSeconds, headlineMinimumGapMinutes
         case reportEnabled, reportTime, typedLatitude, typedLongitude, nwsContact
         case skipSportsHeadlines, skippedHeadlineWords
-        case cloudWindowCapUSD, cloudRollingCapUSD
+        case cloudRollingCapUSD
     }
 
     init(from decoder: Decoder) throws {
@@ -517,8 +516,6 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
         skipSportsHeadlines = try container.decodeIfPresent(Bool.self, forKey: .skipSportsHeadlines) ?? true
         skippedHeadlineWords = Self.cleanedWords(
             (try? container.decodeIfPresent([String].self, forKey: .skippedHeadlineWords)) ?? [])
-        cloudWindowCapUSD = Self.validCap(
-            try? container.decodeIfPresent(Double.self, forKey: .cloudWindowCapUSD), default: WiltedCloudSpendCaps.defaultWindowUSD)
         cloudRollingCapUSD = Self.validCap(
             try? container.decodeIfPresent(Double.self, forKey: .cloudRollingCapUSD), default: WiltedCloudSpendCaps.defaultRollingUSD)
         // Settings saved before the single-pass pipeline included this no-op
@@ -559,20 +556,18 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
         try container.encode(nwsContact, forKey: .nwsContact)
         try container.encode(skipSportsHeadlines, forKey: .skipSportsHeadlines)
         try container.encode(skippedHeadlineWords, forKey: .skippedHeadlineWords)
-        try container.encode(cloudWindowCapUSD, forKey: .cloudWindowCapUSD)
         try container.encode(cloudRollingCapUSD, forKey: .cloudRollingCapUSD)
     }
 
-    /// The Cloud spending limits as the admission check reads them.
+    /// The Cloud spending limit as the admission check reads it.
     var cloudSpendCaps: WiltedCloudSpendCaps {
-        WiltedCloudSpendCaps(perWindowUSD: cloudWindowCapUSD, perThirtyDaysUSD: cloudRollingCapUSD)
+        WiltedCloudSpendCaps(perThirtyDaysUSD: cloudRollingCapUSD)
     }
 
-    /// These settings with new Cloud limits. A value that is not a finite,
-    /// non-negative amount keeps the current limit.
-    func updatingCloudCaps(windowUSD: Double? = nil, rollingUSD: Double? = nil) -> Self {
+    /// These settings with a new 30-day Cloud limit. A value that is not a
+    /// finite, non-negative amount keeps the current limit.
+    func updatingCloudCaps(rollingUSD: Double? = nil) -> Self {
         var copy = self
-        copy.cloudWindowCapUSD = Self.validCap(windowUSD, default: cloudWindowCapUSD)
         copy.cloudRollingCapUSD = Self.validCap(rollingUSD, default: cloudRollingCapUSD)
         return copy
     }
@@ -643,10 +638,10 @@ struct WiltedAutomationSettings: Equatable, Sendable, Codable {
         }
     }
 
-    /// These settings with the Reports fields and Cloud limits of `other`; used where a rebuild goes through `init`.
+    /// These settings with the Reports fields and Cloud limit of `other`; used where a rebuild goes through `init`.
     func carryingReports(of other: Self) -> Self {
         updatingReports { $0 = ReportsFields(other) }
-            .updatingCloudCaps(windowUSD: other.cloudWindowCapUSD, rollingUSD: other.cloudRollingCapUSD)
+            .updatingCloudCaps(rollingUSD: other.cloudRollingCapUSD)
     }
 
     private static func clamped(_ value: Int?, _ range: ClosedRange<Int>, default fallback: Int) -> Int {

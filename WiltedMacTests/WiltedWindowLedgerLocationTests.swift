@@ -38,10 +38,10 @@ final class WiltedWindowLedgerLocationTests: XCTestCase {
         _ = try capLedger.open(opening: capOpening, now: now, transcriptionMode: .cloud)
         try capLedger.recordEpisode(opening: capOpening, episode: .init(itemID: "local", title: "Local", startedAt: now, finishedAt: now, outcome: .prepared, location: .local), now: now)
         do {
-            _ = try await WiltedCloudSpendAdmission.admit(directory: capDirectory, episodeID: "refused", title: "Refused", windowOpening: capOpening, duration: 3_600, caps: WiltedCloudSpendCaps(perWindowUSD: 0.01, perThirtyDaysUSD: 5), admittedImageDigest: digest, currentImageDigest: digest, now: now)
-            XCTFail("the window cap must refuse the Cloud job")
+            _ = try await WiltedCloudSpendAdmission.admit(directory: capDirectory, episodeID: "refused", title: "Refused", windowOpening: capOpening, duration: 3_600, caps: WiltedCloudSpendCaps(perThirtyDaysUSD: 0.01), admittedImageDigest: digest, currentImageDigest: digest, now: now)
+            XCTFail("the 30-day cap must refuse the Cloud job")
         } catch let refusal as WiltedCloudSpendRefusal {
-            XCTAssertEqual(refusal.kind, .windowCap)
+            XCTAssertEqual(refusal.kind, .limitReached)
         } catch { XCTFail("unexpected refusal \(error)") }
         let capRecord = try XCTUnwrap(try capLedger.current(opening: capOpening))
         XCTAssertNil(capRecord.episodes.first { $0.itemID == "refused" }?.location)
@@ -54,7 +54,7 @@ final class WiltedWindowLedgerLocationTests: XCTestCase {
         let ledger = WiltedWindowLedger(directory: directory)
         XCTAssertNil(try ledger.current(opening: opening), "no window record exists before the first refusal")
         let refusals: [(WiltedCloudSpendCaps, String, String)] = [
-            (WiltedCloudSpendCaps(perWindowUSD: 0.01, perThirtyDaysUSD: 5), digest, digest),
+            (WiltedCloudSpendCaps(perThirtyDaysUSD: 0.01), digest, digest),
             (.defaults, digest, "sha256:" + String(repeating: "b", count: 64)),
         ]
         for (index, (caps, admitted, current)) in refusals.enumerated() {
@@ -72,7 +72,7 @@ final class WiltedWindowLedgerLocationTests: XCTestCase {
         let directory = wiltedTemporaryDirectory("window-ledger-reconciler-location")
         let opening = base.addingTimeInterval(-3_600), digest = "sha256:" + String(repeating: "a", count: 64)
         let spend = WiltedCloudSpendLedger(directory: directory)
-        _ = try await spend.reserve(episodeID: "ep-1", windowOpening: opening, duration: 3_600, caps: WiltedCloudSpendCaps(perWindowUSD: 5, perThirtyDaysUSD: 5), now: base)
+        _ = try await spend.reserve(episodeID: "ep-1", windowOpening: opening, duration: 3_600, caps: WiltedCloudSpendCaps(perThirtyDaysUSD: 5), now: base)
         try await spend.noteJob(episodeID: "ep-1", executionName: "wilted-transcription-abc12", now: base)
         let ledger = WiltedWindowLedger(directory: directory)
         _ = try ledger.open(opening: opening, now: opening, transcriptionMode: .cloud)

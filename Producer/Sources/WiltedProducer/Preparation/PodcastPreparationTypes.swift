@@ -445,6 +445,13 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
     /// Whether to normalize the delivered audio to podcast listening level.
     /// Kept off unless a show opts in.
     public let evenOutVoiceLoudness: Bool
+    /// True when this episode was handed over to this Mac because the 30-day
+    /// Google Cloud spending limit was reached. Kept in the ticket's saved
+    /// policy so a wait for Off-peak or a relaunch stays on this Mac even while
+    /// Google Cloud remains selected. Absent (nil) for every normal snapshot.
+    public let cloudLimitTakeover: Bool?
+
+    public var isCloudLimitTakeover: Bool { cloudLimitTakeover == true }
 
     public static let defaultValue = PodcastPreparationPolicySnapshot(
         transcriptPolicy: .bestAvailable,
@@ -462,7 +469,8 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
         cloudTranscription: PodcastCloudTranscriptionConfig?,
         removeAds: Bool,
         removeSelfPromotion: Bool = false,
-        evenOutVoiceLoudness: Bool = false
+        evenOutVoiceLoudness: Bool = false,
+        cloudLimitTakeover: Bool? = nil
     ) {
         self.transcriptPolicy = transcriptPolicy
         self.transcriptionModel = transcriptionModel
@@ -477,6 +485,7 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
         self.removeAds = removeAds
         self.removeSelfPromotion = removeSelfPromotion
         self.evenOutVoiceLoudness = evenOutVoiceLoudness
+        self.cloudLimitTakeover = cloudLimitTakeover == true ? true : nil
     }
 
     /// Admission: a new job records the pin this build serves (Cohere), the
@@ -489,7 +498,8 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
         cloudTranscription: PodcastCloudTranscriptionConfig? = nil,
         removeAds: Bool,
         removeSelfPromotion: Bool = false,
-        evenOutVoiceLoudness: Bool = false
+        evenOutVoiceLoudness: Bool = false,
+        cloudLimitTakeover: Bool? = nil
     ) {
         self.init(
             transcriptPolicy: transcriptPolicy, transcriptionModel: transcriptionModel,
@@ -499,7 +509,8 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
                 : transcriptionModel == .cloud ? cloudTranscription?.imageDigest : nil,
             cloudTranscription: cloudTranscription,
             removeAds: removeAds, removeSelfPromotion: removeSelfPromotion,
-            evenOutVoiceLoudness: evenOutVoiceLoudness)
+            evenOutVoiceLoudness: evenOutVoiceLoudness,
+            cloudLimitTakeover: cloudLimitTakeover)
     }
 
     /// This snapshot with its transcription fields taken from the setting in
@@ -515,7 +526,8 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
     public func resolvedForRun(
         transcriptionModel: PodcastTranscriptionModel,
         precision: PodcastTranscriptionPrecision,
-        cloudTranscription: PodcastCloudTranscriptionConfig?
+        cloudTranscription: PodcastCloudTranscriptionConfig?,
+        cloudLimitTakeover: Bool? = nil
     ) -> PodcastPreparationPolicySnapshot {
         guard unrecognizedTranscriptionModel == nil else { return self }
         return PodcastPreparationPolicySnapshot(
@@ -523,7 +535,8 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
             transcriptionPrecision: precision,
             cloudTranscription: transcriptionModel == .cloud ? cloudTranscription : nil,
             removeAds: removeAds, removeSelfPromotion: removeSelfPromotion,
-            evenOutVoiceLoudness: evenOutVoiceLoudness)
+            evenOutVoiceLoudness: evenOutVoiceLoudness,
+            cloudLimitTakeover: cloudLimitTakeover ?? self.cloudLimitTakeover)
     }
 
     /// The logical model identity this snapshot's worker requests must carry.
@@ -553,7 +566,7 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case transcriptPolicy, transcriptionModel, transcriptionPrecision, transcriptionModelRevision, removeAds,
-             removeSelfPromotion, evenOutVoiceLoudness, cloudTranscription
+             removeSelfPromotion, evenOutVoiceLoudness, cloudTranscription, cloudLimitTakeover
     }
 
     /// Snapshots stored before an option existed carry no key and read as the
@@ -591,6 +604,8 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
         removeAds = try container.decode(Bool.self, forKey: .removeAds)
         removeSelfPromotion = try container.decodeIfPresent(Bool.self, forKey: .removeSelfPromotion) ?? false
         evenOutVoiceLoudness = try container.decodeIfPresent(Bool.self, forKey: .evenOutVoiceLoudness) ?? false
+        let rawTakeover = try container.decodeIfPresent(Bool.self, forKey: .cloudLimitTakeover)
+        cloudLimitTakeover = rawTakeover == true ? true : nil
     }
 
     /// Optional keys are written only when non-default, so every Parakeet
@@ -615,5 +630,6 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
         }
         if removeSelfPromotion { try container.encode(true, forKey: .removeSelfPromotion) }
         if evenOutVoiceLoudness { try container.encode(true, forKey: .evenOutVoiceLoudness) }
+        if cloudLimitTakeover == true { try container.encode(true, forKey: .cloudLimitTakeover) }
     }
 }

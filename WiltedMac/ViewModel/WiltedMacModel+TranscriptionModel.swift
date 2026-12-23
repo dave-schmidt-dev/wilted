@@ -20,14 +20,25 @@ extension WiltedMacModel {
     /// The policy a run uses, resolved when its processing starts: the
     /// admitted snapshot with its transcription fields taken from `settings`
     /// (the current Transcription setting) and, for Google Cloud, the current
-    /// config. Queued work never fixes where it transcribes. A snapshot naming a
-    /// model this build does not know is returned unchanged so it still fails
-    /// before any worker call. Cloud with no valid config throws
-    /// `WiltedCloudNotSetUp` and never falls back to a local model.
+    /// config. Queued work never fixes where it transcribes, except a ticket
+    /// carrying `cloudLimitTakeover`, which stays on this Mac (using
+    /// `lastLocalTranscriptionModel`, or Parakeet if unavailable) even while
+    /// Google Cloud remains selected. A snapshot naming a model this build does
+    /// not know is returned unchanged so it still fails before any worker call.
+    /// Cloud with no valid config throws `WiltedCloudNotSetUp` and never falls
+    /// back to a local model.
     func runPolicy(
-        resolving admitted: PodcastPreparationPolicySnapshot, settings: WiltedAutomationSettings
+        resolving admitted: PodcastPreparationPolicySnapshot,
+        settings: WiltedAutomationSettings,
+        localTakeoverModel: WiltedAutomationTranscriptionModel? = nil
     ) throws -> PodcastPreparationPolicySnapshot {
         guard admitted.unrecognizedTranscriptionModel == nil else { return admitted }
+        if admitted.isCloudLimitTakeover, settings.transcriptionModel.isCloud {
+            let local = (localTakeoverModel ?? cachedLocalTakeoverModel()).podcastModel
+            return admitted.resolvedForRun(
+                transcriptionModel: local, precision: settings.transcriptionPrecision.podcastPrecision,
+                cloudTranscription: nil, cloudLimitTakeover: true)
+        }
         let model = settings.transcriptionModel.podcastModel
         var cloud: PodcastCloudTranscriptionConfig?
         if model == .cloud {

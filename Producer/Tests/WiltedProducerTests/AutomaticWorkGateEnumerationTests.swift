@@ -31,6 +31,9 @@ final class AutomaticWorkGateEnumerationTests: XCTestCase {
         "WiltedMacLarderView+Rows.swift|downloadEpisode": 1,
         "WiltedMacLarderView+Rows.swift|prepareEpisode": 2,
         "WiltedMacLarderView+Rows.swift|prepareDeferredEpisodeNow": 1,
+        // `wilted-ctl download` and `wilted-ctl prepare`: the owner's command, naming one episode.
+        "WiltedMacControlCommands+Episodes.swift|downloadEpisode": 1,
+        "WiltedMacControlCommands+Episodes.swift|prepareEpisode": 1,
         // The Queued override itself; the bulk pass skips a flagged row before it.
         "WiltedMacModel+Downloads.swift|prepareEpisode": 1,
         "WiltedMacModel+LarderBulkWork.swift|prepareDeferredEpisodeNow": 1,
@@ -92,7 +95,9 @@ final class AutomaticWorkGateEnumerationTests: XCTestCase {
         XCTAssertGreaterThan(sources.count, 100, "the scan must really read the Mac sources")
         var unmarked: [String: Int] = [:]
         for call in calls(in: sources) {
-            let marked = call.args.contains("automatic: true") || call.args.contains("automatic: automatic")
+            // A run that waited for the Cloud limit keeps the marker it was first started with.
+            let marked = ["automatic: true", "automatic: automatic", "automatic: waiter.automatic"]
+                .contains { call.args.contains($0) }
             if !marked { unmarked["\(call.file)|\(call.name)", default: 0] += 1 }
         }
         XCTAssertEqual(

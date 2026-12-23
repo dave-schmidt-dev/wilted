@@ -19,7 +19,7 @@ final class WiltedCloudJobLockTests: XCTestCase {
         let directory = wiltedTemporaryDirectory("cloud-job-lock-file")
         let lock = try await WiltedCloudJobLock.acquire(directory: directory)
         defer { lock.release() }
-        _ = try await WiltedCloudSpendLedger(directory: directory).totals(windowOpening: nil)
+        _ = try await WiltedCloudSpendLedger(directory: directory).totals()
 
         XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent("cloud-job.lock").path))
         XCTAssertTrue(FileManager.default.fileExists(

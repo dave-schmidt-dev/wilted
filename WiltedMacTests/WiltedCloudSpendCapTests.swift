@@ -58,102 +58,106 @@ final class WiltedCloudSpendCapTests: XCTestCase {
         XCTAssertEqual(WiltedCloudPricing.worstCaseUSD(duration: nil), 5_100 * rate, accuracy: 1e-12)
     }
 
-    func testCapsDefaultToFiftyCentsAndFiveDollarsInSettings() throws {
+    func testCapsDefaultToFiveDollarsInSettingsAndIgnoreSavedWindowLimit() throws {
         let defaults = WiltedAutomationSettings.defaults
-        XCTAssertEqual(defaults.cloudSpendCaps, WiltedCloudSpendCaps(perWindowUSD: 0.50, perThirtyDaysUSD: 5.00))
+        XCTAssertEqual(defaults.cloudSpendCaps, WiltedCloudSpendCaps(perThirtyDaysUSD: 5.00))
 
-        let changed = defaults.updatingCloudCaps(windowUSD: 0.25, rollingUSD: 2)
-        XCTAssertEqual(changed.cloudSpendCaps, WiltedCloudSpendCaps(perWindowUSD: 0.25, perThirtyDaysUSD: 2))
-        let round = try JSONDecoder().decode(WiltedAutomationSettings.self, from: JSONEncoder().encode(changed))
+        let changed = defaults.updatingCloudCaps(rollingUSD: 2)
+        XCTAssertEqual(changed.cloudSpendCaps, WiltedCloudSpendCaps(perThirtyDaysUSD: 2))
+        let encoded = try JSONEncoder().encode(changed)
+        let encodedObject = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertNil(encodedObject["cloudWindowCapUSD"], "per-window limit is no longer written")
+        let round = try JSONDecoder().decode(WiltedAutomationSettings.self, from: encoded)
         XCTAssertEqual(round.cloudSpendCaps, changed.cloudSpendCaps)
 
-        let invalid = changed.updatingCloudCaps(windowUSD: -1, rollingUSD: .nan)
+        let invalid = changed.updatingCloudCaps(rollingUSD: .nan)
         XCTAssertEqual(invalid.cloudSpendCaps, changed.cloudSpendCaps, "a bad value keeps the current limit")
 
-        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(defaults)) as? [String: Any])
-        object["cloudWindowCapUSD"] = nil
-        object["cloudRollingCapUSD"] = nil
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(defaults)) as? [String: Any])
+        legacy["cloudWindowCapUSD"] = 0.01
+        legacy["cloudRollingCapUSD"] = 3.50
+        let fromOlderBuild = try JSONDecoder().decode(
+            WiltedAutomationSettings.self, from: JSONSerialization.data(withJSONObject: legacy))
+        XCTAssertEqual(fromOlderBuild.cloudSpendCaps, WiltedCloudSpendCaps(perThirtyDaysUSD: 3.50),
+                       "saved per-window limit is ignored while 30-day limit loads")
+
+        legacy["cloudWindowCapUSD"] = nil
+        legacy["cloudRollingCapUSD"] = nil
         let older = try JSONDecoder().decode(
-            WiltedAutomationSettings.self, from: JSONSerialization.data(withJSONObject: object))
+            WiltedAutomationSettings.self, from: JSONSerialization.data(withJSONObject: legacy))
         XCTAssertEqual(older.cloudSpendCaps, .defaults, "settings saved before the limits existed")
     }
 
     // MARK: Caps
 
-    func testOffPeakJobIsRefusedOnceSpendPlusWorstCasePassesFiftyCentsAndTheWindowRecordSaysWhy() async throws {
-        let directory = wiltedTemporaryDirectory("cloud-cap-window")
-        let now = Date()
-        let opening = now.addingTimeInterval(-600)
-
-        _ = try await admit(directory, episode: "one", opening: opening, now: now)
-        _ = try await admit(directory, episode: "two", opening: opening, now: now)
-        let refused = await refusal { try await admit(directory, episode: "three", opening: opening, now: now) }
-
-        let reason = try XCTUnwrap(refused)
-        XCTAssertEqual(reason.kind, .windowCap)
-        XCTAssertTrue(reason.reason.contains("$0.50"), reason.reason)
-        XCTAssertTrue(reason.reason.contains("$0.45"), "the amount already spent or reserved: \(reason.reason)")
-        XCTAssertTrue(reason.reason.contains("$0.22"), "what this job could cost: \(reason.reason)")
-        XCTAssertLessThanOrEqual(reason.reason.count, WiltedWindowLedger.maximumFailureReasonCharacters)
-
-        let entries = try await WiltedCloudSpendLedger(directory: directory).entries(now: now)
-        XCTAssertEqual(Set(entries.map(\.episodeID)), ["one", "two"], "a refusal reserves nothing")
-
-        let record = try XCTUnwrap(try WiltedWindowLedger(directory: directory).current(opening: opening))
-        XCTAssertEqual(record.transcriptionMode, .cloud)
-        let episode = try XCTUnwrap(record.episodes.first { $0.itemID == "three" })
-        XCTAssertEqual(episode.outcome, .failed)
-        XCTAssertEqual(episode.failureReason, reason.reason, "the window record says which cap and the amounts")
-    }
-
-    func testManualPathIsRefusedByTheSameCheckOnTheThirtyDayLimit() async throws {
-        let directory = wiltedTemporaryDirectory("cloud-cap-manual")
-        let now = Date()
-        let caps = WiltedCloudSpendCaps(perWindowUSD: 0.50, perThirtyDaysUSD: 0.60)
-
-        _ = try await admit(directory, episode: "one", opening: nil, caps: caps, now: now)
-        _ = try await admit(directory, episode: "two", opening: nil, caps: caps, now: now)
-        let refused = await refusal { try await admit(directory, episode: "three", opening: nil, caps: caps, now: now) }
-
-        XCTAssertEqual(refused?.kind, .rollingCap)
-        XCTAssertTrue(try WiltedWindowLedger(directory: directory).load().isEmpty, "a manual job has no window record")
-    }
-
-    func testRunOutsideAWindowIsBoundedOnlyByTheThirtyDayLimit() async throws {
-        let directory = wiltedTemporaryDirectory("cloud-cap-outside-window")
-        let now = Date()
+    func testSettledSpendPassesLimitReturnsLimitReachedWhileOpenReservationsReturnLimitBusy() async throws {
+        let directory = wiltedTemporaryDirectory("cloud-cap-split")
         let ledger = WiltedCloudSpendLedger(directory: directory)
-        // $0.60 spent in the last 24 hours by jobs that ran outside any window.
-        let spent = try await ledger.reserve(
-            episodeID: "earlier", windowOpening: nil, duration: nil, caps: .defaults, now: now.addingTimeInterval(-3_600))
-        try await ledger.settle(id: spent.id, seconds: 0.60 / rate, executionName: "earlier-exec", now: now)
-        let totals = try await ledger.totals(windowOpening: nil, now: now)
-        XCTAssertEqual(totals.window, 0.60, accuracy: 1e-9, "the 24-hour total is above the $0.50 window limit")
-        XCTAssertLessThan(totals.rolling + WiltedCloudPricing.worstCaseUSD(duration: nil), WiltedCloudSpendCaps.defaultRollingUSD)
+        let now = Date()
+        let caps = WiltedCloudSpendCaps(perThirtyDaysUSD: 0.30)
 
-        let reservation = try await admit(directory, episode: "now", opening: nil, now: now)
-        XCTAssertEqual(reservation.episodeID, "now", "only the 30-day limit applies without a window")
+        // An open reservation alone leaves settled spend at $0 (< $0.30 - $0.2244),
+        // so the second job gets limitBusy (only open reservations in the way).
+        let open = try await admit(directory, episode: "one", opening: nil, caps: caps, now: now)
+        let busy = await refusal { try await admit(directory, episode: "two", opening: nil, caps: caps, now: now) }
+        XCTAssertEqual(busy?.kind, .limitBusy)
+        XCTAssertTrue(busy?.reason.contains("30 days") == true, busy?.reason ?? "")
+        XCTAssertLessThanOrEqual(busy?.reason.count ?? 0, WiltedWindowLedger.maximumFailureReasonCharacters)
 
-        // The same spend in a real window still hits the window limit.
-        let opening = now.addingTimeInterval(-600)
-        for index in 0..<2 { _ = try await admit(directory, episode: "w\(index)", opening: opening, now: now) }
-        let refused = await refusal { try await admit(directory, episode: "w2", opening: opening, now: now) }
-        XCTAssertEqual(refused?.kind, .windowCap)
+        let entriesAfterBusy = try await ledger.entries(now: now)
+        XCTAssertEqual(entriesAfterBusy.map(\.episodeID), ["one"], "a refusal reserves nothing")
+
+        // Settling for $0.10 puts settled + worstCase ($0.10 + $0.2244 = $0.3244)
+        // over $0.30, so waiting cannot help and admission returns limitReached.
+        try await ledger.settle(id: open.id, seconds: 0.10 / rate, executionName: "exec-1", now: now)
+        let reached = await refusal { try await admit(directory, episode: "two", opening: nil, caps: caps, now: now) }
+        XCTAssertEqual(reached?.kind, .limitReached)
+        XCTAssertTrue(reached?.reason.contains("$0.30") == true, reached?.reason ?? "")
+        XCTAssertTrue(reached?.reason.contains("$0.10") == true, reached?.reason ?? "")
+        XCTAssertTrue(reached?.reason.contains("$0.22") == true, reached?.reason ?? "")
     }
 
-    func testAnotherWindowHasItsOwnWindowTotalButSharesTheThirtyDayTotal() async throws {
-        let directory = wiltedTemporaryDirectory("cloud-cap-two-windows")
+    func testLegacyLedgerRowsWithAWindowOpeningLoadAndCountWithNoWindowCapApplied() async throws {
+        let directory = wiltedTemporaryDirectory("cloud-cap-legacy-window")
         let now = Date()
-        let first = now.addingTimeInterval(-7_200)
-        let second = now.addingTimeInterval(-600)
-        let caps = WiltedCloudSpendCaps(perWindowUSD: 0.50, perThirtyDaysUSD: 0.60)
+        let opening = now.addingTimeInterval(-600)
+        // Write a legacy JSONL row carrying a non-nil windowOpening and $0.60 settled
+        // (above the removed $0.50 per-window cap, well below the $5.00 30-day cap).
+        let legacyRow: [String: Any] = [
+            "id": "legacy-1",
+            "episodeID": "ep-legacy",
+            "windowOpening": opening.timeIntervalSince1970,
+            "reservedAt": now.addingTimeInterval(-300).timeIntervalSince1970,
+            "worstCaseUSD": 0.2244,
+            "settledUSD": 0.60,
+            "seconds": 0.60 / rate,
+            "executionName": "exec-legacy",
+            "settledAt": now.addingTimeInterval(-200).timeIntervalSince1970,
+        ]
+        let line = try JSONSerialization.data(withJSONObject: legacyRow, options: [.sortedKeys]) + Data([0x0A])
+        let path = directory.appendingPathComponent(WiltedCloudSpendLedger.fileName)
+        try line.write(to: path)
+        _ = Darwin.chmod(path.path, 0o600)
 
-        _ = try await admit(directory, episode: "a1", opening: first, caps: caps, now: now)
-        _ = try await admit(directory, episode: "a2", opening: first, caps: caps, now: now)
-        // The second window is empty, but 0.4488 + 0.2244 would pass the 30-day limit.
-        let refused = await refusal { try await admit(directory, episode: "b1", opening: second, caps: caps, now: now) }
-        XCTAssertEqual(refused?.kind, .rollingCap)
-        XCTAssertTrue(refused?.reason.contains("30 days") == true)
+        let ledger = WiltedCloudSpendLedger(directory: directory)
+        let loaded = try await ledger.entries(now: now)
+        XCTAssertEqual(loaded.count, 1)
+        XCTAssertNotNil(loaded.first?.windowOpening, "windowOpening from prior builds still loads")
+        let totals = try await ledger.totals(now: now)
+        XCTAssertEqual(totals.settled, 0.60, accuracy: 1e-9)
+        XCTAssertEqual(totals.reserved, 0, accuracy: 1e-9)
+        XCTAssertEqual(totals.rolling, 0.60, accuracy: 1e-9)
+
+        // No window limit is applied even when opening matches and spend > $0.50.
+        let admitted = try await admit(directory, episode: "ep-next", opening: opening, now: now)
+        XCTAssertEqual(admitted.episodeID, "ep-next")
+
+        // The legacy row still counts toward the 30-day cap.
+        let refused = await refusal {
+            try await admit(directory, episode: "ep-over", opening: opening,
+                            caps: WiltedCloudSpendCaps(perThirtyDaysUSD: 0.70), now: now)
+        }
+        XCTAssertEqual(refused?.kind, .limitReached)
     }
 
     func testUnsettledReservationOlderThanTheWindowStillCountsAtWorstCaseAndOldEntriesArePruned() async throws {
@@ -161,21 +165,23 @@ final class WiltedCloudSpendCapTests: XCTestCase {
         let ledger = WiltedCloudSpendLedger(directory: directory)
         let now = Date()
         let day: TimeInterval = 86_400
-        let caps = WiltedCloudSpendCaps(perWindowUSD: 0.50, perThirtyDaysUSD: 0.30)
+        let caps = WiltedCloudSpendCaps(perThirtyDaysUSD: 0.30)
 
         let thirtyFive = try await ledger.reserve(
             episodeID: "old", windowOpening: now.addingTimeInterval(-35 * day), duration: nil,
             caps: .defaults, now: now.addingTimeInterval(-35 * day))
-        let refused = await refusal { try await admit(directory, episode: "new", opening: now, caps: caps, now: now) }
-        XCTAssertEqual(refused?.kind, .rollingCap, "an unsettled reservation counts at worst case, however old")
-        let unsettled = try await ledger.totals(windowOpening: nil, now: now)
+        let refused = await refusal { try await admit(directory, episode: "new", opening: nil, caps: caps, now: now) }
+        XCTAssertEqual(refused?.kind, .limitBusy, "an unsettled reservation counts at worst case, however old")
+        let unsettled = try await ledger.totals(now: now)
         XCTAssertEqual(unsettled.rolling, thirtyFive.worstCaseUSD, accuracy: 1e-12)
+        XCTAssertEqual(unsettled.reserved, thirtyFive.worstCaseUSD, accuracy: 1e-12)
+        XCTAssertEqual(unsettled.settled, 0, accuracy: 1e-12)
 
         // Settled, the same spend leaves the rolling 30 days once it is older than that.
         try await ledger.settle(id: thirtyFive.id, seconds: 100, executionName: "old-exec", now: now)
-        let settled = try await ledger.totals(windowOpening: nil, now: now)
+        let settled = try await ledger.totals(now: now)
         XCTAssertEqual(settled.rolling, 0, accuracy: 1e-12)
-        _ = try await admit(directory, episode: "new", opening: now, caps: caps, now: now)
+        _ = try await admit(directory, episode: "new", opening: nil, caps: caps, now: now)
 
         // Past 40 days an unsettled entry is pruned and stops counting.
         let ancient = try await ledger.reserve(
@@ -192,10 +198,10 @@ final class WiltedCloudSpendCapTests: XCTestCase {
         let directory = wiltedTemporaryDirectory("cloud-cap-settle")
         let ledger = WiltedCloudSpendLedger(directory: directory)
         let now = Date()
-        let opening = now.addingTimeInterval(-300)
-        let reservation = try await admit(directory, episode: "e1", opening: opening, now: now)
-        let reserved = try await ledger.totals(windowOpening: opening, now: now)
-        XCTAssertEqual(reserved.window, reservation.worstCaseUSD, accuracy: 1e-12)
+        let reservation = try await admit(directory, episode: "e1", opening: nil, now: now)
+        let reserved = try await ledger.totals(now: now)
+        XCTAssertEqual(reserved.reserved, reservation.worstCaseUSD, accuracy: 1e-12)
+        XCTAssertEqual(reserved.settled, 0, accuracy: 1e-12)
 
         let detail = #"{"estimatedUSD":0.0044,"executionName":"wilted-transcribe-x7k2p","imageDigest":"\#(digest)","requestID":"r1","seconds":100.0}"#
         let report = await WiltedCloudSpendAdmission.conclude(
@@ -207,8 +213,9 @@ final class WiltedCloudSpendCapTests: XCTestCase {
         let entry = try XCTUnwrap(entries.first)
         XCTAssertEqual(try XCTUnwrap(entry.settledUSD), 100 * rate, accuracy: 1e-12)
         XCTAssertEqual(entry.executionName, "wilted-transcribe-x7k2p")
-        let settled = try await ledger.totals(windowOpening: opening, now: now)
-        XCTAssertEqual(settled.window, 100 * rate, accuracy: 1e-12)
+        let settled = try await ledger.totals(now: now)
+        XCTAssertEqual(settled.settled, 100 * rate, accuracy: 1e-12)
+        XCTAssertEqual(settled.reserved, 0, accuracy: 1e-12)
 
         // Settling again changes nothing.
         try await ledger.settle(id: reservation.id, seconds: 9_999, executionName: "other", now: now)
@@ -220,7 +227,7 @@ final class WiltedCloudSpendCapTests: XCTestCase {
         let directory = wiltedTemporaryDirectory("cloud-cap-release")
         let ledger = WiltedCloudSpendLedger(directory: directory)
         let now = Date()
-        let roomy = WiltedCloudSpendCaps(perWindowUSD: 5, perThirtyDaysUSD: 5)
+        let roomy = WiltedCloudSpendCaps(perThirtyDaysUSD: 5)
         let none = try await admit(directory, episode: "never-ran", opening: nil, caps: roomy, now: now)
         let started = try await admit(directory, episode: "started", opening: nil, caps: roomy, now: now)
         let unreadable = try await admit(directory, episode: "unreadable-journal", opening: nil, caps: roomy, now: now)

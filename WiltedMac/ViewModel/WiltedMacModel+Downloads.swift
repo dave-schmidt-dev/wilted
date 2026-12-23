@@ -601,6 +601,7 @@ extension WiltedMacModel {
         }
         let eligible = deferredAutomaticPreparations.filter { deferred in
             !deferred.processingPolicy.isOffPeak && !deferred.speechWait
+            && !isWaitingForCloudLimitSettlement(deferred.episodeID)
             && !hasDeferredPreparationWithdrawal(deferred.episodeID, sequence: deferred.requestSequence)
             && (deferred.notBefore.map { date >= $0 } ?? true) && WiltedAutomationCoordinator.preparationPlan(
                 processingPolicy: deferred.processingPolicy, at: date
