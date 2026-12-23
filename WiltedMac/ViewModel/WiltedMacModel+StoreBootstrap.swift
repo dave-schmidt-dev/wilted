@@ -265,6 +265,9 @@ extension WiltedMacModel {
                 in: configuredStore, excluding: forcedRedownloadIDs,
                 resetting: invalidatedIDs.subtracting(forcedRedownloadIDs)
             )
+#if canImport(WiltedProducer)
+            await beginCloudPreparationLifecycle()
+#endif
             startupState = .ready
             startCloudReconciliation()
             startDailyScheduleClock()

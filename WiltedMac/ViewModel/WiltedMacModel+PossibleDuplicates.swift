@@ -85,6 +85,25 @@ extension WiltedMacModel {
               let rawFeedID = episode.feedID, let feedID = try? ItemID(rawValue: rawFeedID) else { return true }
         do {
             if podcastQueueIDs.contains(episodeID) {
+                // A cleared Keep follows the same Cloud route rule as any Keep.
+                if episode.downloadState != .completed {
+                    switch await cloudKeepRoute(for: episodeID, store: store) {
+                    case .cloud(let decision):
+                        if let itemID = try? ItemID(rawValue: episodeID) {
+                            let ticket = try? await store.armPreparationTicket(
+                                episodeID: itemID, policySnapshot: decision.policyData,
+                                at: Timestamp(cloudPrepareNowOverride?() ?? Date()))
+                            if startCloudPreparation(from: ticket, statedSeconds: decision.statedSeconds) {
+                                return true
+                            }
+                        }
+                    case .cloudMarkFailed:
+                        markCloudKeepFailure(for: episodeID)
+                        return true
+                    case .local:
+                        break
+                    }
+                }
                 // Kept by the owner while flagged: the download that Keep asked for was held back.
                 let claims = Set(try await store.unfinishedPodcastDownloads().map(\.episodeID.rawValue)
                     + (try await store.resumablePodcastDownloads()).map(\.episodeID.rawValue))

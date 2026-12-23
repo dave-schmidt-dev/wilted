@@ -52,6 +52,12 @@ extension WiltedMacModel {
             abandonAutomaticPreparation(for: episode.id)
             return
         }
+        if !automatic, preparesWithoutLocalAudio(episode) {
+            trackCloudPreparationOperation { [weak self] in
+                await self?.prepareKeptUndownloadedEpisode(episode)
+            }
+            return
+        }
         if prepareEpisode(
             episode, policySnapshot: preparationPolicySnapshot(for: episode), automatic: automatic
         ) { removeDeferredAutomaticPreparation(episode.id, leaveQueue: false, preservePreference: true) }
@@ -150,6 +156,8 @@ extension WiltedMacModel {
         // run resolves the transcription fields from the current setting when
         // it starts (`runPolicy(resolving:settings:)`).
         let queuedAt = Date()
+        // This run owns the row now; an old Google failure must not cover it after a reload.
+        clearCloudPrepareRowState(for: episode.id)
         let admittedPolicyData: Data?
         if automaticOffPeak, let offPeakDispatch {
             admittedPolicyData = offPeakDispatch.policySnapshotData

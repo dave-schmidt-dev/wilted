@@ -40,6 +40,9 @@ final class AutomaticWorkGateEnumerationTests: XCTestCase {
         // Retry from the activity list.
         "WiltedMacModel+PreparationDispatch.swift|prepareEpisode": 1,
         "WiltedMacModel+PrepareAgain.swift|prepareEpisode": 1,
+        // The owner's Prepare on a kept episode with no local audio; `prepareEpisode` only comes
+        // here when the call is not automatic.
+        "WiltedMacModel+CloudKeepActions.swift|downloadEpisode": 1,
         // Retry and Download again from a row.
         "WiltedMacModel+Subscriptions.swift|downloadEpisode": 2,
         // Callers of the plural start. Each one's claim came from a store call that checks the flag

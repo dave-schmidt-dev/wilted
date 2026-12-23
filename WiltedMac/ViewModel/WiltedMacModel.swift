@@ -480,10 +480,8 @@ final class WiltedMacModel {
     /// Tests inject labelling services (stub sender); nil means the app's own, which are absent under test.
     let podcastLabellingServicesFactory: (@Sendable () -> PodcastLabellingServices)?
     var podcastPreparationTasks: [String: Task<Void, Never>] = [:]
-    /// Episodes whose preparation uses Google Cloud: Quit cancels them at once rather than waiting.
-    @ObservationIgnored var cloudPreparationEpisodes: Set<String> = []
-    /// Cloud spend-note writes Quit waits for.
-    @ObservationIgnored let cloudNoteWrites = WiltedCloudNoteWrites()
+    /// Cloud preparation state; its accessors are in `WiltedCloudKeepState.swift`.
+    @ObservationIgnored let cloudKeep = WiltedCloudKeepState()
     /// The journal is written by the preparation actor, so it can be a few
     /// hops behind the action that admitted a run. Keep the active run the
     /// model just accepted visible until the journal catches up.

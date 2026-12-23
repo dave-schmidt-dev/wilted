@@ -421,6 +421,8 @@ extension WiltedMacModel {
         Task { await dailyScheduleDidBecomeReady() }
         startAutomationTicker()
         startArrivalFlagRetryTicker()
+        // The drain stopped watching Google runs; they went on regardless.
+        trackCloudPreparationOperation { [weak self] in await self?.beginCloudPreparationLifecycle() }
         if admission.librarySyncWasRunning { startLibrarySyncIfEnabled() }
     }
 

@@ -37,6 +37,8 @@ extension WiltedMacModel {
     /// capped, so a Cloud run can never hold Quit; whatever is still running
     /// is cancelled by the next launch's reconciliation.
     func cancelCloudPreparationsForTermination() async {
+        // Quit stops local watching, never a Google run.
+        await stopCloudPreparationLifecycle()
         // Prepare jobs run in their own detached `cloud-start` process and are
         // tracked outside this kill list, so Quit leaves them alone.
         let tasks = cloudPreparationEpisodes.compactMap { podcastPreparationTasks[$0] }

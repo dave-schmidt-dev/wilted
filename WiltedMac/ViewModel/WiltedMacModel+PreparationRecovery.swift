@@ -48,9 +48,21 @@ extension WiltedMacModel {
         let encoder = JSONEncoder()
         let withdrawals = Self.deferredPreparationWithdrawals(from: preferences)
         preparationRequestSequence = max(preparationRequestSequence, withdrawals.values.joined().max() ?? 0)
+        let storedTickets: [WorkTicket]
+        do { storedTickets = try await store.workTickets() } catch {
+            // Unreadable tickets may hold Google requests: import nothing over them.
+            return WorkTicketReconciliation(
+                importedDeferralCount: 0, adoptedDownloadCount: 0, closedRunCount: 0, prunedCount: 0,
+                errors: [LocalLibraryStore.WorkTicketReconciliationError(
+                    step: .importingDeferrals, subjectID: "work-ticket-recovery", message: LogSafeError.describe(error)
+                )])
+        }
+        let markedSubjects = Set(storedTickets.filter {
+            $0.kind == .podcastPreparation && !$0.state.isTerminal && $0.hasCloudPreparationMark
+        }.map(\.subjectID))
         let allDeferrals = Self.loadDeferredAutomaticPreparations(from: preferences)
         let savedDeferrals = allDeferrals.filter {
-            !invalidatedIDs.contains($0.episodeID)
+            !invalidatedIDs.contains($0.episodeID) && !markedSubjects.contains($0.episodeID)
                 && !hasDeferredPreparationWithdrawal($0.episodeID, sequence: $0.requestSequence)
         }
         // Remove withdrawn or invalidated snapshots before acknowledging
@@ -82,7 +94,7 @@ extension WiltedMacModel {
         // but a store-less model never reaches `addArticle`'s admission point
         // at all (it returns at the coordinator guard), so no article subject
         // can appear in this dictionary in practice.
-        let alreadyImported = invalidatedIDs.union(savedDeferrals.map(\.episodeID))
+        let alreadyImported = invalidatedIDs.union(savedDeferrals.map(\.episodeID)).union(markedSubjects)
         for subjectID in preparationRequestSequences.keys where !alreadyImported.contains(subjectID) {
             let sequence = preparationRequestSequences[subjectID]
             guard !hasDeferredPreparationWithdrawal(subjectID, sequence: sequence) else { continue }
@@ -126,6 +138,7 @@ extension WiltedMacModel {
             preparationRequestSequences = tickets
                 .filter { ($0.kind == .podcastPreparation || $0.kind == .articlePreparation)
                     && ($0.state == .pending || $0.state == .deferred)
+                    && !($0.kind == .podcastPreparation && $0.hasCloudPreparationMark)
                     && ($0.kind != .podcastPreparation
                         || !isWithdrawnDeferredPreparation($0.subjectID, sequence: $0.requestSequence)) }
                 .reduce(into: [String: Int]()) { result, ticket in result[ticket.subjectID] = ticket.requestSequence }
@@ -156,7 +169,7 @@ extension WiltedMacModel {
         do {
             let savedTickets = try await recoveringStore.workTickets().filter { $0.kind == .podcastPreparation }
             let tickets = savedTickets.filter {
-                $0.state == .pending || $0.state == .deferred
+                ($0.state == .pending || $0.state == .deferred) && !$0.hasCloudPreparationMark
             }.sorted {
                 if $0.requestSequence != $1.requestSequence { return $0.requestSequence < $1.requestSequence }
                 if $0.requestedAt != $1.requestedAt { return $0.requestedAt.date < $1.requestedAt.date }
@@ -304,6 +317,7 @@ extension WiltedMacModel {
         _ id: String, in recoveringStore: LocalLibraryStore, ticket: WorkTicket?, at date: Date
     ) async throws {
         if let ticket {
+            if ticket.hasCloudPreparationMark { return }
             if ticket.state.isTerminal {
                 let marker = try await recoveringStore.preparationJournal(
                     for: LocalLibraryStore.resetPreparationRequestPrefix + id
@@ -347,6 +361,7 @@ extension WiltedMacModel {
     ) {
         guard !isWithdrawnDeferredPreparation(episode.id, sequence: ticket.requestSequence) else { return }
         adoptAdmittedPreparation(sequence: ticket.requestSequence, for: episode.id)
+        clearCloudPrepareRowState(for: episode.id)
         deferredAutomaticPreparations.removeAll { $0.episodeID == episode.id }
         let existingAdmission = Self.loadDeferredAutomaticPreparations(from: preferences).first {
             $0.episodeID == episode.id && $0.requestSequence == ticket.requestSequence
@@ -386,7 +401,8 @@ extension WiltedMacModel {
     func scheduleNonOffPeakPreparationRetry(
         subjectID: String, requestSequence: Int, notBefore: Date
     ) {
-        guard !isClosingTemporaryState, let store else { return }
+        guard !isClosingTemporaryState, let store,
+              !hasActiveCloudPreparation(subjectID) else { return }
         preparationRetryTimers[subjectID]?.cancel()
         preparationRetryTimers[subjectID] = Task { [weak self, weak store] in
             let delay = max(0, notBefore.timeIntervalSinceNow)
@@ -407,6 +423,7 @@ extension WiltedMacModel {
         guard !isClosingTemporaryState, let store,
               let ticket = try? await store.workTicket(kind: .podcastPreparation, subjectID: subjectID),
               ticket.requestSequence == requestSequence, ticket.state == .deferred,
+              !ticket.hasCloudPreparationMark,
               !ticket.isSpeechServiceWaiting, let deadline = ticket.nextEligibleAt?.date else { return }
         if let data = ticket.processingPolicy,
            let policy = try? JSONDecoder().decode(WiltedAutomationProcessingPolicy.self, from: data),
@@ -432,6 +449,7 @@ extension WiltedMacModel {
         guard now >= notBefore,
               let ticket = try? await store.workTicket(kind: .podcastPreparation, subjectID: subjectID),
               ticket.requestSequence == requestSequence, ticket.state == .deferred,
+              !ticket.hasCloudPreparationMark,
               !ticket.isSpeechServiceWaiting,
               let recordedDeadline = ticket.nextEligibleAt?.date,
               abs(recordedDeadline.timeIntervalSince(notBefore)) < 0.001,

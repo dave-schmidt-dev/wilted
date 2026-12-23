@@ -272,9 +272,11 @@ extension WiltedMacModel {
         let knownBefore = Set(episodes.map(\.id))
         // A clicked download is Queued before its durable record exists.
         let preparing = Self.applyingRunningPreparations(to: loaded, from: episodes, running: running)
-        episodes = Self.applyingInFlightDownloads(
-            to: preparing, from: episodes, inFlight: Set(podcastDownloadTasks.keys)
-        )
+        episodes = Self.applyingCloudPreparationStates(
+            to: Self.applyingInFlightDownloads(
+                to: preparing, from: episodes, inFlight: Set(podcastDownloadTasks.keys)),
+            states: cloudPreparationRowStates)
+        scheduleCloudPreparationRowRefreshAfterLoad()
         var candidates = Self.episodeIDsNewlyPrepared(in: episodes, preparedBefore: preparedBefore,
                                                       knownBefore: knownBefore)
         // An admission whose durable write raised is retried on the next

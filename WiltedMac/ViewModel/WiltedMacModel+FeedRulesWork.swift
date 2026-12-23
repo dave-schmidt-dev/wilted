@@ -15,7 +15,11 @@ extension WiltedMacModel {
     /// that has not started. A transfer already running, or finished, stays.
     func withdrawUnstartedKeepWork(for id: ItemID, store: LocalLibraryStore) async {
         let raw = id.rawValue
-        if await holdsPreparationRequest(for: id, store: store) { withdrawPreparationRequest(for: raw) }
+        if await discardCloudPreparationIfMarked(for: raw, store: store) {
+            // A Google run this Keep started is discarded by request ID.
+        } else if await holdsPreparationRequest(for: id, store: store) {
+            withdrawPreparationRequest(for: raw)
+        }
         guard await isWaiting(.podcastDownload, id, store) else { return }
         podcastDownloadTasks[raw]?.cancel()
         await recordWorkTicketTransition(kind: .podcastDownload, subjectID: raw, state: .cancelled)

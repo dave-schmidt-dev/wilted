@@ -51,6 +51,8 @@ extension WiltedMacModel {
 
         var result: [WiltedBackgroundPreparationCandidate] = []
         for original in savedTickets {
+            // A Google request belongs to the app that tracks it, never to a local run.
+            if original.hasCloudPreparationMark { continue }
             guard session?.shouldYield != true,
                   original.state == .pending || original.state == .deferred,
                   original.requestedAt.date <= opening,

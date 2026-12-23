@@ -17,6 +17,12 @@ extension WiltedMacModel {
     /// readiness digest, so a change reruns the Cloud checks.
     func setCloudCaps(rollingUSD: Double? = nil) {
         updateAutomationSettings { $0.updatingCloudCaps(rollingUSD: rollingUSD) }
+#if canImport(WiltedProducer)
+        let caps = automationSettings.cloudSpendCaps
+        if let tracker = cloudPrepareTrackerStorage {
+            Task { await tracker.updateCaps(caps) }
+        }
+#endif
     }
 }
 

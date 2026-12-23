@@ -7,6 +7,12 @@ import XCTest
 final class WiltedMacTestBundleObserver: NSObject, @preconcurrency XCTestObservation {
     override init() {
         super.init()
+        // The reference images show scroll bars. Without a mouse connected macOS
+        // hides them, which moves every scrolled layout, so this process asks for
+        // them. AppKit reads the setting only once, before the first test runs.
+        var arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        arguments["AppleShowScrollBars"] = "Always"
+        UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
         XCTestObservationCenter.shared.addTestObserver(self)
     }
 

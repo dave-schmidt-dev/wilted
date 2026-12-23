@@ -103,39 +103,11 @@ extension WiltedMacModel {
         // The attempt already has its one terminal outcome. A failure to
         // refresh the library afterwards is reported on its own and must
         // not flip the finished row to failed or attempt a second write.
-        do {
-            if let store = self.store {
-#if DEBUG
-                if Self.libraryReloadFailureForTesting?() == true { throw CancellationError() }
-#endif
-                let values = try await self.loadLibrary(from: store)
-                self.articles = values.articles
-                if self.applyEpisodes(values.episodes) {
-                    self.providerEpisodeReplies = values.episodes.latestProviderReplies
-                }
-                self.subscriptions = values.subscriptions
-                // The reload derives preparation state from the durable
-                // outcome row this run just wrote, with this run's own
-                // journalled detail (already carrying the ad count) as the
-                // label. But `applyEpisodes` carries this episode's *prior*
-                // in-memory `.preparing` back onto the reloaded row, because
-                // this task is still tracked as running until the outer
-                // `defer` clears it once this closure returns -- so the
-                // freshly derived state has to be re-applied for this one
-                // episode now, rather than left for `applyingRunningPreparations`
-                // to overwrite.
-                if let derived = values.episodes.first(where: { $0.id == episode.id })?.preparationState {
-                    self.updateEpisode(episode.id) { $0.preparationState = derived }
-                }
-            }
-        } catch {
-            Self.workTicketLog.warning(
-                "library refresh after preparation failed: \(self.episodeLogContext(episode.id, requestSequence: requestSequence, attempt: attempt.attemptCount), privacy: .public) error=\(LogSafeError.describe(error), privacy: .public)"
-            )
+        let refreshed = await self.refreshAfterPreparedEpisode(
+            episodeID: episode.id, itemID: itemID)
+        if !refreshed {
             self.podcastOperationMessage = "\(episode.title): prepared, but the library could not be refreshed."
         }
-        await self.reloadPreparedPlayback(episode.id, itemID: itemID)
-        await self.refreshLifetimeStatistics()
     }
 
     /// What an article request says when its durable ticket could not be written.

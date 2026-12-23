@@ -296,6 +296,10 @@ extension WiltedMacModel {
     func cancelEpisodePreparation(_ episode: WiltedMacEpisode) {
 #if canImport(WiltedProducer)
         if cancelCloudLimitBusyWaiter(episode.id) { return }
+        if hasActiveCloudPreparation(episode.id) {
+            cancelCloudPreparationLocally(episodeID: episode.id)
+            return
+        }
 #endif
         if cancelDeferredPreparation(episode.id) { return }
         podcastPreparationTasks[episode.id]?.cancel()
@@ -308,6 +312,10 @@ extension WiltedMacModel {
     func cancelWaitingPreparation(_ waiting: WiltedMacWaitingPreparation) {
 #if canImport(WiltedProducer)
         if cancelCloudLimitBusyWaiter(waiting.id) { return }
+        if hasActiveCloudPreparation(waiting.id) {
+            cancelCloudPreparationLocally(episodeID: waiting.id)
+            return
+        }
 #endif
         if cancelDeferredPreparation(waiting.id) { return }
         podcastPreparationTasks[waiting.id]?.cancel()

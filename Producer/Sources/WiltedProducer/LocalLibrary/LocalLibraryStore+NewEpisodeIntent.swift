@@ -53,7 +53,8 @@ extension LocalLibraryStore {
         _ intent: LibraryIntent,
         macCurrentlyProjectsNew: Bool,
         decidedAt: Date,
-        downloadAfterKeep: Bool = false
+        downloadAfterKeep: Bool = false,
+        cloudPreparationSnapshot: Data? = nil
     ) throws -> NewEpisodeIntentCommit {
         guard case let .decideNewEpisode(entryID, decision) = intent.action else {
             throw LocalLibraryStoreError.invalidPodcastState("not a conditional New episodes intent")
@@ -171,7 +172,12 @@ extension LocalLibraryStore {
                     ))
                 }
                 Self.saveManualDecision(value, using: lookup, in: context)
-                if downloadAfterKeep {
+                if let cloudPreparationSnapshot {
+                    let ticketRecords = try context.fetch(FetchDescriptor<LocalLibraryCurrentWorkTicketRecord>())
+                    _ = Self.admitCloudKeepTicket(
+                        episodeID: entryID.rawValue, policySnapshot: cloudPreparationSnapshot,
+                        records: ticketRecords, context: context, at: Timestamp(intent.createdAt))
+                } else if downloadAfterKeep {
                     let ticketRecords = try context.fetch(FetchDescriptor<LocalLibraryCurrentWorkTicketRecord>())
                     let ticketID = "\(WorkTicketKind.podcastDownload.rawValue)|\(entryID.rawValue)"
                     if !ticketRecords.contains(where: { $0.id == ticketID }) {

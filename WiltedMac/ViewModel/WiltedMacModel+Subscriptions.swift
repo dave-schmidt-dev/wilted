@@ -271,6 +271,9 @@ extension WiltedMacModel {
         // Episode rows carry no feed identity, so the feed's members are read
         // before the cascade deletes them.
         let owned = Set(try await store.podcastEpisodes(for: feedID).map(\.itemID.rawValue))
+        for episodeID in owned {
+            await discardCloudPreparationIfMarked(for: episodeID, store: store)
+        }
         let removed = try await store.unsubscribeFromPodcast(feedID: feedID)
         let loaded = isPodcastPlayback ? playback?.itemID?.rawValue : nil
         if [currentPodcastEpisodeID, loaded].contains(where: { $0.map(owned.contains) == true }) {
@@ -304,6 +307,9 @@ extension WiltedMacModel {
     func removeEpisode(_ episode: WiltedMacEpisode) {
 #if canImport(WiltedProducer)
         if !episode.isAudiobook {
+            if hasActiveCloudPreparation(episode.id) {
+                withdrawPreparationRequest(for: episode.id)
+            }
             finishEpisodes([episode])
             return
         }

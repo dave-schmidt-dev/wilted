@@ -414,6 +414,17 @@ public enum PodcastTranscriptionPrecision: String, Codable, Equatable, Sendable,
     }
 }
 
+/// Why a ticket waits for its download and then runs exactly its saved policy:
+/// Google handed the episode to this Mac, or the owner asked to prepare a kept
+/// episode that has no audio yet. Saved so a quit between download and
+/// preparation loses nothing.
+public enum PodcastKeptPreparationRoute: String, Codable, Equatable, Sendable {
+    case uploadPath
+    case thisMac
+    case limitTakeover
+    case local
+}
+
 /// The processing choices captured when one preparation job is admitted.
 ///
 /// Passing this value into `prepare` keeps a queued job independent of later
@@ -453,6 +464,8 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
     /// The active Cloud prepare job request bound to a pending Cloud ticket.
     /// Absent (nil) for every local snapshot and every non-Cloud-prepare job.
     public let cloudRequest: PodcastCloudRequestMark?
+    /// Absent (nil) unless this ticket is waiting for its own download.
+    public let keptRoute: PodcastKeptPreparationRoute?
 
     public var isCloudLimitTakeover: Bool { cloudLimitTakeover == true }
 
@@ -474,8 +487,10 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
         removeSelfPromotion: Bool = false,
         evenOutVoiceLoudness: Bool = false,
         cloudLimitTakeover: Bool? = nil,
-        cloudRequest: PodcastCloudRequestMark? = nil
+        cloudRequest: PodcastCloudRequestMark? = nil,
+        keptRoute: PodcastKeptPreparationRoute? = nil
     ) {
+        self.keptRoute = keptRoute
         self.transcriptPolicy = transcriptPolicy
         self.transcriptionModel = transcriptionModel
         self.transcriptionPrecision = transcriptionPrecision
@@ -505,7 +520,8 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
         removeSelfPromotion: Bool = false,
         evenOutVoiceLoudness: Bool = false,
         cloudLimitTakeover: Bool? = nil,
-        cloudRequest: PodcastCloudRequestMark? = nil
+        cloudRequest: PodcastCloudRequestMark? = nil,
+        keptRoute: PodcastKeptPreparationRoute? = nil
     ) {
         self.init(
             transcriptPolicy: transcriptPolicy, transcriptionModel: transcriptionModel,
@@ -517,7 +533,25 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
             removeAds: removeAds, removeSelfPromotion: removeSelfPromotion,
             evenOutVoiceLoudness: evenOutVoiceLoudness,
             cloudLimitTakeover: cloudLimitTakeover,
-            cloudRequest: cloudRequest)
+            cloudRequest: cloudRequest,
+            keptRoute: keptRoute)
+    }
+
+    /// Returns a copy that waits for its download and then runs as saved.
+    public func withKeptRoute(_ keptRoute: PodcastKeptPreparationRoute) -> PodcastPreparationPolicySnapshot {
+        guard unrecognizedTranscriptionModel == nil else { return self }
+        return PodcastPreparationPolicySnapshot(
+            transcriptPolicy: transcriptPolicy,
+            transcriptionModel: transcriptionModel,
+            transcriptionPrecision: transcriptionPrecision,
+            transcriptionModelRevision: transcriptionModelRevision,
+            cloudTranscription: cloudTranscription,
+            removeAds: removeAds,
+            removeSelfPromotion: removeSelfPromotion,
+            evenOutVoiceLoudness: evenOutVoiceLoudness,
+            cloudLimitTakeover: cloudLimitTakeover,
+            cloudRequest: cloudRequest,
+            keptRoute: keptRoute)
     }
 
     /// Returns a copy with `cloudRequest` updated; ignored when the model is not Cloud
@@ -534,7 +568,8 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
             removeSelfPromotion: removeSelfPromotion,
             evenOutVoiceLoudness: evenOutVoiceLoudness,
             cloudLimitTakeover: cloudLimitTakeover,
-            cloudRequest: cloudRequest)
+            cloudRequest: cloudRequest,
+            keptRoute: keptRoute)
     }
 
     /// This snapshot with its transcription fields taken from the setting in
@@ -561,7 +596,8 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
             removeAds: removeAds, removeSelfPromotion: removeSelfPromotion,
             evenOutVoiceLoudness: evenOutVoiceLoudness,
             cloudLimitTakeover: cloudLimitTakeover ?? self.cloudLimitTakeover,
-            cloudRequest: transcriptionModel == .cloud ? self.cloudRequest : nil)
+            cloudRequest: transcriptionModel == .cloud ? self.cloudRequest : nil,
+            keptRoute: keptRoute)
     }
 
     /// The logical model identity this snapshot's worker requests must carry.
@@ -591,7 +627,8 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case transcriptPolicy, transcriptionModel, transcriptionPrecision, transcriptionModelRevision, removeAds,
-             removeSelfPromotion, evenOutVoiceLoudness, cloudTranscription, cloudLimitTakeover, cloudRequest
+             removeSelfPromotion, evenOutVoiceLoudness, cloudTranscription, cloudLimitTakeover, cloudRequest,
+             keptRoute
     }
 
     /// Snapshots stored before an option existed carry no key and read as the
@@ -631,6 +668,7 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
         evenOutVoiceLoudness = try container.decodeIfPresent(Bool.self, forKey: .evenOutVoiceLoudness) ?? false
         let rawTakeover = try container.decodeIfPresent(Bool.self, forKey: .cloudLimitTakeover)
         cloudLimitTakeover = rawTakeover == true ? true : nil
+        keptRoute = try? container.decodeIfPresent(PodcastKeptPreparationRoute.self, forKey: .keptRoute)
         // An unknown enum value fails decoding of the mark only; saving refuses a missing mark.
         if transcriptionModel == .cloud {
             cloudRequest = try? container.decodeIfPresent(
@@ -663,6 +701,7 @@ public struct PodcastPreparationPolicySnapshot: Codable, Equatable, Sendable {
         if removeSelfPromotion { try container.encode(true, forKey: .removeSelfPromotion) }
         if evenOutVoiceLoudness { try container.encode(true, forKey: .evenOutVoiceLoudness) }
         if cloudLimitTakeover == true { try container.encode(true, forKey: .cloudLimitTakeover) }
+        if let keptRoute { try container.encode(keptRoute, forKey: .keptRoute) }
         if transcriptionModel == .cloud, let cloudRequest {
             try container.encode(cloudRequest, forKey: .cloudRequest)
         }

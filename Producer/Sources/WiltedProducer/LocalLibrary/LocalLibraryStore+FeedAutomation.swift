@@ -258,7 +258,8 @@ extension LocalLibraryStore {
     @discardableResult
     public func admitEpisode(_ value: EpisodeDecisionRecord, enqueue: Bool = true,
                              workTicketKinds: [WorkTicketKind] = [], requestedAt: Timestamp = Timestamp(Date()),
-                             automaticKeptLimit: Int? = nil) throws -> [WorkTicket] {
+                             automaticKeptLimit: Int? = nil,
+                             cloudPreparationSnapshot: Data? = nil) throws -> [WorkTicket] {
         try requirePodcastEpisodeLocalAdmission(episodeID: value.episodeID)
         let context = ModelContext(container)
         context.autosaveEnabled = false
@@ -325,12 +326,18 @@ extension LocalLibraryStore {
         let records = try context.fetch(FetchDescriptor<LocalLibraryCurrentWorkTicketRecord>())
         let nextSequence = (records.map(\.requestSequence).max() ?? 0) + 1
         var tickets: [WorkTicket] = []
-        for (offset, kind) in Array(Set(workTicketKinds.map(\.rawValue))).sorted().compactMap(WorkTicketKind.init(rawValue:)).enumerated() {
-            let id = "\(kind.rawValue)|\(episodeID)"
-            guard !records.contains(where: { $0.id == id }) else { continue }
-            let ticket = WorkTicket(kind: kind, subjectID: episodeID, resolvedItemID: episodeID,
-                                    requestSequence: nextSequence + offset, requestedAt: requestedAt, updatedAt: requestedAt)
-            context.insert(LocalLibraryCurrentWorkTicketRecord(ticket)); tickets.append(ticket)
+        if let cloudPreparationSnapshot, value.decision == .keep {
+            if let ticket = Self.admitCloudKeepTicket(
+                episodeID: episodeID, policySnapshot: cloudPreparationSnapshot,
+                records: records, context: context, at: requestedAt) { tickets.append(ticket) }
+        } else {
+            for (offset, kind) in Array(Set(workTicketKinds.map(\.rawValue))).sorted().compactMap(WorkTicketKind.init(rawValue:)).enumerated() {
+                let id = "\(kind.rawValue)|\(episodeID)"
+                guard !records.contains(where: { $0.id == id }) else { continue }
+                let ticket = WorkTicket(kind: kind, subjectID: episodeID, resolvedItemID: episodeID,
+                                        requestSequence: nextSequence + offset, requestedAt: requestedAt, updatedAt: requestedAt)
+                context.insert(LocalLibraryCurrentWorkTicketRecord(ticket)); tickets.append(ticket)
+            }
         }
         #if DEBUG
         try Self.feedAutomationBeforeSave?()

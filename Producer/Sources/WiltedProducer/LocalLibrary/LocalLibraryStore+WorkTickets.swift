@@ -487,5 +487,102 @@ extension LocalLibraryStore {
             backfilledRetirementCount: backfilledCount, convertedDismissalCount: convertedCount
         )
     }
+}
 
+extension WorkTicket {
+    /// The Cloud request mark stored on a pending preparation ticket, decoded in one place.
+    public var cloudPreparationMark: PodcastCloudRequestMark? {
+        guard let policySnapshot,
+              let snapshot = try? JSONDecoder().decode(PodcastPreparationPolicySnapshot.self, from: policySnapshot)
+        else { return nil }
+        return snapshot.cloudRequest
+    }
+
+    /// Whether the stored policy carries a Cloud mark, including one this build
+    /// cannot decode. Local recovery must leave such a ticket to the Cloud path.
+    public var hasCloudPreparationMark: Bool {
+        guard let policySnapshot else { return false }
+        if PodcastPreparationPolicySnapshot.hasUnreadableCloudRequest(in: policySnapshot) { return true }
+        return cloudPreparationMark != nil
+    }
+
+    /// The saved route of a ticket that waits for its own download.
+    public var keptPreparationRoute: PodcastKeptPreparationRoute? {
+        guard let policySnapshot else { return nil }
+        return (try? JSONDecoder().decode(PodcastPreparationPolicySnapshot.self, from: policySnapshot))?
+            .keptRoute
+    }
+}
+
+extension LocalLibraryStore {
+    /// The one rule for a Cloud Keep ticket, inside the caller's save. A terminal
+    /// row, or a waiting local request with nothing to run on, is readmitted
+    /// with the next sequence and the new mark. A live row that already holds a
+    /// mark or a saved route keeps it, so it is never started twice. A leftover
+    /// terminal download ticket is removed. An unreadable row is left alone and
+    /// returns nil, so it can never undo the Keep around it.
+    @discardableResult
+    static func admitCloudKeepTicket(
+        episodeID: String, policySnapshot: Data, processingPolicy: Data? = nil,
+        records: [LocalLibraryCurrentWorkTicketRecord], context: ModelContext,
+        at requestedAt: Timestamp
+    ) -> WorkTicket? {
+        let id = "\(WorkTicketKind.podcastPreparation.rawValue)|\(episodeID)"
+        let downloadID = "\(WorkTicketKind.podcastDownload.rawValue)|\(episodeID)"
+        if let download = records.first(where: { $0.id == downloadID }),
+           let decodedDownload = decodeWorkTicket(download), decodedDownload.state.isTerminal {
+            context.delete(download)
+        }
+        let nextSequence = (records.map(\.requestSequence).max() ?? 0) + 1
+        if let existing = records.first(where: { $0.id == id }) {
+            guard var ticket = decodeWorkTicket(existing) else { return nil }
+            let replaceable = ticket.state.isTerminal
+                || (ticket.state != .running && !ticket.hasCloudPreparationMark
+                    && ticket.keptPreparationRoute == nil)
+            guard replaceable else { return ticket }
+            ticket.requestSequence = nextSequence
+            ticket.state = .pending
+            ticket.attemptCount = 0
+            ticket.failureKind = nil
+            ticket.lastFailureMessage = nil
+            ticket.nextEligibleAt = nil
+            ticket.runID = nil
+            ticket.firstDeferredAt = nil
+            ticket.deferralCount = nil
+            ticket.serviceWaitCount = 0
+            ticket.policySnapshot = policySnapshot
+            ticket.processingPolicy = processingPolicy
+            ticket.resolvedItemID = episodeID
+            ticket.requestedAt = requestedAt
+            ticket.updatedAt = requestedAt
+            existing.apply(ticket)
+            return ticket
+        }
+        let ticket = WorkTicket(
+            kind: .podcastPreparation, subjectID: episodeID, resolvedItemID: episodeID,
+            requestSequence: nextSequence, state: .pending, attemptCount: 0,
+            policySnapshot: policySnapshot, processingPolicy: processingPolicy,
+            requestedAt: requestedAt, updatedAt: requestedAt)
+        context.insert(LocalLibraryCurrentWorkTicketRecord(ticket))
+        return ticket
+    }
+
+    /// Arms or re-arms a pending preparation ticket outside a Keep transaction.
+    /// Returns the row as it now stands, or nil when it cannot be read.
+    @discardableResult
+    public func armPreparationTicket(
+        episodeID: ItemID, policySnapshot: Data, processingPolicy: Data? = nil,
+        at now: Timestamp = Timestamp(Date())
+    ) throws -> WorkTicket? {
+        try requirePodcastEpisodeLocalAdmission(episodeID: episodeID)
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
+        defer { if context.hasChanges { context.rollback() } }
+        let records = try context.fetch(FetchDescriptor<LocalLibraryCurrentWorkTicketRecord>())
+        let ticket = Self.admitCloudKeepTicket(
+            episodeID: episodeID.rawValue, policySnapshot: policySnapshot,
+            processingPolicy: processingPolicy, records: records, context: context, at: now)
+        try context.save()
+        return ticket
+    }
 }

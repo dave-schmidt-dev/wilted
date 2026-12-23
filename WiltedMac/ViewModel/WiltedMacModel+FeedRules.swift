@@ -136,11 +136,9 @@ extension WiltedMacModel {
 
         let priorQueue = try await store.podcastQueueState()
         let decidedAt = Timestamp(Date())
-        // A Keep here is an automatic Keep: it asks for what the feed's policy calls for.
-        let kinds = EpisodeAdmissionService.keepWorkTicketKinds(
-            for: try await store.feedAutomationPolicy(for: feedID)
-                .resolved(using: EpisodeAdmissionService.globalDefaults(automationSettings))
-        )
+        // A Keep here is an automatic Keep: each episode asks for what the feed's policy calls for.
+        let feedPolicy = try await store.feedAutomationPolicy(for: feedID)
+            .resolved(using: EpisodeAdmissionService.globalDefaults(automationSettings))
         var withdrawn: Set<ItemID> = []
         for admission in admissions where admission.decision == .skip {
             let id = try ItemID(rawValue: admission.episodeID)
@@ -176,7 +174,8 @@ extension WiltedMacModel {
                 } else {
                     let request = EpisodeAdmissionService.Admission(
                         episodeID: admission.episodeID, decision: admission.decision, source: admission.source,
-                        ruleID: admission.ruleID, workTicketKinds: kinds
+                        ruleID: admission.ruleID,
+                        workTicketKinds: EpisodeAdmissionService.keepWorkTicketKinds(for: feedPolicy)
                     )
                     let outcome = try await commitAdmissionOutcome(request, as: id, decidedAt: decidedAt, store: store)
                     // The store refused it (a flag set since the read above): nothing was written,
@@ -186,7 +185,7 @@ extension WiltedMacModel {
                         continue
                     }
                     if outcome.claimed { claimed.append(admission.episodeID) }
-                    if !kinds.isEmpty { issued.insert(id) }
+                    if outcome.issuedWork { issued.insert(id) }
                 }
                 applied[id] = record
             }

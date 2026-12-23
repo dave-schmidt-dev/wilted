@@ -268,7 +268,8 @@ extension WiltedMacModel {
                       try await retireUnderMediaLease(id, ruleID: ruleID, at: Timestamp(Date()), store: store) else { continue }
                 // Withdrawing writes a cancelled ticket even when none existed,
                 // so only an episode actually waiting in the line is withdrawn.
-                if preparationRequestSequences[admission.episodeID] != nil {
+                if let id = try? ItemID(rawValue: admission.episodeID),
+                   await holdsPreparationRequest(for: id, store: store) {
                     withdrawPreparationRequest(for: admission.episodeID)
                 }
                 outcome.ruleSkipped.append(admission.episodeID)
@@ -321,6 +322,8 @@ extension WiltedMacModel {
     struct AdmissionOutcome: Equatable {
         let written: Bool
         let claimed: Bool
+        /// Whether it asked for a download or a preparation, which its Undo takes back.
+        var issuedWork: Bool = false
     }
 
     /// Commits one admission: decision, queue entry and tickets in one write,
@@ -336,19 +339,51 @@ extension WiltedMacModel {
     func commitAdmissionOutcome(
         _ admission: EpisodeAdmissionService.Admission, as id: ItemID, decidedAt: Timestamp, store: LocalLibraryStore
     ) async throws -> AdmissionOutcome {
+        let route = admission.decision == .keep
+            ? await cloudKeepRoute(for: admission.episodeID, store: store) : .local
+        var kinds = admission.workTicketKinds
+        var snapshot: Data?
+        var cloudDecision: WiltedCloudKeepDecision?
+        var cloudMarkFailed = false
+        switch route {
+        case .cloud(let decision):
+            kinds = [.podcastPreparation]
+            snapshot = decision.policyData
+            cloudDecision = decision
+        case .cloudMarkFailed:
+            kinds = []
+            cloudMarkFailed = true
+        case .local:
+            break
+        }
         let tickets: [WorkTicket]
         do { tickets = try await store.admitEpisode(.init(
             episodeID: id, decision: admission.decision, source: admission.source,
             ruleID: admission.ruleID, decidedAt: decidedAt
-        ), enqueue: admission.decision == .keep, workTicketKinds: admission.workTicketKinds,
-            requestedAt: Timestamp(manualCompletionNow()), automaticKeptLimit: admission.automaticKeptLimit)
-        } catch is AutomaticEpisodeAdmissionError { return AdmissionOutcome(written: false, claimed: false) }
-        for ticket in tickets where ticket.kind == .podcastPreparation {
+        ), enqueue: admission.decision == .keep, workTicketKinds: kinds,
+            requestedAt: Timestamp(manualCompletionNow()), automaticKeptLimit: admission.automaticKeptLimit,
+            cloudPreparationSnapshot: snapshot)
+        } catch is AutomaticEpisodeAdmissionError {
+            return AdmissionOutcome(written: false, claimed: false)
+        }
+        for ticket in tickets where ticket.kind == .podcastPreparation
+            && ticket.cloudPreparationMark == nil {
             adoptAdmittedPreparation(sequence: ticket.requestSequence, for: admission.episodeID)
         }
-        let claimed = admission.workTicketKinds.contains(.podcastDownload)
-            ? try await store.claimPodcastDownload(episodeID: id) : false
-        return AdmissionOutcome(written: true, claimed: claimed)
+        var wantsDownload = kinds.contains(.podcastDownload)
+        if let cloudDecision {
+            let ticket = tickets.first { $0.kind == .podcastPreparation }
+            // A ticket already handed to this Mac still needs its audio.
+            if !startCloudPreparation(from: ticket, statedSeconds: cloudDecision.statedSeconds) {
+                wantsDownload = ticket?.keptPreparationRoute != nil
+            }
+        } else if cloudMarkFailed {
+            markCloudKeepFailure(for: admission.episodeID)
+        }
+        let claimed = wantsDownload ? try await store.claimPodcastDownload(episodeID: id) : false
+        return AdmissionOutcome(
+            written: true, claimed: claimed,
+            issuedWork: !kinds.isEmpty)
     }
 
     /// Starts the transfers whose claims `commitAdmission` took.
@@ -420,17 +455,44 @@ extension WiltedMacModel {
                 && EpisodeAdmissionService.shouldDownloadAfterManualKeep(
                     feedPolicy: feedPolicy, globalDownloadEverything: automationSettings.downloadEverythingOnLarder
                 )
+            let route = await cloudKeepRoute(for: episode.id, store: store)
+            var kinds: [WorkTicketKind] = download ? [.podcastDownload] : []
+            var snapshot: Data?
+            var cloudDecision: WiltedCloudKeepDecision?
+            var cloudMarkFailed = false
+            switch route {
+            case .cloud(let decision):
+                kinds = [.podcastPreparation]
+                snapshot = decision.policyData
+                cloudDecision = decision
+            case .cloudMarkFailed:
+                kinds = []
+                cloudMarkFailed = true
+            case .local:
+                break
+            }
+            let tickets: [WorkTicket]
             do {
-                try await store.admitEpisode(.init(
+                tickets = try await store.admitEpisode(.init(
                     episodeID: id, decision: .keep, source: .manual, decidedAt: at
-                ), workTicketKinds: download ? [.podcastDownload] : [])
+                ), workTicketKinds: kinds, cloudPreparationSnapshot: snapshot)
             } catch AutomaticEpisodeAdmissionError.supersededManualDecision {
                 outcome.unresolved.insert(episode.id)
                 continue
             }
             outcome.accepted.insert(episode.id)
             if !wasKept { outcome.changed.insert(episode.id) }
-            if download { outcome.downloads.append(episode) }
+            if let cloudDecision {
+                let ticket = tickets.first { $0.kind == .podcastPreparation }
+                if !startCloudPreparation(from: ticket, statedSeconds: cloudDecision.statedSeconds),
+                   ticket?.keptPreparationRoute != nil {
+                    outcome.downloads.append(episode)
+                }
+            } else if cloudMarkFailed {
+                markCloudKeepFailure(for: episode.id)
+            } else if download {
+                outcome.downloads.append(episode)
+            }
         }
         outcome.queueIDs = try await store.podcastQueueState().episodeIDs.map(\.rawValue)
         return outcome

@@ -38,6 +38,10 @@ extension WiltedMacModel {
             downloadCloudEpisode(episode)
             return
         }
+        if hasActiveCloudPreparation(episode.id) {
+            podcastOperationMessage = "Google is preparing this episode."
+            return
+        }
         guard !isClosingTemporaryState, podcastDownloadTasks[episode.id] == nil,
               let coordinator = podcastDownloadCoordinator,
               let itemID = try? ItemID(rawValue: episode.id) else { return }
@@ -319,6 +323,9 @@ extension WiltedMacModel {
     /// An unreadable flag list says nothing about this episode, so its waiting request is left in
     /// place, nothing new is admitted, and the episode is remembered so the ticker asks again.
     func applyArrivalPreparationVerdict(for episode: WiltedMacEpisode) async {
+        // A hand-over, explicit Prepare, or converted Cloud Keep saved its
+        // preparation policy on the pending ticket: use it before today's policy.
+        if await runSavedPreparationAfterDownload(for: episode) { return }
         let verdict = await automaticPreparationVerdict(for: episode)
         if verdict == .unknown {
             arrivalPreparationsAwaitingFlagList.insert(episode.id)
@@ -601,6 +608,7 @@ extension WiltedMacModel {
         }
         let eligible = deferredAutomaticPreparations.filter { deferred in
             !deferred.processingPolicy.isOffPeak && !deferred.speechWait
+            && !hasActiveCloudPreparation(deferred.episodeID)
             && !isWaitingForCloudLimitSettlement(deferred.episodeID)
             && !hasDeferredPreparationWithdrawal(deferred.episodeID, sequence: deferred.requestSequence)
             && (deferred.notBefore.map { date >= $0 } ?? true) && WiltedAutomationCoordinator.preparationPlan(
@@ -728,22 +736,4 @@ extension WiltedMacModel {
         if let existing = preparationRequestSequences.removeValue(forKey: episodeID) { return existing }
         return nextPreparationRequestSequence()
     }
-
-    /// Gives up a request's place, for a row that can no longer run: a retired,
-    /// hidden, or removed episode. The sequence itself is not reused.
-    /// Withdraws the request and returns once the work ticket records it as cancelled.
-    func withdrawPreparationRequestAwaiting(for episodeID: String) async {
-        preparationRequestSequences.removeValue(forKey: episodeID)
-        await recordWorkTicketTransition(kind: .podcastPreparation, subjectID: episodeID, state: .cancelled)
-    }
-
-    func withdrawPreparationRequest(for episodeID: String) {
-        preparationRequestSequences.removeValue(forKey: episodeID)
-        Task { [weak self] in
-            await self?.recordWorkTicketTransition(
-                kind: .podcastPreparation, subjectID: episodeID, state: .cancelled
-            )
-        }
-    }
-
 }

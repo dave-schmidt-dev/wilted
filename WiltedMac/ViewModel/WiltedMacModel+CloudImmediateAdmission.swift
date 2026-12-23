@@ -33,6 +33,7 @@ extension WiltedMacModel {
         await resumeSpeechParkedPreparationsForCloud(at: date)
         let jobs = deferredAutomaticPreparations.filter {
             !$0.speechWait && !$0.policySnapshot.isCloudLimitTakeover
+                && !hasActiveCloudPreparation($0.episodeID)
                 && !isWaitingForCloudLimitSettlement($0.episodeID)
         }.sorted { ($0.requestSequence ?? Int.max) < ($1.requestSequence ?? Int.max) }
         for deferred in jobs {
@@ -63,6 +64,7 @@ extension WiltedMacModel {
         guard let store, let waiting = try? await store.speechServiceWaitingWorkTickets() else { return }
         for ticket in waiting.sorted(by: { ($0.requestSequence, $0.subjectID) < ($1.requestSequence, $1.subjectID) }) {
             guard !isClosingTemporaryState, self.store === store else { return }
+            guard !ticket.hasCloudPreparationMark else { continue }
             await resumeSpeechParkedPreparation(ticket, in: store, at: date, processingOverride: .immediate)
         }
     }
