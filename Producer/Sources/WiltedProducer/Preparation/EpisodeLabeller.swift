@@ -164,15 +164,19 @@ public enum EpisodeLabeller {
         "TRANSCRIPT:",
     ]
 
+    /// The prompt through the `TRANSCRIPT:` line, ending with its newline.
+    public static func promptHeader(showTitle: String) -> String {
+        instructionLines.joined(separator: "\n")
+            .replacingOccurrences(of: "<SHOW TITLE>", with: showTitle) + "\n"
+    }
+
     /// The full prompt: instructions, then one `#id [start-end] text` line per cue.
     public static func prompt(showTitle: String, cues: [LabellerCue]) -> String {
-        let header = instructionLines.joined(separator: "\n")
-            .replacingOccurrences(of: "<SHOW TITLE>", with: showTitle)
         let lines = cues.map { cue in
             "#\(cue.id) [\(seconds(cue.start))-\(seconds(cue.end))] "
                 + cue.text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        return header + "\n" + lines.map { $0 + "\n" }.joined()
+        return promptHeader(showTitle: showTitle) + lines.map { $0 + "\n" }.joined()
     }
 
     /// Parses and validates a model reply against the transcript cues.

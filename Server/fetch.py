@@ -124,15 +124,18 @@ class _PinnedResponse:
 class PinnedHTTPSClient:
     """Minimal HTTPS GET transport pinned to a prevalidated public IP."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, max_deadline_seconds: float = MAX_DEADLINE_SECONDS) -> None:
+        if not 0 < max_deadline_seconds <= 24 * 60 * 60:
+            raise ValueError("invalid fetch deadline")
         self._context = ssl.create_default_context()
         self._context.check_hostname = True
         self._context.verify_mode = ssl.CERT_REQUIRED
+        self._max_deadline_seconds = max_deadline_seconds
 
     def open(self, *, url: PublicURL, pinned_ip: str, tls_server_name: str,
              deadline: float) -> FetchResponse:
         remaining = deadline - time.monotonic()
-        if remaining <= 0 or remaining > MAX_DEADLINE_SECONDS:
+        if remaining <= 0 or remaining > self._max_deadline_seconds:
             raise FetchRejected("deadline_exceeded")
         raw: socket.socket | None = None
         secure: ssl.SSLSocket | None = None
@@ -153,7 +156,7 @@ class PinnedHTTPSClient:
                     _wait(secure, readable=True, deadline=deadline)
                 except ssl.SSLWantWriteError:
                     _wait(secure, readable=False, deadline=deadline)
-            target = url.path
+            target = url.target
             request = (
                 f"GET {target} HTTP/1.1\r\n"
                 f"Host: {tls_server_name}\r\n"
@@ -181,12 +184,12 @@ class PinnedHTTPSClient:
             elif raw is not None:
                 raw.close()
             raise
-        except Exception as error:
+        except Exception:
             if secure is not None:
                 secure.close()
             elif raw is not None:
                 raw.close()
-            raise FetchRejected("transport_failed") from error
+            raise FetchRejected("transport_failed") from None
 
 
 class PublicFetcher:
@@ -322,26 +325,43 @@ class PublicFetcher:
 
     @staticmethod
     def _response_headers(headers: tuple[tuple[str, str], ...]) -> dict[str, str]:
-        values: dict[str, str] = {}
-        for name, value in headers:
-            key = name.lower()
-            if key in values or "\r" in value or "\n" in value:
-                raise FetchRejected("invalid_response_headers")
-            values[key] = value.strip()
-        if "content-length" in values and "transfer-encoding" in values:
-            raise FetchRejected("invalid_response_headers")
-        if "transfer-encoding" in values and values["transfer-encoding"].lower() != "chunked":
-            raise FetchRejected("invalid_response_headers")
-        return values
+        return response_headers(headers)
 
     @staticmethod
     def _content_length(headers: dict[str, str], maximum: int) -> int | None:
-        value = headers.get("content-length")
-        if value is None:
-            return None
-        if not value.isascii() or not value.isdigit() or len(value) > 19:
-            raise FetchRejected("invalid_content_length")
-        size = int(value)
-        if size > maximum:
-            raise FetchRejected("response_too_large")
-        return size
+        return content_length(headers, maximum)
+
+
+def response_headers(headers: tuple[tuple[str, str], ...],
+                     *, only: frozenset[str] | None = None) -> dict[str, str]:
+    """Fold response headers, rejecting duplicates and unsafe values.
+
+    ``only`` limits the check to the headers a caller reads: podcast hosts
+    repeat others, such as ``Set-Cookie`` and ``Vary``.
+    """
+    values: dict[str, str] = {}
+    for name, value in headers:
+        key = name.lower()
+        if only is not None and key not in only:
+            continue
+        if key in values or "\r" in value or "\n" in value:
+            raise FetchRejected("invalid_response_headers")
+        values[key] = value.strip()
+    if "content-length" in values and "transfer-encoding" in values:
+        raise FetchRejected("invalid_response_headers")
+    if "transfer-encoding" in values and values["transfer-encoding"].lower() != "chunked":
+        raise FetchRejected("invalid_response_headers")
+    return values
+
+
+def content_length(headers: dict[str, str], maximum: int) -> int | None:
+    """Return a bounded declared response size; reject oversized or malformed values."""
+    value = headers.get("content-length")
+    if value is None:
+        return None
+    if not value.isascii() or not value.isdigit() or len(value) > 19:
+        raise FetchRejected("invalid_content_length")
+    size = int(value)
+    if size > maximum:
+        raise FetchRejected("response_too_large")
+    return size

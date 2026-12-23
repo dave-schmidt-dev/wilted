@@ -7,7 +7,7 @@ import WiltedDomain
 ///
 /// Pure only: no I/O, no clock, no provider. The pipeline decides when a
 /// correction runs and owns every failure; nothing here can throw.
-enum TranscriptCorrection {
+public enum TranscriptCorrection {
     /// How many characters of the show notes the prompt may carry.
     static let maximumShowNotesCharacters = 4_000
     /// Maximum replacement entries accepted from one reply.
@@ -66,20 +66,24 @@ enum TranscriptCorrection {
 
     // MARK: Prompt
 
-    /// The correction prompt: the instruction block, then the episode title,
-    /// the show notes (plain text, capped) and the transcript as numbered
-    /// lines, one cue per line.
-    static func prompt(episodeTitle: String, showNotes: String?, cues: [LabellerCue]) -> String {
+    /// The correction prompt through the `TRANSCRIPT:` line, with its newline.
+    public static func promptHeader(episodeTitle: String, showNotes: String?) -> String {
         var lines = [instruction, "", "TITLE: " + episodeTitle]
         if let notes = boundedShowNotes(showNotes) {
             lines.append("SHOW NOTES:")
             lines.append(notes)
         }
         lines.append("TRANSCRIPT:")
-        for (index, cue) in cues.enumerated() {
-            lines.append("\(index + 1). " + cue.text.trimmingCharacters(in: .whitespacesAndNewlines))
-        }
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// The correction prompt: the header, then numbered cue lines.
+    static func prompt(episodeTitle: String, showNotes: String?, cues: [LabellerCue]) -> String {
+        let cueLines = cues.enumerated().map { index, cue in
+            "\(index + 1). " + cue.text.trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
+        }
+        return promptHeader(episodeTitle: episodeTitle, showNotes: showNotes)
+            + cueLines.joined()
     }
 
     /// The show notes as plain text, trimmed and capped, or nil when the feed

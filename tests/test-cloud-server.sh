@@ -381,4 +381,26 @@ if ! grep -Eq '^cloud-transcribe\.job\.passed network=none cues=[1-9][0-9]*$' "$
 fi
 printf '%s\n' 'cloud-server.transcribe.passed'
 
+set +e
+docker --host "$docker_endpoint" run --rm --pull=never --platform linux/amd64 --network none --read-only \
+  --cpus=2 --memory=4g --pids-limit=64 \
+  --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges \
+  --tmpfs /work:rw,nosuid,nodev,uid=65534,gid=65534,mode=0700,size=64m \
+  --env TMPDIR=/work \
+  --mount "type=bind,src=$speech_asset_dir/sample.raw,dst=/fixture/sample.raw,readonly" \
+  --mount "type=bind,src=$repo_root/Server/tests/test_prepare_job.py,dst=/driver/container_driver.py,readonly" \
+  --workdir / --entrypoint python "$transcribe_image_id" -B /driver/container_driver.py \
+  --container-run /fixture/sample.raw 2>&1 | tee "$tmp_dir/prepare.log"
+prepare_status="${PIPESTATUS[0]}"
+set -e
+if [[ "$prepare_status" -ne 0 ]]; then
+  printf 'error: isolated cloud preparation job failed status=%s\n' "$prepare_status" >&2
+  exit "$prepare_status"
+fi
+if ! grep -Eq '^cloud-prepare\.job\.passed network=none cues=[1-9][0-9]*$' "$tmp_dir/prepare.log"; then
+  printf '%s\n' 'error: isolated cloud preparation job omitted its completion evidence.' >&2
+  exit 1
+fi
+printf '%s\n' 'cloud-server.prepare.passed'
+
 printf '%s\n' 'cloud-server.container.passed'

@@ -36,7 +36,39 @@ struct EpisodeLabellerTests {
                 case prompt, reply, expected
             }
         }
+        struct SpellingPair: Decodable {
+            var episodeTitle: String
+            var showNotes: String?
+            var cues: [LabellerCue]
+            var header: String
+            var prompt: String
+
+            enum CodingKeys: String, CodingKey {
+                case episodeTitle = "episode_title"
+                case showNotes = "show_notes"
+                case cues, header, prompt
+            }
+        }
+        struct UnusableReply: Decodable {
+            var cues: [LabellerCue]
+            var durationSeconds: Double
+            var reply: String
+
+            enum CodingKeys: String, CodingKey {
+                case cues
+                case durationSeconds = "duration_seconds"
+                case reply
+            }
+        }
         var pairs: [String: Pair]
+        var spellingPairs: [String: SpellingPair]
+        var unusableReplies: [String: UnusableReply]
+
+        enum CodingKeys: String, CodingKey {
+            case pairs
+            case spellingPairs = "spelling_pairs"
+            case unusableReplies = "unusable_replies"
+        }
     }
 
     private static func loadFixtures() throws -> Fixtures {
@@ -45,10 +77,15 @@ struct EpisodeLabellerTests {
         return try JSONDecoder().decode(Fixtures.self, from: Data(contentsOf: url))
     }
 
-    @Test(arguments: ["short", "long", "ad_free", "bad_cue_id"])
+    @Test(arguments: ["short", "long", "ad_free", "bad_cue_id", "fenced_reply",
+                      "rejection_reasons", "missing_advertisers", "decimal_cue_number"])
     func matchesTheFixturePair(name: String) throws {
         let pair = try #require(try Self.loadFixtures().pairs[name])
         #expect(EpisodeLabeller.prompt(showTitle: pair.showTitle, cues: pair.cues) == pair.prompt)
+        let marker = "TRANSCRIPT:\n"
+        let markerRange = try #require(pair.prompt.range(of: marker))
+        let header = String(pair.prompt[..<markerRange.upperBound])
+        #expect(EpisodeLabeller.promptHeader(showTitle: pair.showTitle) == header)
 
         let result = try EpisodeLabeller.parse(
             reply: pair.reply, cues: pair.cues, duration: pair.durationSeconds).get()
@@ -68,8 +105,49 @@ struct EpisodeLabellerTests {
         for (actual, expected) in zip(result.rejected, pair.expected.rejected) {
             #expect(actual.startSegment == expected.break.startSegment)
             #expect(actual.endSegment == expected.break.endSegment)
+            #expect(actual.kind == expected.break.kind)
+            #expect(actual.label == expected.break.label)
+            #expect(actual.advertisers == expected.break.advertisers)
             #expect(actual.reason.rawValue == expected.reason)
         }
+    }
+
+    @Test func spellingPromptFixturesMatchTheHeaderAndPrompt() throws {
+        let fixtures = try Self.loadFixtures()
+        #expect(fixtures.spellingPairs.count >= 2)
+        for (name, pair) in fixtures.spellingPairs {
+            #expect(TranscriptCorrection.promptHeader(
+                episodeTitle: pair.episodeTitle, showNotes: pair.showNotes) == pair.header,
+                "header \(name)")
+            #expect(TranscriptCorrection.prompt(
+                episodeTitle: pair.episodeTitle, showNotes: pair.showNotes,
+                cues: pair.cues) == pair.prompt, "prompt \(name)")
+            #expect(pair.prompt.hasPrefix(pair.header), "prefix \(name)")
+        }
+    }
+
+    @Test func malformedFixtureRepliesAreUnusable() throws {
+        let fixtures = try Self.loadFixtures()
+        #expect(!fixtures.unusableReplies.isEmpty)
+        for (name, item) in fixtures.unusableReplies {
+            #expect(EpisodeLabeller.parse(
+                reply: item.reply, cues: item.cues, duration: item.durationSeconds)
+                    == .failure(.unusableAnswer), "\(name)")
+        }
+    }
+
+    @Test func booleansAndFractionsAreNotCueIntegers() throws {
+        let cues = [LabellerCue(id: 0, start: 0, end: 10, text: "Invented words.")]
+        for raw in ["true", "1.5", "\"0\""] {
+            let reply = "{\"breaks\":[{\"startSegment\":\(raw),\"endSegment\":0,"
+                + "\"kind\":\"sponsor\",\"label\":\"must-cut\"}]}"
+            #expect(EpisodeLabeller.parse(reply: reply, cues: cues, duration: 10)
+                == .failure(.unusableAnswer), "\(raw)")
+        }
+        let integral = "{\"breaks\":[{\"startSegment\":0.0,\"endSegment\":0.0,"
+            + "\"kind\":\"sponsor\",\"label\":\"must-cut\"}]}"
+        let parsed = try EpisodeLabeller.parse(reply: integral, cues: cues, duration: 10).get()
+        #expect(parsed.breaks.count == 1)
     }
 
     // MARK: Inline cases

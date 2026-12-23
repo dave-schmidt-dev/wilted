@@ -24,7 +24,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterator, Mapping, Protocol, Sequence
+from typing import BinaryIO, Callable, Iterator, Mapping, Protocol, Sequence
 
 from Server.cues import MAX_CUES
 from Server.runtime import RuntimeRejected
@@ -48,6 +48,7 @@ _REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{7,63}\Z")
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _BUCKET = re.compile(r"[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]\Z")
 _IMAGE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
+_ERROR_CODE = re.compile(r"[a-z][a-z0-9_-]{0,63}\Z")
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 
@@ -59,8 +60,12 @@ class TransportError(OSError):
     """A storage or metadata-server call failed."""
 
 
+class ObjectExists(TransportError):
+    """A create-only object write found an existing generation."""
+
+
 class Transport(Protocol):
-    """The three storage operations the job needs, keyed by exact object name."""
+    """The storage operations the jobs need, keyed by exact object name."""
 
     def stat(self, bucket: str, name: str) -> tuple[int, str]:
         """Return ``(size, generation)`` for one object."""
@@ -70,6 +75,16 @@ class Transport(Protocol):
 
     def write(self, bucket: str, name: str, data: bytes, content_type: str) -> None:
         """Create or replace one object."""
+
+    def create(self, bucket: str, name: str, data: bytes, content_type: str) -> None:
+        """Create one object only when no generation exists."""
+
+    def delete(self, bucket: str, name: str) -> bool:
+        """Delete one object; return whether it existed."""
+
+    def stream_read(self, bucket: str, name: str, generation: str, length: int,
+                    sink: BinaryIO) -> None:
+        """Copy one pinned object into a caller-owned stream."""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -101,8 +116,8 @@ class HttpTransport:
         try:
             info = json.loads(body)
             size, generation = int(info["size"]), str(info["generation"])
-        except (ValueError, KeyError, TypeError) as error:
-            raise TransportError("gcs_metadata_invalid") from error
+        except (ValueError, KeyError, TypeError):
+            raise TransportError("gcs_metadata_invalid") from None
         if size < 0 or not generation.isdigit():
             raise TransportError("gcs_metadata_invalid")
         return size, generation
@@ -121,6 +136,76 @@ class HttpTransport:
         url = f"{self._storage}/upload/storage/v1/b/{bucket}/o?{query}"
         self._call("POST", url, authorized=True, data=data, headers={"Content-Type": content_type})
 
+    def create(self, bucket: str, name: str, data: bytes, content_type: str) -> None:
+        query = urllib.parse.urlencode({"uploadType": "media", "name": name, "ifGenerationMatch": "0"})
+        url = f"{self._storage}/upload/storage/v1/b/{bucket}/o?{query}"
+        try:
+            self._call("POST", url, authorized=True, data=data,
+                       headers={"Content-Type": content_type}, accept={200, 201})
+        except TransportError as error:
+            if str(error) in {"http_412", "http_409"}:
+                raise ObjectExists("object_exists") from None
+            raise
+
+    def delete(self, bucket: str, name: str) -> bool:
+        try:
+            self._call("DELETE", self._object_url(bucket, name), authorized=True, accept={200, 204})
+        except TransportError as error:
+            if str(error) == "http_404":
+                return False
+            raise
+        return True
+
+    def stream_read(self, bucket: str, name: str, generation: str, length: int,
+                    sink: BinaryIO, *, chunk_bytes: int = 1024 * 1024) -> None:
+        if type(length) is not int or length < 0:
+            raise TransportError("invalid_length")
+        offset = 0
+        while offset < length:
+            size = min(chunk_bytes, length - offset)
+            data = self.read_range(bucket, name, generation, offset, size)
+            if len(data) != size:
+                raise TransportError("gcs_read_short")
+            try:
+                written = sink.write(data)
+            except Exception:
+                raise TransportError("staging_write_failed") from None
+            if written != len(data):
+                raise TransportError("staging_write_failed")
+            offset += size
+
+    def stream_write(self, bucket: str, name: str, source: BinaryIO, length: int,
+                     content_type: str) -> None:
+        if type(length) is not int or length < 0:
+            raise TransportError("invalid_length")
+        query = urllib.parse.urlencode({"uploadType": "media", "name": name})
+        url = f"{self._storage}/upload/storage/v1/b/{bucket}/o?{query}"
+        for attempt in range(3):
+            if attempt:
+                try:
+                    source.seek(0)
+                except (AttributeError, OSError):
+                    raise TransportError("network_unavailable") from None
+            headers = {"Authorization": f"Bearer {self._bearer()}",
+                       "Content-Type": content_type, "Content-Length": str(length)}
+            request = urllib.request.Request(url, data=source if length else b"",
+                                             method="POST", headers=headers)
+            try:
+                with self._opener.open(request, timeout=60) as response:
+                    if response.status not in {200, 201}:
+                        raise TransportError(f"http_{response.status}")
+                    response.read()
+                    return
+            except urllib.error.HTTPError as error:
+                error.close()
+                if error.code not in {429, 500, 502, 503, 504} or attempt == 2:
+                    raise TransportError(f"http_{error.code}") from None
+            except (urllib.error.URLError, TimeoutError, ConnectionError):
+                if attempt == 2:
+                    raise TransportError("network_unavailable") from None
+            self._sleep(1.0 + attempt)
+        raise TransportError("network_unavailable")
+
     def _object_url(self, bucket: str, name: str) -> str:
         return f"{self._storage}/storage/v1/b/{bucket}/o/{urllib.parse.quote(name, safe='')}"
 
@@ -132,8 +217,8 @@ class HttpTransport:
         try:
             info = json.loads(body)
             token, lifetime = str(info["access_token"]), float(info["expires_in"])
-        except (ValueError, KeyError, TypeError) as error:
-            raise TransportError("metadata_token_invalid") from error
+        except (ValueError, KeyError, TypeError):
+            raise TransportError("metadata_token_invalid") from None
         if not token or not math.isfinite(lifetime):
             raise TransportError("metadata_token_invalid")
         self._token, self._token_expires = token, self._clock() + lifetime
@@ -154,10 +239,10 @@ class HttpTransport:
             except urllib.error.HTTPError as error:
                 error.close()
                 if error.code not in {429, 500, 502, 503, 504} or attempt == 2:
-                    raise TransportError(f"http_{error.code}") from error
-            except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+                    raise TransportError(f"http_{error.code}") from None
+            except (urllib.error.URLError, TimeoutError, ConnectionError):
                 if attempt == 2:
-                    raise TransportError("network_unavailable") from error
+                    raise TransportError("network_unavailable") from None
             self._sleep(1.0 + attempt)
         raise TransportError("network_unavailable")
 
@@ -264,9 +349,9 @@ def _peak_memory_bytes() -> int:
     return peak if sys.platform == "darwin" else peak * 1024
 
 
-def _validated_cues(transcript: SpeechTranscript, request: JobRequest) -> list[dict[str, object]]:
+def validated_cues(transcript: SpeechTranscript, duration: float) -> list[dict[str, object]]:
     """Check ordering and Swift storage limits; return JSON-ready cues."""
-    if abs(transcript.duration - request.duration) > DURATION_TOLERANCE:
+    if abs(transcript.duration - duration) > DURATION_TOLERANCE:
         raise JobRejected("transcript_duration_mismatch")
     cues = transcript.cues
     if not cues or len(cues) > MAX_CUES:
@@ -278,11 +363,16 @@ def _validated_cues(transcript: SpeechTranscript, request: JobRequest) -> list[d
         if (cue.id != index or not text or len(text.encode("utf-8")) > MAX_CUE_TEXT_BYTES
                 or not math.isfinite(cue.start) or not math.isfinite(cue.end)
                 or cue.start < previous_start or cue.end < cue.start
-                or cue.start >= request.duration):
+                or cue.start >= duration):
             raise JobRejected("cue_invalid")
         previous_start = cue.start
         rows.append({"id": cue.id, "start": cue.start, "end": cue.end, "text": text})
     return rows
+
+
+def _validated_cues(transcript: SpeechTranscript, request: JobRequest) -> list[dict[str, object]]:
+    """Check a legacy transcription reply against its requested duration."""
+    return validated_cues(transcript, request.duration)
 
 
 def _loopback_only(value: str, default: str) -> str:
@@ -349,7 +439,7 @@ def run(argv: Sequence[str], env: Mapping[str, str], *,
     if len(encoded) > MAX_OUTPUT_BYTES:
         raise JobRejected("output_too_large")
     objects.write(objects.output_name, encoded)
-    report(f"cloud-transcribe.done cues={len(document['cues'])} output={objects.output_name}")
+    report(f"cloud-transcribe.done cues={len(document['cues'])}")
     return document
 
 
@@ -359,7 +449,8 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         run(sys.argv[1:] if argv is None else argv, os.environ if env is None else env, **options)
     except (JobRejected, RuntimeRejected, ValueError, OSError) as error:
         code = str(error)
-        print(f"error: {code if code.isidentifier() else 'transcribe_job_failed'}", flush=True)
+        print(f"error: {code if _ERROR_CODE.fullmatch(code) else 'transcribe_job_failed'}",
+              flush=True)
         return 2
     return 0
 
