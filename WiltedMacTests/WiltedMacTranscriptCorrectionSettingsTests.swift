@@ -498,6 +498,63 @@ final class WiltedMacTranscriptCorrectionSettingsTests: XCTestCase {
         )
         await fixtureModel.close()
     }
+
+    func testCloudTranscriptionNamesBothServicesAndLeavesOnThisMacUnchanged() throws {
+        let preferences = WiltedMacTestPreferences.ephemeral()
+        let labeller = AdLabellerPreferences(preferences: preferences)
+        let keyStore = ActiveProviderKeyStore.inMemory(preferences: labeller, initialKeys: [.openAIKey: "k"])
+        let providers = WiltedMacProviderSettings(
+            preferences: preferences,
+            keyStore: keyStore,
+            check: { _ in .ready },
+            makeKeySender: { _, _ in WiltedMacFixtureProviderCheckSender() }
+        )
+        var cloudOn = false
+        var consent = false
+        let correction = WiltedMacTranscriptCorrectionSettings(
+            preferences: preferences,
+            providers: providers,
+            localModelProbe: { true },
+            initialLocalModelAvailability: .available,
+            isCloudTranscription: { cloudOn },
+            hasGoogleAIConsent: { consent }
+        )
+
+        providers.setProvider(.openAIKey)
+        providers.setModel("gpt-4o")
+        correction.selectDestination(.provider(.openAIKey))
+        correction.confirmCloudDestination()
+        correction.setEnabled(true)
+
+        // On this Mac: text is unchanged and never mentions Gemini.
+        XCTAssertNil(correction.googleCloudServicesNote)
+        let localDisclosure = try XCTUnwrap(correction.cloudDisclosureText)
+        XCTAssertTrue(localDisclosure.contains("OpenAI"), localDisclosure)
+        XCTAssertFalse(localDisclosure.contains("Gemini"), localDisclosure)
+
+        // Google Cloud on with consent: names Gemini for Google downloads and OpenAI for the rest.
+        cloudOn = true
+        consent = true
+        let cloudDisclosure = try XCTUnwrap(correction.cloudDisclosureText)
+        XCTAssertTrue(cloudDisclosure.contains("Gemini"), cloudDisclosure)
+        XCTAssertTrue(cloudDisclosure.contains("Google downloads"), cloudDisclosure)
+        XCTAssertTrue(cloudDisclosure.contains("OpenAI"), cloudDisclosure)
+        XCTAssertTrue(cloudDisclosure.contains("already on this Mac"), cloudDisclosure)
+        XCTAssertNil(correction.googleCloudServicesNote, "no duplicate disclosure when enabled")
+
+        // Google Cloud on while switch is off: note names both services.
+        correction.setEnabled(false)
+        XCTAssertNil(correction.cloudDisclosureText)
+        let offNote = try XCTUnwrap(correction.googleCloudServicesNote)
+        XCTAssertTrue(offNote.contains("Gemini"), offNote)
+        XCTAssertTrue(offNote.contains("OpenAI"), offNote)
+
+        // Google Cloud on with This Mac destination: explains it stays local when saving.
+        correction.selectDestination(.local)
+        let localNote = try XCTUnwrap(correction.googleCloudServicesNote)
+        XCTAssertTrue(localNote.contains(WiltedMacTranscriptCorrectionSettings.localDisplayName), localNote)
+        XCTAssertTrue(localNote.contains("not on Google's Gemini"), localNote)
+    }
 }
 
 private final class LockBox<Value>: @unchecked Sendable {

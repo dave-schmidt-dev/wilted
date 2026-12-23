@@ -54,7 +54,10 @@ final class WiltedPixelSnapshotTests: XCTestCase {
             ] + ["add-sheet-link", "add-sheet-results", "add-sheet-followed", "add-sheet-error", "add-sheet-import-progress", "add-sheet-import-refusal",
                 "show-settings-article",
                 "feeds-article-row", "feeds-row",
-                "larder-kind-filter", "larder-real-size-minimum", "larder-real-size-full", "larder-book-row", "player-chapters",
+                "larder-kind-filter", "larder-real-size-minimum", "larder-real-size-full", "larder-book-row",
+                "larder-cloud-keep-stages-wide", "larder-cloud-keep-stages-narrow",
+                "larder-cloud-keep-outcomes-wide", "larder-cloud-keep-outcomes-narrow",
+                "player-chapters",
                 "sidebar-playlists", "playlist-manual", "playlist-rules", "settings-reports",
                 "settings-reports-not-ready", "settings-reports-ready",
                 "player-bulletin-banner", "larder-report-row", "now-playing-pane"].map {

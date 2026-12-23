@@ -88,7 +88,7 @@ struct CloudKeepTicketTests {
         #expect(queue.episodeIDs == [fixture.episodeID])
     }
 
-    @Test func pendingDownloadTicketIsLeftAloneWhenCloudKeepWritesPreparation() async throws {
+    @Test func keepBesideAWaitingDownloadStartsNoGoogleRun() async throws {
         let fixture = try await Fixture()
         defer { fixture.remove() }
         _ = try await fixture.store.issueWorkTicket(
@@ -103,9 +103,9 @@ struct CloudKeepTicketTests {
         let download = try #require(try await fixture.store.workTicket(
             kind: .podcastDownload, subjectID: fixture.episodeID.rawValue))
         #expect(download.state == .pending)
-        let preparation = try #require(try await fixture.store.workTicket(
-            kind: .podcastPreparation, subjectID: fixture.episodeID.rawValue))
-        #expect(preparation.state == .pending)
+        #expect(try await fixture.store.workTicket(
+            kind: .podcastPreparation, subjectID: fixture.episodeID.rawValue) == nil)
+        #expect(try await fixture.store.podcastQueueState().episodeIDs == [fixture.episodeID])
     }
 
     @Test func commitNewEpisodeIntentWithCloudSnapshotWritesPreparationOnlyAndReplayDoesNotDuplicate() async throws {
@@ -252,6 +252,50 @@ struct CloudKeepTicketTests {
             at: Timestamp(Self.now.addingTimeInterval(1)))
         #expect(again?.keptPreparationRoute == .uploadPath)
         #expect(again?.cloudPreparationMark == nil)
+    }
+
+    @Test func cloudRequestIsRefusedWhileADownloadIsWaiting() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        _ = try await fixture.store.issueWorkTicket(
+            kind: .podcastDownload, subjectID: fixture.episodeID.rawValue,
+            requestedAt: Timestamp(CloudKeepTicketTests.now))
+        let refused = try await fixture.store.armPreparationTicket(
+            episodeID: fixture.episodeID, policySnapshot: try fixture.snapshot(),
+            at: Timestamp(CloudKeepTicketTests.now))
+        #expect(refused == nil)
+        #expect(try await fixture.store.workTicket(
+            kind: .podcastPreparation, subjectID: fixture.episodeID.rawValue) == nil)
+    }
+
+    @Test func handOverNeverRevivesACancelledOrNewerRequest() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let local = PodcastPreparationPolicySnapshot(
+            transcriptPolicy: .bestAvailable, removeAds: true).withKeptRoute(.thisMac)
+        let armed = try #require(try await fixture.store.armPreparationTicket(
+            episodeID: fixture.episodeID, policySnapshot: try fixture.snapshot(CloudKeepTicketTests.firstID),
+            at: Timestamp(CloudKeepTicketTests.now)))
+        let later = Timestamp(Self.now.addingTimeInterval(1))
+        let wrong = try await fixture.store.replaceCloudRequest(
+            episodeID: fixture.episodeID, requestID: CloudKeepTicketTests.secondID, with: local,
+            processingPolicy: nil, requestSequence: armed.requestSequence + 1, at: later)
+        #expect(wrong == nil)
+        _ = try await fixture.store.applyWorkTicketTransition(
+            kind: .podcastPreparation, subjectID: fixture.episodeID.rawValue, to: .cancelled, at: later)
+        let cancelled = try await fixture.store.replaceCloudRequest(
+            episodeID: fixture.episodeID, requestID: CloudKeepTicketTests.firstID, with: local,
+            processingPolicy: nil, requestSequence: armed.requestSequence + 1, at: later)
+        #expect(cancelled == nil)
+        _ = try await fixture.store.armPreparationTicket(
+            episodeID: fixture.episodeID, policySnapshot: try fixture.snapshot(CloudKeepTicketTests.secondID),
+            at: later)
+        let replaced = try #require(try await fixture.store.replaceCloudRequest(
+            episodeID: fixture.episodeID, requestID: CloudKeepTicketTests.secondID, with: local,
+            processingPolicy: nil, requestSequence: armed.requestSequence + 5, at: later))
+        #expect(replaced.state == .pending)
+        #expect(replaced.keptPreparationRoute == .thisMac)
+        #expect(replaced.cloudPreparationMark == nil)
     }
 
     @Test func keptRouteSurvivesARunResolutionAndIsAbsentByDefault() throws {

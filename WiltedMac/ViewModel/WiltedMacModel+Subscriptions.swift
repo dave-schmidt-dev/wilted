@@ -307,9 +307,6 @@ extension WiltedMacModel {
     func removeEpisode(_ episode: WiltedMacEpisode) {
 #if canImport(WiltedProducer)
         if !episode.isAudiobook {
-            if hasActiveCloudPreparation(episode.id) {
-                withdrawPreparationRequest(for: episode.id)
-            }
             finishEpisodes([episode])
             return
         }

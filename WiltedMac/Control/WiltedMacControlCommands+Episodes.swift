@@ -109,6 +109,9 @@ extension WiltedMacControlCommands {
         guard !hadTask, !episode.downloadState.isInFlight else {
             return .error(.badRequest, "\(episode.title) is already downloading.")
         }
+        guard !model.hasActiveCloudPreparation(episode.id), !episode.preparationState.isRunning else {
+            return .error(.badRequest, "\(episode.title) is already being prepared on Google Cloud.")
+        }
         let messageBefore = model.podcastOperationMessage
         model.downloadEpisode(episode)
         let current = model.episodes.first(where: { $0.id == episode.id })
@@ -129,17 +132,44 @@ extension WiltedMacControlCommands {
         case let .failure(response): return response
         case let .episode(value): episode = value
         }
-        guard episode.downloadState == .completed else {
-            return .error(.badRequest, "\(episode.title) is not downloaded. Download it first.")
-        }
         guard !episode.preparationState.isPrepared else {
             return .error(
                 .badRequest,
                 "\(episode.title) is already prepared. Use prepare-again to prepare it again."
             )
         }
-        guard model.podcastPreparationTasks[episode.id] == nil else {
+        guard model.podcastPreparationTasks[episode.id] == nil,
+              !model.hasActiveCloudPreparation(episode.id),
+              !episode.preparationState.isRunning else {
             return .error(.badRequest, "\(episode.title) is already being prepared.")
+        }
+        if episode.downloadState != .completed {
+            guard model.automationSettings.transcriptionModel.isCloud,
+                  model.preparesWithoutLocalAudio(episode) else {
+                return .error(.badRequest, "\(episode.title) is not downloaded. Download it first.")
+            }
+            let existingCloudTasks = Set(model.cloudPreparationTasks.keys)
+            let messageBefore = model.podcastOperationMessage
+            model.prepareEpisode(episode)
+            let addedTasks = model.cloudPreparationTasks
+                .filter { !existingCloudTasks.contains($0.key) }
+                .map(\.value)
+            for task in addedTasks {
+                await task.value
+            }
+            let current = model.episodes.first(where: { $0.id == episode.id })
+            let accepted = model.hasActiveCloudPreparation(episode.id)
+                || model.podcastPreparationTasks[episode.id] != nil
+                || model.podcastDownloadTasks[episode.id] != nil
+                || current?.preparationState.isRunning == true
+                || current?.downloadState.isInFlight == true
+            guard accepted else {
+                return .error(
+                    .failed,
+                    refusal(since: messageBefore, otherwise: "Could not start preparing \(episode.title).")
+                )
+            }
+            return .ok(preparationAcceptedMessage(title: episode.title, id: episode.id))
         }
         let messageBefore = model.podcastOperationMessage
         model.prepareEpisode(episode)
@@ -212,8 +242,10 @@ extension WiltedMacControlCommands {
         }
 
         let prepareAgainRunning = model.prepareAgainRows[id]?.isRunning == true
+        let cloudActive = model.hasActiveCloudPreparation(id)
         let preparationActive = current.preparationState.isRunning
             || prepareAgainRunning
+            || cloudActive
             || model.podcastPreparationTasks[id] != nil
             || model.isDeferredForOffPeak(id)
         if preparationActive {
@@ -221,12 +253,14 @@ extension WiltedMacControlCommands {
             let wasDeferred = model.isDeferredForOffPeak(id)
             let messageBefore = model.podcastOperationMessage
             model.cancelEpisodePreparation(current)
+            // The answer waits for the saved cancellation, not just the row.
+            let cloudCancelled = cloudActive ? await model.cloudPreparationIsCancelled(id) : false
             let after = model.episodes.first(where: { $0.id == id })
             let stillPrepareAgain = model.prepareAgainRows[id]?.isRunning == true
             let accepted = task?.isCancelled == true
                 || (task != nil && model.podcastPreparationTasks[id] == nil)
                 || (wasDeferred && !model.isDeferredForOffPeak(id))
-                || (current.preparationState.isRunning && after?.preparationState.isRunning != true
+                || (cloudActive ? cloudCancelled : current.preparationState.isRunning && after?.preparationState.isRunning != true
                     && !stillPrepareAgain)
             guard accepted else {
                 return .error(
@@ -302,12 +336,15 @@ extension WiltedMacControlCommands {
 
     static func episodeState(for episode: WiltedMacEpisode) -> WiltedMacControlEpisodeState {
         switch episode.downloadState {
-        case .notDownloaded, .cancelled:
-            return .available
         case .queued, .downloading:
             return .downloading
-        case .failed:
-            return .failed
+        case .notDownloaded, .cancelled, .failed:
+            switch episode.preparationState {
+            case .preparing: return .preparing
+            case .failed: return .failed
+            case .notPrepared, .prepared:
+                return episode.downloadState == .failed ? .failed : .available
+            }
         case .completed:
             switch episode.preparationState {
             case .notPrepared: return .downloaded

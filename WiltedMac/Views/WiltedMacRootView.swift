@@ -350,6 +350,13 @@ struct WiltedMacRootView: View {
         .sheet(isPresented: $model.isPresentingAddSheet) {
             WiltedMacAddSheet(model: model)
         }
+        .sheet(isPresented: Binding(
+            get: { model.isPresentingGoogleAIConsent },
+            // Escape counts as "Not now". A dismissal after Allow must not undo it.
+            set: { if !$0, model.isPresentingGoogleAIConsent { model.declineGoogleAIConsent() } }
+        )) {
+            WiltedMacGoogleAIConsentSheet(model: model)
+        }
         // File > Prepare Again With Current Engine asks once for the whole set,
         // naming how many runs it starts. Each run keeps the listener's place.
         // It hangs on the window root so the command works from any section.

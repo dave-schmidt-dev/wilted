@@ -174,6 +174,13 @@ actor WiltedCloudPrepareTracker {
         await task.value
     }
 
+    /// Hands back every start still waiting for the limit. None of them reached Google.
+    func takeWaitingStarts() -> [PendingStart] {
+        let items = waitingStarts.values.sorted { $0.requestID < $1.requestID }
+        waitingStarts.removeAll()
+        return items
+    }
+
     private func performRetry() async {
         for item in waitingStarts.values.sorted(by: { $0.requestID < $1.requestID }) {
             let id = item.requestID

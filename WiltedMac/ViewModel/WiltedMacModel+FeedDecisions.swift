@@ -132,6 +132,8 @@ extension WiltedMacModel {
                 podcastOperationMessage = restored.isEmpty
                     ? "Nothing to undo: those episodes changed since."
                     : "Restored \(restored.count) episode\(restored.count == 1 ? "" : "s")."
+                // Google may have handed one back during the Undo time.
+                if !restored.isEmpty { await resumeKeptRouteDownloads() }
             case .restore:
                 let result = try await store.restoreEpisodes(ids, at: at?.date)
                 for id in result.committed {

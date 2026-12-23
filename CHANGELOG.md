@@ -5,6 +5,7 @@ All notable changes to this project are documented in this file.
 ## [Unreleased]
 
 ### Added
+- Keeping an episode with Transcription set to Google Cloud now starts a full preparation run on Google at once (including from iPhone and automatic Keep, without downloading on your Mac first), shows live progress in Active work with "You can quit Wilted", lets you quit Wilted while Google works, and collects the finished audio within 14 days. A one-time confirmation covers Google's Gemini finding ads and correcting spelling for episodes Google downloads while episodes already on this Mac keep your chosen provider; reaching the 30-day limit hands the episode to this Mac, and download or decoding failures fall back once to a Mac download.
 - Shrink the Mac window's height and it becomes a mini player: artwork, title, show, time, and back, play and forward buttons above the headline ticker. Make it taller to return to where you were.
 - `scripts/wilted-ctl` lists, follows, unfollows, renames, replaces and refreshes feeds in the running Mac app from the command line, and turns Headlines only on or off. Unfollowing or replacing a feed needs `--yes`.
 - `scripts/wilted-ctl` now shows status and episodes, downloads, prepares, re-prepares, cancels and removes episodes, and controls playback.

@@ -375,4 +375,120 @@ final class WiltedTranscriptionLocationTests: XCTestCase {
         XCTAssertEqual(model.automationSettings.transcriptionModel, .cohere2BQ4)
         await model.close()
     }
+
+    // MARK: Google AI consent
+
+    func testChoosingGoogleCloudAsksConsentOnceAndReviewAppearsAfterNotNow() async throws {
+        let root = wiltedTemporaryDirectory("google-ai-consent-flow")
+        _ = try writeCloudConfig(in: root)
+        let preferences = WiltedMacTestPreferences.ephemeral()
+        let model = WiltedMacModel(arguments: [], stateDirectoryOverride: root, preferences: preferences)
+        addTeardownBlock { await model.close() }
+        model.providers.setProvider(.openAIKey)
+
+        XCTAssertFalse(model.isPresentingGoogleAIConsent)
+        XCTAssertFalse(model.hasGoogleAIConsent)
+
+        // First switch to Google Cloud opens the confirmation once.
+        await model.selectTranscriptionModel(.cloud)
+        XCTAssertTrue(model.isPresentingGoogleAIConsent)
+        XCTAssertFalse(model.hasGoogleAIConsent)
+
+        let paragraphs = WiltedGoogleAIConsent.paragraphs(macProviderName: "OpenAI").joined(separator: " ")
+        for expected in [
+            "Google Cloud", "Gemini", "OpenAI", "all shows",
+            "transcript, title, and show notes", "two charged requests per episode",
+            "already on this Mac", "Ad finding switches and per-show choices still apply",
+        ] {
+            XCTAssertTrue(paragraphs.contains(expected), "missing \(expected) in \(paragraphs)")
+        }
+        let sheetText = try WiltedMacHeadless.recognizedText(
+            WiltedMacGoogleAIConsentSheet(model: model),
+            size: CGSize(width: 520, height: 360)
+        ).joined(separator: " ")
+        XCTAssertTrue(sheetText.localizedCaseInsensitiveContains("Gemini"), sheetText)
+        // Text recognition reads the final "I" as "l".
+        XCTAssertTrue(sheetText.localizedCaseInsensitiveContains("OpenA"), sheetText)
+
+        // "Not now" keeps Google Cloud selected for transcription only and does not re-ask.
+        model.declineGoogleAIConsent()
+        XCTAssertFalse(model.isPresentingGoogleAIConsent)
+        XCTAssertFalse(model.hasGoogleAIConsent)
+        XCTAssertTrue(WiltedGoogleAIConsent.wasAsked(in: preferences))
+        XCTAssertEqual(model.automationSettings.transcriptionModel, .cloud)
+
+        let declinedCard = try WiltedMacHeadless.recognizedText(
+            WiltedMacSettingsView(model: model).preparingCard,
+            size: CGSize(width: 1_000, height: 1_400)
+        ).joined(separator: " ")
+        XCTAssertTrue(declinedCard.localizedCaseInsensitiveContains("Review"), declinedCard)
+        XCTAssertTrue(declinedCard.localizedCaseInsensitiveContains("Gemini"), declinedCard)
+        XCTAssertTrue(declinedCard.localizedCaseInsensitiveContains("OpenA"), declinedCard)
+
+        // Switching away and back does not re-ask after "Not now".
+        await model.selectOnThisMac()
+        await model.selectTranscriptionModel(.cloud)
+        XCTAssertFalse(model.isPresentingGoogleAIConsent)
+
+        // Review reopens the confirmation; confirming while On this Mac changes nothing else.
+        await model.selectOnThisMac()
+        XCTAssertEqual(model.automationSettings.transcriptionModel, .parakeet)
+        model.reviewGoogleAIConsent()
+        XCTAssertTrue(model.isPresentingGoogleAIConsent)
+        model.confirmGoogleAIConsent()
+        XCTAssertFalse(model.isPresentingGoogleAIConsent)
+        XCTAssertTrue(model.hasGoogleAIConsent)
+        XCTAssertEqual(preferences.bool(forKey: WiltedGoogleAIConsent.preferenceKey), true)
+        XCTAssertEqual(model.automationSettings.transcriptionModel, .parakeet,
+                       "confirming while On this Mac keeps On this Mac selected")
+
+        // Choosing Google Cloud with consent saved does not ask again and hides Review.
+        await model.selectTranscriptionModel(.cloud)
+        XCTAssertFalse(model.isPresentingGoogleAIConsent)
+        let allowedStatus = WiltedMacSettingsView.cloudTranscriptionStatusText(
+            macProviderName: "OpenAI", hasGoogleAIConsent: true)
+        XCTAssertTrue(allowedStatus.contains("Gemini") && allowedStatus.contains("OpenAI"), allowedStatus)
+    }
+
+    func testEarlierCloudSelectionAsksConsentOnceOnFirstKeepWithoutBlocking() async throws {
+        let root = wiltedTemporaryDirectory("google-ai-consent-first-keep")
+        _ = try writeCloudConfig(in: root)
+        let preferences = WiltedMacTestPreferences.ephemeral()
+        let model = WiltedMacModel(arguments: [], stateDirectoryOverride: root, preferences: preferences)
+        addTeardownBlock { await model.close() }
+        // Simulate an earlier version that already saved Google Cloud without asking Gemini consent.
+        model.automationSettings = model.automationSettings.settingTranscriptionModel(.cloud)
+        XCTAssertFalse(WiltedGoogleAIConsent.wasAsked(in: preferences))
+
+        let mark = PodcastCloudRequestMark(requestID: UUID().uuidString.lowercased(), adFinding: .switchOff, spelling: .off)
+        let policy = PodcastPreparationPolicySnapshot(
+            transcriptPolicy: .bestAvailable, transcriptionModel: .cloud, removeAds: false
+        ).withCloudRequest(mark)
+        let snapshot = try JSONEncoder().encode(policy)
+        let now = Timestamp(Date())
+        let ticket = WorkTicket(
+            kind: .podcastPreparation, subjectID: "ep-legacy-cloud",
+            requestSequence: 1, state: .pending, policySnapshot: snapshot,
+            requestedAt: now, updatedAt: now
+        )
+
+        XCTAssertTrue(model.startCloudPreparation(from: ticket, statedSeconds: 60),
+                      "the Keep starts immediately without blocking on consent")
+        XCTAssertTrue(model.isPresentingGoogleAIConsent)
+        XCTAssertTrue(model.hasActiveCloudPreparation("ep-legacy-cloud"))
+
+        model.declineGoogleAIConsent()
+        XCTAssertFalse(model.isPresentingGoogleAIConsent)
+
+        // A second Keep does not ask again.
+        let secondMark = PodcastCloudRequestMark(requestID: UUID().uuidString.lowercased(), adFinding: .switchOff, spelling: .off)
+        let secondTicket = WorkTicket(
+            kind: .podcastPreparation, subjectID: "ep-legacy-cloud-2",
+            requestSequence: 2, state: .pending,
+            policySnapshot: try JSONEncoder().encode(policy.withCloudRequest(secondMark)),
+            requestedAt: now, updatedAt: now
+        )
+        XCTAssertTrue(model.startCloudPreparation(from: secondTicket, statedSeconds: 60))
+        XCTAssertFalse(model.isPresentingGoogleAIConsent)
+    }
 }

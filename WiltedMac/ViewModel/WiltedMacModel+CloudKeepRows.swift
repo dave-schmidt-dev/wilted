@@ -122,6 +122,10 @@ extension WiltedMacModel {
             tickets = try await store.workTickets()
             entries = try await ledger.entries(now: cloudPrepareNowOverride?() ?? Date())
         } catch { return }
+        if cloudKeep.resumeIsOwed {
+            cloudKeep.resumeIsOwed = false
+            trackCloudPreparationOperation { [weak self] in await self?.resumeCloudPreparationTickets() }
+        }
         // A report landed while reading: it is newer than what was read.
         guard generation == cloudPreparationRowGeneration, !isClosingTemporaryState else { return }
         var states = cloudPreparationRowStates
@@ -144,7 +148,7 @@ extension WiltedMacModel {
                 $0.isPrepare && ($0.requestID == item.requestID || $0.restartPending == item.requestID)
             }
             if let entry {
-                if let failure = entry.failure, entry.failing == nil {
+                if let failure = entry.failure, entry.failing == nil, entry.restartPending == nil {
                     states[episodeID] = .failed(WiltedCloudPrepareFailureText.text(for: failure))
                 } else if entry.discard == true {
                     states[episodeID] = .notPrepared
@@ -153,11 +157,9 @@ extension WiltedMacModel {
                         ? WiltedCloudPrepareStageText.starting : WiltedCloudPrepareStageText.fallback
                     states[episodeID] = .preparing(stage: stage)
                 }
-            } else if states[episodeID] == nil {
-                guard !automaticWorkIsHeld(episodeID) else { continue }
-                states[episodeID] = .preparing(stage: WiltedCloudPrepareStageText.starting)
             }
-            open[episodeID] = item.requestID
+            // Only a run under way owns the row. A saved ticket nobody started keeps its Prepare button.
+            if case .preparing? = states[episodeID] { open[episodeID] = item.requestID }
         }
         for ticket in preparations.values where ticket.state == .failed && ticket.hasCloudPreparationMark
             && podcastPreparationTasks[ticket.subjectID] == nil {
@@ -246,8 +248,15 @@ extension WiltedMacModel {
     /// explicit Prepare or On this Mac conversion). False for every other ticket.
     func runSavedPreparationAfterDownload(for episode: WiltedMacEpisode) async -> Bool {
         guard let store,
-              let ticket = try? await store.workTicket(kind: .podcastPreparation, subjectID: episode.id),
-              ticket.state == .pending || ticket.state == .deferred,
+              let ticket = try? await store.workTicket(kind: .podcastPreparation, subjectID: episode.id)
+        else { return false }
+        // The audio is here, so a Google run for the same episode is no longer needed.
+        if await discardCloudPreparationIfMarked(for: episode.id, store: store) {
+            adoptAdmittedPreparation(
+                sequence: nextPreparationSequence(after: ticket.requestSequence), for: episode.id)
+            return false
+        }
+        guard ticket.state == .pending || ticket.state == .deferred,
               let data = ticket.policySnapshot,
               let snapshot = try? JSONDecoder().decode(PodcastPreparationPolicySnapshot.self, from: data),
               let route = snapshot.keptRoute, snapshot.cloudRequest == nil else { return false }

@@ -96,6 +96,10 @@ extension WiltedMacModel {
                             if startCloudPreparation(from: ticket, statedSeconds: decision.statedSeconds) {
                                 return true
                             }
+                            if ticket?.keptPreparationRoute != nil {
+                                downloadEpisode(episode, automatic: true)
+                                return true
+                            }
                         }
                     case .cloudMarkFailed:
                         markCloudKeepFailure(for: episodeID)

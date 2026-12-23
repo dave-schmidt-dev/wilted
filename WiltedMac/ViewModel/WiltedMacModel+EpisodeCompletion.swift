@@ -186,11 +186,13 @@ extension WiltedMacModel {
             let committed = Set(result.committed.map(\.rawValue))
             for id in result.committed {
                 notePlaybackJournal(.finish, itemID: id, cause: .explicit)
+                // A finished episode needs no Google run; nothing would play its result.
+                await discardCloudPreparationIfMarked(for: id.rawValue, store: store)
             }
             for episode in candidates {
                 if committed.contains(episode.id) {
                     episodeCompletionProjections[episode.id] = nil
-                    // Existing transfer/preparation work belongs to its own request.
+                    // Existing local transfer/preparation work belongs to its own request.
                     // Completion creates no new work and must not cancel that owner.
                 } else { rollbackEpisodeCompletionProjection(episode.id, title: episode.title) }
             }

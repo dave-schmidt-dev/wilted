@@ -520,7 +520,8 @@ extension LocalLibraryStore {
     /// with the next sequence and the new mark. A live row that already holds a
     /// mark or a saved route keeps it, so it is never started twice. A leftover
     /// terminal download ticket is removed. An unreadable row is left alone and
-    /// returns nil, so it can never undo the Keep around it.
+    /// returns nil, so it can never undo the Keep around it. A Cloud mark is also
+    /// refused with nil while a download of the same episode is waiting or running.
     @discardableResult
     static func admitCloudKeepTicket(
         episodeID: String, policySnapshot: Data, processingPolicy: Data? = nil,
@@ -529,10 +530,13 @@ extension LocalLibraryStore {
     ) -> WorkTicket? {
         let id = "\(WorkTicketKind.podcastPreparation.rawValue)|\(episodeID)"
         let downloadID = "\(WorkTicketKind.podcastDownload.rawValue)|\(episodeID)"
+        var downloadIsLive = false
         if let download = records.first(where: { $0.id == downloadID }),
-           let decodedDownload = decodeWorkTicket(download), decodedDownload.state.isTerminal {
-            context.delete(download)
+           let decodedDownload = decodeWorkTicket(download) {
+            if decodedDownload.state.isTerminal { context.delete(download) } else { downloadIsLive = true }
         }
+        let refusesMark = downloadIsLive && (try? JSONDecoder().decode(
+            PodcastPreparationPolicySnapshot.self, from: policySnapshot))?.cloudRequest != nil
         let nextSequence = (records.map(\.requestSequence).max() ?? 0) + 1
         if let existing = records.first(where: { $0.id == id }) {
             guard var ticket = decodeWorkTicket(existing) else { return nil }
@@ -540,6 +544,7 @@ extension LocalLibraryStore {
                 || (ticket.state != .running && !ticket.hasCloudPreparationMark
                     && ticket.keptPreparationRoute == nil)
             guard replaceable else { return ticket }
+            guard !refusesMark else { return nil }
             ticket.requestSequence = nextSequence
             ticket.state = .pending
             ticket.attemptCount = 0
@@ -558,6 +563,7 @@ extension LocalLibraryStore {
             existing.apply(ticket)
             return ticket
         }
+        guard !refusesMark else { return nil }
         let ticket = WorkTicket(
             kind: .podcastPreparation, subjectID: episodeID, resolvedItemID: episodeID,
             requestSequence: nextSequence, state: .pending, attemptCount: 0,

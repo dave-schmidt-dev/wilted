@@ -158,7 +158,6 @@ extension WiltedMacModel {
               ticket.state == .pending, let data = ticket.policySnapshot,
               let policy = try? JSONDecoder().decode(PodcastPreparationPolicySnapshot.self, from: data),
               let mark = policy.cloudRequest, mark.requestID == requestID else { return }
-        let settings = automationSettings
         let ordinary: PodcastPreparationPolicySnapshot
         let processing: WiltedAutomationProcessingPolicy
         switch route {
@@ -167,6 +166,8 @@ extension WiltedMacModel {
             processing = .immediate
         case .thisMac, .limitTakeover:
             let takeoverModel = await resolveLocalTakeoverModel()
+            // Read after the wait, so a change made meanwhile counts.
+            let settings = automationSettings
             ordinary = policy.withCloudRequest(nil).resolvedForRun(
                 transcriptionModel: takeoverModel.podcastModel,
                 precision: settings.transcriptionPrecision.podcastPrecision,
@@ -175,6 +176,7 @@ extension WiltedMacModel {
             processing = settings.processingPolicy
         }
         await saveKeptRoute(
-            ordinary, processing: processing, over: ticket, episodeID: episodeID, store: store)
+            ordinary, processing: processing, over: ticket, requestID: requestID,
+            episodeID: episodeID, store: store)
     }
 }

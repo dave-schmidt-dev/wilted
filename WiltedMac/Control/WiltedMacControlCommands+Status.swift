@@ -71,6 +71,10 @@ extension WiltedMacControlCommands {
     }
 
     private func activeStage(for episode: WiltedMacEpisode, fallback: String) -> String {
+        if WiltedCloudPrepareStageText.allRowStages.contains(fallback)
+            || model.hasActiveCloudPreparation(episode.id) {
+            return fallback
+        }
         guard let run = model.processorRuns.first(where: { $0.itemID == episode.id && $0.outcome == .running }),
               !run.narrative.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return fallback

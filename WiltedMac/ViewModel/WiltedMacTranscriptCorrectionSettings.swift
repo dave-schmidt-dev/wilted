@@ -61,12 +61,16 @@ final class WiltedMacTranscriptCorrectionSettings {
     private let preferences: UserDefaults
     private let providers: WiltedMacProviderSettings
     private let localModelProbe: @Sendable () async -> Bool
+    private let isCloudTranscriptionProvider: @MainActor () -> Bool
+    private let hasGoogleAIConsentProvider: @MainActor () -> Bool
 
     init(
         preferences: UserDefaults,
         providers: WiltedMacProviderSettings,
         localModelProbe: (@Sendable () async -> Bool)? = nil,
-        initialLocalModelAvailability: LocalModelAvailability = .checking
+        initialLocalModelAvailability: LocalModelAvailability = .checking,
+        isCloudTranscription: (@MainActor () -> Bool)? = nil,
+        hasGoogleAIConsent: (@MainActor () -> Bool)? = nil
     ) {
         self.preferences = preferences
         self.providers = providers
@@ -76,6 +80,12 @@ final class WiltedMacTranscriptCorrectionSettings {
         }
         self.localModelProbe = localModelProbe ?? defaultProbe
         self.localModelAvailability = initialLocalModelAvailability
+        self.isCloudTranscriptionProvider = isCloudTranscription ?? {
+            WiltedMacModel.loadAutomationSettings(from: preferences).transcriptionModel.isCloud
+        }
+        self.hasGoogleAIConsentProvider = hasGoogleAIConsent ?? {
+            WiltedGoogleAIConsent.isSaved(in: preferences)
+        }
         let currentCorrection = TranscriptCorrectionPreferences(preferences: preferences)
         let currentLabeller = AdLabellerPreferences(preferences: preferences)
         if case .provider(let provider) = currentCorrection.destination {
@@ -457,7 +467,31 @@ final class WiltedMacTranscriptCorrectionSettings {
 
     var cloudDisclosureText: String? {
         guard isEnabled, let provider = selectedProvider else { return nil }
+        if isCloudTranscriptionProvider() {
+            if hasGoogleAIConsentProvider() {
+                return "Episodes Google downloads send two requests to Google's Gemini; episodes already on this Mac send two requests to \(provider.displayName), each with the episode title, up to 4,000 characters of show notes, and timed transcript. This applies to every show, even when ad finding is off or a show is excluded from ad finding. These requests are outside the daily ad-finding limit. Your provider may bill for them. Falling back to original audio sends no extra pair."
+            }
+            return "Episodes already on this Mac send two requests to \(provider.displayName) with the episode title, up to 4,000 characters of show notes, and timed transcript. Episodes Google downloads are not corrected until you allow Google's Gemini in Listening \u{2192} Preparing. This applies to every show, even when ad finding is off or a show is excluded from ad finding. These requests are outside the daily ad-finding limit. Your provider may bill for them. Falling back to original audio sends no extra pair."
+        }
         return "Each eligible preparation or Prepare Again sends two requests to \(provider.displayName) with the episode title, up to 4,000 characters of show notes, and timed transcript. This applies to every show, even when ad finding is off or a show is excluded from ad finding. These requests are outside the daily ad-finding limit. Your provider may bill for them. Falling back to original audio sends no extra pair."
+    }
+
+    /// Plain-words note naming both services while Google Cloud transcription
+    /// is on and `cloudDisclosureText` is not already shown. Nil with On this Mac.
+    var googleCloudServicesNote: String? {
+        _ = revision
+        guard isCloudTranscriptionProvider(), cloudDisclosureText == nil else { return nil }
+        switch destination {
+        case .provider(let provider):
+            if hasGoogleAIConsentProvider() {
+                return "When this is on, Google's Gemini corrects spelling for episodes Google downloads (two charged requests per episode). \(provider.displayName) is used for episodes already on this Mac."
+            }
+            return "When this is on, Google's Gemini corrects spelling for episodes Google downloads once you allow it in Listening \u{2192} Preparing (two charged requests per episode). \(provider.displayName) is used for episodes already on this Mac."
+        case .local:
+            return "When this is on, \(Self.localDisplayName) corrects episodes from Google on this Mac, not on Google's Gemini."
+        case .unavailable:
+            return "With Transcription on Google Cloud, choosing a cloud provider uses Google's Gemini for episodes Google downloads and the chosen provider for episodes already on this Mac."
+        }
     }
 
     var confirmationTitle: String {
@@ -519,7 +553,9 @@ extension WiltedMacModel {
             preferences: preferences,
             providers: providers,
             localModelProbe: probe,
-            initialLocalModelAvailability: initialLocalModelAvailability
+            initialLocalModelAvailability: initialLocalModelAvailability,
+            isCloudTranscription: { [weak self] in self?.automationSettings.transcriptionModel.isCloud ?? false },
+            hasGoogleAIConsent: { [weak self] in self?.hasGoogleAIConsent ?? false }
         )
     }
 }

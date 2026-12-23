@@ -32,8 +32,9 @@ final class AutomaticWorkGateEnumerationTests: XCTestCase {
         "WiltedMacLarderView+Rows.swift|prepareEpisode": 2,
         "WiltedMacLarderView+Rows.swift|prepareDeferredEpisodeNow": 1,
         // `wilted-ctl download` and `wilted-ctl prepare`: the owner's command, naming one episode.
+        // Prepare starts a downloaded episode, or a kept one Google Cloud downloads itself.
         "WiltedMacControlCommands+Episodes.swift|downloadEpisode": 1,
-        "WiltedMacControlCommands+Episodes.swift|prepareEpisode": 1,
+        "WiltedMacControlCommands+Episodes.swift|prepareEpisode": 2,
         // The Queued override itself; the bulk pass skips a flagged row before it.
         "WiltedMacModel+Downloads.swift|prepareEpisode": 1,
         "WiltedMacModel+LarderBulkWork.swift|prepareDeferredEpisodeNow": 1,

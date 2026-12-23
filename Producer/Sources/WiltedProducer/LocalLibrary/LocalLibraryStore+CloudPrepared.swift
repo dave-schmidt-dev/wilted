@@ -167,6 +167,25 @@ extension LocalLibraryStore {
         return true
     }
 
+    /// Turns the pending ticket that still holds `requestID` into ordinary work
+    /// for this Mac, in one save. Nil when the ticket was cancelled, replaced or
+    /// handed over meanwhile, so late work never revives an episode.
+    public func replaceCloudRequest(
+        episodeID: ItemID, requestID: String, with policy: PodcastPreparationPolicySnapshot,
+        processingPolicy: Data?, requestSequence: Int, at now: Timestamp
+    ) throws -> WorkTicket? {
+        guard policy.cloudRequest == nil else { return nil }
+        let ticketID = "\(WorkTicketKind.podcastPreparation.rawValue)|\(episodeID.rawValue)"
+        guard let record = try workTicketRecord(id: ticketID, in: ModelContext(container)),
+              let ticket = Self.decodeWorkTicket(record), ticket.state == .pending,
+              ticket.requestSequence < requestSequence,
+              ticket.cloudPreparationMark?.requestID == requestID else { return nil }
+        return try transitionWorkTicket(
+            kind: .podcastPreparation, subjectID: episodeID.rawValue, requestSequence: requestSequence,
+            resolvedItemID: episodeID.rawValue, policySnapshot: try JSONEncoder().encode(policy),
+            processingPolicy: processingPolicy, to: .pending, at: now, reAdmitting: true)
+    }
+
     /// Lists every pending preparation ticket that carries a valid Cloud request mark,
     /// ordered by request sequence.
     public func cloudRequestTickets() throws -> [(episodeID: ItemID, requestID: String, ticket: WorkTicket)] {

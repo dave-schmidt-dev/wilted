@@ -178,6 +178,15 @@ struct WiltedMacTranscriptCorrectionSection: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("wilted-transcript-correction-cloud-disclosure")
                 }
+
+                if let googleCloudNote = correction.googleCloudServicesNote {
+                    Divider()
+                    Text(googleCloudNote)
+                        .wiltedFont(.utility)
+                        .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("wilted-transcript-correction-cloud-services-note")
+                }
             }
             .controlSize(.small)
         }

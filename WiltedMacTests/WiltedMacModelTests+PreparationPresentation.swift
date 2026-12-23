@@ -351,6 +351,85 @@ extension WiltedMacModelTests {
         XCTAssertEqual(presentation.label, "Prepared · Ads removed · 3 ads · transcript from audio")
     }
 
+    func testCloudKeepRowPresentationActiveWorkQuitNoteAndBulkSkip() throws {
+        let model = WiltedMacModel(
+            arguments: [], stateDirectoryOverride: wiltedTemporaryDirectory("cloud-row-presentation"),
+            preferences: WiltedMacTestPreferences.ephemeral()
+        )
+        let larder = WiltedMacLarderView(model: model, paneMode: .side)
+        let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
+
+        for stage in WiltedCloudPrepareStageText.allRowStages {
+            let presentation = WiltedMacEpisodeLifecyclePresentation(
+                downloadState: .notDownloaded, preparationState: .preparing(stage: stage)
+            )
+            XCTAssertEqual(presentation.label, stage, "no Preparing prefix for \(stage)")
+            XCTAssertFalse(presentation.isFailure)
+
+            let row = WiltedMacEpisode(
+                id: "ep-\(stage)", title: "Episode", feedTitle: "Show", summary: "", artworkURL: nil,
+                releasedAt: baseDate, durationSeconds: 600, playbackSeconds: 0,
+                downloadState: .notDownloaded, preparationState: .preparing(stage: stage)
+            )
+            XCTAssertTrue(larder.isActiveEpisode(row), stage)
+            XCTAssertEqual(larder.activeStatusLabel(for: row), stage)
+            if WiltedCloudPrepareStageText.workingOnGoogleStages.contains(stage) {
+                XCTAssertEqual(larder.cloudQuitNote(for: row), "You can quit Wilted", stage)
+            } else {
+                XCTAssertNil(larder.cloudQuitNote(for: row), "no quit note for \(stage)")
+            }
+        }
+
+        let failureText = WiltedCloudPrepareFailureText.text(for: "transcription_failed")
+        let failedPresentation = WiltedMacEpisodeLifecyclePresentation(
+            downloadState: .notDownloaded, preparationState: .failed(failureText)
+        )
+        XCTAssertEqual(failedPresentation.label, failureText)
+        XCTAssertTrue(failedPresentation.isFailure)
+
+        let running = WiltedMacEpisode(
+            id: "cloud-active", title: "Active Cloud", feedTitle: "Show A", summary: "", artworkURL: nil,
+            releasedAt: baseDate, durationSeconds: 900, playbackSeconds: 0,
+            downloadState: .notDownloaded, preparationState: .preparing(stage: WiltedCloudPrepareStageText.findingAds)
+        )
+        let idle = WiltedMacEpisode(
+            id: "cloud-idle", title: "Idle Kept", feedTitle: "Show A", summary: "", artworkURL: nil,
+            releasedAt: baseDate, durationSeconds: 900, playbackSeconds: 0,
+            downloadState: .notDownloaded, preparationState: .notPrepared
+        )
+        for ep in [running, idle] {
+            model.installEpisodeForTesting(ep)
+            model.seedPodcastQueueMembershipForTesting(ep)
+        }
+        model.cloudPreparationOpenRequestIDs[running.id] = UUID().uuidString.lowercased()
+
+        // Bulk actions skip an episode Google is already preparing.
+        XCTAssertEqual(model.larderDownloadableEpisodes.map(\.id), [idle.id])
+        XCTAssertTrue(model.larderPreparableEpisodes.isEmpty)
+
+        // Kept and idle under Google Cloud with auto-prepare on shows Prepare; On this Mac does not.
+        XCTAssertFalse(larder.showsCloudPrepareButton(for: idle))
+        model.automationSettings = model.automationSettings.settingTranscriptionModel(.cloud)
+        XCTAssertTrue(larder.showsCloudPrepareButton(for: idle))
+        model.automationSettings = WiltedAutomationSettings(
+            refreshPolicy: .manual, downloadPolicy: .manual, processingPolicy: .manual,
+            transcriptPolicy: .bestAvailable, transcriptionModel: .cloud, removeAds: false
+        )
+        XCTAssertFalse(larder.showsCloudPrepareButton(for: idle))
+
+        // Active work carries the Google row in every grouping and sort.
+        for grouping in WiltedMacLarderGrouping.allCases {
+            model.larderGrouping = grouping
+            for sort in [WiltedMacLarderSort.custom, .length, .age, .alphabetical] {
+                let displayed = WiltedMacEpisodePresentationSections.displaySections(
+                    model.larderSections(), grouping: grouping, sort: sort
+                )
+                let active = try XCTUnwrap(displayed.first { $0.id == "active-work" }, "\(grouping)/\(sort)")
+                XCTAssertTrue(active.items.contains { $0.id == running.id }, "\(grouping)/\(sort)")
+            }
+        }
+    }
+
     func testPlaybackAndLarderActionsRequireCompletedPreparation() {
         let model = WiltedMacModel(
             arguments: ["--wilted-ui-fixture-ready"],

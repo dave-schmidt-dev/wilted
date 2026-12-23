@@ -409,7 +409,8 @@ extension WiltedMacModel {
                     resolving: admittedRunPolicy, settings: self.automationSettings,
                     localTakeoverModel: takeoverModel)
                 resolvedRunPolicy = runPolicySnapshot
-                if runPolicySnapshot.isCloudLimitTakeover {
+                // An episode too long for Google runs here without any limit being reached.
+                if runPolicySnapshot.isCloudLimitTakeover, runPolicySnapshot.keptRoute != .thisMac {
                     self.showCloudLimitTakeoverStatus(for: episode, preservesReady: preservesReady)
                 }
                 try Task.checkCancellation()

@@ -293,6 +293,7 @@ extension WiltedMacModel {
         manualCompletionExpiryTask?.cancel()
         undoToast.withdrawAll()
         larderAdditionTask?.cancel()
+        cloudPrepareReloadTask?.cancel()
         for task in podcastDownloadTasks.values { task.cancel() }
         for task in podcastPreparationTasks.values { task.cancel() }
         for task in podcastRestoreTasks.values { task.cancel() }
@@ -304,6 +305,9 @@ extension WiltedMacModel {
     func waitForPendingTemporaryStateWork() async {
         let startup = startupTask
         await startup?.value
+        // Stops watching Google runs; the runs themselves go on.
+        await stopCloudPreparationLifecycle()
+        for task in Array(cloudPreparationTasks.values) { await task.value }
         // Startup can schedule a recovery or refresh after its first await.
         // Drain two post-start snapshots so that child work cannot outlive a
         // root merely because it appeared after the original cancellation.

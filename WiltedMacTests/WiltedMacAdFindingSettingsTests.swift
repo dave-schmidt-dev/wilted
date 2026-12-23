@@ -430,6 +430,56 @@ final class WiltedMacAdFindingSettingsTests: XCTestCase {
         XCTAssertTrue(warningText.contains("Ad finding can't use this provider: No key."), warningText)
     }
 
+    func testCloudServicesNoteNamesBothServicesOnlyWhileGoogleCloudIsOn() throws {
+        XCTAssertNil(WiltedMacAdFindingSettings.cloudServicesNote(
+            isCloudTranscription: false, macProviderName: "OpenAI", hasGoogleAIConsent: true
+        ))
+        XCTAssertNil(WiltedMacAdFindingSettings.cloudServicesNote(
+            isCloudTranscription: false, macProviderName: "OpenAI", hasGoogleAIConsent: false
+        ))
+
+        let allowed = try XCTUnwrap(WiltedMacAdFindingSettings.cloudServicesNote(
+            isCloudTranscription: true, macProviderName: "OpenAI", hasGoogleAIConsent: true
+        ))
+        XCTAssertTrue(allowed.contains("Gemini"), allowed)
+        XCTAssertTrue(allowed.contains("Google downloads"), allowed)
+        XCTAssertTrue(allowed.contains("OpenAI"), allowed)
+        XCTAssertTrue(allowed.contains("already on this Mac"), allowed)
+
+        let pending = try XCTUnwrap(WiltedMacAdFindingSettings.cloudServicesNote(
+            isCloudTranscription: true, macProviderName: "Anthropic", hasGoogleAIConsent: false
+        ))
+        XCTAssertTrue(pending.contains("Gemini"), pending)
+        XCTAssertTrue(pending.contains("Anthropic"), pending)
+    }
+
+    func testAdFindingSettingsViewNamesBothServicesWhenGoogleCloudIsSelected() async throws {
+        let preferences = WiltedMacTestPreferences.ephemeral()
+        let appModel = WiltedMacModel(
+            arguments: [],
+            stateDirectoryOverride: wiltedTemporaryDirectory("ad-finding-cloud-services"),
+            preferences: preferences
+        )
+        addTeardownBlock { await appModel.close() }
+        appModel.providers.setProvider(.anthropicKey)
+        let board = WiltedMacFeedPolicyBoard(model: appModel, hasProviderKey: { false })
+
+        let localText = try WiltedMacHeadless.recognizedText(
+            WiltedMacAdFindingSettingsView(model: appModel, board: board),
+            size: CGSize(width: 700, height: 420)
+        ).joined(separator: " ")
+        XCTAssertFalse(localText.localizedCaseInsensitiveContains("Gemini"), localText)
+
+        appModel.automationSettings = appModel.automationSettings.settingTranscriptionModel(.cloud)
+        appModel.confirmGoogleAIConsent()
+        let cloudText = try WiltedMacHeadless.recognizedText(
+            WiltedMacAdFindingSettingsView(model: appModel, board: board),
+            size: CGSize(width: 700, height: 420)
+        ).joined(separator: " ")
+        XCTAssertTrue(cloudText.localizedCaseInsensitiveContains("Gemini"), cloudText)
+        XCTAssertTrue(cloudText.localizedCaseInsensitiveContains("Anthropic"), cloudText)
+    }
+
     // MARK: Helpers
 
     private func makeModel(

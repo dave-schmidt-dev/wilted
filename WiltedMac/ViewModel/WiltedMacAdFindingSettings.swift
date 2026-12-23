@@ -159,4 +159,19 @@ final class WiltedMacAdFindingSettings {
         labeller.clearProviderPause()
         providerPauseRevision += 1
     }
+
+    /// Plain-words note shown in the Ad finding card when Google Cloud
+    /// transcription is selected; nil when On this Mac is selected so local
+    /// text stays unchanged.
+    static func cloudServicesNote(
+        isCloudTranscription: Bool,
+        macProviderName: String,
+        hasGoogleAIConsent: Bool
+    ) -> String? {
+        guard isCloudTranscription else { return nil }
+        if hasGoogleAIConsent {
+            return "Google's Gemini finds ads for episodes Google downloads. \(macProviderName) is used for episodes already on this Mac."
+        }
+        return "Google's Gemini handles ad finding for episodes Google downloads once allowed in Listening \u{2192} Preparing. \(macProviderName) is used for episodes already on this Mac."
+    }
 }

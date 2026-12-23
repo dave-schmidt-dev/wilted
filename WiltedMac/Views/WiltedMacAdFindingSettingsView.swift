@@ -48,6 +48,17 @@ struct WiltedMacAdFindingSettingsView: View {
                     get: { model.isOnlineFindingOn }, set: { model.setOnlineFinding($0) }
                 ))
                 .accessibilityIdentifier("wilted-ad-finding-switch")
+                if let cloudNote = WiltedMacAdFindingSettings.cloudServicesNote(
+                    isCloudTranscription: appModel.automationSettings.transcriptionModel.isCloud,
+                    macProviderName: appModel.providers.provider.displayName,
+                    hasGoogleAIConsent: appModel.hasGoogleAIConsent
+                ) {
+                    Text(cloudNote)
+                        .wiltedFont(.utility)
+                        .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("wilted-ad-finding-cloud-services-note")
+                }
                 if let message = model.switchMessage {
                     Text(message)
                         .wiltedFont(.utility)

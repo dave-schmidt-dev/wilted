@@ -47,6 +47,11 @@ validate_pixel_snapshot_baselines() {
       "$root/WiltedMacTests/WiltedPixelSnapshotTests+ShowSettings.swift" ||
       fail "Mac Show settings pixel snapshot test method is missing: $method"
   done
+  for method in testCloudKeepRowStagesPixelBaselines testCloudKeepOutcomesPixelBaselines; do
+    grep -Eq "^[[:space:]]*func[[:space:]]+$method\\(" \
+      "$root/WiltedMacTests/WiltedPixelSnapshotTests+CloudKeep.swift" ||
+      fail "Mac Cloud Keep pixel snapshot test method is missing: $method"
+  done
   grep -Fq 'func testDeviceRemovalConfirmationPixels()' \
     "$root/WiltedMacTests/WiltedPixelSnapshotTests+Reports.swift" ||
     fail 'Mac device-removal confirmation snapshot method is missing'
@@ -86,7 +91,7 @@ validate_pixel_snapshot_baselines() {
     "$repo_root/WiltedMacTests/WiltedMacPlaybackJourneyTests.swift" ||
     fail 'Mac persistent compact-player journey selector is missing'
 
-  expected_count=118
+  expected_count=126
   [[ "$(find "$snapshot_dir" -type f -name '*.png' | wc -l | tr -d ' ')" -eq "$expected_count" ]] ||
     fail "Mac pixel baseline count is not $expected_count"
   empty_pngs="$(find "$snapshot_dir" -type f -name '*.png' -size 0c -print)"
@@ -125,7 +130,7 @@ validate_pixel_snapshot_baselines() {
       expected_selectors+="state-$state_id-$variant\n"
     done <<<"$expected_variants"
   done <<<"$expected_state_ids"
-  expected_selectors+=$'mac-shell-library-light\nmac-shell-library-dark\nmac-shell-player-light\nmac-shell-player-dark\nmac-shell-navigation-selection-light\nmac-shell-navigation-selection-dark\nmac-shell-producer-library-light\nmac-shell-producer-library-dark\nmac-shell-producer-url-focus-light\nmac-shell-producer-url-focus-dark\nmac-shell-sidebar-full-light\nmac-shell-sidebar-full-dark\nmac-shell-sidebar-rail-light\nmac-shell-sidebar-rail-dark\nmac-shell-sidebar-counts-light\nmac-shell-sidebar-counts-dark\nmac-shell-toolbar-light\nmac-shell-toolbar-dark\nmac-shell-add-sheet-link-light\nmac-shell-add-sheet-link-dark\nmac-shell-add-sheet-results-light\nmac-shell-add-sheet-results-dark\nmac-shell-add-sheet-followed-light\nmac-shell-add-sheet-followed-dark\nmac-shell-add-sheet-error-light\nmac-shell-add-sheet-error-dark\nmac-shell-add-sheet-import-progress-light\nmac-shell-add-sheet-import-progress-dark\nmac-shell-add-sheet-import-refusal-light\nmac-shell-add-sheet-import-refusal-dark\nmac-shell-show-settings-light\nmac-shell-show-settings-changed-light\nmac-shell-show-settings-article-light\nmac-shell-show-settings-article-dark\nmac-shell-feeds-article-row-light\nmac-shell-feeds-article-row-dark\nmac-shell-feeds-row-light\nmac-shell-feeds-row-dark\nmac-shell-larder-kind-filter-light\nmac-shell-larder-kind-filter-dark\nmac-shell-larder-real-size-minimum-light\nmac-shell-larder-real-size-minimum-dark\nmac-shell-larder-real-size-full-light\nmac-shell-larder-real-size-full-dark\nmac-shell-larder-book-row-light\nmac-shell-larder-book-row-dark\nmac-shell-player-chapters-light\nmac-shell-player-chapters-dark\nmac-shell-sidebar-playlists-light\nmac-shell-sidebar-playlists-dark\nmac-shell-playlist-manual-light\nmac-shell-playlist-manual-dark\nmac-shell-playlist-rules-light\nmac-shell-playlist-rules-dark\nmac-shell-settings-reports-light\nmac-shell-settings-reports-dark\nmac-shell-settings-reports-not-ready-light\nmac-shell-settings-reports-not-ready-dark\nmac-shell-settings-reports-ready-light\nmac-shell-settings-reports-ready-dark\nmac-shell-player-bulletin-banner-light\nmac-shell-player-bulletin-banner-dark\nmac-shell-larder-report-row-light\nmac-shell-larder-report-row-dark\nmac-shell-now-playing-pane-light\nmac-shell-now-playing-pane-dark\nmac-shell-section-devices-synthetic-rows-light\nmac-shell-direct-downloads-device-menu-light\nmac-shell-device-removal-confirmation-light'
+  expected_selectors+=$'mac-shell-library-light\nmac-shell-library-dark\nmac-shell-player-light\nmac-shell-player-dark\nmac-shell-navigation-selection-light\nmac-shell-navigation-selection-dark\nmac-shell-producer-library-light\nmac-shell-producer-library-dark\nmac-shell-producer-url-focus-light\nmac-shell-producer-url-focus-dark\nmac-shell-sidebar-full-light\nmac-shell-sidebar-full-dark\nmac-shell-sidebar-rail-light\nmac-shell-sidebar-rail-dark\nmac-shell-sidebar-counts-light\nmac-shell-sidebar-counts-dark\nmac-shell-toolbar-light\nmac-shell-toolbar-dark\nmac-shell-add-sheet-link-light\nmac-shell-add-sheet-link-dark\nmac-shell-add-sheet-results-light\nmac-shell-add-sheet-results-dark\nmac-shell-add-sheet-followed-light\nmac-shell-add-sheet-followed-dark\nmac-shell-add-sheet-error-light\nmac-shell-add-sheet-error-dark\nmac-shell-add-sheet-import-progress-light\nmac-shell-add-sheet-import-progress-dark\nmac-shell-add-sheet-import-refusal-light\nmac-shell-add-sheet-import-refusal-dark\nmac-shell-show-settings-light\nmac-shell-show-settings-changed-light\nmac-shell-show-settings-article-light\nmac-shell-show-settings-article-dark\nmac-shell-feeds-article-row-light\nmac-shell-feeds-article-row-dark\nmac-shell-feeds-row-light\nmac-shell-feeds-row-dark\nmac-shell-larder-kind-filter-light\nmac-shell-larder-kind-filter-dark\nmac-shell-larder-real-size-minimum-light\nmac-shell-larder-real-size-minimum-dark\nmac-shell-larder-real-size-full-light\nmac-shell-larder-real-size-full-dark\nmac-shell-larder-book-row-light\nmac-shell-larder-book-row-dark\nmac-shell-larder-cloud-keep-stages-wide-light\nmac-shell-larder-cloud-keep-stages-wide-dark\nmac-shell-larder-cloud-keep-stages-narrow-light\nmac-shell-larder-cloud-keep-stages-narrow-dark\nmac-shell-larder-cloud-keep-outcomes-wide-light\nmac-shell-larder-cloud-keep-outcomes-wide-dark\nmac-shell-larder-cloud-keep-outcomes-narrow-light\nmac-shell-larder-cloud-keep-outcomes-narrow-dark\nmac-shell-player-chapters-light\nmac-shell-player-chapters-dark\nmac-shell-sidebar-playlists-light\nmac-shell-sidebar-playlists-dark\nmac-shell-playlist-manual-light\nmac-shell-playlist-manual-dark\nmac-shell-playlist-rules-light\nmac-shell-playlist-rules-dark\nmac-shell-settings-reports-light\nmac-shell-settings-reports-dark\nmac-shell-settings-reports-not-ready-light\nmac-shell-settings-reports-not-ready-dark\nmac-shell-settings-reports-ready-light\nmac-shell-settings-reports-ready-dark\nmac-shell-player-bulletin-banner-light\nmac-shell-player-bulletin-banner-dark\nmac-shell-larder-report-row-light\nmac-shell-larder-report-row-dark\nmac-shell-now-playing-pane-light\nmac-shell-now-playing-pane-dark\nmac-shell-section-devices-synthetic-rows-light\nmac-shell-direct-downloads-device-menu-light\nmac-shell-device-removal-confirmation-light'
   local settings_snapshot
   for settings_snapshot in \
     settings-tab-listening-top \
@@ -190,6 +195,14 @@ validate_pixel_snapshot_baselines() {
     testLarderKindFilterPixelBaselines.mac-shell-larder-kind-filter-dark.png \
     testLarderBookRowPixelBaselines.mac-shell-larder-book-row-light.png \
     testLarderBookRowPixelBaselines.mac-shell-larder-book-row-dark.png \
+    testCloudKeepRowStagesPixelBaselines.mac-shell-larder-cloud-keep-stages-wide-light.png \
+    testCloudKeepRowStagesPixelBaselines.mac-shell-larder-cloud-keep-stages-wide-dark.png \
+    testCloudKeepRowStagesPixelBaselines.mac-shell-larder-cloud-keep-stages-narrow-light.png \
+    testCloudKeepRowStagesPixelBaselines.mac-shell-larder-cloud-keep-stages-narrow-dark.png \
+    testCloudKeepOutcomesPixelBaselines.mac-shell-larder-cloud-keep-outcomes-wide-light.png \
+    testCloudKeepOutcomesPixelBaselines.mac-shell-larder-cloud-keep-outcomes-wide-dark.png \
+    testCloudKeepOutcomesPixelBaselines.mac-shell-larder-cloud-keep-outcomes-narrow-light.png \
+    testCloudKeepOutcomesPixelBaselines.mac-shell-larder-cloud-keep-outcomes-narrow-dark.png \
     testPlayerChaptersPixelBaselines.mac-shell-player-chapters-light.png \
     testPlayerChaptersPixelBaselines.mac-shell-player-chapters-dark.png \
     testSidebarPlaylistsSectionPixelBaselines.mac-shell-sidebar-playlists-light.png \
@@ -274,6 +287,10 @@ validate_pixel_snapshot_baselines() {
       testRealSizeLarderHeaderPixelBaselines.mac-shell-larder-real-size-minimum-*.png) expected_size='520 x 560' ;;
       testRealSizeLarderHeaderPixelBaselines.mac-shell-larder-real-size-full-*.png) expected_size='1000 x 560' ;;
       testLarderBookRowPixelBaselines.mac-shell-larder-book-row-*.png) expected_size='760 x 110' ;;
+      testCloudKeepRowStagesPixelBaselines.mac-shell-larder-cloud-keep-stages-wide-*.png) expected_size='760 x 860' ;;
+      testCloudKeepRowStagesPixelBaselines.mac-shell-larder-cloud-keep-stages-narrow-*.png) expected_size='520 x 1400' ;;
+      testCloudKeepOutcomesPixelBaselines.mac-shell-larder-cloud-keep-outcomes-wide-*.png) expected_size='760 x 340' ;;
+      testCloudKeepOutcomesPixelBaselines.mac-shell-larder-cloud-keep-outcomes-narrow-*.png) expected_size='520 x 460' ;;
       testPlayerChaptersPixelBaselines.mac-shell-player-chapters-*.png) expected_size='900 x 480' ;;
       testNowPlayingPanePixelBaselines.mac-shell-now-playing-pane-*.png) expected_size='640 x 740' ;;
       testSidebarPlaylistsSectionPixelBaselines.mac-shell-sidebar-playlists-*.png) expected_size='202 x 180' ;;
@@ -294,5 +311,5 @@ validate_pixel_snapshot_baselines() {
     }
   done < <(find "$snapshot_dir" -type f -name '*.png' -print)
   [[ "$bad_pngs" -eq 0 ]] || fail "pixel baselines contain invalid or zero-size images: $bad_pngs"
-  printf 'native.snapshots.baselines count=%s states=19 variants=2 shells=80 window_shells=17\n' "$expected_count"
+  printf 'native.snapshots.baselines count=%s states=19 variants=2 shells=88 window_shells=17\n' "$expected_count"
 }

@@ -7,9 +7,31 @@ import WiltedProducer
 /// Cloud prepare job. Without it the job still transcribes and delivers.
 enum WiltedGoogleAIConsent {
     static let preferenceKey = "wilted.automation.googleAIConsent"
+    static let askedPreferenceKey = "wilted.automation.googleAIConsentAsked"
 
     static func isSaved(in preferences: UserDefaults) -> Bool {
         preferences.bool(forKey: preferenceKey)
+    }
+
+    static func wasAsked(in preferences: UserDefaults) -> Bool {
+        preferences.bool(forKey: askedPreferenceKey) || isSaved(in: preferences)
+    }
+
+    static func save(_ granted: Bool, in preferences: UserDefaults) {
+        preferences.set(granted, forKey: preferenceKey)
+        preferences.set(true, forKey: askedPreferenceKey)
+    }
+
+    static let title = "Use Google's Gemini for Google Cloud episodes?"
+    static let confirmButtonTitle = "Allow Gemini"
+    static let declineButtonTitle = "Not now"
+
+    static func paragraphs(macProviderName: String) -> [String] {
+        [
+            "With Transcription on Google Cloud, Google's Gemini finds the ads and corrects spelling for episodes Google downloads, in place of \(macProviderName), the provider chosen for this Mac. This applies to all shows.",
+            "Google receives the episode's transcript, title, and show notes. Name and spelling correction adds two charged requests per episode.",
+            "Ad finding switches and per-show choices still apply. Episodes already on this Mac still use \(macProviderName).",
+        ]
     }
 }
 
@@ -48,6 +70,13 @@ enum WiltedCloudPrepareStageText {
         starting, downloading, transcribing, findingAds, finishing, collecting, saving,
         waitingForLimit, fallback,
     ]
+
+    /// Stages where Google owns the run and Wilted can safely be quit.
+    static let workingOnGoogleStages: Set<String> = [
+        starting, downloading, transcribing, findingAds, finishing, fallback,
+    ]
+
+    static let canQuitNote = "You can quit Wilted"
 }
 
 /// The plain failure sentence for one job failure code. No code ever reaches a row.
@@ -113,6 +142,7 @@ extension WiltedMacModel {
     func cloudKeepRoute(
         for episodeID: String, store: LocalLibraryStore, requiresAutoPrepare: Bool = true
     ) async -> WiltedCloudKeepRoute {
+        await waitForCloudWithdrawal(of: episodeID)
         // A run already under way owns the episode whatever the setting says now,
         // so a second Keep never adds a download beside it.
         if let ticket = try? await store.workTicket(kind: .podcastPreparation, subjectID: episodeID),
@@ -163,6 +193,7 @@ extension WiltedMacModel {
             from: automationSettings, feedID: episode.feedID.rawValue, preferences: preferences,
             cloudConfigURL: cloudTranscriptionConfigURL)
         guard policy.transcriptionModel == .cloud, policy.cloudTranscription != nil else { return .local }
+        guard podcastDownloadTasks[episodeID] == nil else { return .local }
         let requestID = UUID().uuidString.lowercased()
         // Provisional only: makeStart replaces both with cloudRequest's real marks.
         let provisional = PodcastCloudRequestMark(requestID: requestID, adFinding: .switchOff, spelling: .off)
@@ -204,9 +235,52 @@ extension WiltedMacModel {
     func startCloudPreparation(from ticket: WorkTicket?, statedSeconds: TimeInterval?) -> Bool {
         guard let ticket, ticket.kind == .podcastPreparation, ticket.state == .pending,
               let mark = ticket.cloudPreparationMark else { return false }
+        if automationSettings.transcriptionModel.isCloud {
+            presentGoogleAIConsentIfNeeded()
+        }
         startCloudPreparation(
             episodeID: ticket.subjectID, requestID: mark.requestID, statedSeconds: statedSeconds)
         return true
+    }
+
+    // MARK: Google AI consent
+
+    var isPresentingGoogleAIConsent: Bool {
+        get { cloudKeep.isPresentingGoogleAIConsent }
+        set { cloudKeep.isPresentingGoogleAIConsent = newValue }
+    }
+
+    var hasGoogleAIConsent: Bool {
+        _ = cloudKeep.googleAIConsentRevision
+        return WiltedGoogleAIConsent.isSaved(in: preferences)
+    }
+
+    /// Opens the one-time Gemini confirmation if it has never been answered.
+    func presentGoogleAIConsentIfNeeded() {
+        guard !isClosingTemporaryState,
+              !WiltedGoogleAIConsent.wasAsked(in: preferences),
+              !cloudKeep.isPresentingGoogleAIConsent else { return }
+        cloudKeep.isPresentingGoogleAIConsent = true
+    }
+
+    /// Reopens the Gemini confirmation from Settings after "Not now".
+    func reviewGoogleAIConsent() {
+        guard !isClosingTemporaryState else { return }
+        cloudKeep.isPresentingGoogleAIConsent = true
+    }
+
+    /// Saves Gemini consent without changing the selected transcription location.
+    func confirmGoogleAIConsent() {
+        WiltedGoogleAIConsent.save(true, in: preferences)
+        cloudKeep.isPresentingGoogleAIConsent = false
+        cloudKeep.googleAIConsentRevision &+= 1
+    }
+
+    /// Keeps Google Cloud for transcription only and suppresses repeat prompts.
+    func declineGoogleAIConsent() {
+        WiltedGoogleAIConsent.save(false, in: preferences)
+        cloudKeep.isPresentingGoogleAIConsent = false
+        cloudKeep.googleAIConsentRevision &+= 1
     }
 
     /// Starts one request at once. The tracker de-duplicates by request ID, and
@@ -286,49 +360,78 @@ extension WiltedMacModel {
     /// unreadable list is left for the next launch, never read as empty.
     func resumeCloudPreparationTickets() async {
         guard let store, !isClosingTemporaryState else { return }
+        cloudKeep.resumeIsOwed = true
         let tickets: [(episodeID: ItemID, requestID: String, ticket: WorkTicket)]
         let entries: [WiltedCloudSpendEntry]
         do {
             tickets = try await store.cloudRequestTickets()
-            guard !tickets.isEmpty else { return }
-            entries = try await WiltedCloudSpendLedger(directory: libraryURL.deletingLastPathComponent())
-                .entries(now: cloudPrepareNowOverride?() ?? Date())
+            entries = tickets.isEmpty ? [] : try await cloudSpendEntries()
         } catch { return }
+        cloudKeep.resumeIsOwed = false
         for item in tickets {
             guard !isClosingTemporaryState, self.store === store else { return }
-            let episodeID = item.episodeID.rawValue
-            let row = episodes.first(where: { $0.id == episodeID })
-            let removed: Bool
-            do { removed = try await store.removalKind(for: item.episodeID) != nil } catch { continue }
-            if removed || row?.removalKind != nil || row?.retiredAt != nil {
-                await discardCloudPreparationIfMarked(for: episodeID, store: store)
-                continue
+            await resumeCloudPreparation(
+                episodeID: item.episodeID.rawValue, requestID: item.requestID, ticket: item.ticket,
+                entries: entries, store: store)
+        }
+    }
+
+    func cloudSpendEntries() async throws -> [WiltedCloudSpendEntry] {
+        try await WiltedCloudSpendLedger(directory: libraryURL.deletingLastPathComponent())
+            .entries(now: cloudPrepareNowOverride?() ?? Date())
+    }
+
+    func resumeCloudPreparation(
+        episodeID: String, requestID: String, ticket: WorkTicket,
+        entries: [WiltedCloudSpendEntry], store: LocalLibraryStore
+    ) async {
+        let row = episodes.first(where: { $0.id == episodeID })
+        let removed: Bool
+        do { removed = try await store.removalKind(for: ItemID(rawValue: episodeID)) != nil } catch { return }
+        if removed || row?.removalKind != nil || row?.retiredAt != nil {
+            await discardCloudPreparationIfMarked(for: episodeID, store: store)
+            return
+        }
+        if let entry = entries.first(where: {
+            $0.isPrepare && ($0.requestID == requestID || $0.restartPending == requestID)
+        }) {
+            if entry.discard == true {
+                // The discard was saved, but not on the ticket.
+                await cloudReport(episodeID: episodeID, requestID: requestID, state: .discarded)
+                return
             }
-            if let entry = entries.first(where: {
-                $0.isPrepare && ($0.requestID == item.requestID || $0.restartPending == item.requestID)
-            }) {
-                if entry.discard == true {
-                    // The discard was saved, but not on the ticket.
-                    await cloudReport(episodeID: episodeID, requestID: item.requestID, state: .discarded)
-                    continue
-                }
-                // A recorded failure whose hand-over never reached the ticket.
-                if let code = entry.failure, entry.failing == nil, entry.restartPending == nil {
-                    await finishUnappliedCloudFailure(
-                        episodeID: episodeID, requestID: item.requestID, code: code)
-                } else if cloudPreparationRowStates[episodeID] == nil {
-                    cloudPreparationOpenRequestIDs[episodeID] = item.requestID
-                    setCloudPrepareRowState(
-                        .preparing(stage: WiltedCloudPrepareStageText.fallback), for: episodeID)
-                }
-                continue
+            // A recorded failure whose hand-over never reached the ticket.
+            if let code = entry.failure, entry.failing == nil, entry.restartPending == nil {
+                await finishUnappliedCloudFailure(episodeID: episodeID, requestID: requestID, code: code)
+            } else if cloudPreparationRowStates[episodeID] == nil {
+                cloudPreparationOpenRequestIDs[episodeID] = requestID
+                setCloudPrepareRowState(
+                    .preparing(stage: WiltedCloudPrepareStageText.fallback), for: episodeID)
             }
-            guard !automaticWorkIsHeld(episodeID) else { continue }
+            return
+        }
+        guard !automaticWorkIsHeld(episodeID) else { return }
+        if automationSettings.transcriptionModel.isCloud {
+            let stated = await cloudStatedSeconds(for: episodeID, store: store)
+            startCloudPreparation(episodeID: episodeID, requestID: requestID, statedSeconds: stated)
+        } else {
+            await convertUnstartedCloudKeepToLocal(episodeID: episodeID, ticket: ticket, store: store)
+        }
+    }
+
+    /// Runs still waiting for the Cloud limit never started, so choosing On this
+    /// Mac moves them here. A run Google already has is left to finish.
+    func moveWaitingCloudStartsToThisMac() async {
+        guard let store, let tracker = cloudPrepareTrackerStorage else { return }
+        for item in await tracker.takeWaitingStarts() {
+            guard let ticket = try? await store.workTicket(kind: .podcastPreparation, subjectID: item.episodeID),
+                  ticket.state == .pending, ticket.cloudPreparationMark?.requestID == item.requestID
+            else { continue }
             if automationSettings.transcriptionModel.isCloud {
-                let stated = await cloudStatedSeconds(for: episodeID, store: store)
-                startCloudPreparation(episodeID: episodeID, requestID: item.requestID, statedSeconds: stated)
+                // The owner changed back while this ran.
+                startCloudPreparation(from: ticket, statedSeconds: item.reservedSeconds)
             } else {
-                await convertUnstartedCloudKeepToLocal(episodeID: episodeID, ticket: item.ticket, store: store)
+                await convertUnstartedCloudKeepToLocal(episodeID: item.episodeID, ticket: ticket, store: store)
             }
         }
     }
@@ -345,7 +448,8 @@ extension WiltedMacModel {
     }
 
     /// A quit between a saved route and its download must not lose the episode.
-    /// A queued or failed download already has its own recovery.
+    /// A queued or failed download already has its own recovery, but one that
+    /// ended before the hand-over says nothing about the new request.
     func resumeKeptRouteDownloads() async {
         guard let store, !isClosingTemporaryState,
               let tickets = try? await store.workTickets() else { return }
@@ -354,10 +458,14 @@ extension WiltedMacModel {
             guard !isClosingTemporaryState, self.store === store,
                   podcastQueueIDs.contains(ticket.subjectID),
                   let episode = episodes.first(where: { $0.id == ticket.subjectID }),
-                  episode.downloadState == .notDownloaded,
-                  episode.removalKind == nil, episode.retiredAt == nil,
+                  podcastDownloadTasks[episode.id] == nil, isLiveEpisode(episode.id),
                   let itemID = try? ItemID(rawValue: ticket.subjectID) else { continue }
-            do { guard try await store.download(for: itemID) == nil else { continue } } catch { continue }
+            do {
+                if let download = try await store.download(for: itemID) {
+                    guard download.status == .cancelled || download.status == .failed,
+                          download.updatedAt < ticket.updatedAt else { continue }
+                }
+            } catch { continue }
             downloadEpisode(episode, automatic: true)
         }
     }
@@ -380,10 +488,10 @@ extension WiltedMacModel {
     ) async {
         guard let data = ticket.policySnapshot,
               let saved = try? JSONDecoder().decode(PodcastPreparationPolicySnapshot.self, from: data),
-              let policy = localPolicy(from: saved) else { return }
+              let mark = saved.cloudRequest, let policy = localPolicy(from: saved) else { return }
         await saveKeptRoute(
             policy.withKeptRoute(.local), processing: automationSettings.processingPolicy,
-            over: ticket, episodeID: episodeID, store: store)
+            over: ticket, requestID: mark.requestID, episodeID: episodeID, store: store)
     }
 
     /// The same choices, transcribed and labelled on this Mac.
@@ -402,18 +510,20 @@ extension WiltedMacModel {
     }
 
     /// Replaces the ticket's saved policy with an unmarked one in one write,
-    /// then gets its audio or runs it.
+    /// then gets its audio or runs it. Does nothing once the ticket no longer
+    /// holds this request. The Keep already asked for a preparation, so Manual
+    /// means now; only an Off-peak window can delay it.
     func saveKeptRoute(
         _ policy: PodcastPreparationPolicySnapshot, processing: WiltedAutomationProcessingPolicy,
-        over ticket: WorkTicket, episodeID: String, store: LocalLibraryStore
+        over ticket: WorkTicket, requestID: String, episodeID: String, store: LocalLibraryStore
     ) async {
-        guard let data = try? JSONEncoder().encode(policy) else { return }
+        guard let itemID = try? ItemID(rawValue: episodeID) else { return }
         let sequence = nextPreparationSequence(after: ticket.requestSequence)
-        guard (try? await store.readmitWorkTicket(
-            kind: .podcastPreparation, subjectID: episodeID, requestSequence: sequence,
-            resolvedItemID: episodeID, policySnapshot: data,
-            processingPolicy: keptProcessingData(processing),
-            to: .pending, at: Timestamp(cloudPrepareNowOverride?() ?? Date()))) != nil else { return }
+        guard let saved = try? await store.replaceCloudRequest(
+            episodeID: itemID, requestID: requestID, with: policy,
+            processingPolicy: keptProcessingData(processing == .manual ? .immediate : processing),
+            requestSequence: sequence, at: Timestamp(cloudPrepareNowOverride?() ?? Date())),
+            saved.requestSequence == sequence else { return }
         await proceedWithKeptRoute(episodeID: episodeID, sequence: sequence)
     }
 
@@ -426,7 +536,9 @@ extension WiltedMacModel {
         updateEpisode(episodeID) {
             if case .preparing = $0.preparationState { $0.preparationState = .notPrepared }
         }
-        guard let episode = episodes.first(where: { $0.id == episodeID }) else { return }
+        // A skipped episode still inside its Undo time keeps the route; Undo picks it up.
+        guard !isClosingTemporaryState, isLiveEpisode(episodeID),
+              let episode = episodes.first(where: { $0.id == episodeID }) else { return }
         if episode.downloadState == .completed {
             _ = await runSavedPreparationAfterDownload(for: episode)
         } else {

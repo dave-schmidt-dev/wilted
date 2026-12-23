@@ -386,7 +386,20 @@ extension WiltedMacModel {
     /// Writes the pending preparation ticket for a number reserved by
     /// `downloadEpisode`, or releases the number when the feed forbids
     /// automatic preparation.
-    private func settleReservedPreparation(_ sequence: Int, for episode: WiltedMacEpisode) async {
+    private func settleReservedPreparation(_ reserved: Int, for episode: WiltedMacEpisode) async {
+        var sequence = reserved
+        if let store, let ticket = try? await store.workTicket(kind: .podcastPreparation, subjectID: episode.id),
+           ticket.state == .pending {
+            if ticket.keptPreparationRoute != nil {
+                // The saved route already waits for this download.
+                adoptAdmittedPreparation(sequence: ticket.requestSequence, for: episode.id)
+                return
+            }
+            if await discardCloudPreparationIfMarked(for: episode.id, store: store) {
+                sequence = nextPreparationSequence(after: ticket.requestSequence)
+                adoptAdmittedPreparation(sequence: sequence, for: episode.id)
+            }
+        }
         if await automaticPreparationSuppressed(for: episode) {
             if preparationRequestSequences[episode.id] == sequence {
                 preparationRequestSequences.removeValue(forKey: episode.id)

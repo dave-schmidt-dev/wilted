@@ -452,11 +452,24 @@ struct WiltedMacSettingsView: View {
 
     @ViewBuilder var cloudTranscriptionStatus: some View {
         if model.isCloudTranscriptionAvailable {
-            Text("Episodes are transcribed with Parakeet in Google Cloud.")
+            Text(cloudTranscriptionStatusText)
                 .wiltedFont(.utility)
                 .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("wilted-automation-cloud-transcription-status")
+            if !model.hasGoogleAIConsent {
+                HStack(alignment: .firstTextBaseline, spacing: WiltedTheme.Spacing.small) {
+                    Text("Google's Gemini is off, so episodes Google downloads keep their ads.")
+                        .wiltedFont(.utility)
+                        .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("wilted-automation-cloud-ai-consent-status")
+                    Spacer(minLength: WiltedTheme.Spacing.small)
+                    Button("Review\u{2026}") { model.reviewGoogleAIConsent() }
+                        .controlSize(.small)
+                        .accessibilityIdentifier("wilted-automation-cloud-ai-consent-review")
+                }
+            }
             cloudSpendLimitControls
         }
     }

@@ -1,27 +1,35 @@
 import Foundation
+import Observation
 
 /// Stored state for Cloud preparation, kept together so the model file stays small.
-@MainActor
+@MainActor @Observable
 final class WiltedCloudKeepState {
     /// Cloud spend-note writes Quit waits for.
-    let noteWrites = WiltedCloudNoteWrites()
+    @ObservationIgnored let noteWrites = WiltedCloudNoteWrites()
     /// Episodes whose preparation uses Google Cloud: Quit cancels them at once rather than waiting.
-    var cloudPreparationEpisodes: Set<String> = []
+    @ObservationIgnored var cloudPreparationEpisodes: Set<String> = []
     /// The out-of-process Cloud prepare tracker, and the seams tests and fixtures use.
-    var cloudPrepareTrackerStorage: WiltedCloudPrepareTracker?
-    var cloudPrepareNowOverride: (@Sendable () -> Date)?
-    var cloudPrepareLauncherOverride: (any WiltedCloudStartLaunching)?
-    var cloudPrepareHostOverride: WiltedCloudPrepareHost?
-    var cloudPrepareAskWorkerOverride: (@Sendable (Data) async throws -> Data)?
-    var cloudPrepareWakeObserver: (center: NotificationCenter, token: NSObjectProtocol)?
+    @ObservationIgnored var cloudPrepareTrackerStorage: WiltedCloudPrepareTracker?
+    @ObservationIgnored var cloudPrepareNowOverride: (@Sendable () -> Date)?
+    @ObservationIgnored var cloudPrepareLauncherOverride: (any WiltedCloudStartLaunching)?
+    @ObservationIgnored var cloudPrepareHostOverride: WiltedCloudPrepareHost?
+    @ObservationIgnored var cloudPrepareAskWorkerOverride: (@Sendable (Data) async throws -> Data)?
+    @ObservationIgnored var cloudPrepareWakeObserver: (center: NotificationCenter, token: NSObjectProtocol)?
     /// Row presentation for marked Cloud tickets, reapplied over library reloads.
-    var cloudPreparationRowStates: [String: WiltedMacCloudPrepareRowState] = [:]
+    @ObservationIgnored var cloudPreparationRowStates: [String: WiltedMacCloudPrepareRowState] = [:]
     /// Bumped on each row change so a slower reload cannot overwrite a newer report.
-    var cloudPreparationRowGeneration: Int = 0
+    @ObservationIgnored var cloudPreparationRowGeneration: Int = 0
     /// Request ID currently owning each episode's row, and finite local Cloud work.
-    var cloudPreparationOpenRequestIDs: [String: String] = [:]
-    var cloudPreparationTasks: [UUID: Task<Void, Never>] = [:]
-    var cloudPrepareReloadTask: Task<Void, Never>?
+    @ObservationIgnored var cloudPreparationOpenRequestIDs: [String: String] = [:]
+    @ObservationIgnored var cloudPreparationTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored var cloudPrepareReloadTask: Task<Void, Never>?
+    /// Ticket cancellations still being saved: a new Keep of the same episode waits for them.
+    @ObservationIgnored var withdrawals: [String: (token: UUID, task: Task<Void, Never>)] = [:]
+    /// The spending record could not be read at launch, so saved tickets still wait to be resumed.
+    @ObservationIgnored var resumeIsOwed = false
+    /// One-time Gemini confirmation sheet state and revision counter for Settings.
+    var isPresentingGoogleAIConsent = false
+    var googleAIConsentRevision = 0
 }
 
 extension WiltedMacModel {

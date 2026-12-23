@@ -45,8 +45,16 @@ extension WiltedMacLarderView {
                     Text(activeStatusLabel(for: episode))
                         .wiltedFont(.utility)
                         .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                        .lineLimit(2)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("wilted-larder-active-status-\(episode.id)")
+                    if let quitNote = cloudQuitNote(for: episode) {
+                        Text(quitNote)
+                            .wiltedFont(.utility)
+                            .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("wilted-larder-can-quit-\(episode.id)")
+                    }
                     WiltedMacEpisodeMetadata(
                         episode: episode, identifier: "wilted-larder-metadata-\(episode.id)", isLarder: true
                     )
@@ -80,6 +88,15 @@ extension WiltedMacLarderView {
                     }
                     .wiltedFont(.utility)
                     .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                    // Without local audio the row has room here for the whole sentence.
+                    if group == .available, !episode.downloadState.isInFlight,
+                       let cause = preparationFailureCause(episode, group: group) {
+                        Text(cause)
+                            .wiltedFont(.utility)
+                            .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("wilted-larder-preparation-cause-\(episode.id)")
+                    }
                     if let again = model.prepareAgainRows[episode.id] {
                         prepareAgainStatus(episode, again, scheme: colorScheme)
                     }
@@ -127,7 +144,7 @@ extension WiltedMacLarderView {
                 .accessibilityAction(named: Text("Move later")) {
                     model.moveLarderEpisode(episode.id, by: 1)
                 }
-            if group == .downloaded, let cause = preparationFailureCause(episode) {
+            if group == .downloaded, let cause = preparationFailureCause(episode, group: group) {
                 Text(cause)
                     .wiltedFont(.utility)
                     .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
@@ -211,9 +228,10 @@ extension WiltedMacLarderView {
 
     /// The live narrative status shown in place of idle metadata while work is in flight.
     func activeStatusLabel(for episode: WiltedMacEpisode) -> String {
-        if case .preparing(let stage) = episode.preparationState {
+        if !episode.downloadState.isInFlight, case .preparing(let stage) = episode.preparationState {
             if stage == WiltedMacModel.preparationQueuedStage { return queuedLabel }
             if stage == WiltedMacModel.cloudLimitTakeoverStage { return stage }
+            if WiltedCloudPrepareStageText.allRowStages.contains(stage) { return stage }
         }
         let lifecycle = episode.lifecyclePresentation.primaryLabel
         if let run = model.processorRuns.first(where: { $0.itemID == episode.id && $0.outcome == .running }),
@@ -229,6 +247,24 @@ extension WiltedMacLarderView {
             return "\(lifecycle) · \(narrative)"
         }
         return episode.lifecyclePresentation.label
+    }
+
+    /// Second short text shown while Google owns the run, hidden while collecting or saving.
+    func cloudQuitNote(for episode: WiltedMacEpisode) -> String? {
+        guard !episode.downloadState.isInFlight,
+              case .preparing(let stage) = episode.preparationState,
+              WiltedCloudPrepareStageText.workingOnGoogleStages.contains(stage) else { return nil }
+        return WiltedCloudPrepareStageText.canQuitNote
+    }
+
+    /// Whether a kept, idle, undownloaded episode shows Prepare under Google Cloud.
+    func showsCloudPrepareButton(for episode: WiltedMacEpisode) -> Bool {
+        guard model.automationSettings.transcriptionModel.isCloud,
+              model.preparesWithoutLocalAudio(episode) else { return false }
+        if let feedID = episode.feedID {
+            return feedPolicyBoard.resolved(for: feedID).autoPrepare
+        }
+        return model.automationSettings.feedAutomationDefaults.autoPrepare
     }
 
     /// The show's artwork at row size, or the produce tile when the feed
@@ -274,9 +310,14 @@ extension WiltedMacLarderView {
 
     /// The short cause beside a failed preparation's Retry: the typed cause
     /// from this session, or a plain "failed" for a failure found at launch.
-    private func preparationFailureCause(_ episode: WiltedMacEpisode) -> String? {
-        guard case .failed = episode.preparationState else { return nil }
-        return model.preparationFailureCauses[episode.id] ?? "Preparation failed"
+    private func preparationFailureCause(_ episode: WiltedMacEpisode, group: WiltedMacLarderGroup) -> String? {
+        guard case .failed(let message) = episode.preparationState else { return nil }
+        if let cause = model.preparationFailureCauses[episode.id] { return cause }
+        if group == .available {
+            let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return "Preparation failed"
     }
 
     /// What a queued or off-peak-waiting row says, from the current Transcription
@@ -357,57 +398,80 @@ extension WiltedMacLarderView {
                     .accessibilityIdentifier("wilted-larder-stop-\(episode.id)")
                 }
             } else if case .preparing(let stage) = episode.preparationState {
-                let queued = queuedPresentation
-                let isQueuedStage = stage == WiltedMacModel.preparationQueuedStage
-                Button { model.cancelEpisodePreparation(episode) } label: {
-                    if stage == WiltedMacModel.preparationQueuedStage { Text(queued.buttonTitle) }
-                    else if let fraction = model.preparationFraction(forEpisode: episode.id) {
-                        ProgressView(value: fraction).frame(width: 28)
-                    } else { WiltedLoadingMotif(size: .compact) }
-                }
-                .help(stage == WiltedMacModel.preparationQueuedStage ? queued.help : "Stop preparing")
-                .accessibilityLabel(isQueuedStage
-                    ? queued.accessibilityLabel(episodeTitle: episode.title) : "Stop preparing \(episode.title)")
-                .accessibilityIdentifier("wilted-larder-stop-\(episode.id)")
+                stopPreparationButton(episode, stage: stage)
             } else if case .failed = episode.preparationState {
-                Button { model.prepareEpisode(episode) } label: { Label("Retry", systemImage: "arrow.clockwise") }
-                    .labelStyle(.iconOnly).help("Retry preparation")
-                    .accessibilityLabel("Retry preparing \(episode.title)")
-                    .accessibilityIdentifier("wilted-larder-retry-\(episode.id)")
+                retryPreparationButton(episode)
             } else {
-                Button("Prepare") { model.prepareEpisode(episode) }
-                    .help("Prepare episode")
-                    .accessibilityIdentifier("wilted-larder-prepare-\(episode.id)")
+                prepareButton(episode)
             }
         case .available:
-            switch episode.downloadState {
-            case .queued:
-                Button { model.cancelEpisodeDownload(episode) } label: { Text("Queued") }
-                    .help("Cancel queued download")
+            if !episode.downloadState.isInFlight, case .preparing = episode.preparationState {
+                stopPreparationButton(episode, stage: nil)
+            } else if !episode.downloadState.isInFlight, case .failed = episode.preparationState {
+                retryPreparationButton(episode)
+            } else {
+                switch episode.downloadState {
+                case .queued:
+                    Button { model.cancelEpisodeDownload(episode) } label: { Text("Queued") }
+                        .help("Cancel queued download")
+                        .accessibilityLabel("Cancel download \(episode.title)")
+                        .accessibilityIdentifier("wilted-larder-cancel-\(episode.id)")
+                case .downloading(let received, let expected):
+                    Button { model.cancelEpisodeDownload(episode) } label: {
+                        if let expected, expected > 0 {
+                            ProgressView(value: min(1, max(0, Double(received) / Double(expected))))
+                                .frame(width: 28)
+                        } else { WiltedLoadingMotif(size: .compact) }
+                    }
+                    .help("Cancel download")
                     .accessibilityLabel("Cancel download \(episode.title)")
                     .accessibilityIdentifier("wilted-larder-cancel-\(episode.id)")
-            case .downloading(let received, let expected):
-                Button { model.cancelEpisodeDownload(episode) } label: {
-                    if let expected, expected > 0 {
-                        ProgressView(value: min(1, max(0, Double(received) / Double(expected))))
-                            .frame(width: 28)
-                    } else { WiltedLoadingMotif(size: .compact) }
+                case .failed, .cancelled:
+                    Button { model.retryEpisodeDownload(episode) } label: { Label("Retry", systemImage: "arrow.clockwise") }
+                        .labelStyle(.iconOnly).help("Retry download")
+                        .accessibilityLabel("Retry \(episode.title)")
+                        .accessibilityIdentifier("wilted-larder-retry-\(episode.id)")
+                case .notDownloaded, .completed:
+                    if showsCloudPrepareButton(for: episode) {
+                        prepareButton(episode)
+                    } else {
+                        Button { model.downloadEpisode(episode) } label: { Label("Download", systemImage: "arrow.down.circle") }
+                            .labelStyle(.iconOnly).help("Download")
+                            .accessibilityLabel("Download \(episode.title)")
+                            .accessibilityIdentifier("wilted-larder-download-\(episode.id)")
+                    }
                 }
-                .help("Cancel download")
-                .accessibilityLabel("Cancel download \(episode.title)")
-                .accessibilityIdentifier("wilted-larder-cancel-\(episode.id)")
-            case .failed, .cancelled:
-                Button { model.retryEpisodeDownload(episode) } label: { Label("Retry", systemImage: "arrow.clockwise") }
-                    .labelStyle(.iconOnly).help("Retry download")
-                    .accessibilityLabel("Retry \(episode.title)")
-                    .accessibilityIdentifier("wilted-larder-retry-\(episode.id)")
-            case .notDownloaded, .completed:
-                Button { model.downloadEpisode(episode) } label: { Label("Download", systemImage: "arrow.down.circle") }
-                    .labelStyle(.iconOnly).help("Download")
-                    .accessibilityLabel("Download \(episode.title)")
-                    .accessibilityIdentifier("wilted-larder-download-\(episode.id)")
             }
         }
+    }
+
+    @ViewBuilder private func stopPreparationButton(_ episode: WiltedMacEpisode, stage: String?) -> some View {
+        let queued = queuedPresentation
+        let isQueuedStage = stage == WiltedMacModel.preparationQueuedStage
+        Button { model.cancelEpisodePreparation(episode) } label: {
+            if isQueuedStage { Text(queued.buttonTitle) }
+            else if let fraction = model.preparationFraction(forEpisode: episode.id) {
+                ProgressView(value: fraction).frame(width: 28)
+            } else { WiltedLoadingMotif(size: .compact) }
+        }
+        .help(isQueuedStage ? queued.help : "Stop preparing")
+        .accessibilityLabel(isQueuedStage
+            ? queued.accessibilityLabel(episodeTitle: episode.title) : "Stop preparing \(episode.title)")
+        .accessibilityIdentifier("wilted-larder-stop-\(episode.id)")
+    }
+
+    private func retryPreparationButton(_ episode: WiltedMacEpisode) -> some View {
+        Button { model.prepareEpisode(episode) } label: { Label("Retry", systemImage: "arrow.clockwise") }
+            .labelStyle(.iconOnly).help("Retry preparation")
+            .accessibilityLabel("Retry preparing \(episode.title)")
+            .accessibilityIdentifier("wilted-larder-retry-\(episode.id)")
+    }
+
+    private func prepareButton(_ episode: WiltedMacEpisode) -> some View {
+        Button("Prepare") { model.prepareEpisode(episode) }
+            .help("Prepare episode")
+            .accessibilityLabel("Prepare \(episode.title)")
+            .accessibilityIdentifier("wilted-larder-prepare-\(episode.id)")
     }
 }
 

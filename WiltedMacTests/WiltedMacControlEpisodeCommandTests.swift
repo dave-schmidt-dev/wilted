@@ -687,4 +687,92 @@ final class WiltedMacControlEpisodeCommandTests: XCTestCase {
             enclosureURL: try XCTUnwrap(URL(string: "https://media.example.test/\(id).mp3"))
         )
     }
+
+    func testCloudKeepStatesStatusDownloadRefusalPrepareAndCancel() async throws {
+        let model = try await makeReadyModel("ctl-cloud-keep")
+        let commands = WiltedMacControlCommands(model: model)
+
+        let running = episodeRow(
+            id: "cloud-run", title: "Cloud Run", download: .notDownloaded,
+            preparation: .preparing(stage: WiltedCloudPrepareStageText.transcribing)
+        )
+        let failed = episodeRow(
+            id: "cloud-fail", title: "Cloud Fail", download: .notDownloaded,
+            preparation: .failed(WiltedCloudPrepareFailureText.text(for: "transcription_failed"))
+        )
+        let kept = episodeRow(id: "cloud-kept", title: "Cloud Kept", download: .notDownloaded, preparation: .notPrepared)
+        let unkept = episodeRow(id: "cloud-unkept", title: "Cloud Unkept", download: .notDownloaded, preparation: .notPrepared)
+        for row in [running, failed, kept, unkept] { model.installEpisodeForTesting(row) }
+        model.seedPodcastQueueMembershipForTesting(kept)
+
+        XCTAssertEqual(WiltedMacControlCommands.episodeState(for: running), .preparing)
+        XCTAssertEqual(WiltedMacControlCommands.episodeState(for: failed), .failed)
+
+        let listed = await commands.execute(.episodes(feed: nil, state: nil, search: nil, limit: 50))
+        let rowsByID = Dictionary(uniqueKeysWithValues: try XCTUnwrap(listed.episodes).map { ($0.id, $0) })
+        XCTAssertEqual(rowsByID["cloud-run"]?.state, .preparing)
+        XCTAssertEqual(rowsByID["cloud-run"]?.status, WiltedCloudPrepareStageText.transcribing)
+        XCTAssertEqual(rowsByID["cloud-fail"]?.state, .failed)
+        XCTAssertEqual(rowsByID["cloud-fail"]?.status, WiltedCloudPrepareFailureText.text(for: "transcription_failed"))
+
+        let status = await commands.execute(.status)
+        let preparing = try XCTUnwrap(status.status?.preparing)
+        XCTAssertEqual(preparing.first(where: { $0.id == "cloud-run" })?.stage, WiltedCloudPrepareStageText.transcribing)
+
+        let downloadRefused = await commands.execute(.download(episode: "cloud-run"))
+        XCTAssertEqual(downloadRefused.code, .badRequest)
+        XCTAssertTrue(downloadRefused.message.contains("already being prepared"), downloadRefused.message)
+
+        // On this Mac: prepare on kept undownloaded episode keeps "Download it first."
+        let localRefused = await commands.execute(.prepare(episode: "cloud-kept"))
+        XCTAssertEqual(localRefused.code, .badRequest)
+        XCTAssertEqual(localRefused.message, "Cloud Kept is not downloaded. Download it first.")
+
+        // Google Cloud selected: unkept still says "Download it first."; kept without setup fails truthfully.
+        model.automationSettings = model.automationSettings.settingTranscriptionModel(.cloud)
+        let unkeptRefused = await commands.execute(.prepare(episode: "cloud-unkept"))
+        XCTAssertEqual(unkeptRefused.code, .badRequest)
+        XCTAssertEqual(unkeptRefused.message, "Cloud Unkept is not downloaded. Download it first.")
+
+        let missingConfig = await commands.execute(.prepare(episode: "cloud-kept"))
+        XCTAssertEqual(missingConfig.code, .failed)
+        XCTAssertTrue(missingConfig.message.contains("Google Cloud is not set up"), missingConfig.message)
+
+        // Nothing saved to cancel, so the command must not claim it did.
+        model.cloudPreparationOpenRequestIDs["cloud-run"] = UUID().uuidString.lowercased()
+        let cancelled = await commands.execute(.cancel(episode: "cloud-run"))
+        XCTAssertEqual(cancelled.code, .failed)
+    }
+
+    func testCloudKeepPrepareAcceptedStartsCloudRun() async throws {
+        let (model, store, episodeID, _) = try await makeRemoveModel("ctl-cloud-prepare-accept")
+        let dir = model.libraryURL.deletingLastPathComponent()
+        let configURL = dir.appendingPathComponent(PodcastCloudTranscriptionConfig.fileName)
+        let config: [String: Any] = [
+            "version": 1, "project": "wilted-test-proj", "region": "us-central1",
+            "bucket": "wilted-test-bucket", "repository": "wilted-transcription",
+            "job": "wilted-transcription",
+            "serviceAccount": "wilted-transcription@wilted-test-proj.iam.gserviceaccount.com",
+            "imageDigest": "sha256:" + String(repeating: "a", count: 64),
+        ]
+        try JSONSerialization.data(withJSONObject: config, options: [.sortedKeys]).write(to: configURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configURL.path)
+        let episode = try XCTUnwrap(model.episodes.first(where: { $0.id == episodeID }))
+        model.seedPodcastQueueMembershipForTesting(episode)
+        model.automationSettings = model.automationSettings.settingTranscriptionModel(.cloud)
+        let commands = WiltedMacControlCommands(model: model)
+
+        let accepted = await commands.execute(.prepare(episode: episodeID))
+        XCTAssertTrue(accepted.ok, accepted.message)
+        XCTAssertTrue(model.hasActiveCloudPreparation(episodeID))
+        let ticket = try await store.workTicket(kind: .podcastPreparation, subjectID: episodeID)
+        XCTAssertEqual(ticket?.state, .pending)
+        XCTAssertNotNil(ticket?.cloudPreparationMark)
+
+        let cancelled = await commands.execute(.cancel(episode: episodeID))
+        XCTAssertTrue(cancelled.ok, cancelled.message)
+        XCTAssertFalse(model.hasActiveCloudPreparation(episodeID))
+        let after = try await store.workTicket(kind: .podcastPreparation, subjectID: episodeID)
+        XCTAssertEqual(after?.state, .cancelled)
+    }
 }

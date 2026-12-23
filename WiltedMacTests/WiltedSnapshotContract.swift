@@ -11,7 +11,7 @@ enum WiltedSnapshotContract {
     /// pair at standard size and full motion is recorded; the full matrix stays a model-level contract.
     static let renderedVariants = WiltedVisualVariant.matrix.filter { $0.dynamicType == .standard && !$0.reduceMotion }
     static let variantCount = renderedVariants.count
-    static let shellCount = 80
+    static let shellCount = 88
     static let expectedPixelBaselineCount = stateCount * variantCount + shellCount
 
     static var recordMode: Bool {

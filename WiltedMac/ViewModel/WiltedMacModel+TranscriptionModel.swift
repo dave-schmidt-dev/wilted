@@ -65,9 +65,14 @@ extension WiltedMacModel {
         if choice == .cloud {
             guard isCloudTranscriptionAvailable else { return }
             transcriptionSelectionGeneration &+= 1
+            let generation = transcriptionSelectionGeneration
             if automationSettings.transcriptionModel != .cloud {
                 updateAutomationSettings { $0.settingTranscriptionModel(.cloud) }
                 await startDeferredPreparationsForCloud()
+                // The owner may have gone back to On this Mac meanwhile.
+                guard generation == transcriptionSelectionGeneration,
+                      automationSettings.transcriptionModel.isCloud else { return }
+                presentGoogleAIConsentIfNeeded()
             }
             return
         }
@@ -75,6 +80,7 @@ extension WiltedMacModel {
         // Taken before any suspension: the newest choice owns the selection.
         transcriptionSelectionGeneration &+= 1
         let generation = transcriptionSelectionGeneration
+        let wasCloud = automationSettings.transcriptionModel.isCloud
         switch choice {
         case .parakeet:
             if remembersLocalChoice { rememberLocalTranscriptionModel(.parakeet) }
@@ -94,6 +100,7 @@ extension WiltedMacModel {
         case .cloud:
             return
         }
+        if wasCloud { await moveWaitingCloudStartsToThisMac() }
     }
 
     static let lastLocalTranscriptionModelPreferenceKey = "wilted.automation.lastLocalTranscriptionModel"

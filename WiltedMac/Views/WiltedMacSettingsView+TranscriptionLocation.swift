@@ -50,6 +50,23 @@ extension WiltedMacSettingsView {
             location: model.automationSettings.transcriptionModel.location)
     }
 
+    /// The status line under Google Cloud transcription, naming both Gemini
+    /// for episodes Google downloads and the Mac's chosen provider for the rest.
+    static func cloudTranscriptionStatusText(
+        macProviderName: String, hasGoogleAIConsent: Bool
+    ) -> String {
+        if hasGoogleAIConsent {
+            return "Episodes Google downloads are transcribed with Parakeet on Google Cloud, where Google's Gemini finds ads and corrects spelling. \(macProviderName) still finds ads in episodes already on this Mac."
+        }
+        return "Episodes are transcribed with Parakeet on Google Cloud. \(macProviderName) still finds ads in episodes already on this Mac."
+    }
+
+    var cloudTranscriptionStatusText: String {
+        Self.cloudTranscriptionStatusText(
+            macProviderName: model.providers.provider.displayName,
+            hasGoogleAIConsent: model.hasGoogleAIConsent)
+    }
+
     var transcriptionLocationControls: some View {
         VStack(alignment: .leading, spacing: WiltedTheme.Spacing.xSmall) {
             transcriptionLocationChoice
@@ -135,5 +152,56 @@ private struct WiltedQueuedTranscriptionLine: View {
             .wiltedFont(.utility)
             .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// One-time confirmation for Google's Gemini to find ads and correct spelling
+/// on episodes Google downloads.
+struct WiltedMacGoogleAIConsentSheet: View {
+    let model: WiltedMacModel
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: WiltedTheme.Spacing.medium) {
+            Text(WiltedGoogleAIConsent.title)
+                .wiltedFont(.title)
+                .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
+                .fixedSize(horizontal: false, vertical: true)
+
+            VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
+                ForEach(
+                    Array(WiltedGoogleAIConsent.paragraphs(
+                        macProviderName: model.providers.provider.displayName
+                    ).enumerated()),
+                    id: \.offset
+                ) { _, paragraph in
+                    Text(paragraph)
+                        .wiltedFont(.body)
+                        .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            HStack {
+                Button(WiltedGoogleAIConsent.declineButtonTitle) {
+                    model.declineGoogleAIConsent()
+                }
+                .keyboardShortcut(.cancelAction)
+                .accessibilityIdentifier("wilted-google-ai-consent-decline")
+
+                Spacer()
+
+                Button(WiltedGoogleAIConsent.confirmButtonTitle) {
+                    model.confirmGoogleAIConsent()
+                }
+                .keyboardShortcut(.defaultAction)
+                .accessibilityIdentifier("wilted-google-ai-consent-confirm")
+            }
+        }
+        .padding(WiltedTheme.Spacing.large)
+        .frame(width: 480)
+        .background(WiltedTheme.color(.card, scheme: colorScheme))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("wilted-google-ai-consent-sheet")
     }
 }

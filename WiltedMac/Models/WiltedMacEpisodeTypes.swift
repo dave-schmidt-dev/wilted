@@ -102,6 +102,19 @@ struct WiltedMacEpisodeLifecyclePresentation: Equatable, Sendable {
         preparationState: WiltedMacEpisodePreparationState,
         isReadyMediaAvailable: Bool = true
     ) {
+        if !downloadState.isInFlight, case let .preparing(stage) = preparationState,
+           WiltedCloudPrepareStageText.allRowStages.contains(stage) {
+            label = stage
+            isFailure = false
+            return
+        }
+        if !downloadState.isInFlight, downloadState != .completed,
+           case let .failed(message) = preparationState {
+            let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            label = trimmed.isEmpty ? "Preparation failed" : trimmed
+            isFailure = true
+            return
+        }
         switch downloadState {
         case .notDownloaded:
             label = "Not downloaded"
@@ -131,7 +144,11 @@ struct WiltedMacEpisodeLifecyclePresentation: Equatable, Sendable {
                 label = "Downloaded \u{00B7} Ready to prepare"
                 isFailure = false
             case let .preparing(stage):
-                label = Self.label(primary: "Preparing", detail: stage, removing: "Preparing")
+                if stage == WiltedMacModel.cloudLimitTakeoverStage {
+                    label = stage
+                } else {
+                    label = Self.label(primary: "Preparing", detail: stage, removing: "Preparing")
+                }
                 isFailure = false
             case let .prepared(summary):
                 if !isReadyMediaAvailable {

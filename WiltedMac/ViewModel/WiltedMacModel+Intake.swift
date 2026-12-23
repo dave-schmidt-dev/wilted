@@ -647,7 +647,9 @@ extension WiltedMacModel {
     /// already queued or downloading are excluded, so the count is work the
     /// press will start.
     var larderDownloadableEpisodes: [WiltedMacEpisode] {
-        larderUnfilteredEpisodes(in: .available).filter { !$0.downloadState.isInFlight }
+        larderUnfilteredEpisodes(in: .available).filter {
+            !$0.downloadState.isInFlight && !hasActiveCloudPreparation($0.id) && !$0.preparationState.isRunning
+        }
     }
 
     /// Available rows whose downloads have been admitted and are still running.
@@ -660,7 +662,7 @@ extension WiltedMacModel {
     /// running preparation so the action cannot duplicate work.
     var larderPreparableEpisodes: [WiltedMacEpisode] {
         larderUnfilteredEpisodes(in: .downloaded).filter {
-            isDeferredForOffPeak($0.id) || Self.isEligibleForPreparation($0)
+            !hasActiveCloudPreparation($0.id) && (isDeferredForOffPeak($0.id) || Self.isEligibleForPreparation($0))
         }
     }
 

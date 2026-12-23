@@ -40,12 +40,40 @@ extension WiltedMacModel {
         trackCloudPreparationOperation { await tracker.discard(requestID: requestID) }
     }
 
+    /// Saves one cancellation in order. `cloudKeepRoute` and Prepare wait for it,
+    /// so a late write can never cancel the newer request.
+    func trackCloudWithdrawal(for episodeID: String, _ operation: @escaping @MainActor () async -> Void) {
+        let token = UUID()
+        let previous = cloudKeep.withdrawals[episodeID]?.task
+        let task = Task { @MainActor [weak self] in
+            await previous?.value
+            await operation()
+            if self?.cloudKeep.withdrawals[episodeID]?.token == token {
+                self?.cloudKeep.withdrawals[episodeID] = nil
+            }
+        }
+        cloudKeep.withdrawals[episodeID] = (token, task)
+        trackCloudPreparationOperation { await task.value }
+    }
+
+    func waitForCloudWithdrawal(of episodeID: String) async {
+        while let withdrawal = cloudKeep.withdrawals[episodeID] { await withdrawal.task.value }
+    }
+
+    /// Whether the store says this episode's run was cancelled, once any cancellation is saved.
+    func cloudPreparationIsCancelled(_ episodeID: String) async -> Bool {
+        await waitForCloudWithdrawal(of: episodeID)
+        guard let ticket = try? await store?.workTicket(kind: .podcastPreparation, subjectID: episodeID)
+        else { return false }
+        return ticket.state == .cancelled
+    }
+
     func cancelCloudPreparationLocally(episodeID: String) {
         cloudPreparationOpenRequestIDs.removeValue(forKey: episodeID)
         setCloudPrepareRowState(.notPrepared, for: episodeID)
         podcastOperationMessage = "Preparation cancelled."
         let store = self.store
-        trackCloudPreparationOperation { [weak self] in
+        trackCloudWithdrawal(for: episodeID) { [weak self] in
             guard let self, let store else { return }
             await self.discardCloudPreparationIfMarked(for: episodeID, store: store)
         }
@@ -74,7 +102,7 @@ extension WiltedMacModel {
             cloudPreparationOpenRequestIDs.removeValue(forKey: episodeID)
             setCloudPrepareRowState(.notPrepared, for: episodeID)
         }
-        trackCloudPreparationOperation { [weak self] in
+        trackCloudWithdrawal(for: episodeID) { [weak self] in
             guard let self else { return }
             if let store = self.store,
                await self.discardCloudPreparationIfMarked(for: episodeID, store: store) { return }
@@ -97,6 +125,11 @@ extension WiltedMacModel {
     func prepareKeptUndownloadedEpisode(_ episode: WiltedMacEpisode) async {
         guard let store, !isClosingTemporaryState,
               let itemID = try? ItemID(rawValue: episode.id) else { return }
+        guard !automaticWorkIsHeld(episode.id) else {
+            podcastOperationMessage = "\(episode.title) may be a duplicate. Answer that first."
+            return
+        }
+        await waitForCloudWithdrawal(of: episode.id)
         let existing: WorkTicket?
         do {
             existing = try await store.workTicket(kind: .podcastPreparation, subjectID: episode.id)
@@ -106,8 +139,24 @@ extension WiltedMacModel {
         }
         // An existing marked ticket already owns this episode's run; the tracker de-duplicates it.
         let stated = episode.sourceDurationSeconds ?? episode.durationSeconds
-        if startCloudPreparation(from: existing, statedSeconds: stated) { return }
-        switch await cloudKeepRoute(for: episode.id, store: store, requiresAutoPrepare: false) {
+        if let existing, existing.state == .pending, let mark = existing.cloudPreparationMark {
+            if automationSettings.transcriptionModel.isCloud { presentGoogleAIConsentIfNeeded() }
+            guard let entries = try? await cloudSpendEntries() else {
+                startCloudPreparation(from: existing, statedSeconds: stated)
+                return
+            }
+            // Takes up the run wherever it stopped, including a failure not yet handed over.
+            clearCloudPrepareRowState(for: episode.id)
+            await resumeCloudPreparation(
+                episodeID: episode.id, requestID: mark.requestID, ticket: existing,
+                entries: entries, store: store)
+            return
+        }
+        let route = await cloudKeepRoute(for: episode.id, store: store, requiresAutoPrepare: false)
+        // The owner may have removed or downloaded the episode while the route was read.
+        guard !isClosingTemporaryState, isLiveEpisode(episode.id),
+              podcastDownloadTasks[episode.id] == nil else { return }
+        switch route {
         case .cloud(let decision):
             let ticket = try? await store.armPreparationTicket(
                 episodeID: itemID, policySnapshot: decision.policyData,
@@ -139,7 +188,15 @@ extension WiltedMacModel {
         }
     }
 
+    func isLiveEpisode(_ episodeID: String) -> Bool {
+        guard !hiddenEpisodeIDs.contains(episodeID),
+              let row = episodes.first(where: { $0.id == episodeID }) else { return false }
+        return row.removalKind == nil && row.retiredAt == nil
+    }
+
     func markCloudKeepFailure(for episodeID: String) {
+        // A download that began meanwhile brings its own preparation.
+        guard podcastDownloadTasks[episodeID] == nil else { return }
         let text = WiltedCloudPrepareFailureText.fallback
         setCloudPrepareRowState(.failed(text), for: episodeID)
         podcastOperationMessage = "\(episodeTitle(episodeID)): \(text)"

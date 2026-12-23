@@ -37,7 +37,7 @@ struct WiltedMacLarderView: View {
     /// The reviewed unlink waiting for the owner's confirmation.
     @State var unlinkReview: WiltedMacLinkedEpisodeUnlink?
     @State private var presentedShowSettings: LarderShowSettingsPresentation?
-    @State private var feedPolicyBoard: WiltedMacFeedPolicyBoard
+    @State var feedPolicyBoard: WiltedMacFeedPolicyBoard
     @State private var searchFocusAction: (() -> Void)?
 
     var body: some View {
