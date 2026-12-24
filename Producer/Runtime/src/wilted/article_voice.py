@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import signal
 import stat
@@ -78,6 +79,29 @@ def voice_availability(voice_id: str) -> bool:
     except ImportError as error:
         raise ArticleVoiceError("missing_runtime") from error
     return True
+
+
+def _spoken_text(text: str) -> str:
+    """Give Kokoro speech-only cues for compact times and broadcast uses of 'live'."""
+
+    def clock_time(match: re.Match[str]) -> str:
+        hour, minutes, period, stop = match.groups()
+        if minutes and minutes != "00":
+            hour += " " + re.sub("^0", "oh ", minutes)
+        # A bare AM can sound like "am". Keep the sentence pause outside the initials.
+        return f"{hour} {period.upper()}.M" + (" ." if stop else "")
+
+    times = re.sub(r"(?i)(?<![\w:])(0?[1-9]|1[0-2])(?::([0-5][0-9]))? ?([ap])m\b(\.?)", clock_time, text)
+    times = re.sub(r"(?<=\d [AP]\.M) ?[-–—] ?(?=\d{1,2}(?: (?:oh )?\d{1,2})? [AP]\.M\b)", " to ", times)
+    # Misaki's /lˈIv/ rhymes with "five". Leave verbs such as "we live here" alone.
+    spoken = re.sub(
+        r"(\b(?:watch(?: it)?|stream|news|results|updates) )live\b"
+        r"|\blive(?= (?:updates?|coverage|news|blog|stream|broadcast|video)\b)"
+        r"|(?<=[:|–—-] )live(?=$|[.!?:])"
+        r"|(?:^|(?<=[.!?,:] ))live(?=:| [|–—-]| (?:from|now|at (?:\d+|noon|midnight)|on (?:TV|air))\b)",
+        r"\1[live](/lˈIv/)", times, flags=re.IGNORECASE,
+    )
+    return spoken if len(spoken.encode("utf-8")) <= _MAX_TEXT_BYTES else text
 
 
 def _stream_pcm(text: str, voice: str, lang_code: str) -> Iterable[bytes]:
@@ -213,7 +237,7 @@ def synthesize(
     try:
         progress("loading", 0.05)
         progress("synthesizing", 0.1)
-        chunks = pcm_stream(normalized, daemon_voice, lang_code)
+        chunks = pcm_stream(_spoken_text(normalized), daemon_voice, lang_code)
         descriptor, temporary_name = tempfile.mkstemp(
             prefix=f".{output_path.name}.", suffix=".m4a", dir=output_path.parent
         )

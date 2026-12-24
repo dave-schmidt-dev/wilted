@@ -156,10 +156,10 @@ struct MorningReportBuilder: Sendable {
             let stories = headlines.enumerated().map { index, story -> String in
                 let title = story.title.hasSuffix(".") ? story.title : story.title + "."
                 guard headlines.count > 1 else { return title }
-                let lead = if index == 0 { "First" } else if index == headlines.count - 1 { "Finally" } else { "Next" }
+                let lead = if index == 0 { "First, " } else if index == headlines.count - 1 { "Finally, " } else { "" }
                 let sources = story.sourceTitles
                 let sourceSentence = sources.isEmpty ? "" : " From \(sources.joined(separator: " and "))."
-                return "\(lead), \(title)\(sourceSentence)"
+                return "\(lead)\(title)\(sourceSentence)"
             }
             parts.append("The top stories.\n" + stories.joined(separator: "\n"))
         }

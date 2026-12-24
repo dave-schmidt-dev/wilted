@@ -224,10 +224,10 @@ public struct ArticleNarrationConfiguration: Sendable {
 
 /// Extracts article text on Mac and synthesizes a voice-selected private M4A without saving a transcript.
 public struct ArticleNarrationCoordinator: Sendable {
-    public static let engineRevision = "kokoro-82m-speechd-level16-r1"
+    public static let engineRevision = "kokoro-82m-speechd-level16-r2"
     public static let maximumShortTextUTF8Bytes = Bulletin.maximumTextUTF8Bytes
     public static let maximumShortTextDuration: TimeInterval = 900
-    private static let shortTextEngineRevision = "kokoro-82m-speechd-level16-short-r1"
+    private static let shortTextEngineRevision = "kokoro-82m-speechd-level16-short-r2"
 
     struct SynthesisMetadata: Sendable {
         let duration: TimeInterval
