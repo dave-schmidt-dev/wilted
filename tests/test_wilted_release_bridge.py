@@ -244,6 +244,12 @@ class IdentityAllocationTests(unittest.TestCase):
             fake_ps = fake_bin / "ps"
             fake_ps.write_text("#!/bin/sh\nprintf '%s\\n' 'Sat Dec 12 08:00:00 2026'\n", encoding="utf-8")
             fake_ps.chmod(0o755)
+            # The gate requires host media tools and a venv; the fake Docker run never uses them.
+            venv_bin = repo / "Producer/Runtime/.venv/bin"
+            venv_bin.mkdir(parents=True)
+            for stub in (fake_bin / "ffmpeg", fake_bin / "ffprobe", venv_bin / "python"):
+                stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                stub.chmod(0o755)
 
             command_log = temp_root / "docker-commands.txt"
             endpoint_log = temp_root / "docker-endpoint.txt"
