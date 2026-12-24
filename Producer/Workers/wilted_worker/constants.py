@@ -87,11 +87,11 @@ CLOUD_PREPARE_RENDER_AUDIO_DIVISOR = 10
 CLOUD_PREPARE_RENDER_BASE_S = 300
 
 # Gemini pricing for the prepare job, per million tokens (published list price):
-# its reservation counts 9 input tokens per audio second (6.2 measured) and at
-# most 8,192 output tokens per request including thinking.
+# its reservation counts 16 input tokens per audio second (8 to 11.3 measured,
+# 12 estimated for dense talk) and at most 8,192 output tokens per request including thinking.
 CLOUD_PREPARE_MODEL_USD_PER_MILLION_INPUT = 1.50
 CLOUD_PREPARE_MODEL_USD_PER_MILLION_OUTPUT = 7.50
-CLOUD_PREPARE_TOKENS_PER_AUDIO_SECOND = 9
+CLOUD_PREPARE_TOKENS_PER_AUDIO_SECOND = 16
 CLOUD_PREPARE_MAX_OUTPUT_TOKENS = 8192
 
 # Download egress is billed at $0.12 per GiB, and the job refuses source audio

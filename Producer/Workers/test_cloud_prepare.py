@@ -551,7 +551,7 @@ class BoundaryTests(CloudPrepareTestCase):
                           for seconds in (600, 3600, 4 * 3600)], [2160, 3360, 8040])
         self.assertEqual(CLOUD_PREPARE_MODEL_USD_PER_MILLION_INPUT, 1.50)
         self.assertEqual(CLOUD_PREPARE_MODEL_USD_PER_MILLION_OUTPUT, 7.50)
-        self.assertEqual(CLOUD_PREPARE_TOKENS_PER_AUDIO_SECOND, 9)
+        self.assertEqual(CLOUD_PREPARE_TOKENS_PER_AUDIO_SECOND, 16)
         self.assertEqual(CLOUD_PREPARE_MAX_OUTPUT_TOKENS, 8192)
         self.assertEqual(CLOUD_TRANSFER_USD_PER_GIB, 0.12)
         self.assertEqual(CLOUD_PREPARE_MAX_SOURCE_BYTES, 262_144_000)

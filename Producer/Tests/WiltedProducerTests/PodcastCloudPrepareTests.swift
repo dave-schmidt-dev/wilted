@@ -312,7 +312,14 @@ struct PodcastCloudPrepareTests {
         #expect(!String(reflecting: noConsent).contains("cdn.example.test"))
         let noConsentJSON = try #require(try JSONSerialization.jsonObject(with: noConsent.prepareRequest) as? [String: Any])
         #expect(Set(noConsentJSON.keys) == ["schema", "enclosureAddress", "audioSeconds", "tokenBudget", "options"])
-        #expect(noConsentJSON["tokenBudget"] as? Int == 901)
+        #expect(noConsentJSON["tokenBudget"] as? Int == 1602)
+
+        // A three-hour conversation (4,004 short cues) needs about 128,000 tokens for ad finding.
+        let long = try await pipeline.cloudRequest(
+            episodeID: harness.episodeID, requestID: CloudPrepareHarness.requestID,
+            policy: harness.cloudPolicy(evenOutVoiceLoudness: true), audioSeconds: 10_747.6, cloudConsent: false)
+        let longJSON = try #require(try JSONSerialization.jsonObject(with: long.prepareRequest) as? [String: Any])
+        #expect(try #require(longJSON["tokenBudget"] as? Int) >= 150_000)
         let noConsentOptions = try #require(noConsentJSON["options"] as? [String: Any])
         #expect(noConsentOptions["adPromptHeader"] == nil)
         #expect(noConsentOptions["labellerPromptVersion"] == nil)

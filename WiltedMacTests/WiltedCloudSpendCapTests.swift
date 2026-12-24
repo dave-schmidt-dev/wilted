@@ -444,7 +444,7 @@ final class WiltedCloudSpendCapTests: XCTestCase {
         let timeout = WiltedCloudPreparePricing.taskTimeoutSeconds(audioSeconds: reserved)
         XCTAssertEqual(timeout, 2_255)
         let compute = Double(timeout) * WiltedCloudPricing.usdPerExecutionSecond
-        let model = 3 * (9 * reserved / 1_000_000 * 1.50 + 8_192 / 1_000_000 * 7.50)
+        let model = 3 * (16 * reserved / 1_000_000 * 1.50 + 8_192 / 1_000_000 * 7.50)
         let bytes = Double(WiltedCloudPreparePricing.largestFileBytes(reservedAudioSeconds: reserved))
         let transfer = 2 * bytes / 1_073_741_824 * 0.12
         XCTAssertEqual(entry.worstCaseUSD, compute + model + transfer, accuracy: 1e-12)

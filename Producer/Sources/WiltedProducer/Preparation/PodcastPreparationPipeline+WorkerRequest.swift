@@ -216,6 +216,10 @@ extension PodcastPreparationPipeline {
     private static let maximumCloudNotesScalars = 32_768
     private static let maximumCloudSpellingNotesScalars = 16_384
     private static let maximumCloudTokenBudget = 10_000_000
+    /// Input tokens reserved and allowed per audio second for one Gemini request.
+    /// Measured live: 8 for a calm 32-minute show and 11.3 for a 164-minute
+    /// conversation. A denser three-hour one is estimated at 12.
+    public static let cloudTokensPerAudioSecond = 16.0
     private static let maximumCloudAddressBytes = 4_096
 
     /// Builds the allowlisted Cloud prepare request document and the resolved policy
@@ -231,7 +235,7 @@ extension PodcastPreparationPipeline {
               audioSeconds.isFinite, audioSeconds > 0 else {
             throw PodcastCloudSaveError.malformed
         }
-        let budgetValue = (audioSeconds * 9).rounded(.up)
+        let budgetValue = (audioSeconds * Self.cloudTokensPerAudioSecond).rounded(.up)
         guard budgetValue.isFinite, budgetValue >= 1,
               budgetValue <= Double(Self.maximumCloudTokenBudget) else {
             throw PodcastCloudSaveError.malformed

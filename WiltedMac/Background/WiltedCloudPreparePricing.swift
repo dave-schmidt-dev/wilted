@@ -1,4 +1,5 @@
 import Foundation
+import WiltedProducer
 
 /// What one Cloud prepare job costs and how long it may run. These mirror the
 /// prepare section of `Producer/Workers/wilted_worker/constants.py` and
@@ -13,7 +14,7 @@ enum WiltedCloudPreparePricing {
     static let renderBaseSeconds = 300.0
     static let modelInputUSDPerMillionTokens = 1.50
     static let modelOutputUSDPerMillionTokens = 7.50
-    static let tokensPerAudioSecond = 9.0
+    static let tokensPerAudioSecond = PodcastPreparationPipeline.cloudTokensPerAudioSecond
     static let maxOutputTokens = 8_192
     static let transferUSDPerGiB = 0.12
     static let maxSourceBytes = 262_144_000
@@ -75,8 +76,8 @@ enum WiltedCloudPreparePricing {
         transferUSD(bytes: Double(largestFileBytes(reservedAudioSeconds: reservedAudioSeconds)))
     }
 
-    /// Worst case for one model request: 9 input tokens per reserved audio
-    /// second, plus the output cap (thinking included).
+    /// Worst case for one model request: the allowed input tokens per reserved
+    /// audio second, plus the output cap (thinking included).
     static func modelRequestWorstCaseUSD(reservedAudioSeconds: Double) -> Double {
         let inputTokens = tokensPerAudioSecond * max(0, reservedAudioSeconds)
         return inputTokens / 1_000_000 * modelInputUSDPerMillionTokens
