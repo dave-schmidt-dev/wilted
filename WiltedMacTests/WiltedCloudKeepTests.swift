@@ -564,9 +564,12 @@ final class WiltedCloudKeepTests: XCTestCase {
         XCTAssertEqual(rig.model.episodes.first { $0.id == id }?.preparationState,
                        .preparing(stage: WiltedCloudPrepareStageText.fallback))
         await rig.runner.setCheck(.running("transcribing"))
-        await rig.model.cloudPrepareTrackerStorage?.poll()
-        XCTAssertEqual(rig.model.episodes.first { $0.id == id }?.preparationState,
-                       .preparing(stage: "On Google: transcribing"))
+        // One poll may join a background poll that read the earlier stage.
+        try await eventually("the transcribing stage") {
+            await rig.model.cloudPrepareTrackerStorage?.poll()
+            return rig.model.episodes.first { $0.id == id }?.preparationState
+                == .preparing(stage: "On Google: transcribing")
+        }
         await rig.model.reloadLibraryRows()
         XCTAssertEqual(rig.model.episodes.first { $0.id == id }?.preparationState,
                        .preparing(stage: "On Google: transcribing"))

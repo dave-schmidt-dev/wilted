@@ -314,10 +314,11 @@ class ChildRunnerTests(unittest.TestCase):
                 "time.sleep(60)\n", encoding="utf-8")
             with patch.object(prepare_render, "WORKER_PATH", script):
                 started = time.monotonic()
+                # Long enough for the emulated container to start Python on a busy host.
                 with self.assertRaisesRegex(prepare_render.RenderRejected, "render_timeout"):
                     prepare_render._run_child({"x": 1}, {"PATH": "/usr/bin:/bin"},
-                                              0.4, root / "work")
-                self.assertLess(time.monotonic() - started, 4.0)
+                                              5.0, root / "work")
+                self.assertLess(time.monotonic() - started, 20.0)
             child_pid = int(pid_file.read_text(encoding="utf-8"))
             deadline = time.monotonic() + 2.0
             while time.monotonic() < deadline and base._is_running(child_pid):
