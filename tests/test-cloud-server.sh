@@ -395,7 +395,7 @@ printf '%s\n' 'cloud-compare.fixture.begin seconds=90'
 if ! ffmpeg -y -hide_banner -loglevel error \
   -f lavfi -i "sine=frequency=440:sample_rate=44100:duration=30" \
   -f lavfi -i "anullsrc=r=44100:cl=mono:d=10" \
-  -f lavfi -i "anoisesrc=d=10:c=pink:r=44100:a=0.2" \
+  -f lavfi -i "anoisesrc=d=10:c=pink:r=44100:a=0.2:seed=1" \
   -f lavfi -i "sine=frequency=660:sample_rate=44100:duration=30" \
   -f lavfi -i "anullsrc=r=44100:cl=mono:d=10" \
   -filter_complex "[0:a]aformat=sample_rates=44100:channel_layouts=mono[a0];[1:a]aformat=sample_rates=44100:channel_layouts=mono[a1];[2:a]aformat=sample_rates=44100:channel_layouts=mono[a2];[3:a]aformat=sample_rates=44100:channel_layouts=mono[a3];[4:a]aformat=sample_rates=44100:channel_layouts=mono[a4];[a0][a1][a2][a3][a4]concat=n=5:v=0:a=1[out]" \
