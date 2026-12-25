@@ -92,7 +92,7 @@ class GateReuseTests(unittest.TestCase):
         source = (ROOT / "tests/test-cloud-server.sh").read_text(encoding="utf-8")
         block = source[source.index("# Large-file check"):]
         self.assertIn('"$transcribe_context" "$repo_root/Server/tests" "${BASH_SOURCE[0]}"', block)
-        for value in ("ffmpeg=", "docker=", "WILTED_CLOUD_LARGE_FRESH"):
+        for value in ("ffmpeg=", "containers=", "WILTED_CLOUD_LARGE_FRESH"):
             self.assertIn(value, block)
         self.assertLess(block.index("cloud-server.large.passed"), block.index("record cloud-large"))
 

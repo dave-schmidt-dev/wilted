@@ -669,7 +669,7 @@ printf '%s\n' 'cloud-server.media-shims.passed'
 # WILTED_CLOUD_LARGE_FRESH=1 always runs it.
 large_key="$(python3 "$repo_root/scripts/reusable-check.py" key \
   --value "ffmpeg=$(ffmpeg -version 2>/dev/null | head -1)" \
-  --value "docker=$(docker --host "$docker_endpoint" version --format '{{.Server.Version}} {{.Server.Arch}}')" \
+  --value "containers=$(DOCKER_HOST="$docker_endpoint" bash "$repo_root/scripts/lib/container-runtime-id.sh")" \
   "$transcribe_context" "$repo_root/Server/tests" "${BASH_SOURCE[0]}" "$repo_root/scripts/reusable-check.py")" || large_key=""
 if [[ "${WILTED_CLOUD_LARGE_FRESH:-0}" != 1 && -n "$large_key" ]] &&
   python3 "$repo_root/scripts/reusable-check.py" fresh cloud-large "$large_key"; then

@@ -403,7 +403,7 @@ run_leg() {
   fi
   status "native.leg.complete name=$name status=0 seconds=$((SECONDS - started))"
   [[ "$native_self_test" == "1" || -n "${WILTED_MAC_UNIT_SELECTORS:-}${WILTED_MAC_UNIT_ITERATIONS:-}" ]] ||
-    python3 "$repo_root/scripts/gate-timings.py" record "$name" "$((SECONDS - started))"
+    python3 "$repo_root/scripts/gate-timings.py" record "$name" "$((SECONDS - started))" || true
 }
 
 require_tool() {

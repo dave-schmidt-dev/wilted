@@ -223,7 +223,7 @@ collect_parallel_legs() {
       local seconds=""
       [[ ! -f "$leg_dir/seconds" ]] || seconds="$(<"$leg_dir/seconds")"
       printf 'phase0.leg.complete name=%s status=%s%s\n' "$name" "$status" "${seconds:+ seconds=$seconds}" >&2
-      [[ "$status" != 0 || -z "$seconds" ]] || python3 "$repo_root/scripts/gate-timings.py" record "$name" "$seconds"
+      [[ "$status" != 0 || -z "$seconds" ]] || python3 "$repo_root/scripts/gate-timings.py" record "$name" "$seconds" || true
     elif [[ -f "$leg_dir/status" ]]; then
       status="$(cat "$leg_dir/status")"
     else

@@ -112,7 +112,10 @@ def main() -> int:
                     except JourneyControlRejected as error:
                         _json_line({"accepted": False, "control": value.get("control"),
                                     "errorCode": str(error)})
-                    except Exception:
+                    except Exception as error:
+                        # The reply stays generic; the test log says what broke. All input is synthetic.
+                        print(f"cloud-journey.control.failed {type(error).__name__}: {error}",
+                              file=sys.stderr, flush=True)
                         _json_line({"accepted": False, "control": value.get("control"),
                                     "errorCode": "journey_control_failed"})
                     continue

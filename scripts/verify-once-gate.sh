@@ -155,7 +155,13 @@ package_group() {
   local id
   failed=()
   GATE_LEGS_USED=()
-  for id in "${package_legs[@]}"; do headless_leg "$id"; done
+  for id in "${package_legs[@]}"; do
+    case "$id" in
+      # Its cloud journey transcribes speech in a Linux container.
+      wiltedkit-tests) headless_leg "$id" --context "containers=$(bash scripts/lib/container-runtime-id.sh)" ;;
+      *) headless_leg "$id" ;;
+    esac
+  done
   : >"$group_dir/used"
   : >"$group_dir/failed"
   for id in ${GATE_LEGS_USED[@]+"${GATE_LEGS_USED[@]}"}; do printf '%s\n' "$id" >>"$group_dir/used"; done
@@ -228,6 +234,9 @@ for id in "${ui_legs[@]}"; do
   gate_leg "$id" --context "macos=$macos_version" -- \
     env "WILTED_GATE_LEGS=$id" WILTED_MAC_UI=1 caffeinate -disu bash scripts/test-gate.sh || failed+=("$id")
 done
+
+# Name any step of this commit that took much longer than usual. Only ever a warning.
+python3 scripts/gate-timings.py report || true
 
 if ((${#failed[@]} > 0)); then
   say "failed legs: ${failed[*]}"

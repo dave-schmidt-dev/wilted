@@ -20,7 +20,8 @@ _DEVICE_ROLES = {MAC_DEVICE: "mac-owner", IOS_DEVICE: "ios-listener"}
 _SPONSOR_COPIES = ("free sample", "free shipping")
 _PROGRAM_MARKERS = {
     "free sample": ("science hour", "small village beside the sea", "marine biologist",
-                    "research station", "now back to the show"),
+                    # "research station" became "research" under a newer container runtime.
+                    "return to the research", "now back to the show"),
     "free shipping": ("coastal weather", "ferry", "now back to our forecast", "clear skies",
                       "thank you for listening"),
 }
