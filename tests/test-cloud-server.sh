@@ -335,6 +335,7 @@ if ! grep -Fq 'cloud-speech.gate.passed network=none provider=fixture' "$tmp_dir
   exit 1
 fi
 }
+(( large_only )) || check_server_image
 
 # Cloud transcription job image: built offline from the pinned wheels and model,
 # then its entrypoint module runs on the synthetic fixture against a loopback
@@ -555,7 +556,7 @@ then
 fi
 chmod -R a+rX "$compare_dir"
 }
-(( large_only )) || { check_server_image; prepare_comparison; }
+(( large_only )) || prepare_comparison
 printf '%s\n' 'cloud-transcribe.image.begin network=none'
 set +e
 env -u BUILDX_BUILDER -u BUILDKIT_HOST DOCKER_BUILDKIT=0 \
