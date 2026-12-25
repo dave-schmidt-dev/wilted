@@ -94,13 +94,24 @@ def _spoken_text(text: str) -> str:
     times = re.sub(r"(?i)(?<![\w:])(0?[1-9]|1[0-2])(?::([0-5][0-9]))? ?([ap])m\b(\.?)", clock_time, text)
     times = re.sub(r"(?<=\d [AP]\.M) ?[-–—] ?(?=\d{1,2}(?: (?:oh )?\d{1,2})? [AP]\.M\b)", " to ", times)
     # Misaki's /lˈIv/ rhymes with "five". Leave verbs such as "we live here" alone.
-    spoken = re.sub(
+    broadcast = re.compile(
         r"(\b(?:watch(?: it)?|stream|news|results|updates) )live\b"
         r"|\blive(?= (?:updates?|coverage|news|blog|stream|broadcast|video)\b)"
-        r"|(?<=[:|–—-] )live(?=$|[.!?:])"
-        r"|(?:^|(?<=[.!?,:] ))live(?=:| [|–—-]| (?:from|now|at (?:\d+|noon|midnight)|on (?:TV|air))\b)",
-        r"\1[live](/lˈIv/)", times, flags=re.IGNORECASE,
+        r"|(?<=[:|–—-] )live(?=$|[.!?:)])"
+        r"|(?:^|(?<=\()|(?<=[.!?,:] ))live(?=:| [|–—-]| (?:from|now|at (?:\d+|noon|midnight)|on (?:TV|air))\b)",
+        re.IGNORECASE,
     )
+
+    def protect_label(match: re.Match[str]) -> str:
+        # Misaki would apply the hint to all of "[Watch live]", swallowing "Watch".
+        label, end = match.groups()
+        if not broadcast.search(label):
+            return match[0]
+        return "(" + label.replace("[", "(") + (")" if end else "")
+
+    # Keep link destinations silent and protect even an unclosed headline bracket.
+    labels = re.sub(r"\[([^]]*)(\](?:\([^()]*\))?|$)", protect_label, times)
+    spoken = broadcast.sub(r"\1[live](/lˈIv/)", labels)
     return spoken if len(spoken.encode("utf-8")) <= _MAX_TEXT_BYTES else text
 
 

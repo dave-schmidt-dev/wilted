@@ -35,6 +35,19 @@ def test_kokoro_pronounces_clock_letters_and_both_senses_of_live(british: bool) 
     assert phones.count("lˈIv") == 4
     assert phones.count("lˈɪv") == 1
 
+    watch, _ = pronounce("Watch")
+    for headline in ("[Watch live] City council votes.", "[Watch live at 1am.", "[Watch live](https://example.org)"):
+        spoken, _ = pronounce(article_voice._spoken_text(headline))
+        assert f"{watch} lˈIv" in spoken, headline
+
+
+def test_broadcast_cues_preserve_bracketed_words_and_leave_other_links_alone() -> None:
+    assert article_voice._spoken_text("[News] [Watch live] Read [the report](https://example.org).") == (
+        "[News] (Watch [live](/lˈIv/)) Read [the report](https://example.org)."
+    )
+    assert article_voice._spoken_text("[Watch live](https://example.org)") == "(Watch [live](/lˈIv/))"
+    assert article_voice._spoken_text("[Where we live]") == "[Where we live]"
+
 
 def test_speech_cues_respect_times_and_word_boundaries() -> None:
     assert article_voice._spoken_text("1am–12PM, 1:30Am, 2:05pm, 9:00AM.") == (
