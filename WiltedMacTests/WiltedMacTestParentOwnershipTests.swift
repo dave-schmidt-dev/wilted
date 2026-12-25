@@ -31,12 +31,24 @@ final class WiltedMacTestParentOwnershipTests: XCTestCase {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         probe.waitUntilExit()
         XCTAssertEqual(probe.terminationStatus, 0)
+        XCTAssertEqual(try WiltedMacTestRootOwnership.started(Int(foreign.processIdentifier)), start,
+                       "the shell runner compares against what ps prints")
         try "pid=\(foreign.processIdentifier)\nstarted=\(start)\npath=\(parent.path)\n"
             .write(to: parent.appendingPathComponent(".wilted-temp-owned"), atomically: true, encoding: .utf8)
         let root = parent.appendingPathComponent("created-root")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         XCTAssertThrowsError(try WiltedMacTestRootOwnership.bindCreatedRoot(root, parent: parent))
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(WiltedMacTestRootOwnership.receiptName).path))
+    }
+
+    func testAProcessThatIsNotRunningHasNoStartTime() throws {
+        let ended = Process()
+        ended.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try ended.run()
+        ended.waitUntilExit()
+        XCTAssertThrowsError(try WiltedMacTestRootOwnership.started(Int(ended.processIdentifier)))
+        XCTAssertThrowsError(try WiltedMacTestRootOwnership.started(0))
+        XCTAssertThrowsError(try WiltedMacTestRootOwnership.started(Int.max))
     }
 
     func testManagedBindingRejectsMissingPartialAndChangedDeliveredProof() throws {

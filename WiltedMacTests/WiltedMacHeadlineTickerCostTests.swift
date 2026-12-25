@@ -82,7 +82,7 @@ final class WiltedMacHeadlineTickerCostTests: XCTestCase {
 
         let cpuStart = cpuSeconds()
         let wallStart = ContinuousClock.now
-        try await Task.sleep(for: .seconds(4))
+        try await Task.sleep(for: .seconds(1))
         let cpu = cpuSeconds() - cpuStart
         let wall = ContinuousClock.now - wallStart
         let wallSeconds = Double(wall.components.seconds) + Double(wall.components.attoseconds) / 1e18

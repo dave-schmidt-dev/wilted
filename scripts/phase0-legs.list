@@ -48,3 +48,4 @@ test-pull-iphone-cloudkit-log test-pull-iphone-cloudkit-log.sh
 test-measure-load test-measure-load.sh
 test-setup-footprint test-setup-footprint.sh
 test-wilted-ctl test-wilted-ctl.sh
+test-gate-reuse test-gate-reuse.sh

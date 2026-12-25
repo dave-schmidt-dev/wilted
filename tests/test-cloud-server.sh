@@ -664,6 +664,17 @@ printf '%s\n' 'cloud-server.media-shims.passed'
 # Large-file check: 128 kbit/s stereo with a pause every 50 seconds, 4 GiB memory
 # limit, 1.5 GB tmpfs counted in it. The four-hour request limit took 13 minutes
 # under emulation, so this is a little shorter. Expect about 12 minutes.
+# The result is reused while nothing it reads has changed: every file staged into the image
+# (code, model, wheels), the driver modules, this script, ffmpeg and Docker.
+# WILTED_CLOUD_LARGE_FRESH=1 always runs it.
+large_key="$(python3 "$repo_root/scripts/reusable-check.py" key \
+  --value "ffmpeg=$(ffmpeg -version 2>/dev/null | head -1)" \
+  --value "docker=$(docker --host "$docker_endpoint" version --format '{{.Server.Version}} {{.Server.Arch}}')" \
+  "$transcribe_context" "$repo_root/Server/tests" "${BASH_SOURCE[0]}" "$repo_root/scripts/reusable-check.py")" || large_key=""
+if [[ "${WILTED_CLOUD_LARGE_FRESH:-0}" != 1 && -n "$large_key" ]] &&
+  python3 "$repo_root/scripts/reusable-check.py" fresh cloud-large "$large_key"; then
+  printf 'cloud-server.large.reused key=%s\n' "$large_key"
+else
 large_seconds=13000
 large_fixture="$tmp_dir/large.mp3"
 printf 'cloud-prepare.large.fixture.begin seconds=%s\n' "$large_seconds"
@@ -702,5 +713,8 @@ if ! grep -Eq '^cloud-prepare\.large\.passed bytes=[0-9]+ seconds=13000 keeps=[0
   exit 1
 fi
 printf '%s\n' 'cloud-server.large.passed'
+  [[ -z "$large_key" ]] || python3 "$repo_root/scripts/reusable-check.py" record cloud-large "$large_key" ||
+    printf '%s\n' 'cloud-server.large.record-failed (the check itself passed)' >&2
+fi
 
 printf '%s\n' 'cloud-server.container.passed'

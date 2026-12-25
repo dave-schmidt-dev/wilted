@@ -289,7 +289,7 @@ run_leg() {
   shift 2
   local output_file="$tmp_root/$name.log"
   local result_bundle="$tmp_root/$name.xcresult"
-  local command_status=0 logger_status=0 stream_file="$tmp_root/$name.stream"
+  local command_status=0 logger_status=0 stream_file="$tmp_root/$name.stream" started="$SECONDS"
   wilted_temp_prepare_leg "$tmp_root" "$name"
 
   if is_deferred_leg "$name"; then
@@ -401,7 +401,9 @@ run_leg() {
     fi
     return 0
   fi
-  status "native.leg.complete name=$name status=0"
+  status "native.leg.complete name=$name status=0 seconds=$((SECONDS - started))"
+  [[ "$native_self_test" == "1" || -n "${WILTED_MAC_UNIT_SELECTORS:-}${WILTED_MAC_UNIT_ITERATIONS:-}" ]] ||
+    python3 "$repo_root/scripts/gate-timings.py" record "$name" "$((SECONDS - started))"
 }
 
 require_tool() {

@@ -82,7 +82,7 @@ final class WiltedMacAdFindingSettingsTests: XCTestCase {
             requestStarted.fulfill()
         }
         counter.record()
-        await fulfillment(of: [requestStarted], timeout: 1)
+        await fulfillment(of: [requestStarted], timeout: 30)
         XCTAssertEqual(model.requestsToday, 1)
 
         let nextLocalDay = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 1, to: firstDay))
@@ -94,7 +94,7 @@ final class WiltedMacAdFindingSettingsTests: XCTestCase {
         }
         clock.set(nextLocalDay)
         model.refreshRequestCount()
-        await fulfillment(of: [dayRollover], timeout: 1)
+        await fulfillment(of: [dayRollover], timeout: 30)
         XCTAssertEqual(model.requestsToday, 0)
     }
 

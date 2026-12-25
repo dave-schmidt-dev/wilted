@@ -184,7 +184,8 @@ run_leg_async() {
 
   wait_for_leg_slot
   env TMPDIR="$leg_tmp" python3 "$bounded_runner" --timeout-seconds "$phase0_leg_timeout_seconds" -- \
-    bash "$script_path" >"$leg_dir/stdout.log" 2>"$leg_dir/stderr.log" &
+    bash -c 'bash "$1"; status=$?; printf "%s\n" "$SECONDS" >"$2"; exit "$status"' _ "$script_path" "$leg_dir/seconds" \
+    >"$leg_dir/stdout.log" 2>"$leg_dir/stderr.log" &
   pid=$!
 
   leg_pids[idx]="$pid"
@@ -219,7 +220,10 @@ collect_parallel_legs() {
       leg_pids[$i]=""
       status="$wait_status"
       printf '%s\n' "$status" > "$leg_dir/status"
-      printf 'phase0.leg.complete name=%s status=%s\n' "$name" "$status" >&2
+      local seconds=""
+      [[ ! -f "$leg_dir/seconds" ]] || seconds="$(<"$leg_dir/seconds")"
+      printf 'phase0.leg.complete name=%s status=%s%s\n' "$name" "$status" "${seconds:+ seconds=$seconds}" >&2
+      [[ "$status" != 0 || -z "$seconds" ]] || python3 "$repo_root/scripts/gate-timings.py" record "$name" "$seconds"
     elif [[ -f "$leg_dir/status" ]]; then
       status="$(cat "$leg_dir/status")"
     else

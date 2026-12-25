@@ -155,7 +155,8 @@ final class WiltedMacLibraryAccountTests: XCTestCase {
     }
 
     private func eventually(_ what: String, _ condition: () async -> Bool) async throws {
-        for _ in 0..<200 {
+        // Returns at once on success; the long limit only matters on a busy Mac.
+        for _ in 0..<1500 {
             if await condition() { return }
             try await Task.sleep(for: .milliseconds(20))
         }

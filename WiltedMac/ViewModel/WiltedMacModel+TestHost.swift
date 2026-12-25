@@ -22,7 +22,36 @@ enum WiltedMacTestRootOwnership {
         return supplied
     }
 
-    private static func started(_ pid: Int) throws -> String {
+    private struct KernelStart: Equatable { let seconds: Int, microseconds: Int32 }
+    private static var knownStarts: [Int: (kernel: KernelStart, text: String)] = [:]
+
+    /// The start time `ps -o lstart=` prints for a live process, the form the shell
+    /// runner records. Each root asks five times, and waiting for `ps` on the main
+    /// thread cost every test with a temporary root 0.3 to 0.4 seconds. So `ps` runs
+    /// once per process; after that the kernel confirms it is still the same process.
+    static func started(_ pid: Int) throws -> String {
+        let kernel = try kernelStart(pid)
+        if let known = knownStarts[pid], known.kernel == kernel { return known.text }
+        let text = try startTimeFromPS(pid)
+        guard try kernelStart(pid) == kernel else { throw OwnershipError.invalidProcess }
+        knownStarts[pid] = (kernel, text)
+        return text
+    }
+
+    private static func kernelStart(_ pid: Int) throws -> KernelStart {
+        guard let pid = Int32(exactly: pid), pid > 0 else { throw OwnershipError.invalidProcess }
+        var query = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        guard sysctl(&query, u_int(query.count), &info, &size, nil, 0) == 0,
+              size == MemoryLayout<kinfo_proc>.stride, info.kp_proc.p_pid == pid else {
+            throw OwnershipError.invalidProcess
+        }
+        let start = info.kp_proc.p_starttime
+        return KernelStart(seconds: start.tv_sec, microseconds: start.tv_usec)
+    }
+
+    private static func startTimeFromPS(_ pid: Int) throws -> String {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/ps")
         process.arguments = ["-o", "lstart=", "-p", String(pid)]

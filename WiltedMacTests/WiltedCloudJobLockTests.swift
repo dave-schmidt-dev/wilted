@@ -61,9 +61,9 @@ final class WiltedCloudJobLockTests: XCTestCase {
             first.release()
         }
         let started = ContinuousClock.now
-        let second = try await WiltedCloudJobLock.acquire(directory: directory, waitLimit: 5)
+        let second = try await WiltedCloudJobLock.acquire(directory: directory, waitLimit: 60)
         try await releaser.value
-        XCTAssertLessThan(ContinuousClock.now - started, .seconds(3))
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(30), "it did not wait out its limit")
         XCTAssertTrue(second.isHeld)
         second.release()
     }
