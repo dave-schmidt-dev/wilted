@@ -313,6 +313,8 @@ final class WiltedCloudKeepTests: XCTestCase {
             _ = try await rig.model.commitManualKeep([episode], store: rig.store, at: Timestamp(clock.now))
             await rig.model.waitForCloudPreparationOperationsForTesting()
             await runner.setCheck(.failed(code))
+            // The first poll may join one that read the earlier state, so the second is always fresh.
+            await rig.model.cloudPrepareTrackerStorage?.poll()
             await rig.model.cloudPrepareTrackerStorage?.poll()
             await rig.model.waitForPodcastOperations()
             await rig.model.waitForPodcastPreparationOperationsForTesting()
@@ -685,7 +687,8 @@ actor CloudKeepRunner: PodcastPipelineRunning {
     }
 
     private let digest: String
-    private var checkMode: CheckMode = .running("transcribing")
+    // No stage by default, so a background poll never changes the row under a test.
+    private var checkMode: CheckMode = .running(nil)
     private var recorded: [CloudKeepRecorded] = []
 
     init(digest: String) { self.digest = digest }
