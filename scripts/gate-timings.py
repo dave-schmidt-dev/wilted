@@ -1,26 +1,30 @@
 #!/usr/bin/env python3
-"""Remember how long each passing test step took and warn when one slows down.
+"""Record how long each passing test step took and check it against its time budget.
 
     gate-timings.py record <step> <seconds>   append one passing run
-    gate-timings.py report                    list this commit's slow steps
+    gate-timings.py stages                    print each step's median, for `testbetter budget record`
+    gate-timings.py report                    name this commit's steps that are over budget
 
-A step is slow when it takes over 1.5 times the median of its last five passing runs and
-at least 60 seconds longer. It only warns: load alone can slow a run, so time never fails
-a gate. Timings live in the shared Git directory, so every worktree adds to one history.
+The budgets are in scripts/test-time-budgets.json and `testbetter budget check` compares them
+(the testbetter checkout beside this one, or TESTBETTER_HOME). Raise a budget only in the change
+that needs it. The report only warns: load alone can slow a run, so time never fails a gate.
+Timings live in the shared Git directory, so every worktree adds to one history.
 """
 from __future__ import annotations
 
 import json
+import os
 import re
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
-RATIO = 1.5
-EXTRA_SECONDS = 60
 WINDOW = 5
+SHORTEST_BUDGETED_SECONDS = 10
+REPORT_AGE_SECONDS = 7200
 KEEP_LINES = 4000
 
 
@@ -35,47 +39,68 @@ def load(path: Path) -> list[dict]:
             try:
                 row = json.loads(line)
                 rows.append({"step": str(row["step"]), "seconds": float(row["seconds"]), "commit": str(row["commit"]),
-                             "at": float(row["at"]), "usual": row.get("usual")})
+                             "at": float(row["at"])})
             except (ValueError, KeyError, TypeError):
                 continue
     return rows
 
 
-def usual_seconds(rows: list[dict], step: str) -> float | None:
-    """Median of the last passing runs that were not slow themselves, once there are three."""
-    recent = [row["seconds"] for row in rows if row["step"] == step and row["usual"] is None][-WINDOW:]
-    return statistics.median(recent) if len(recent) >= 3 else None
+def record(path: Path, step: str, seconds: float) -> None:
+    rows = load(path) + [{"step": step, "seconds": seconds, "commit": git("HEAD"), "at": time.time()}]
+    if len(rows) > KEEP_LINES:
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows[-KEEP_LINES // 2:]), encoding="utf-8")
+    else:
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(rows[-1]) + "\n")
 
 
-def is_slow(seconds: float, usual: float | None) -> bool:
-    return usual is not None and seconds > usual * RATIO and seconds - usual >= EXTRA_SECONDS
+def median_stages(rows: list[dict]) -> list[dict]:
+    """The median of each step's last runs, leaving out steps too short to budget."""
+    stages = []
+    for step in sorted({row["step"] for row in rows}):
+        recent = [row["seconds"] for row in rows if row["step"] == step][-WINDOW:]
+        seconds = statistics.median(recent)
+        if seconds >= SHORTEST_BUDGETED_SECONDS:
+            stages.append({"leg": step, "seconds": seconds, "source": f"median of the last {len(recent)} passing runs"})
+    return stages
+
+
+def report(rows: list[dict], testbetter: Path) -> None:
+    budgets = Path(git("--show-toplevel")) / "scripts/test-time-budgets.json"
+    if not budgets.is_file() or not (testbetter / "src/testbetter/cli.py").is_file():
+        print("gate.budget skipped: no budgets file or no testbetter checkout", file=sys.stderr)
+        return
+    budgeted = json.loads(budgets.read_text(encoding="utf-8"))["legs"]
+    commit = git("HEAD")
+    latest = {row["step"]: row["seconds"] for row in rows if row["commit"] == commit
+              and row["step"] in budgeted and time.time() - row["at"] < REPORT_AGE_SECONDS}
+    with tempfile.TemporaryDirectory(prefix="wilted-gate-budget-") as temporary:
+        stages = Path(temporary) / "stages.json"
+        stages.write_text(json.dumps([{"leg": step, "seconds": seconds, "source": "this run"}
+                                      for step, seconds in latest.items()]), encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, "-B", "-m", "testbetter.cli", "budget", "check", "--advisory",
+             "--budgets", str(budgets), "--stages", str(stages)],
+            capture_output=True, text=True, timeout=60, cwd=temporary,
+            env=os.environ | {"PYTHONPATH": str(testbetter / "src")})
+    for line in (result.stdout if result.returncode == 0 else result.stderr).splitlines():
+        print(f"gate.budget {line}", file=sys.stderr)
 
 
 def main(arguments: list[str]) -> int:
     try:
-        path = Path(git("--path-format=absolute", "--git-common-dir")) / "wilted-gate-timings.jsonl"
-        commit = git("HEAD")
-        rows = load(path)
+        common = Path(git("--path-format=absolute", "--git-common-dir"))
+        path = common / "wilted-gate-timings.jsonl"
         if len(arguments) == 3 and arguments[0] == "record" and re.fullmatch(r"[a-z0-9-]+", arguments[1]):
-            step, seconds = arguments[1], float(arguments[2])
-            usual = usual_seconds(rows, step)
-            row = {"step": step, "seconds": seconds, "commit": commit, "at": time.time()}
-            if is_slow(seconds, usual):
-                row["usual"] = usual
-            with path.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(row) + "\n")
-            if len(rows) > KEEP_LINES:
-                path.write_text("".join(json.dumps(item) + "\n" for item in (rows + [row])[-KEEP_LINES // 2:]),
-                                encoding="utf-8")
+            record(path, arguments[1], float(arguments[2]))
+        elif arguments == ["stages"]:
+            print(json.dumps(median_stages(load(path)), indent=2))
         elif arguments == ["report"]:
-            for row in rows:
-                if row["commit"] == commit and row["usual"] is not None and time.time() - row["at"] < 7200:
-                    print(f"gate.slower step={row['step']} seconds={row['seconds']:.0f} usual={row['usual']:.0f}",
-                          file=sys.stderr)
+            report(load(path), Path(os.environ.get("TESTBETTER_HOME") or common.parent.parent / "testbetter"))
         else:
-            print("usage: gate-timings.py record <step> <seconds> | report", file=sys.stderr)
+            print("usage: gate-timings.py record <step> <seconds> | stages | report", file=sys.stderr)
             return 64
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print(f"gate-timings: {error}", file=sys.stderr)
     return 0
 

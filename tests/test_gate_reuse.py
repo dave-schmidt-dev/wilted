@@ -13,6 +13,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CHECK = ROOT / "scripts/reusable-check.py"
 TIMINGS = ROOT / "scripts/gate-timings.py"
+COMMON = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                        capture_output=True, text=True, check=True).stdout.strip()
+TESTBETTER = Path(COMMON).parent.parent / "testbetter"
 
 
 class GateReuseTests(unittest.TestCase):
@@ -106,22 +109,38 @@ class GateReuseTests(unittest.TestCase):
         gate = (ROOT / "scripts/verify-once-gate.sh").read_text(encoding="utf-8")
         self.assertIn("tests/test-cloud-server.sh --large-only || failed+=(cloud-large)", gate)
 
-    def test_a_step_that_gets_much_slower_is_reported_and_never_fails(self) -> None:
-        def record(seconds: float) -> None:
-            self.assertEqual(self.run_script(TIMINGS, "record", "mac-tests", str(seconds)).returncode, 0)
+    def budget_for(self, step: str, seconds: float) -> None:
+        (self.repo / "scripts").mkdir(exist_ok=True)
+        (self.repo / "scripts/test-time-budgets.json").write_text(json.dumps(
+            {"tolerance": 0.25, "legs": {step: {"seconds": seconds, "source": "test"}}}), encoding="utf-8")
 
-        for seconds in (280, 295, 270):
-            record(seconds)
-        self.assertEqual(self.run_script(TIMINGS, "report").stderr, "")
-        record(809)
+    def test_a_missing_testbetter_is_named_and_never_fails(self) -> None:
+        self.budget_for("mac-tests", 397)
+        self.environment["TESTBETTER_HOME"] = str(self.repo / "absent")
         report = self.run_script(TIMINGS, "report")
-        self.assertEqual((report.returncode, report.stderr), (0, "gate.slower step=mac-tests seconds=809 usual=280\n"))
-        record(805)
-        self.assertEqual(self.run_script(TIMINGS, "report").stderr.count("usual=280"), 2,
-                         "slow runs do not become the new normal")
-        for seconds in (1, 1, 1, 9):
-            self.run_script(TIMINGS, "record", "short-step", str(seconds))
-        self.assertNotIn("short-step", self.run_script(TIMINGS, "report").stderr)
+        self.assertEqual((report.returncode, report.stdout), (0, ""))
+        self.assertIn("gate.budget skipped", report.stderr)
+
+    @unittest.skipUnless((TESTBETTER / "src/testbetter/cli.py").is_file(), "needs the testbetter checkout")
+    def test_a_step_over_its_budget_is_named_and_never_fails(self) -> None:
+        self.budget_for("mac-tests", 397)
+        self.environment["TESTBETTER_HOME"] = str(TESTBETTER)
+        self.run_script(TIMINGS, "record", "mac-tests", "402")
+        self.assertIn("0 over, 1 within", self.run_script(TIMINGS, "report").stderr)
+        self.run_script(TIMINGS, "record", "mac-tests", "1100")
+        report = self.run_script(TIMINGS, "report")
+        self.assertEqual(report.returncode, 0)
+        self.assertIn("gate.budget mac-tests: budget 397s, measured 1100s", report.stderr)
+
+    def test_the_stages_leave_out_steps_too_short_to_budget(self) -> None:
+        for step, seconds in (("mac-tests", 390), ("mac-tests", 400), ("mac-tests", 410), ("short-step", 2)):
+            self.run_script(TIMINGS, "record", step, str(seconds))
+        stages = json.loads(self.run_script(TIMINGS, "stages").stdout)
+        self.assertEqual([(stage["leg"], stage["seconds"]) for stage in stages], [("mac-tests", 400)])
+
+    def test_the_slow_steps_have_a_budget(self) -> None:
+        legs = json.loads((ROOT / "scripts/test-time-budgets.json").read_text(encoding="utf-8"))["legs"]
+        self.assertLessEqual({"macos-unit-tests", "ios-pixel-snapshot-tests", "ios-unit-tests", "cloud-large"}, set(legs))
 
 
 if __name__ == "__main__":

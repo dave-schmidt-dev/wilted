@@ -1,0 +1,73 @@
+{
+  "tolerance": 0.25,
+  "legs": {
+    "cloud-large": {
+      "seconds": 830.0,
+      "source": "median of the last 3 passing runs"
+    },
+    "ios-pixel-snapshot-tests": {
+      "seconds": 496.0,
+      "source": "median of the last 3 passing runs"
+    },
+    "ios-unit-tests": {
+      "seconds": 144.0,
+      "source": "median of the last 3 passing runs"
+    },
+    "ios27-appintents-tests": {
+      "seconds": 73.0,
+      "source": "median of the last 3 passing runs"
+    },
+    "macos-unit-tests": {
+      "seconds": 398.0,
+      "source": "median of the last 4 passing runs"
+    },
+    "test-bounded-entry": {
+      "seconds": 12.0,
+      "source": "median of the last 5 passing runs"
+    },
+    "test-build-with-cache": {
+      "seconds": 51.0,
+      "source": "median of the last 5 passing runs"
+    },
+    "test-cloud-server": {
+      "seconds": 108.0,
+      "source": "median of the last 2 passing runs"
+    },
+    "test-install-mac-app": {
+      "seconds": 39.0,
+      "source": "median of the last 5 passing runs"
+    },
+    "test-native-gate-legs": {
+      "seconds": 69.5,
+      "source": "median of the last 4 passing runs"
+    },
+    "test-native-gate-simulator-lane": {
+      "seconds": 17.0,
+      "source": "median of the last 5 passing runs"
+    },
+    "test-native-gate-xcode": {
+      "seconds": 29.0,
+      "source": "median of the last 5 passing runs"
+    },
+    "test-pipeline-worker": {
+      "seconds": 56.0,
+      "source": "median of the last 5 passing runs"
+    },
+    "test-preparation-runtime": {
+      "seconds": 25.0,
+      "source": "median of the last 5 passing runs"
+    },
+    "test-temp-leaks": {
+      "seconds": 11.0,
+      "source": "median of the last 5 passing runs"
+    },
+    "wiltedkit-tests": {
+      "seconds": 34.0,
+      "source": "median of the last 3 passing runs"
+    },
+    "wiltedproducer-tests": {
+      "seconds": 85.0,
+      "source": "median of the last 4 passing runs"
+    }
+  }
+}
