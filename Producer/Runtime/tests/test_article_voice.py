@@ -20,6 +20,52 @@ def _pcm_silence(samples: int = 2_400) -> bytes:
     return b"\x00\x00\x00\x00" * samples
 
 
+@pytest.mark.parametrize("british", [False, True])
+def test_kokoro_pronounces_clock_letters_and_both_senses_of_live(british: bool) -> None:
+    import spacy
+    from misaki import en
+
+    # Check the actual English front end without synthesizing audio or downloading a model.
+    assert spacy.util.is_package("en_core_web_sm")
+    pronounce = en.G2P(british=british)
+    text = "1am–3am. Live at 1am. Election results – live. Finally, LIVE: Watch live where we live."
+    phones, _ = pronounce(article_voice._spoken_text(text))
+    assert phones.count("ˌAˈɛm") == 3
+    assert phones.count(".") == 4
+    assert phones.count("lˈIv") == 4
+    assert phones.count("lˈɪv") == 1
+
+    watch, _ = pronounce("Watch")
+    for headline in ("[Watch live] City council votes.", "[Watch live at 1am.", "[Watch live](https://example.org)"):
+        spoken, _ = pronounce(article_voice._spoken_text(headline))
+        assert f"{watch} lˈIv" in spoken, headline
+
+
+def test_broadcast_cues_preserve_bracketed_words_and_leave_other_links_alone() -> None:
+    assert article_voice._spoken_text("[News] [Watch live] Read [the report](https://example.org).") == (
+        "[News] (Watch [live](/lˈIv/)) Read [the report](https://example.org)."
+    )
+    assert article_voice._spoken_text("[Watch live](https://example.org)") == "(Watch [live](/lˈIv/))"
+    assert article_voice._spoken_text("[Where we live]") == "[Where we live]"
+
+
+def test_speech_cues_respect_times_and_word_boundaries() -> None:
+    assert article_voice._spoken_text("1am–12PM, 1:30Am, 2:05pm, 9:00AM.") == (
+        "1 A.M to 12 P.M, 1 30 A.M, 2 oh 5 P.M, 9 A.M ."
+    )
+    unchanged = "I am where we live: we live from day to day. Live and let live. Alive, delivery, x1am, 13am, 1amp."
+    assert article_voice._spoken_text(unchanged) == unchanged
+    assert article_voice._spoken_text("Live coverage. Election results live: watch it live.") == (
+        "[live](/lˈIv/) coverage. Election results [live](/lˈIv/): watch it [live](/lˈIv/)."
+    )
+
+
+def test_speech_cues_cannot_push_a_valid_request_over_the_byte_limit(monkeypatch) -> None:
+    text = "Watch live at 1am."
+    monkeypatch.setattr(article_voice, "_MAX_TEXT_BYTES", len(text.encode("utf-8")))
+    assert article_voice._spoken_text(text) == text
+
+
 def test_availability_reports_only_approved_kokoro_voices(monkeypatch) -> None:
     assert voice_availability("kokoro-af-heart")
     with pytest.raises(ArticleVoiceError, match="unsupported_voice"):
@@ -54,7 +100,7 @@ def test_synthesis_streams_pcm_through_real_writer_seam(tmp_path: Path, system_a
         yield _pcm_silence(1_200)
 
     events: list[tuple[str, float | None]] = []
-    article_body = "  Private   article   text. "
+    article_body = "  Private   article   text. \nWatch  live at 1am. "
     sample_rate, duration_ms = synthesize(
         article_body,
         "kokoro-af-heart",
@@ -63,7 +109,9 @@ def test_synthesis_streams_pcm_through_real_writer_seam(tmp_path: Path, system_a
         progress=lambda stage, fraction: events.append((stage, fraction)),
     )
 
-    assert observed == {"text": "Private article text.", "voice": "af_heart", "lang_code": "a"}
+    assert observed == {
+        "text": "Private article text. Watch [live](/lˈIv/) at 1 A.M .", "voice": "af_heart", "lang_code": "a"
+    }
     assert sample_rate == 24_000
     assert 80 <= duration_ms <= 120
     assert output.read_bytes()[4:8] == b"ftyp"

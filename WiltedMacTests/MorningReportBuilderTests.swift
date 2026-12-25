@@ -130,8 +130,18 @@ final class MorningReportBuilderTests: XCTestCase {
             hasNewsFeeds: true)
         XCTAssertTrue(three.contains(
             "The top stories.\nFirst, Markets rally worldwide. From Alpha and Beta.\n"
-                + "Next, Scientists discover a new species. From Gamma.\n"
+                + "Scientists discover a new species. From Gamma.\n"
                 + "Finally, Coastal cities prepare for storms. From Delta."), three)
+    }
+
+    func testFullReportReadsMiddleStoriesDirectlyAndPreservesNextInTitles() {
+        let titles = ["Opening story", "Second story", "Next steps for the city", "Fourth story", "Closing story"]
+        let script = MorningReportBuilder.script(
+            date: Date(timeIntervalSince1970: 1_800_000_000), calendar: Calendar(identifier: .gregorian), forecast: nil,
+            headlines: titles.map { MorningReportStory(title: $0, sourceTitles: []) }, hasNewsFeeds: true)
+        XCTAssertEqual(script.components(separatedBy: "\n").suffix(5), [
+            "First, Opening story.", "Second story.", "Next steps for the city.", "Fourth story.", "Finally, Closing story."
+        ])
     }
 
     func testScriptSavesSectionsAsParagraphsWithOneLinePerPeriodAndStory() {

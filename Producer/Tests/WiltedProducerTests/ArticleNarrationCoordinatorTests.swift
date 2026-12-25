@@ -145,7 +145,8 @@ struct ArticleNarrationCoordinatorTests {
 
         #expect(ArticleNarrationCoordinator.maximumShortTextUTF8Bytes == Bulletin.maximumTextUTF8Bytes)
         #expect(ArticleNarrationCoordinator.maximumShortTextDuration == 900)
-        #expect(ArticleNarrationCoordinator.voiceRevision(for: .heart) == "kokoro-82m-speechd-level16-r1:kokoro-af-heart")
+        #expect(ArticleNarrationCoordinator.voiceRevision(for: .heart) == "kokoro-82m-speechd-level16-r2:kokoro-af-heart")
+        #expect(ArticleNarrationCoordinator.shortTextVoiceRevision(for: .heart) == "kokoro-82m-speechd-level16-short-r2:kokoro-af-heart")
         do {
             _ = try await coordinator.synthesizeShortText(text, voiceID: .heart, outputURL: output)
             Issue.record("audio beyond the shared short-alert duration limit must not be offered")

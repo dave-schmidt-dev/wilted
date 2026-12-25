@@ -19,10 +19,12 @@ All notable changes to this project are documented in this file.
 - Each completed transcript correction now keeps a private local record of every suggested change and its outcome, including held and refused suggestions, in `<library>.transcript-corrections/YYYY-MM.jsonl` beside the library so you can review them. Only the six newest months are kept and it is never synced or uploaded.
 
 ### Changed
+- The morning report goes straight into each middle headline and keeps “First” and “Finally” for the opening and closing stories.
 - Off-peak windows and the after-Quit helper are now local only and never start Google Cloud transcription jobs, and the per-window Cloud spending limit is removed (the 30-day limit is the only one; saved per-window limits are ignored and existing spend rows still load and count).
 - When settled 30-day Google Cloud spending plus a job's worst case passes the limit, this Mac takes over that episode with your last local model (Parakeet if unavailable) under your local schedule, showing "Preparing on this Mac: Cloud limit reached" (waiting for Off-peak when Off-peak is chosen, across relaunches, while the next episode tries Google Cloud again). When only open reservations are in the way, the episode waits and retries on Google Cloud once one settles. Missing setup, a changed image or an unreadable spend ledger still fail closed.
 
 ### Fixed
+- Narration reads “1am” as “one A.M.” and uses the long i in broadcast phrases such as “watch live” and headlines ending in “– live.”
 - Google preparation now finds ads in long, fast-talking episodes. A three-hour episode came back with its ads still in because its transcript passed the size Wilted allowed for one request.
 - Turning "Remove the show's own promotion" on or off now updates which episodes offer Prepare Again, as the ad-free and loudness switches do.
 - Changing another setting in Settings no longer resets the Google Cloud spending limits to their defaults.
