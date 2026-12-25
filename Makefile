@@ -63,11 +63,11 @@ validate-inner:
 	@python3 scripts/check-no-global-tmp.py || echo check-no-global-tmp >>$(VALIDATE_FAILURES)
 	@python3 scripts/check_file_size.py --all || echo check-file-size >>$(VALIDATE_FAILURES)
 	@env -u WILTED_GATE_LEGS -u WILTED_NATIVE_RESULTS_DIR $(NATIVE_UNIT_FILTER_UNSET) bash tests/test-phase0-aggregate.sh || echo test-phase0-aggregate >>$(VALIDATE_FAILURES)
-	@env -u WILTED_GATE_LEGS -u WILTED_NATIVE_RESULTS_DIR $(NATIVE_UNIT_FILTER_UNSET) bash scripts/test-phase0.sh || echo phase0 >>$(VALIDATE_FAILURES)
+	@env -u WILTED_GATE_LEGS -u WILTED_NATIVE_RESULTS_DIR $(NATIVE_UNIT_FILTER_UNSET) WILTED_CLOUD_LARGE_LATER=1 bash scripts/test-phase0.sh || echo phase0 >>$(VALIDATE_FAILURES)
 	@env -u WILTED_GATE_LEGS -u WILTED_NATIVE_RESULTS_DIR $(NATIVE_UNIT_FILTER_UNSET) bash tests/test-native-gate.sh || echo test-native-gate >>$(VALIDATE_FAILURES)
 	@env -u WILTED_GATE_LEGS -u WILTED_NATIVE_RESULTS_DIR $(NATIVE_UNIT_FILTER_UNSET) bash tests/test-native-gate-watch.sh || echo test-native-gate-watch >>$(VALIDATE_FAILURES)
 	@env -u WILTED_GATE_LEGS -u WILTED_NATIVE_RESULTS_DIR $(NATIVE_UNIT_FILTER_UNSET) bash tests/test-carplay-config.sh || echo test-carplay-config >>$(VALIDATE_FAILURES)
-	@env $(NATIVE_UNIT_FILTER_UNSET) bash scripts/verify-once-gate.sh headless || echo native-gate >>$(VALIDATE_FAILURES)
+	@env $(NATIVE_UNIT_FILTER_UNSET) WILTED_CLOUD_LARGE_HERE=1 bash scripts/verify-once-gate.sh headless || echo native-gate >>$(VALIDATE_FAILURES)
 	@if [ -s $(VALIDATE_FAILURES) ]; then printf 'validate.failed count=%s steps=%s\n' "$$(wc -l <$(VALIDATE_FAILURES) | tr -d ' ')" "$$(tr '\n' ' ' <$(VALIDATE_FAILURES))" >&2; rm -f $(VALIDATE_FAILURES); exit 1; fi; rm -f $(VALIDATE_FAILURES); printf '%s\n' 'validate.passed' >&2
 
 native-meta:

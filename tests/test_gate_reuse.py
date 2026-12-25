@@ -96,6 +96,16 @@ class GateReuseTests(unittest.TestCase):
             self.assertIn(value, block)
         self.assertLess(block.index("cloud-server.large.passed"), block.index("record cloud-large"))
 
+    def test_validate_never_leaves_the_large_cloud_check_undone(self) -> None:
+        recipes = (ROOT / "Makefile").read_text(encoding="utf-8").splitlines()
+        later = [line for line in recipes if "WILTED_CLOUD_LARGE_LATER=1" in line]
+        here = [line for line in recipes if "WILTED_CLOUD_LARGE_HERE=1" in line]
+        self.assertEqual((len(later), len(here)), (1, 1))
+        self.assertIn("scripts/test-phase0.sh", later[0])
+        self.assertIn("scripts/verify-once-gate.sh headless", here[0])
+        gate = (ROOT / "scripts/verify-once-gate.sh").read_text(encoding="utf-8")
+        self.assertIn("tests/test-cloud-server.sh --large-only || failed+=(cloud-large)", gate)
+
     def test_a_step_that_gets_much_slower_is_reported_and_never_fails(self) -> None:
         def record(seconds: float) -> None:
             self.assertEqual(self.run_script(TIMINGS, "record", "mac-tests", str(seconds)).returncode, 0)

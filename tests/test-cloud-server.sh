@@ -16,19 +16,22 @@ speech_wheel_dir="$repo_root/.build/cloud-server/speech-wheels"
 speech_asset_dir="$repo_root/.build/cloud-server"
 preflight_only=0
 preflight_endpoint_only=0
+# Only the large-file check, for a caller that runs it beside other work.
+large_only=0
 verified_endpoint=""
 verified_platform=""
 checksum_tool=""
 auth_wheel_names=()
 speech_wheel_names=()
 if [[ $# -gt 1 ]]; then
-  printf '%s\n' 'usage: tests/test-cloud-server.sh [--preflight-only|--preflight-endpoint]' >&2
+  printf '%s\n' 'usage: tests/test-cloud-server.sh [--preflight-only|--preflight-endpoint|--large-only]' >&2
   exit 64
 fi
 if [[ "${1:-}" == "--preflight-only" ]]; then preflight_only=1
 elif [[ "${1:-}" == "--preflight-endpoint" ]]; then preflight_endpoint_only=1
+elif [[ "${1:-}" == "--large-only" ]]; then large_only=1
 elif [[ $# -eq 1 ]]; then
-  printf '%s\n' 'usage: tests/test-cloud-server.sh [--preflight-only|--preflight-endpoint]' >&2
+  printf '%s\n' 'usage: tests/test-cloud-server.sh [--preflight-only|--preflight-endpoint|--large-only]' >&2
   exit 64
 fi
 
@@ -264,6 +267,8 @@ copy_context_file() {
   mkdir -p "$(dirname "$destination")"
   cp "$source" "$destination"
 }
+# The server image: its unit tests and the Linux speech gate.
+check_server_image() {
 for source_file in "$repo_root"/Server/*.py "$repo_root"/Server/*-requirements.lock \
   "$repo_root"/Server/model.lock "$repo_root"/Server/NOTICE "$repo_root"/Server/pilot-template.json \
   "$repo_root"/Server/tests/*.py "$repo_root"/Server/tests/fixtures/authority.json \
@@ -329,6 +334,7 @@ if ! grep -Fq 'cloud-speech.gate.passed network=none provider=fixture' "$tmp_dir
   printf '%s\n' 'error: isolated Linux speech gate omitted its completion evidence.' >&2
   exit 1
 fi
+}
 
 # Cloud transcription job image: built offline from the pinned wheels and model,
 # then its entrypoint module runs on the synthetic fixture against a loopback
@@ -388,6 +394,7 @@ stage_asset_files "$speech_asset_dir/model" "$transcribe_context/model" \
   tokens.txt encoder.int8.onnx decoder.int8.onnx joiner.int8.onnx
 
 # Short fixture and Mac worker answers for the cross-platform comparison.
+prepare_comparison() {
 compare_dir="$tmp_dir/compare"
 mkdir -p "$compare_dir/answers" "$compare_dir/work"
 compare_fixture="$compare_dir/fixture.mp3"
@@ -547,6 +554,8 @@ then
   exit 4
 fi
 chmod -R a+rX "$compare_dir"
+}
+(( large_only )) || { check_server_image; prepare_comparison; }
 printf '%s\n' 'cloud-transcribe.image.begin network=none'
 set +e
 env -u BUILDX_BUILDER -u BUILDKIT_HOST DOCKER_BUILDKIT=0 \
@@ -564,6 +573,8 @@ if [[ ! "$transcribe_image_id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
   printf '%s\n' 'error: isolated cloud transcription image identity is invalid.' >&2
   exit 1
 fi
+# The job image: transcription, preparation, the Mac comparison and the media shims.
+check_job_image() {
 set +e
 docker --host "$docker_endpoint" run --rm --pull=never --platform linux/amd64 --network none --read-only \
   --cpus=2 --memory=4g --pids-limit=64 \
@@ -660,13 +671,16 @@ if ! grep -Eq '^cloud-media-shims\.passed duration=[0-9.]+ decoded=[0-9.]+$' "$t
   exit 1
 fi
 printf '%s\n' 'cloud-server.media-shims.passed'
+}
+(( large_only )) || check_job_image
 
 # Large-file check: 128 kbit/s stereo with a pause every 50 seconds, 4 GiB memory
 # limit, 1.5 GB tmpfs counted in it. The four-hour request limit took 13 minutes
 # under emulation, so this is a little shorter. Expect about 12 minutes.
 # The result is reused while nothing it reads has changed: every file staged into the image
 # (code, model, wheels), the driver modules, this script, ffmpeg and Docker.
-# WILTED_CLOUD_LARGE_FRESH=1 always runs it.
+# WILTED_CLOUD_LARGE_FRESH=1 always runs it. WILTED_CLOUD_LARGE_LATER=1 leaves a needed run
+# to the caller: `make validate` runs it with --large-only beside the app tests.
 large_key="$(python3 "$repo_root/scripts/reusable-check.py" key \
   --value "ffmpeg=$(ffmpeg -version 2>/dev/null | head -1)" \
   --value "containers=$(DOCKER_HOST="$docker_endpoint" bash "$repo_root/scripts/lib/container-runtime-id.sh")" \
@@ -674,7 +688,10 @@ large_key="$(python3 "$repo_root/scripts/reusable-check.py" key \
 if [[ "${WILTED_CLOUD_LARGE_FRESH:-0}" != 1 && -n "$large_key" ]] &&
   python3 "$repo_root/scripts/reusable-check.py" fresh cloud-large "$large_key"; then
   printf 'cloud-server.large.reused key=%s\n' "$large_key"
+elif [[ "$large_only" == 0 && "${WILTED_CLOUD_LARGE_LATER:-0}" == 1 ]]; then
+  printf '%s\n' 'cloud-server.large.later'
 else
+large_started="$SECONDS"
 large_seconds=13000
 large_fixture="$tmp_dir/large.mp3"
 printf 'cloud-prepare.large.fixture.begin seconds=%s\n' "$large_seconds"
@@ -715,6 +732,7 @@ fi
 printf '%s\n' 'cloud-server.large.passed'
   [[ -z "$large_key" ]] || python3 "$repo_root/scripts/reusable-check.py" record cloud-large "$large_key" ||
     printf '%s\n' 'cloud-server.large.record-failed (the check itself passed)' >&2
+  python3 "$repo_root/scripts/gate-timings.py" record cloud-large "$((SECONDS - large_started))" || true
 fi
 
 printf '%s\n' 'cloud-server.container.passed'

@@ -140,7 +140,7 @@ failed=()
 headless_leg() {
   local id="$1"
   shift
-  gate_leg "$id" "$@" -- env "WILTED_GATE_LEGS=$id" bash scripts/test-gate.sh || failed+=("$id")
+  gate_leg "$id" "$@" -- env "WILTED_GATE_LEGS=$id" WILTED_RECORD_TIMINGS=1 bash scripts/test-gate.sh || failed+=("$id")
 }
 
 is_package_leg() {
@@ -162,6 +162,10 @@ package_group() {
       *) headless_leg "$id" ;;
     esac
   done
+  # The 13-minute cloud audio check that phase 0 left for here. It reuses its last pass itself.
+  if [[ "$mode" == headless && "${WILTED_CLOUD_LARGE_HERE:-0}" == 1 ]]; then
+    bash tests/test-cloud-server.sh --large-only || failed+=(cloud-large)
+  fi
   : >"$group_dir/used"
   : >"$group_dir/failed"
   for id in ${GATE_LEGS_USED[@]+"${GATE_LEGS_USED[@]}"}; do printf '%s\n' "$id" >>"$group_dir/used"; done
@@ -214,6 +218,7 @@ if [[ "$mode" != ui-verify ]]; then
     esac
   done
   group_status=0
+  say 'hosted legs finished; waiting for the package legs and any cloud audio check'
   wait "$group_pid" || group_status=$?
   group_pid=""
   say 'package legs finished (they ran beside the hosted legs); their output follows'
