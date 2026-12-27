@@ -31,9 +31,12 @@ final class WiltedCloudImmediateAdmissionTests: XCTestCase {
         return .offPeak(try XCTUnwrap(WiltedAutomationOffPeakWindow(start: start, end: end)))
     }
 
-    private func settings(_ processing: WiltedAutomationProcessingPolicy) -> WiltedAutomationSettings {
+    private func settings(
+        _ processing: WiltedAutomationProcessingPolicy,
+        transcriptPolicy: WiltedAutomationTranscriptPolicy = .noLocalSTT
+    ) -> WiltedAutomationSettings {
         WiltedAutomationSettings(refreshPolicy: .manual, downloadPolicy: .manual, processingPolicy: processing,
-                                 transcriptPolicy: .noLocalSTT, removeAds: false)
+                                 transcriptPolicy: transcriptPolicy, removeAds: false)
     }
 
     private var noon: Date {
@@ -115,7 +118,7 @@ final class WiltedCloudImmediateAdmissionTests: XCTestCase {
     // MARK: Store-backed model with a fake worker
 
     private func storeModel(
-        _ names: [String], runner: CloudFakeRunner
+        _ names: [String], runner: CloudFakeRunner, duplicateHeldName: String? = nil
     ) async throws -> (WiltedMacModel, LocalLibraryStore, URL, [String: String]) {
         let directory = wiltedTemporaryDirectory("cloud-immediate-store")
         try writeCloudConfig(in: directory)
@@ -134,6 +137,27 @@ final class WiltedCloudImmediateAdmissionTests: XCTestCase {
                 try await store.save(feed: PodcastFeed(itemID: feedID, canonicalURL: feedURL,
                     title: "Cloud immediate", createdAt: created))
                 try await store.save(subscription: PodcastSubscription(feedID: feedID, subscribedAt: created))
+                if let duplicateHeldName {
+                    let originalGUID = "\(duplicateHeldName)-original"
+                    let originalURL = URL(string: "https://example.test/\(originalGUID).mp3")!
+                    let original = try PodcastEpisode(
+                        itemID: ItemID.derivePodcastEpisode(feedURL: feedURL, rssGUID: originalGUID,
+                                                            enclosureURL: originalURL),
+                        feedID: feedID, feedURL: feedURL, rssGUID: originalGUID,
+                        title: "Episode \(duplicateHeldName)", publishedTime: created,
+                        enclosureURL: originalURL, enclosureMediaType: "audio/mpeg",
+                        durationSeconds: 3_600, createdAt: created)
+                    try await store.save(episode: original)
+                    let candidateURL = URL(string: "https://example.test/\(duplicateHeldName).mp3")!
+                    let candidate = try PodcastEpisode(
+                        itemID: try ItemID(rawValue: jobIDs[duplicateHeldName]!), feedID: feedID,
+                        feedURL: feedURL, rssGUID: duplicateHeldName,
+                        title: "Episode \(duplicateHeldName)", publishedTime: created,
+                        enclosureURL: candidateURL, enclosureMediaType: "audio/mpeg",
+                        durationSeconds: 3_600, createdAt: created)
+                    _ = try await store.admitPodcastEpisodes([original, candidate], admission: .incremental,
+                                                              claimingNewest: 0, claimedAt: created)
+                }
                 for name in names {
                     try await WiltedMacModelTests.addDownloadedUnpreparedEpisode(
                         try ItemID(rawValue: jobIDs[name]!), guid: name, feedID: feedID, feedURL: feedURL,
@@ -155,22 +179,44 @@ final class WiltedCloudImmediateAdmissionTests: XCTestCase {
 
     func testHeldDeferredEpisodeStaysDeferredWhenSwitchingToCloud() async throws {
         let runner = CloudFakeRunner()
-        let (model, _, _, ids) = try await storeModel(["held", "free"], runner: runner)
+        let (model, store, _, ids) = try await storeModel(
+            ["held", "free"], runner: runner, duplicateHeldName: "held")
+        model.setAutomationSettings(settings(try offPeak(), transcriptPolicy: .alwaysTranscribe)
+            .settingTranscriptionModel(.parakeet))
         let held = try XCTUnwrap(model.episodes.first { $0.id == ids["held"] })
         let free = try XCTUnwrap(model.episodes.first { $0.id == ids["free"] })
+
+        let heldID = try ItemID(rawValue: held.id)
+        let persistedHolds = try await store.podcastEpisodeIdentityReviewHeldIDs()
+        XCTAssertTrue(persistedHolds.contains(heldID), "the store has a durable possible-duplicate hold")
+        XCTAssertTrue(model.possibleDuplicateHeldIDs?.contains(held.id) == true)
+        // Stage both deferrals against an older cached read, then refresh the real store hold.
         model.possibleDuplicateHeldIDs = []
         model.admitAutomaticPreparation(for: held, at: noon)
         model.admitAutomaticPreparation(for: free, at: noon)
         XCTAssertTrue(model.isDeferredForOffPeak(held.id))
         XCTAssertTrue(model.isDeferredForOffPeak(free.id))
 
-        model.possibleDuplicateHeldIDs = [held.id]
+        let refreshedHolds = await model.refreshPossibleDuplicateHolds(from: store)
+        XCTAssertTrue(refreshedHolds?.contains(held.id) == true)
         await model.selectTranscriptionModel(.cloud)
 
         XCTAssertTrue(model.isDeferredForOffPeak(held.id), "a held episode is never started automatically")
         XCTAssertFalse(model.isDeferredForOffPeak(free.id))
         XCTAssertNil(model.podcastPreparationTasks[held.id])
         await model.waitForPodcastPreparationOperationsForTesting()
+        XCTAssertTrue(model.episodes.first { $0.id == free.id }?.preparationState.isPrepared == true)
+        let requests = await runner.workerRequests
+        XCTAssertEqual(requests.count, 1, "only the unheld episode reaches the worker")
+        let request = try XCTUnwrap(requests.first)
+        XCTAssertEqual(request.transcriptPolicy, PodcastTranscriptPolicy.alwaysTranscribe.rawValue)
+        XCTAssertEqual(request.allowSpeechToText, true)
+        XCTAssertEqual(request.alignedTranscriptModel, PodcastTranscriptionModel.cloudModelID)
+        XCTAssertEqual(request.cloudImageDigest, digest)
+        let transcript = try await store.latestTranscript(for: try ItemID(rawValue: free.id))
+        XCTAssertEqual(transcript?.text, CloudSpeechTestRequest.text)
+        XCTAssertEqual(transcript?.timing, .aligned)
+        XCTAssertEqual(transcript?.cues?.map(\.text), [CloudSpeechTestRequest.text])
     }
 
     func testCloudAdmissionReservesSpendWithNoWindow() async throws {
@@ -215,10 +261,45 @@ final class WiltedCloudImmediateAdmissionTests: XCTestCase {
     }
 }
 
-/// Fake worker: answers every run, optionally holding the first until released.
+/// The two switch tests capture the submitted speech policy and simulate
+/// aligned cues only for requests that actually allow transcription.
+struct CloudSpeechTestRequest: Sendable {
+    static let text = "The Cloud worker transcribed this episode."
+    let transcriptPolicy: String?
+    let allowSpeechToText: Bool?
+    let alignedTranscriptModel: String?
+    let cloudImageDigest: String?
+    private let audioPath: String?
+
+    init(_ payload: [String: Any]?) {
+        transcriptPolicy = payload?["transcriptPolicy"] as? String
+        allowSpeechToText = payload?["allowSpeechToText"] as? Bool
+        alignedTranscriptModel = payload?["alignedTranscriptModel"] as? String
+        cloudImageDigest = (payload?["cloudTranscript"] as? [String: Any])?["imageDigest"] as? String
+        audioPath = payload?["audioPath"] as? String
+    }
+
+    func success() throws -> Data {
+        var response: [String: Any] = [
+            "ok": true, "protocolVersion": 2, "timing": "none",
+            "audioPath": try XCTUnwrap(audioPath), "audioChanged": false,
+            "report": ["outcome": "disabled", "rawNominations": [[String: Any]]()] as [String: Any],
+        ]
+        if allowSpeechToText == true {
+            response["timing"] = "aligned"
+            response["durationSeconds"] = 10.0
+            response["text"] = Self.text
+            response["cues"] = [["startSeconds": 0.0, "endSeconds": 3.0, "text": Self.text]]
+        }
+        return try JSONSerialization.data(withJSONObject: response)
+    }
+}
+
+/// Answers every run, optionally holding the first until released.
 private actor CloudFakeRunner: PodcastPipelineRunning {
     private let blocking: Bool
     private var released = false
+    private(set) var workerRequests: [CloudSpeechTestRequest] = []
 
     init(blocking: Bool = false) { self.blocking = blocking }
 
@@ -226,12 +307,9 @@ private actor CloudFakeRunner: PodcastPipelineRunning {
 
     func run(request: Data, onProgress: @escaping @Sendable (PodcastPreparationProgress) -> Void) async throws -> Data {
         let payload = try JSONSerialization.jsonObject(with: request) as? [String: Any]
+        let speech = CloudSpeechTestRequest(payload)
+        workerRequests.append(speech)
         while blocking, !released { try await Task.sleep(for: .milliseconds(20)) }
-        let audioPath = try XCTUnwrap(payload?["audioPath"] as? String)
-        return try JSONSerialization.data(withJSONObject: [
-            "ok": true, "protocolVersion": 2, "timing": "none",
-            "audioPath": audioPath, "audioChanged": false,
-            "report": ["outcome": "disabled", "rawNominations": [[String: Any]]()] as [String: Any],
-        ])
+        return try speech.success()
     }
 }

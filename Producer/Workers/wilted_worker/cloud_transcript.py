@@ -451,8 +451,6 @@ def _run_job(gcloud: _Gcloud, audio_path: Path, audio_duration: float | None, wo
     work_dir.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="cloud-", dir=work_dir))
     request_id = str(uuid.uuid4())
-    # `keep_result`: the execution succeeded (the job is paid for), so ``out/<id>.json`` stays
-    # until a save; only a result that can never be used is deleted with the input.
     uploaded = interrupted = keep_result = False
     try:
         raw, sha256, size = _prepare_pcm(audio_path, scratch)
@@ -464,9 +462,13 @@ def _run_job(gcloud: _Gcloud, audio_path: Path, audio_duration: float | None, wo
         gcloud.run(["storage", "cp", str(raw), gcloud.uri("in", request_id), "--quiet"],
                    timeout=TRANSFER_TIMEOUT_S, stage="cloud.upload", failure="cloud-job-failed")
         timeout_s = task_timeout_seconds(duration)
+        # From submit onward a reply can be lost or Quit can interrupt reporting.
+        # Keep any paid result until a definitive failure, invalid content or a save.
+        keep_result = True
         execution_name = _execute(gcloud, request_id, sha256, size, duration, timeout_s,
                                   source_hash=source_hash, image_digest=digest)
         state = _wait(gcloud, execution_name, timeout_s)
+        keep_result = state["state"] == "succeeded"
         seconds = state["seconds"]
         report = {"executionName": execution_name, "seconds": seconds,
                   "estimatedUSD": round(seconds * CLOUD_USD_PER_EXECUTION_SECOND, 6) if seconds is not None else None,
@@ -475,24 +477,24 @@ def _run_job(gcloud: _Gcloud, audio_path: Path, audio_duration: float | None, wo
         if state["state"] != "succeeded":
             raise _fail("cloud-timeout" if state["state"] == "timeout" else "cloud-job-failed",
                         f"cloud execution {execution_name} ended {state['state']}")
-        keep_result = True
         _worker_reporting.progress("cloud.download", gcloud.uri("out", request_id), 0.0)
         result = scratch / "result.json"
         gcloud.run(["storage", "cp", gcloud.uri("out", request_id), str(result), "--quiet"],
                    timeout=TRANSFER_TIMEOUT_S, stage="cloud.download", failure="cloud-job-failed")
-        if result.stat().st_size > MAX_RESULT_BYTES:
-            raise _fail("cloud-result-invalid", "the cloud result is larger than allowed")
-        segments = _validate_result(result.read_text(encoding="utf-8", errors="strict"), request_id=request_id,
-                                    sha256=sha256, byte_count=size, duration=duration, image_digest=digest,
-                                    audio_duration=audio_duration)
+        try:
+            if result.stat().st_size > MAX_RESULT_BYTES:
+                raise _fail("cloud-result-invalid", "the cloud result is larger than allowed")
+            segments = _validate_result(result.read_text(encoding="utf-8", errors="strict"), request_id=request_id,
+                                        sha256=sha256, byte_count=size, duration=duration, image_digest=digest,
+                                        audio_duration=audio_duration)
+        except UnicodeDecodeError as error:
+            keep_result = False  # actual result content, never an execution reply
+            raise _fail("cloud-result-invalid", "the cloud result is not UTF-8") from error
+        except WorkerError as error:
+            if error.code in UNUSABLE_RESULT_CODES:
+                keep_result = False
+            raise
         return segments, report
-    except UnicodeDecodeError as error:
-        keep_result = False
-        raise _fail("cloud-result-invalid", "the cloud result is not UTF-8") from error
-    except WorkerError as error:
-        if error.code in UNUSABLE_RESULT_CODES:
-            keep_result = False  # a paid result that can never validate is not worth keeping
-        raise
     except (SystemExit, KeyboardInterrupt):
         interrupted = True  # Quit: clean up, but do not hold the exit for long
         raise

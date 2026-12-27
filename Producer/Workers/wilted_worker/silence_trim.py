@@ -15,12 +15,14 @@ from __future__ import annotations
 
 import math
 import re
+import time
 from bisect import bisect_right
 from pathlib import Path
 
 from . import cue_timing as _worker_cue_timing
 from . import reporting as _worker_reporting
 from .constants import (
+    RENDER_TIMEOUT_S,
     SILENCE_DETECT_MIN_S,
     SILENCE_DETECT_TIMEOUT_S,
     SILENCE_EDGE_TOLERANCE_S,
@@ -64,10 +66,18 @@ def detect_silences(audio_path: Path, total_s: float) -> list[tuple[float, float
     command = ["ffmpeg", "-hide_banner", "-nostats", "-v", "info", "-i", str(audio_path), "-map", "0:a:0",
                "-af", f"silencedetect=noise={SILENCE_NOISE_FLOOR_DB}dB:d={SILENCE_DETECT_MIN_S}",
                "-f", "null", "-"]
-    _worker_reporting.progress("audio.silence.detect", f"finding pauses longer than {SILENCE_KEPT_PAUSE_S:g}s")
-    stderr = _worker_cue_timing._run_render_with_progress(
-        command, timeout_s=SILENCE_DETECT_TIMEOUT_S, stage="audio.silence.detect.progress"
-    )
+    bounds = _worker_cue_timing.active_cloud_bounds()
+    timeout_s = SILENCE_DETECT_TIMEOUT_S
+    optional_end = None
+    if bounds is not None:
+        timeout_s = min(float(SILENCE_DETECT_TIMEOUT_S), bounds.silence_detect_limit_s)
+        optional_end = bounds.optional_deadline
+    with _worker_cue_timing.stage_deadline(optional_end, timeout_code="cut-render-timeout"):
+        _worker_cue_timing.check_stage_deadline("cut-render-timeout")
+        _worker_reporting.progress("audio.silence.detect", f"finding pauses longer than {SILENCE_KEPT_PAUSE_S:g}s")
+        stderr = _worker_cue_timing._run_render_with_progress(
+            command, timeout_s=timeout_s, stage="audio.silence.detect.progress"
+        )
     return parse_silences(stderr, total_s)
 
 
@@ -191,28 +201,38 @@ def trim_unedited(audio_path: Path, output_path: Path | None,
     as "timing unchanged". A container the cut path cannot write, or a render
     that fails, leaves the original in place.
     """
-    try:
-        if output_path is None or output_path.resolve() == audio_path.resolve():
-            raise WorkerError("cut-output-alias", "no separate prepared output to write")
-        _worker_cue_timing._render_codec_arguments(output_path)
-        total = total_s if total_s is not None else _worker_cue_timing.probe_duration(audio_path)
-        if not (total > 0 and math.isfinite(total)):
-            raise WorkerError("cut-unsafe", "source duration is not finite and positive")
-    except Exception as error:  # noqa: BLE001 - not applicable here; the original stands
-        _worker_reporting.progress("audio.silence.skipped", _reason(error))
-        return audio_path, []
-    whole = build_keep_map([(0.0, total)])
-    keeps = trimmed_keeps(audio_path, whole)
-    if keeps is whole:
-        return audio_path, []
-    try:
-        _worker_cue_timing.render_keep_segments(audio_path, output_path, keeps)
-        if not output_path.is_file() or output_path.stat().st_size == 0:
-            raise WorkerError("cut-output-empty", "ffmpeg produced no playable audio")
-    except Exception as error:  # noqa: BLE001 - the untrimmed original is still a valid result
-        _skipped(f"render failed: {_reason(error)}")
-        return audio_path, []
-    return output_path, keeps
+    bounds = _worker_cue_timing.active_cloud_bounds()
+    optional_end = bounds.optional_deadline if bounds is not None else None
+    with _worker_cue_timing.stage_deadline(optional_end, timeout_code="cut-render-timeout"):
+        try:
+            _worker_cue_timing.check_stage_deadline("cut-render-timeout")
+            if output_path is None or output_path.resolve() == audio_path.resolve():
+                raise WorkerError("cut-output-alias", "no separate prepared output to write")
+            _worker_cue_timing._render_codec_arguments(output_path)
+            total = total_s if total_s is not None else _worker_cue_timing.probe_duration(audio_path)
+            if not (total > 0 and math.isfinite(total)):
+                raise WorkerError("cut-unsafe", "source duration is not finite and positive")
+        except Exception as error:  # noqa: BLE001 - not applicable here; the original stands
+            _worker_reporting.progress("audio.silence.skipped", _reason(error))
+            return audio_path, []
+        whole = build_keep_map([(0.0, total)])
+        keeps = trimmed_keeps(audio_path, whole)
+        if keeps is whole:
+            return audio_path, []
+        render_end = None
+        if bounds is not None:
+            render_cap_s = min(float(RENDER_TIMEOUT_S), bounds.trim_render_limit_s)
+            render_end = min(bounds.optional_deadline, time.monotonic() + render_cap_s)
+        try:
+            with _worker_cue_timing.stage_deadline(render_end, timeout_code="cut-render-timeout"):
+                _worker_cue_timing.check_stage_deadline("cut-render-timeout")
+                _worker_cue_timing.render_keep_segments(audio_path, output_path, keeps)
+            if not output_path.is_file() or output_path.stat().st_size == 0:
+                raise WorkerError("cut-output-empty", "ffmpeg produced no playable audio")
+        except Exception as error:  # noqa: BLE001 - the untrimmed original is still a valid result
+            _skipped(f"render failed: {_reason(error)}")
+            return audio_path, []
+        return output_path, keeps
 
 
 def silence_trim_spans(serialized_keeps: list[dict], ad_spans: list[dict], total_s: float | None) -> list[dict]:

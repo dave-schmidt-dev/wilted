@@ -179,6 +179,7 @@ def _run_measurement_pair(commands: list[list[str]]) -> tuple[tuple[float, float
     children: list[_MeasurementChild] = []
     try:
         for command, stage in zip(commands, _MEASURE_STAGES, strict=True):
+            _cue.check_stage_deadline("cut-render-timeout")
             with _defer_worker_termination():
                 children.append(_MeasurementChild(command, stage))
         with selectors.DefaultSelector() as pipes:
@@ -192,7 +193,16 @@ def _run_measurement_pair(commands: list[list[str]]) -> tuple[tuple[float, float
 
 def _drain_measurement_pair(children: list[_MeasurementChild], pipes: selectors.BaseSelector):
     original, filtered = children
-    deadline = original.started + RENDER_TIMEOUT_S
+    normal_deadline = original.started + RENDER_TIMEOUT_S
+    stage_end, stage_code = _cue.active_deadline()
+    if stage_end is not None and stage_end <= normal_deadline:
+        deadline = stage_end
+        timeout_code = stage_code or "cut-render-timeout"
+        timeout_message = f"cloud render deadline exceeded ({timeout_code})"
+    else:
+        deadline = normal_deadline
+        timeout_code = "cut-render-timeout"
+        timeout_message = f"ffmpeg exceeded its {RENDER_TIMEOUT_S:.0f}s limit"
     next_heartbeat = original.started + RENDER_PROGRESS_INTERVAL_S
     while True:
         # Check in source order. Only a parsed result can complete a slot:
@@ -212,7 +222,7 @@ def _drain_measurement_pair(children: list[_MeasurementChild], pipes: selectors.
 
         now = time.monotonic()
         if now >= deadline:
-            raise WorkerError("cut-render-timeout", f"ffmpeg exceeded its {RENDER_TIMEOUT_S:.0f}s limit")
+            raise WorkerError(timeout_code, timeout_message)
         if now >= next_heartbeat:
             _report_pair_heartbeat(children, now)
             next_heartbeat = now + RENDER_PROGRESS_INTERVAL_S
@@ -248,7 +258,10 @@ def _reap_measurement_children(children: list[_MeasurementChild]) -> None:
     for child in children:
         with contextlib.suppress(OSError):
             child.process.stderr.close()
-    for action, grace in (("terminate", _MEASURE_REAP_TERM_S), ("kill", _MEASURE_REAP_KILL_S)):
+    term_grace, kill_grace = _cue.cleanup_graces(_MEASURE_REAP_TERM_S, _MEASURE_REAP_KILL_S)
+    for action, grace in (("terminate", term_grace), ("kill", kill_grace)):
+        if action == "terminate" and grace <= 0.0:
+            continue
         alive = [child.process for child in children if child.running]
         if not alive:
             return
@@ -263,29 +276,38 @@ def _reap_measurement_children(children: list[_MeasurementChild]) -> None:
 
 def normalize(audio_path: Path, output_path: Path) -> tuple[dict[str, float] | None, str | None]:
     """Normalize a render, preserving its timeline and reporting before/after metrics."""
+    bounds = _cue.active_cloud_bounds()
+    optional_end = bounds.optional_deadline if bounds is not None else None
+    with _cue.stage_deadline(optional_end, timeout_code="loudness-timeout"):
+        return _normalize_episode(audio_path, output_path)
+
+
+def _normalize_episode(audio_path: Path, output_path: Path) -> tuple[dict[str, float] | None, str | None]:
     temporary: Path | None = None
     corrected: Path | None = None
     try:
+        _cue.check_stage_deadline("loudness-timeout")
         if not audio_path.is_file() or audio_path.stat().st_size == 0:
             raise WorkerError("loudness-input-invalid", "audio to normalize is missing or empty")
         _cue._render_codec_arguments(output_path)
         before_duration = _cue.probe_duration(audio_path)
         (before_i, before_tp), (leveled_i, leveled_tp) = _measure_pair(audio_path)
     except (WorkerError, OSError, subprocess.SubprocessError) as error:
-        reason = error.code if isinstance(error, WorkerError) else type(error).__name__
+        reason = error.code if isinstance(error, WorkerError) else "loudness-io-failed"
         return None, reason
     gain = min(TARGET_I - leveled_i, TARGET_TP - leveled_tp)
     if not math.isfinite(gain):
         raise WorkerError("loudness-measure-failed", "normalization gain is not finite")
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = output_path.with_name(f".{output_path.stem}.leveling-{os.getpid()}{output_path.suffix}")
-    temporary.unlink(missing_ok=True)
-    command = ["ffmpeg", "-y", "-v", "error", "-i", str(audio_path), "-map", "0:a:0",
-               "-af", f"{VOICE_LEVEL_FILTER},volume={gain:.6f}dB",
-               *_cue._render_codec_arguments(output_path), str(temporary)]
-    reporting.progress("audio.loudness.render", f"normalizing to {TARGET_I:g} LUFS")
     try:
+        _cue.check_stage_deadline("loudness-timeout")
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = output_path.with_name(f".{output_path.stem}.leveling-{os.getpid()}{output_path.suffix}")
+        temporary.unlink(missing_ok=True)
+        command = ["ffmpeg", "-y", "-v", "error", "-i", str(audio_path), "-map", "0:a:0",
+                   "-af", f"{VOICE_LEVEL_FILTER},volume={gain:.6f}dB",
+                   *_cue._render_codec_arguments(output_path), str(temporary)]
+        reporting.progress("audio.loudness.render", f"normalizing to {TARGET_I:g} LUFS")
         _cue._run_render_with_progress(command, timeout_s=RENDER_TIMEOUT_S,
                                        stage="audio.loudness.render.progress")
         if not temporary.is_file() or temporary.stat().st_size == 0:
@@ -313,6 +335,7 @@ def normalize(audio_path: Path, output_path: Path) -> tuple[dict[str, float] | N
             raise WorkerError("loudness-duration-changed", "normalization changed the audio timeline")
         if abs(after_i - TARGET_I) > 1.0 or after_tp > TARGET_TP + 0.1:
             raise WorkerError("loudness-target-unreachable", "audio could not meet loudness and peak targets")
+        _cue.check_stage_deadline("loudness-timeout")
         os.replace(temporary, output_path)
         return {
             "inputIntegratedLufs": round(before_i, 2),
@@ -323,7 +346,7 @@ def normalize(audio_path: Path, output_path: Path) -> tuple[dict[str, float] | N
             "truePeakCeilingDbtp": TARGET_TP,
         }, None
     except (WorkerError, OSError, subprocess.SubprocessError) as error:
-        reason = error.code if isinstance(error, WorkerError) else type(error).__name__
+        reason = error.code if isinstance(error, WorkerError) else "loudness-io-failed"
         return None, reason
     finally:
         # Both temporary names are cleaned on every exit, including a failed
@@ -342,6 +365,11 @@ def normalize_short(audio_path: Path, output_path: Path) -> tuple[dict[str, floa
     loudness shortfall by the observed gain-to-loudness slope and lowers the
     limiter ceiling by any measured peak overshoot. Duration and sample rate are kept.
     """
+    with _cue.cloud_render_bounds(None):
+        return _normalize_short_unbounded(audio_path, output_path)
+
+
+def _normalize_short_unbounded(audio_path: Path, output_path: Path) -> tuple[dict[str, float] | None, str | None]:
     temporary: Path | None = None
     try:
         if not audio_path.is_file() or audio_path.stat().st_size == 0:

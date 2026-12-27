@@ -81,6 +81,14 @@ final class WiltedCloudRetryReconcileTests: XCTestCase {
         return String(decoding: (try? JSONSerialization.data(withJSONObject: root)) ?? Data(), as: UTF8.self)
     }
 
+    private func describeSucceededWithoutTimes() -> String {
+        let root: [String: Any] = [
+            "metadata": ["name": executionName],
+            "status": ["conditions": [["type": "Completed", "status": "True"]], "succeededCount": 1],
+        ]
+        return String(decoding: (try? JSONSerialization.data(withJSONObject: root)) ?? Data(), as: UTF8.self)
+    }
+
     private func reserve(_ directory: URL, episode: String = "ep-1", at date: Date? = nil) async throws
         -> WiltedCloudSpendReservation {
         try await WiltedCloudSpendLedger(directory: directory).reserve(
@@ -95,20 +103,21 @@ final class WiltedCloudRetryReconcileTests: XCTestCase {
     }
 
     private func reconciler(
-        _ directory: URL, worker: FakeWorker, gcloud: FakeGcloud = FakeGcloud()
+        _ directory: URL, worker: FakeWorker, gcloud: FakeGcloud = FakeGcloud(), now: Date? = nil
     ) throws -> WiltedCloudRetryReconciler {
         let (url, config) = try writeConfig(directory)
-        let moment = base.addingTimeInterval(7_000)
+        let moment = now ?? base.addingTimeInterval(7_000)
         return WiltedCloudRetryReconciler(
             directory: directory, configURL: url, gcloud: gcloud.runner, ask: worker.ask, cloud: config, now: { moment })
     }
 
-    private func entries(_ directory: URL) async throws -> [WiltedCloudSpendEntry] {
-        try await WiltedCloudSpendLedger(directory: directory).entries(now: base.addingTimeInterval(7_000))
+    private func entries(_ directory: URL, now: Date? = nil) async throws -> [WiltedCloudSpendEntry] {
+        try await WiltedCloudSpendLedger(directory: directory)
+            .entries(now: now ?? base.addingTimeInterval(7_000))
     }
 
-    private func firstEntry(_ directory: URL) async throws -> WiltedCloudSpendEntry {
-        let all = try await entries(directory)
+    private func firstEntry(_ directory: URL, now: Date? = nil) async throws -> WiltedCloudSpendEntry {
+        let all = try await entries(directory, now: now)
         return try XCTUnwrap(all.first)
     }
 
@@ -255,6 +264,84 @@ final class WiltedCloudRetryReconcileTests: XCTestCase {
     }
 
     // MARK: Paid results
+
+    func testAStaleUnnamedSubmissionSurvivesUncertaintyAndItsRecoveredSuccessIsReused() async throws {
+        let directory = wiltedTemporaryDirectory("retry-recoverable-relaunch")
+        let reservation = try await reserve(directory)
+        try await WiltedCloudSpendLedger(directory: directory).annotate(
+            id: reservation.id, note: startRecord(), markStarted: true, now: base)
+        let later = base.addingTimeInterval(TimeInterval(WiltedCloudPricing.taskTimeoutCapSeconds) + 7_200)
+        let (url, _) = try writeConfig(directory)
+
+        // 1. A relaunch past the legacy unnamed expiry keeps the result and the worst case.
+        let storage = FakeGcloud()
+        let launch = await WiltedCloudReconciler(
+            directory: directory, configURL: url, runner: storage.runner,
+            reservedBefore: later, now: { later }).reconcile()
+        XCTAssertEqual(launch.deferred, 1)
+        XCTAssertEqual(launch.settled, 0)
+        XCTAssertEqual(storage.calls.filter { $0.starts(with: ["storage", "rm"]) }.map { $0[2] },
+                       ["gs://wilted-test-bucket/in/\(requestID).raw"])
+        let kept = try await firstEntry(directory, now: later)
+        XCTAssertTrue(kept.isUnconfirmed)
+        XCTAssertEqual(kept.countedUSD, reservation.worstCaseUSD, accuracy: 1e-9)
+        XCTAssertNil(kept.succeeded)
+
+        // 2. An uncertain lookup blocks the retry without releasing, erasing or duplicating it.
+        let uncertain = FakeWorker([.findExecution: .unknown])
+        let noGcloud = FakeGcloud()
+        guard case .blocked = await retry(
+            try reconciler(directory, worker: uncertain, gcloud: noGcloud, now: later)) else {
+            return XCTFail("an unknown lookup keeps the retry blocked")
+        }
+        XCTAssertEqual(uncertain.modes, [.findExecution])
+        XCTAssertTrue(noGcloud.calls.isEmpty)
+        let afterUnknown = try await entries(directory, now: later)
+        XCTAssertEqual(afterUnknown.count, 1)
+        XCTAssertTrue(afterUnknown.first?.isUnconfirmed == true)
+        XCTAssertNil(afterUnknown.first?.settledUSD)
+        XCTAssertEqual(try XCTUnwrap(afterUnknown.first?.countedUSD), reservation.worstCaseUSD, accuracy: 1e-9)
+
+        // 3. findExecution names it; the ended execution has success but no times, so it
+        // settles at its worst case with its success flag kept for reuse.
+        let foundWorker = FakeWorker([
+            .findExecution: .found(executionName: executionName),
+            .reuseRequestID: .failed,
+        ])
+        let describe = describeSucceededWithoutTimes()
+        let gcloud = FakeGcloud { arguments in
+            arguments.starts(with: ["run", "jobs", "executions", "describe"]) ? .ok(describe) : .ok()
+        }
+        guard case .blocked = await retry(
+            try reconciler(directory, worker: foundWorker, gcloud: gcloud, now: later)) else {
+            return XCTFail("a reuse still waiting blocks the retry")
+        }
+        XCTAssertEqual(foundWorker.modes, [.findExecution, .reuseRequestID])
+        let paid = try await firstEntry(directory, now: later)
+        XCTAssertEqual(paid.executionName, executionName)
+        XCTAssertEqual(paid.succeeded, true)
+        XCTAssertEqual(paid.settledUSD ?? 0, reservation.worstCaseUSD, accuracy: 1e-9)
+        XCTAssertEqual(
+            paid.seconds ?? 0, reservation.worstCaseUSD / WiltedCloudPricing.usdPerExecutionSecond, accuracy: 0.001)
+        XCTAssertTrue(paid.isPaidUnsaved)
+        XCTAssertEqual(gcloud.calls.filter { $0.starts(with: ["storage", "rm"]) }.map { $0[2] },
+                       ["gs://wilted-test-bucket/in/\(requestID).raw"])
+
+        // 4. A fresh retry reuses the matching paid result and makes no second reservation.
+        let reuseWorker = FakeWorker([.reuseRequestID: .saved])
+        guard case let .proceed(counts) = await retry(
+            try reconciler(directory, worker: reuseWorker, now: later)) else {
+            return XCTFail("the paid result is reusable")
+        }
+        XCTAssertEqual(counts.reused, 1)
+        XCTAssertEqual(reuseWorker.modes, [.reuseRequestID])
+        let after = try await entries(directory, now: later)
+        XCTAssertEqual(after.count, 1, "no duplicate reservation")
+        XCTAssertEqual(after.first?.saved, true)
+        XCTAssertEqual(after.first?.settledUSD ?? 0, reservation.worstCaseUSD, accuracy: 1e-9)
+        XCTAssertEqual(after.first?.sourceHash, sourceHash)
+        XCTAssertEqual(after.first?.imageDigest, digest)
+    }
 
     func testAPaidResultSurvivesALocalSaveFailureAndTheRetryReusesItWithZeroSecondSubmits() async throws {
         let directory = wiltedTemporaryDirectory("retry-paid")

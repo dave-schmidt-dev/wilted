@@ -24,6 +24,8 @@ All notable changes to this project are documented in this file.
 - When settled 30-day Google Cloud spending plus a job's worst case passes the limit, this Mac takes over that episode with your last local model (Parakeet if unavailable) under your local schedule, showing "Preparing on this Mac: Cloud limit reached" (waiting for Off-peak when Off-peak is chosen, across relaunches, while the next episode tries Google Cloud again). When only open reservations are in the way, the episode waits and retries on Google Cloud once one settles. Missing setup, a changed image or an unreadable spend ledger still fail closed.
 
 ### Fixed
+- Long Google Cloud preparations can use time left over from transcription. If voice leveling runs out of time, you still get the episode with its finished edits and matching transcript. The spending reservation stays the same.
+- Wilted can recover a paid transcript after a lost reply or a Mac restart, even when Google reports success without timing details.
 - Narration reads “1am” as “one A.M.” and uses the long i in broadcast phrases such as “watch live” and headlines ending in “– live.”
 - Google preparation now finds ads in long, fast-talking episodes. A three-hour episode came back with its ads still in because its transcript passed the size Wilted allowed for one request.
 - Turning "Remove the show's own promotion" on or off now updates which episodes offer Prepare Again, as the ad-free and loudness switches do.

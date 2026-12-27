@@ -29,6 +29,7 @@ import faulthandler
 import html
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -40,6 +41,7 @@ import threading
 import time
 import traceback
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -460,11 +462,32 @@ def _terminate(signum: int, frame: object) -> None:
     raise SystemExit(143)
 
 
-def main() -> int:
+def _parse_cloud_render_bounds(argv: Sequence[str]) -> _worker_cue_timing.CloudRenderBounds | None:
+    """Parse private cloud render bounds passed only in server child argv."""
+    if not argv:
+        return None
+    if len(argv) != 4 or argv[0] != "--cloud-render-deadline" or argv[2] != "--cloud-render-budget":
+        raise WorkerError("bad-request", "unexpected worker arguments")
+    try:
+        deadline, budget = float(argv[1]), float(argv[3])
+    except ValueError:
+        raise WorkerError("bad-request", "invalid render bounds") from None
+    if not math.isfinite(deadline) or not math.isfinite(budget) or budget <= 0.0:
+        raise WorkerError("bad-request", "render bounds require a finite deadline and positive budget")
+    return _worker_cue_timing.CloudRenderBounds(hard_deadline=deadline, hard_duration_s=budget)
+
+
+def main(argv: Sequence[str] = ()) -> int:
     global _worker_started_at
     _worker_started_at = time.monotonic()
     try:
-        return _main()
+        try:
+            bounds = _parse_cloud_render_bounds(argv)
+        except WorkerError as error:
+            json.dump({"ok": False, "code": error.code, "message": str(error)}, sys.stdout)
+            return 2
+        with _worker_cue_timing.cloud_render_bounds(bounds):
+            return _main()
     finally:
         _worker_started_at = None
 
@@ -614,4 +637,4 @@ def _main() -> int:
     return 0
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

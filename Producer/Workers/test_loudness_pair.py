@@ -9,15 +9,16 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from unittest import mock
 
-from wilted_worker import cue_timing, loudness
+from wilted_worker import cue_timing, labeller_cues, loudness
 from wilted_worker.reporting import WorkerError
-from worker_test_support import WORKER_PATH
+from worker_test_support import FakeSegment, WORKER_PATH, install_fake_wilted, synthetic_render, wp
 
 ORIGINAL_MEASUREMENT = '{"input_i": -24.0, "input_tp": -3.0}'
 FILTERED_MEASUREMENT = '{"input_i": -20.0, "input_tp": -3.5}'
@@ -477,6 +478,256 @@ class MeasurementCancellationTests(unittest.TestCase):
                     with contextlib.suppress(ProcessLookupError):
                         os.killpg(worker.pid, signal.SIGKILL)
                     worker.wait(timeout=3)
+
+
+class CloudLoudnessDeadlineTests(unittest.TestCase):
+    def setUp(self) -> None:
+        saved = {name: mod for name, mod in sys.modules.items()
+                 if name == "wilted" or name.startswith("wilted.")}
+
+        def restore() -> None:
+            for name in [n for n in sys.modules if n == "wilted" or n.startswith("wilted.")]:
+                if name not in saved:
+                    del sys.modules[name]
+            sys.modules.update(saved)
+
+        self.addCleanup(restore)
+
+    def test_optional_limits_reserve_cleanup_and_required_cut_time(self) -> None:
+        twelve = cue_timing.CloudRenderBounds(hard_deadline=112.0, hard_duration_s=12.0)
+        self.assertEqual((twelve.cleanup_reserve_s, twelve.optional_deadline), (4.0, 108.0))
+        self.assertAlmostEqual(twelve.silence_detect_limit_s, 2.4, places=6)
+        self.assertAlmostEqual(twelve.trim_render_limit_s, 6.0, places=6)
+        long_bounds = cue_timing.CloudRenderBounds(hard_deadline=3000.0, hard_duration_s=2270.4)
+        self.assertEqual((long_bounds.cleanup_reserve_s, long_bounds.optional_deadline), (20.0, 2980.0))
+        self.assertAlmostEqual(long_bounds.silence_detect_limit_s, 454.08, places=6)
+        self.assertAlmostEqual(long_bounds.trim_render_limit_s, 1135.2, places=6)
+
+    def test_normalize_reports_loudness_timeout_at_every_stage_with_no_late_overwrite(self) -> None:
+        stages = ("entry", "before_probe", "measure_pair", "encode", "verify",
+                  "correct", "verify_final", "after_probe", "before_replace")
+        for fail_at in stages:
+            with self.subTest(stage=fail_at), tempfile.TemporaryDirectory(prefix="wilted-loud-stage-") as scratch:
+                root = Path(scratch)
+                source, output = root / "source.mp3", root / "prepared.mp3"
+                source.write_bytes(b"pre-level source")
+                output.write_bytes(b"pre-level cut")
+                now = [108.0 if fail_at == "entry" else 100.0]
+                bounds = cue_timing.CloudRenderBounds(hard_deadline=112.0, hard_duration_s=12.0)
+                probes = [0]
+
+                def fake_run_probe(cmd, *, capture_output, text, check, timeout):
+                    probes[0] += 1
+                    if (probes[0] == 1 and fail_at == "before_probe") or (probes[0] == 2 and fail_at == "after_probe"):
+                        now[0] = 108.0
+                        raise subprocess.TimeoutExpired(cmd, timeout)
+                    if probes[0] == 2 and fail_at == "before_replace":
+                        now[0] = 108.0
+                    return mock.Mock(stdout="15.0\n")
+
+                def fake_pair(_path):
+                    if fail_at == "measure_pair":
+                        now[0] = 108.0
+                        cue_timing.check_stage_deadline("loudness-timeout")
+                    return ORIGINAL_VALUES, FILTERED_VALUES
+
+                def fake_render(command, *, timeout_s, stage):
+                    if ((stage == "audio.loudness.render.progress" and fail_at == "encode")
+                            or (stage == "audio.loudness.verify.progress" and fail_at == "verify")
+                            or (stage == "audio.loudness.correct.progress" and fail_at == "correct")
+                            or (stage == "audio.loudness.verify.final.progress" and fail_at == "verify_final")):
+                        now[0] = 108.0
+                        cue_timing.check_stage_deadline("loudness-timeout")
+                    if stage == "audio.loudness.verify.progress":
+                        return '{"input_i": -18.0, "input_tp": -3.0}'
+                    if stage == "audio.loudness.verify.final.progress":
+                        return '{"input_i": -16.0, "input_tp": -2.0}'
+                    Path(command[-1]).write_bytes(b"temporary leveled bytes")
+                    return ""
+
+                with cue_timing.cloud_render_bounds(bounds), \
+                        mock.patch.object(cue_timing.time, "monotonic", side_effect=lambda: now[0]), \
+                        mock.patch.object(loudness.time, "monotonic", side_effect=lambda: now[0]), \
+                        mock.patch.object(cue_timing.subprocess, "run", side_effect=fake_run_probe), \
+                        mock.patch.object(loudness, "_measure_pair", side_effect=fake_pair), \
+                        mock.patch.object(cue_timing, "_run_render_with_progress", side_effect=fake_render), \
+                        mock.patch.object(loudness.reporting, "progress"):
+                    metrics, reason = loudness.normalize(source, output)
+                self.assertIsNone(metrics)
+                self.assertEqual(reason, "loudness-timeout")
+                self.assertEqual(source.read_bytes(), b"pre-level source")
+                self.assertEqual(output.read_bytes(), b"pre-level cut")
+                self.assertEqual(sorted(p.name for p in root.iterdir()), ["prepared.mp3", "source.mp3"])
+                if fail_at == "entry":
+                    self.assertEqual(probes[0], 0)
+
+    def test_stalled_pair_under_cloud_bounds_reaps_stubborn_children_within_hard_deadline(self) -> None:
+        stubborn = (
+            "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)"
+        )
+        stall_cmd = [sys.executable, "-c", stubborn]
+        with tempfile.TemporaryDirectory(prefix="wilted-cloud-pair-") as scratch:
+            root = Path(scratch)
+            source, output = root / "source.mp3", root / "prepared.mp3"
+            source.write_bytes(b"pre-level cut bytes")
+            output.write_bytes(b"pre-level cut bytes")
+            started = time.monotonic()
+            bounds = cue_timing.CloudRenderBounds(hard_deadline=started + 1.8, hard_duration_s=1.8)
+            with tracked_children() as children, \
+                    cue_timing.cloud_render_bounds(bounds), \
+                    mock.patch.object(cue_timing, "probe_duration", return_value=15.0), \
+                    mock.patch.object(loudness, "_measurement_command", return_value=stall_cmd), \
+                    mock.patch.object(loudness.reporting, "progress"):
+                metrics, reason = loudness.normalize(output, output)
+            elapsed = time.monotonic() - started
+            self.assertIsNone(metrics)
+            self.assertEqual(reason, "loudness-timeout")
+            self.assertLess(elapsed, 3.0)
+            self.assertEqual(len(children), 2)
+            self.assertTrue(all(p.returncode is not None and p.stderr.closed for p in children))
+            self.assertEqual(output.read_bytes(), b"pre-level cut bytes")
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["prepared.mp3", "source.mp3"])
+
+    def _run_main_with_fake_capability(self, request: dict, argv: list[str], *, env_extra: dict | None = None):
+        cap_mod = types.ModuleType("wilted.execution_capability")
+
+        @contextlib.contextmanager
+        def _scope(**_kwargs):
+            yield
+
+        cap_mod.execution_capability_scope = _scope  # type: ignore[attr-defined]
+        sys.modules["wilted.execution_capability"] = cap_mod
+        if "wilted" in sys.modules:
+            sys.modules["wilted"].execution_capability = cap_mod  # type: ignore[attr-defined]
+        out, err = StringIO(), StringIO()
+        previous_sigterm = signal.getsignal(signal.SIGTERM)
+        try:
+            with mock.patch.dict(os.environ, env_extra or {}, clear=False), \
+                    mock.patch.object(wp.os, "setpgid", lambda *_a: None), \
+                    mock.patch.object(sys, "stdin", StringIO(json.dumps(request))), \
+                    redirect_stdout(out), redirect_stderr(err):
+                code = wp.main(argv)
+        finally:
+            signal.signal(signal.SIGTERM, previous_sigterm)
+        return code, json.loads(out.getvalue()), err.getvalue()
+
+    def test_private_argv_fallback_preserves_cut_and_uncut_fails_required_cut_and_never_leaks(self) -> None:
+        segments = [FakeSegment(0.0, 5.0, "intro"), FakeSegment(5.0, 10.0, "sponsor"),
+                    FakeSegment(10.0, 15.0, "body")]
+        digest = labeller_cues.serialize_labeller_cues(labeller_cues.build_labeller_cues(segments))[1]
+        stall_cmd = [sys.executable, "-c", "import time; time.sleep(30)"]
+
+        with tempfile.TemporaryDirectory(prefix="wilted-argv-e2e-") as scratch:
+            root = Path(scratch)
+            source, output = root / "source.mp3", root / "prepared.mp3"
+            source.write_bytes(b"original audio bytes")
+            install_fake_wilted(transcriptions={wp.ALIGNED_STT_MODEL: segments})
+            # 1. Cut succeeds, then paired leveling stalls -> returns pre-level cut bytes + loudness-timeout.
+            cut_request = {
+                "protocolVersion": 2, "adStage": "cut", "audioPath": str(source),
+                "outputPath": str(output), "removeAds": True, "evenOutVoiceLoudness": True,
+                "labelledBreaks": [{"start": 5.0, "end": 10.0, "kind": "sponsor",
+                                    "label": "must-cut", "advertisers": []}],
+                "labellerCuesDigest": digest, "labellerModelID": "gemini-helium",
+                "labellerLevel": "low", "labellerPromptVersion": "v1", "workDir": str(root),
+            }
+            hard = time.monotonic() + 1.2
+            with tracked_children() as children, synthetic_render(15.0, ""), \
+                    mock.patch.object(loudness, "_measurement_command", return_value=stall_cmd):
+                code, answer, stderr_text = self._run_main_with_fake_capability(
+                    cut_request, ["--cloud-render-deadline", f"{hard:.6f}", "--cloud-render-budget", "1.2"])
+            self.assertEqual((code, answer["ok"], answer["audioChanged"]), (0, True, True))
+            self.assertEqual(answer["audioPath"], str(output))
+            self.assertEqual(answer["audioLoudnessSkippedReason"], "loudness-timeout")
+            self.assertNotIn("audioLoudness", answer)
+            self.assertEqual(output.read_bytes(), b"synthetic")
+            self.assertEqual([(c["startSeconds"], c["endSeconds"]) for c in answer["cues"]],
+                             [(0.0, 5.0), (5.0, 10.0)])
+            self.assertEqual(len(children), 2)
+            self.assertTrue(all(p.returncode is not None and p.stderr.closed for p in children))
+            self.assertIn("loudness-timeout", stderr_text)
+            self.assertIsNone(cue_timing.active_cloud_bounds())
+
+            # 2. Uncut + leveling stalls -> preserves original bytes and audioChanged=False.
+            output.unlink()
+            uncut_request = {
+                "protocolVersion": 2, "audioPath": str(source), "outputPath": str(output),
+                "removeAds": False, "allowSpeechToText": False, "evenOutVoiceLoudness": True,
+                "workDir": str(root),
+            }
+            hard = time.monotonic() + 1.2
+            with tracked_children() as children, \
+                    mock.patch.object(cue_timing, "probe_duration", return_value=15.0), \
+                    mock.patch.object(loudness, "_measurement_command", return_value=stall_cmd):
+                code, answer, _err = self._run_main_with_fake_capability(
+                    uncut_request, ["--cloud-render-deadline", f"{hard:.6f}", "--cloud-render-budget", "1.2"])
+            self.assertEqual((code, answer["ok"], answer["audioChanged"]), (0, True, False))
+            self.assertEqual(answer["audioPath"], str(source))
+            self.assertEqual(answer["keepIntervals"], [])
+            self.assertEqual(answer["audioLoudnessSkippedReason"], "loudness-timeout")
+            self.assertFalse(output.exists())
+            self.assertEqual(source.read_bytes(), b"original audio bytes")
+            self.assertTrue(all(p.returncode is not None and p.stderr.closed for p in children))
+
+            # 3. Required ad cut stalls -> fails with cut-render-timeout, never false success.
+            hard = time.monotonic() + 0.35
+            real_popen = subprocess.Popen
+            spawned = []
+
+            def stalled_ffmpeg(cmd, *args, **kwargs):
+                proc = real_popen(stall_cmd, *args, **kwargs)
+                spawned.append(proc)
+                return proc
+
+            with mock.patch.object(cue_timing, "probe_duration", return_value=15.0), \
+                    mock.patch.object(wp._worker_silence_trim, "trimmed_keeps", side_effect=lambda _p, k: k), \
+                    mock.patch.object(cue_timing.subprocess, "Popen", side_effect=stalled_ffmpeg):
+                code, answer, _err = self._run_main_with_fake_capability(
+                    cut_request, ["--cloud-render-deadline", f"{hard:.6f}", "--cloud-render-budget", "0.35"])
+            self.assertEqual((code, answer["ok"], answer["code"]), (1, False, "cut-render-timeout"))
+            self.assertFalse(output.exists())
+            self.assertEqual(list(root.glob(".prepared*")), [])
+            self.assertEqual(len(spawned), 1)
+            self.assertIsNotNone(spawned[0].returncode)
+            self.assertIsNone(cue_timing.active_cloud_bounds())
+
+            # 4. Local run ignores env/request deadline fields; bad argv is rejected; normalize_short unchanged.
+            seen_bounds = []
+            real_run = wp.run
+
+            def spy_run(req):
+                seen_bounds.append(cue_timing.active_cloud_bounds())
+                return real_run(req)
+
+            local_req = {"protocolVersion": 2, "audioPath": str(source), "removeAds": False,
+                         "allowSpeechToText": False, "cloudRenderDeadline": 0.0,
+                         "renderTimeoutSeconds": 0.1, "workDir": str(root)}
+            with mock.patch.object(wp, "run", side_effect=spy_run), \
+                    mock.patch.object(cue_timing, "probe_duration", return_value=15.0):
+                code, answer, _err = self._run_main_with_fake_capability(
+                    local_req, [], env_extra={"WILTED_PIPELINE_TIMEOUT_S": "1",
+                                              "WILTED_CLOUD_RENDER_DEADLINE": "0"})
+            self.assertEqual((code, answer["ok"], seen_bounds), (0, True, [None]))
+            bad_code, bad_ans, _err = self._run_main_with_fake_capability(
+                local_req, ["--cloud-render-deadline", "10.0"])
+            self.assertEqual((bad_code, bad_ans["ok"], bad_ans["code"]), (2, False, "bad-request"))
+
+            short_timeouts = []
+            short_out = root / "short.m4a"
+            with cue_timing.cloud_render_bounds(
+                cue_timing.CloudRenderBounds(hard_deadline=time.monotonic() - 10.0, hard_duration_s=12.0)
+            ), mock.patch.object(cue_timing, "probe_duration", return_value=5.0), \
+                    mock.patch.object(loudness, "_probe_sample_rate", return_value=24000), \
+                    mock.patch.object(loudness, "measure", side_effect=[(-26.0, -8.0), (-16.0, -2.0)]), \
+                    mock.patch.object(cue_timing, "_run_render_with_progress",
+                                      side_effect=lambda cmd, *, timeout_s, stage: (
+                                          short_timeouts.append((timeout_s, cue_timing.active_cloud_bounds())),
+                                          Path(cmd[-1]).write_bytes(b"short"),
+                                      )[1]):
+                metrics, skipped = loudness.normalize_short(source, short_out)
+            self.assertIsNone(skipped)
+            self.assertIsNotNone(metrics)
+            self.assertEqual(short_timeouts, [(loudness.RENDER_TIMEOUT_S, None)])
 
 
 if __name__ == "__main__":

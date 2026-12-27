@@ -9,13 +9,29 @@ import WiltedProducer
 @MainActor
 final class WiltedSpeechServiceWaitTests: XCTestCase {
     private let created = Timestamp(Date(timeIntervalSince1970: 1_700_000_000))
+    private let cloudImageDigest = "sha256:" + String(repeating: "b", count: 64)
+
+    private func writeCloudConfig(in directory: URL) throws {
+        let document: [String: Any] = [
+            "version": 1, "project": "wilted-test-project", "region": "us-central1",
+            "bucket": "wilted-transcription-wilted-test-project", "repository": "wilted-transcription",
+            "job": "wilted-transcription",
+            "serviceAccount": "wilted-transcription@wilted-test-project.iam.gserviceaccount.com",
+            "imageDigest": cloudImageDigest,
+        ]
+        let url = directory.appendingPathComponent(PodcastCloudTranscriptionConfig.fileName)
+        try JSONSerialization.data(withJSONObject: document, options: [.sortedKeys]).write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
 
     /// One downloaded episode (`name`) per job, a ticket row per job, and a model bootstrapped over them.
     private func fixture(
         _ jobs: [(name: String, prepared: Bool)], runner: SpeechFakeRunner,
+        cloudConfigured: Bool = false,
         tickets: @escaping @Sendable ([String: String]) -> [WorkTicket] = { _ in [] }
     ) async throws -> (WiltedMacModel, LocalLibraryStore, [String: String]) {
         let directory = wiltedTemporaryDirectory("speech-service-wait")
+        if cloudConfigured { try writeCloudConfig(in: directory) }
         let feedURL = URL(string: "https://example.test/speech-service-wait.xml")!
         let feedID = try ItemID.derivePodcastFeed(from: feedURL)
         var ids: [String: String] = [:]
@@ -122,6 +138,46 @@ final class WiltedSpeechServiceWaitTests: XCTestCase {
         XCTAssertNil(resumed.nextEligibleAt)
         XCTAssertTrue(try episode(id, model).preparationState.isPrepared)
         XCTAssertNil(model.speechServiceWaitHelp(for: id))
+    }
+
+    func testParkedSpeechWaitResumesOnCloudWhileLocalServiceStaysUnavailable() async throws {
+        let runner = SpeechFakeRunner()
+        let (model, store, ids) = try await fixture(
+            [("cloud-resume", false)], runner: runner, cloudConfigured: true)
+        model.setAutomationSettings(WiltedAutomationSettings(
+            refreshPolicy: .manual, downloadPolicy: .manual, processingPolicy: .manual,
+            transcriptPolicy: .alwaysTranscribe, removeAds: false))
+        let id = try XCTUnwrap(ids["cloud-resume"])
+        let parked = try await parkManually(id, model, store)
+
+        XCTAssertEqual(parked.state, .deferred)
+        XCTAssertEqual(parked.failureKind, "speech-service-waiting")
+        XCTAssertEqual(parked.attemptCount, 1)
+
+        await model.selectTranscriptionModel(.cloud)
+        await model.waitForPodcastPreparationOperationsForTesting()
+
+        let resumed = try await ticket(id, store)
+        XCTAssertEqual(model.automationSettings.transcriptionModel, .cloud)
+        XCTAssertEqual(resumed.state, .succeeded)
+        XCTAssertEqual(resumed.attemptCount, 2, "Cloud admission starts one new attempt")
+        XCTAssertEqual(resumed.serviceWaitCount, 1)
+        let starts = await runner.workerStarts
+        let probes = await runner.probes
+        XCTAssertEqual(starts, 2, "the local wait and one Cloud request both reach the worker")
+        XCTAssertEqual(probes, 0, "selecting Cloud does not wait for local-service recovery")
+        let requests = await runner.workerRequests
+        let cloudRequests = requests.filter { $0.cloudImageDigest != nil }
+        XCTAssertEqual(cloudRequests.count, 1, "exactly one resumed request selects Cloud")
+        let cloudRequest = try XCTUnwrap(cloudRequests.first)
+        XCTAssertEqual(cloudRequest.transcriptPolicy, PodcastTranscriptPolicy.alwaysTranscribe.rawValue)
+        XCTAssertEqual(cloudRequest.allowSpeechToText, true)
+        XCTAssertEqual(cloudRequest.alignedTranscriptModel, PodcastTranscriptionModel.cloudModelID)
+        XCTAssertEqual(cloudRequest.cloudImageDigest, cloudImageDigest)
+        let transcript = try await store.latestTranscript(for: try ItemID(rawValue: id))
+        XCTAssertEqual(transcript?.text, CloudSpeechTestRequest.text)
+        XCTAssertEqual(transcript?.timing, .aligned)
+        XCTAssertEqual(transcript?.cues?.map(\.text), [CloudSpeechTestRequest.text])
     }
 
     func testImmediateAutomaticRunParksAndResumesOnProbeSuccess() async throws {
@@ -279,8 +335,9 @@ final class WiltedSpeechServiceWaitTests: XCTestCase {
 /// A fake worker: the worker request fails with the speech-wait code while `workerDown`, and the
 /// speech probe answers by `probeUp`.
 private actor SpeechFakeRunner: PodcastPipelineRunning {
-    private(set) var workerStarts = 0
+    var workerStarts: Int { workerRequests.count }
     private(set) var probes = 0
+    private(set) var workerRequests: [CloudSpeechTestRequest] = []
     private var workerDown = true
     private var probeUp = false
 
@@ -297,17 +354,13 @@ private actor SpeechFakeRunner: PodcastPipelineRunning {
                 "ok": true, "operation": "speech-probe", "speech": probeUp ? "ok" : "unavailable",
             ])
         }
-        workerStarts += 1
-        if workerDown {
+        let speech = CloudSpeechTestRequest(payload)
+        workerRequests.append(speech)
+        if workerDown && speech.cloudImageDigest == nil {
             throw PodcastPreparationError.workerFailed(
                 code: PodcastPreparationError.speechServiceWaitingCode,
                 message: "The speech service did not recover within 30 minutes")
         }
-        let audioPath = try XCTUnwrap(payload?["audioPath"] as? String)
-        return try JSONSerialization.data(withJSONObject: [
-            "ok": true, "protocolVersion": 2, "timing": "none",
-            "audioPath": audioPath, "audioChanged": false,
-            "report": ["outcome": "disabled", "rawNominations": [[String: Any]]()] as [String: Any],
-        ])
+        return try speech.success()
     }
 }

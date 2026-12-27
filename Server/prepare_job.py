@@ -38,6 +38,10 @@ MAX_HEADER_CHARACTERS = 32_768
 MAX_TITLE_CHARACTERS = 4_096
 MAX_NOTES_CHARACTERS = 32_768
 AUDIO_LENGTH_TOLERANCE = 0.05
+JOB_DOWNLOAD_AND_AI_RESERVE_S = 1200.0
+JOB_RENDER_BASE_S = 300.0
+JOB_RENDER_AUDIO_DIVISOR = 10.0
+JOB_OVERHEAD_RESERVE_S = 180.0
 _OPTION_HEADERS = ("adPromptHeader", "spellingPromptHeader")
 _OPTION_KEYS = frozenset({
     "adPromptHeader", "spellingPromptHeader", "labellerPromptVersion",
@@ -240,6 +244,41 @@ def _transcription_limit(audio_seconds: float) -> float:
     return max(600.0, audio_seconds / 3.0 + 300.0)
 
 
+def job_envelope_seconds(reserved_audio_seconds: float) -> int:
+    """Whole-job run limit matching the worker and Mac reservation formula."""
+    transcription = _transcription_limit(reserved_audio_seconds)
+    return int(math.ceil(
+        transcription + JOB_DOWNLOAD_AND_AI_RESERVE_S
+        + JOB_RENDER_BASE_S + reserved_audio_seconds / JOB_RENDER_AUDIO_DIVISOR
+    ))
+
+
+def render_timeout_seconds(
+    *,
+    reserved_audio_seconds: float,
+    measured_audio_seconds: float,
+    transcription_elapsed_seconds: float,
+    job_elapsed_seconds: float,
+) -> float:
+    """Reallocate bounded unused transcription time to rendering within the job envelope."""
+    reserved = float(reserved_audio_seconds)
+    measured = min(max(0.0, float(measured_audio_seconds)), reserved)
+    transcription_limit = _transcription_limit(reserved)
+    base_render = JOB_RENDER_BASE_S + measured / JOB_RENDER_AUDIO_DIVISOR
+    unused_transcription = max(
+        0.0, transcription_limit - max(0.0, float(transcription_elapsed_seconds))
+    )
+    target = base_render + min(measured / JOB_RENDER_AUDIO_DIVISOR, unused_transcription)
+    remaining = (
+        job_envelope_seconds(reserved)
+        - max(0.0, float(job_elapsed_seconds))
+        - JOB_OVERHEAD_RESERVE_S
+    )
+    if remaining <= 0.0:
+        raise prepare_render.RenderRejected("render_timeout")
+    return min(target, remaining)
+
+
 def _stop_process(process: multiprocessing.Process) -> None:
     """End the child and the ffmpeg it started, which share a process group."""
     with contextlib.suppress(Exception):
@@ -395,7 +434,7 @@ def _prepare_owned(objects: PrepObjects, env: Mapping[str, str], image_digest: s
                    engine_factory: Callable[[Path], OfflineSpeechEngine],
                    clock: Callable[[], float], report: Callable[[str], None],
                    transcription_limit: float | None,
-                   model: gemini.GeminiClient) -> dict[str, object]:
+                   model: gemini.GeminiClient, job_started: float) -> dict[str, object]:
     objects.write_status("request")
     raw = objects.read_request()
     objects.delete_request()
@@ -423,9 +462,11 @@ def _prepare_owned(objects: PrepObjects, env: Mapping[str, str], image_digest: s
             {"startSeconds": mark.start_seconds, "title": mark.title} for mark in marks
         ]
         objects.write_status("transcribing")
+        transcribe_started = clock()
         transcript = _transcribe_in_child(
             source, Path(env.get("WILTED_MODEL_DIR", "/model")), request.audio_seconds,
             engine_factory, transcription_limit or _transcription_limit(request.audio_seconds))
+        transcribe_elapsed = max(0.0, clock() - transcribe_started)
         # The piped decode can read a few ms past the file; the worker measures the file.
         duration = min(float(transcript["durationSeconds"]), probed)
         labelled = prepare_render.labeller_transcript(transcript["cues"], duration)
@@ -435,12 +476,18 @@ def _prepare_owned(objects: PrepObjects, env: Mapping[str, str], image_digest: s
             ad_header=ad_header, spelling_header=spelling_header,
             stage=objects.write_status)
         objects.write_status("finishing")
+        render_limit = render_timeout_seconds(
+            reserved_audio_seconds=request.audio_seconds,
+            measured_audio_seconds=duration,
+            transcription_elapsed_seconds=transcribe_elapsed,
+            job_elapsed_seconds=max(0.0, clock() - job_started),
+        )
         rendered = prepare_render.render_worker(
             source=source, source_sha256=fetched.sha256,
             source_byte_count=fetched.byte_count, audio_seconds=duration,
             options=request.options, ads=model_result["ads"], transcript=labelled,
             execution=execution, image_digest=image_digest, env=env,
-            work_root=Path(temporary))
+            work_root=Path(temporary), timeout_seconds=render_limit)
         objects.publish_ready(rendered.path, rendered.byte_count)
         document: dict[str, object] = {
             "schema": OUTPUT_SCHEMA,
@@ -481,6 +528,7 @@ def run(argv: Sequence[str], env: Mapping[str, str], *,
         sleep: Callable[[float], None] | None = None,
         gemini_client: gemini.GeminiClient | None = None) -> dict[str, object] | None:
     """Claim and execute one prepare request; ``None`` means another run claimed it."""
+    job_started = clock()
     request_id = _parse_arguments(argv)
     bucket = env.get("WILTED_TRANSCRIBE_BUCKET", "")
     if not _BUCKET.match(bucket):
@@ -502,7 +550,7 @@ def run(argv: Sequence[str], env: Mapping[str, str], *,
     report("cloud-prepare.claimed")
     try:
         return _prepare_owned(objects, env, image_digest, execution, fetcher, engine_factory,
-                              clock, report, transcription_limit_seconds, model)
+                              clock, report, transcription_limit_seconds, model, job_started)
     except Exception as error:
         code = _failure_code(error, fallback="prepare_failed")
         document = _failed_document(model, code)

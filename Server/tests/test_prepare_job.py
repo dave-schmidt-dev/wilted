@@ -665,6 +665,73 @@ class PrepareJobTests(unittest.TestCase):
         self.assertEqual(prepare_job.MAX_REQUEST_BYTES, 512 * 1024)
 
 
+class RenderBudgetTests(unittest.TestCase):
+    def test_render_reuses_only_unused_time_within_job_envelope(self) -> None:
+        self.assertEqual([prepare_job.job_envelope_seconds(s) for s in (600.0, 3600.0, 9852.0, 14400.0)],
+                         [2160, 3360, 6070, 8040])
+        for reserved, measured, t_el, j_el, expected in (
+            (600.0, 600.0, 0.0, 0.0, 420.0), (600.0, 600.04, 0.0, 0.0, 420.0),
+            (3600.0, 1200.0, 0.0, 0.0, 540.0), (9852.0, 9852.0, 0.0, 0.0, 2270.4),
+            (14400.0, 14400.0, 0.0, 0.0, 3180.0), (9852.0, 9852.0, 3000.0, 3200.0, 1869.2),
+            (9852.0, 9852.0, 4000.0, 4100.0, 1285.2),
+        ):
+            actual = prepare_job.render_timeout_seconds(
+                reserved_audio_seconds=reserved, measured_audio_seconds=measured,
+                transcription_elapsed_seconds=t_el, job_elapsed_seconds=j_el)
+            self.assertAlmostEqual(actual, expected, places=6)
+        for reserved in (600.0, 3600.0, 9852.0, 14400.0):
+            env_s = prepare_job.job_envelope_seconds(reserved)
+            clamped = prepare_job.render_timeout_seconds(
+                reserved_audio_seconds=reserved, measured_audio_seconds=reserved,
+                transcription_elapsed_seconds=0.0, job_elapsed_seconds=env_s - 230.0)
+            self.assertAlmostEqual(clamped, 50.0, places=6)
+            for elapsed in (env_s - 180.0, env_s - 100.0):
+                with self.assertRaisesRegex(prepare_render.RenderRejected, "render_timeout"):
+                    prepare_job.render_timeout_seconds(
+                        reserved_audio_seconds=reserved, measured_audio_seconds=reserved,
+                        transcription_elapsed_seconds=0.0, job_elapsed_seconds=elapsed)
+
+    def test_run_clocks_before_claim_and_around_transcription(self) -> None:
+        def drive(claim_dt: float, stt_dt: float, post_dt: float):
+            now, records = [1000.0], []
+            storage = FakeStorage({REQUEST: _request(audio_seconds=600.0)})
+            real_create = storage.create
+
+            def create(bucket, name, data, content_type):
+                if name == CLAIM:
+                    now[0] += claim_dt
+                return real_create(bucket, name, data, content_type)
+
+            def fake_stt(*_args):
+                now[0] += stt_dt
+                return {"ok": True, "durationSeconds": 600.0,
+                        "cues": [{"start": 0.0, "end": 2.0, "text": "hi"}],
+                        "modelHashes": {"model": "hash"}}
+
+            def fake_ai(*_args, **_kwargs):
+                now[0] += post_dt
+                return {"ads": {"outcome": "off", "failure": None, "breaks": [], "rejected": []},
+                        "spelling": {"requested": False, "replies": [], "failures": []}}
+
+            storage.create = create  # type: ignore[method-assign]
+            with contextlib.ExitStack() as stack:
+                for p in (*render_patches(records),
+                          patch.object(prepare_job, "_transcribe_in_child", fake_stt),
+                          patch.object(prepare_job.gemini, "analyze_episode", fake_ai)):
+                    stack.enter_context(p)
+                res = prepare_job.run(["prepare", REQUEST_ID], _env(), transport=storage,
+                                      fetcher=FakeDownload(), clock=lambda: now[0], report=lambda _: None)
+            return res, storage, records
+
+        res, _storage, records = drive(20.0, 570.0, 10.0)
+        self.assertTrue(res["ok"])
+        self.assertAlmostEqual(records[1]["timeout"], 390.0, places=6)
+        exhausted, storage, records = drive(1900.0, 80.0, 0.0)
+        self.assertEqual(exhausted, {"schema": 1, "ok": False, "failure": "render_timeout"})
+        self.assertEqual(records, [])
+        self.assertNotIn(f"prep/{REQUEST_ID}/ready.mp3", storage.objects)
+
+
 def _container_run(sample: Path) -> int:
     """Prepare a real MP3 in the job image with the pinned model and no network."""
     pcm = sample.read_bytes()

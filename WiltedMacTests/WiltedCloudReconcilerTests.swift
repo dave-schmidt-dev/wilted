@@ -12,6 +12,7 @@ final class WiltedCloudReconcilerTests: XCTestCase {
     private let base = Date(timeIntervalSince1970: 1_800_000_000)
     private let digest = "sha256:" + String(repeating: "a", count: 64)
     private let requestID = "123e4567-e89b-42d3-a456-426614174000"
+    private let sourceHash = "sha256:source-one"
     private let rate = WiltedCloudPricing.usdPerExecutionSecond
 
     /// Records every call and answers from a closure.
@@ -60,13 +61,18 @@ final class WiltedCloudReconcilerTests: XCTestCase {
 
     private func reserve(
         _ directory: URL, episode: String = "ep-1", opening: Date? = nil, at date: Date? = nil,
-        job: Bool = true, name: String? = "wilted-transcription-abc12", requestID: String? = nil
+        job: Bool = true, name: String? = "wilted-transcription-abc12", requestID: String? = nil,
+        sourceHash: String? = nil, imageDigest: String? = nil
     ) async throws -> WiltedCloudSpendReservation {
         let ledger = WiltedCloudSpendLedger(directory: directory)
         let reservation = try await ledger.reserve(
             episodeID: episode, windowOpening: opening, duration: 3_600,
             caps: WiltedCloudSpendCaps(perThirtyDaysUSD: 5), now: date ?? base)
-        if job { try await ledger.noteJob(episodeID: episode, executionName: name, requestID: requestID, now: date ?? base) }
+        if job {
+            try await ledger.noteJob(
+                episodeID: episode, executionName: name, requestID: requestID,
+                sourceHash: sourceHash, imageDigest: imageDigest, now: date ?? base)
+        }
         return reservation
     }
 
@@ -81,8 +87,9 @@ final class WiltedCloudReconcilerTests: XCTestCase {
             reservedBefore: before ?? base.addingTimeInterval(50), liveEpisodeIDs: live, now: { moment })
     }
 
-    private func entry(_ directory: URL) async throws -> WiltedCloudSpendEntry? {
-        try await WiltedCloudSpendLedger(directory: directory).entries(now: base.addingTimeInterval(70)).first
+    private func entry(_ directory: URL, now: Date? = nil) async throws -> WiltedCloudSpendEntry? {
+        try await WiltedCloudSpendLedger(directory: directory)
+            .entries(now: now ?? base.addingTimeInterval(70)).first
     }
 
     // MARK: Relaunch
@@ -179,6 +186,50 @@ final class WiltedCloudReconcilerTests: XCTestCase {
         XCTAssertFalse(fake.called(["run", "jobs", "executions", "cancel"]))
         let found = try await WiltedCloudSpendLedger(directory: directory).entries(now: later).first
         XCTAssertEqual(try XCTUnwrap(found?.settledUSD), reservation.worstCaseUSD, accuracy: 1e-9)
+    }
+
+    func testAStaleUnnamedJobWithAReusableIdentityKeepsItsResultAndWorstCase() async throws {
+        let directory = wiltedTemporaryDirectory("reconcile-recoverable-unnamed")
+        let reservation = try await reserve(
+            directory, name: nil, requestID: requestID, sourceHash: sourceHash, imageDigest: digest)
+        let fake = FakeGcloud { _ in .ok() }
+        let later = base.addingTimeInterval(TimeInterval(WiltedCloudPricing.taskTimeoutCapSeconds) + 7_200)
+        var outcome = await (try reconciler(directory, fake, now: later)).reconcile()
+        XCTAssertEqual(outcome.deferred, 1)
+        XCTAssertEqual(outcome.settled, 0)
+        XCTAssertEqual(outcome.objectsDeleted, 1, "only the input is cleaned up")
+        XCTAssertEqual(removedObjects(fake), ["gs://wilted-test-bucket/in/\(requestID).raw"],
+                       "the recoverable result stays")
+        XCTAssertTrue(fake.calls.allSatisfy { $0.starts(with: ["storage", "rm"]) })
+        let recorded = try await entry(directory, now: later)
+        let kept = try XCTUnwrap(recorded)
+        XCTAssertNil(kept.settledUSD, "the job stays open for find-before-retry")
+        XCTAssertEqual(kept.countedUSD, reservation.worstCaseUSD, accuracy: 1e-9)
+        XCTAssertTrue(kept.isUnconfirmed)
+        XCTAssertNil(kept.succeeded, "an unknown job is never called succeeded")
+
+        outcome = await (try reconciler(directory, fake, now: later.addingTimeInterval(60))).reconcile()
+        XCTAssertEqual(outcome.deferred, 1)
+        XCTAssertEqual(outcome.settled, 0, "age alone never settles a still-identifiable submission")
+        XCTAssertFalse(fake.called(["storage", "rm", "gs://wilted-test-bucket/out/\(requestID).json"]))
+    }
+
+    func testAnUnnamedJobWithoutAReusableIdentityStillExpiresAtWorstCase() async throws {
+        let directory = wiltedTemporaryDirectory("reconcile-unnamed-partial-identity")
+        let reservation = try await reserve(
+            directory, name: nil, requestID: requestID, sourceHash: sourceHash, imageDigest: nil)
+        let fake = FakeGcloud { _ in .ok() }
+        let later = base.addingTimeInterval(TimeInterval(WiltedCloudPricing.taskTimeoutCapSeconds) + 7_200)
+        let outcome = await (try reconciler(directory, fake, now: later)).reconcile()
+        XCTAssertEqual(outcome.settled, 1)
+        XCTAssertEqual(outcome.objectsDeleted, 2)
+        XCTAssertEqual(removedObjects(fake), [
+            "gs://wilted-test-bucket/in/\(requestID).raw", "gs://wilted-test-bucket/out/\(requestID).json",
+        ])
+        let recorded = try await entry(directory, now: later)
+        let settled = try XCTUnwrap(recorded)
+        XCTAssertEqual(try XCTUnwrap(settled.settledUSD), reservation.worstCaseUSD, accuracy: 1e-9)
+        XCTAssertNil(settled.succeeded, "an unknown job is never called succeeded")
     }
 
     func testAFinishedExecutionIsSettledFromItsOwnTimesWithoutACancel() async throws {
@@ -304,8 +355,80 @@ final class WiltedCloudReconcilerTests: XCTestCase {
         return String(decoding: (try? JSONSerialization.data(withJSONObject: root)) ?? Data(), as: UTF8.self)
     }
 
+    private func succeededExecutionWithoutTimes() -> String {
+        let root: [String: Any] = [
+            "metadata": ["name": "wilted-transcription-abc12"],
+            "status": [
+                "conditions": [["type": "Completed", "status": "True"]], "succeededCount": 1,
+            ],
+        ]
+        return String(decoding: (try? JSONSerialization.data(withJSONObject: root)) ?? Data(), as: UTF8.self)
+    }
+
     private func removedObjects(_ fake: FakeGcloud) -> Set<String> {
         Set(fake.calls.filter { $0.starts(with: ["storage", "rm"]) }.map { $0[2] })
+    }
+
+    func testASucceededExecutionWithoutTimesSettlesAtWorstCaseButKeepsItsSuccess() async throws {
+        let directory = wiltedTemporaryDirectory("reconcile-succeeded-no-times")
+        let reservation = try await reserve(
+            directory, requestID: requestID, sourceHash: sourceHash, imageDigest: digest)
+        let describe = succeededExecutionWithoutTimes()
+        let fake = FakeGcloud { $0.starts(with: ["run", "jobs", "executions", "describe"]) ? .ok(describe) : .ok() }
+        let outcome = await (try reconciler(directory, fake)).reconcile()
+        XCTAssertEqual(outcome.settled, 1)
+        XCTAssertEqual(outcome.deferred, 0)
+        let recorded = try await entry(directory)
+        let settled = try XCTUnwrap(recorded)
+        XCTAssertEqual(try XCTUnwrap(settled.settledUSD), reservation.worstCaseUSD, accuracy: 1e-9)
+        XCTAssertEqual(
+            try XCTUnwrap(settled.seconds), reservation.worstCaseUSD / rate, accuracy: 0.001,
+            "missing times still count at the worst case")
+        XCTAssertEqual(settled.succeeded, true, "the success flag survives the worst-case settlement")
+        XCTAssertEqual(settled.isPaidUnsaved, true)
+        XCTAssertEqual(removedObjects(fake), ["gs://wilted-test-bucket/in/\(requestID).raw"])
+    }
+
+    func testAnAmbiguousDescribeKeepsARecoverableResultAndItsWorstCase() async throws {
+        let directory = wiltedTemporaryDirectory("reconcile-ambiguous-describe")
+        let reservation = try await reserve(
+            directory, requestID: requestID, sourceHash: sourceHash, imageDigest: digest)
+        let fake = FakeGcloud { arguments in
+            if arguments.starts(with: ["run", "jobs", "executions", "describe"]) {
+                return .failure("ERROR: (gcloud.run.jobs.executions.describe) NOT_FOUND: resource not found")
+            }
+            return .ok()
+        }
+        let outcome = await (try reconciler(directory, fake)).reconcile()
+        XCTAssertEqual(outcome.deferred, 1)
+        XCTAssertEqual(outcome.settled, 0)
+        XCTAssertEqual(removedObjects(fake), ["gs://wilted-test-bucket/in/\(requestID).raw"])
+        let recorded = try await entry(directory)
+        let kept = try XCTUnwrap(recorded)
+        XCTAssertNil(kept.settledUSD, "an ambiguous lookup cannot cost or close the job")
+        XCTAssertEqual(kept.countedUSD, reservation.worstCaseUSD, accuracy: 1e-9)
+        XCTAssertNil(kept.succeeded, "an unknown job is never called succeeded")
+        XCTAssertFalse(fake.called(["run", "jobs", "executions", "cancel"]))
+    }
+
+    func testAnAmbiguousDescribeStillCleansUpAnOlderEntryWithoutReusableIdentity() async throws {
+        let directory = wiltedTemporaryDirectory("reconcile-ambiguous-describe-legacy")
+        _ = try await reserve(directory, requestID: requestID)
+        let fake = FakeGcloud { arguments in
+            if arguments.starts(with: ["run", "jobs", "executions", "describe"]) {
+                return .failure("ERROR: (gcloud.run.jobs.executions.describe) NOT_FOUND: resource not found")
+            }
+            return .ok()
+        }
+        let outcome = await (try reconciler(directory, fake)).reconcile()
+        XCTAssertEqual(outcome.deferred, 1)
+        XCTAssertEqual(removedObjects(fake), [
+            "gs://wilted-test-bucket/in/\(requestID).raw", "gs://wilted-test-bucket/out/\(requestID).json",
+        ])
+        let recorded = try await entry(directory)
+        let kept = try XCTUnwrap(recorded)
+        XCTAssertNil(kept.settledUSD)
+        XCTAssertNil(kept.succeeded)
     }
 
     func testRelaunchKeepsASucceededExecutionsResultAndDeletesOnlyItsInput() async throws {

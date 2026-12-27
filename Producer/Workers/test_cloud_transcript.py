@@ -264,7 +264,7 @@ class FailureTests(CloudTestCase):
         self.assert_fails("cloud-auth", request)
 
     def test_job_failure_and_cloud_timeout(self):
-        self.fake.configure(phases=["running", "failed"])
+        self.fake.configure(phases=["running", "failed"], prewriteResult=True)
         self.assert_fails("cloud-job-failed")
         self.fake.configure(phases=["running", "timeout"])
         self.assert_fails("cloud-timeout")

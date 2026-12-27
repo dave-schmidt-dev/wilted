@@ -92,10 +92,8 @@ struct WiltedCloudReconciler: Sendable {
             let namedExecution = entry.executionName.flatMap {
                 $0.wholeMatch(of: #/[a-z][a-z0-9-]{0,62}/#) != nil ? $0 : nil
             }
-            // A job that started but whose execution was never named (Quit before
-            // the first poll was recorded) cannot be described. Once it is past
-            // the longest possible run it is certainly over: remove its objects
-            // and settle it at its worst case, so it stops blocking forever.
+            // After the longest run, a retry can still look up an unnamed job
+            // by request ID. Only legacy entries without that identity expire here.
             if namedExecution == nil, let config, !gcloudMissing, now() < deadline,
                now().timeIntervalSince(entry.reservedAt) > Self.unnamedJobExpiry {
                 let call: ([String]) async -> WiltedGcloudResponse = { arguments in
@@ -103,7 +101,13 @@ struct WiltedCloudReconciler: Sendable {
                     guard remaining > 0 else { return .timedOut }
                     return await runner(arguments, min(Self.callTimeout, remaining))
                 }
-                outcome.objectsDeleted += await deleteObjects(requestID: entry.requestID, config: config, call: call)
+                let recoverable = entry.isUnconfirmed && Self.hasRecoverableResult(entry)
+                outcome.objectsDeleted += await deleteObjects(
+                    requestID: entry.requestID, config: config, keepResult: recoverable, call: call)
+                if recoverable {
+                    outcome.deferred += 1
+                    continue
+                }
                 let worstSeconds = entry.worstCaseUSD / WiltedCloudPricing.usdPerExecutionSecond
                 if (try? await ledger.settle(
                     id: entry.id, seconds: worstSeconds, executionName: "unknown", now: now())) != nil {
@@ -136,11 +140,11 @@ struct WiltedCloudReconciler: Sendable {
                 if statusCode == 0, let parsed = Execution.parse(stdout) {
                     execution = parsed
                 } else {
-                    // An execution that no longer exists cannot be costed: it
-                    // keeps its worst case. Its objects can still be removed.
+                    // A missing description tells us nothing about the stored result.
                     if statusCode != 0, Self.isNotFound(stderr) {
                         outcome.objectsDeleted += await deleteObjects(
-                            requestID: entry.requestID, config: config, keepResult: entry.isPaidUnsaved, call: call)
+                            requestID: entry.requestID, config: config,
+                            keepResult: entry.isPaidUnsaved || Self.hasRecoverableResult(entry), call: call)
                     }
                     outcome.deferred += 1
                     continue
@@ -171,8 +175,9 @@ struct WiltedCloudReconciler: Sendable {
                 }
                 // `Completed=False` and nothing left to cancel: it already ended.
             }
+            let succeeded = execution.succeeded || entry.succeeded == true
             // A succeeded execution wrote a paid result; keep it until the transcript is saved.
-            let keepResult = entry.saved != true && (execution.succeeded || entry.succeeded == true)
+            let keepResult = entry.saved != true && succeeded
             let requestID = entry.requestID ?? execution.requestID
             outcome.objectsDeleted += await deleteObjects(
                 requestID: requestID, config: config, keepResult: keepResult, call: call)
@@ -180,20 +185,12 @@ struct WiltedCloudReconciler: Sendable {
                 try? await ledger.annotate(
                     id: entry.id, note: WiltedCloudJobNote(executionName: nil, requestID: requestID), now: now())
             }
-            if let seconds {
-                if (try? await ledger.settle(
-                    id: entry.id, seconds: seconds, executionName: name,
-                    succeeded: execution.succeeded ? true : nil, now: now())) != nil {
-                    outcome.settled += 1
-                }
-            } else {
-                // It has ended but its times are unknown: settle at its worst case
-                // so it stops counting as open forever.
-                let worstSeconds = entry.worstCaseUSD / WiltedCloudPricing.usdPerExecutionSecond
-                if (try? await ledger.settle(
-                    id: entry.id, seconds: worstSeconds, executionName: name, now: now())) != nil {
-                    outcome.settled += 1
-                }
+            // Missing timestamps affect the charge, never the evidence of success.
+            let billedSeconds = seconds ?? entry.worstCaseUSD / WiltedCloudPricing.usdPerExecutionSecond
+            if (try? await ledger.settle(
+                id: entry.id, seconds: billedSeconds, executionName: name,
+                succeeded: succeeded ? true : nil, now: now())) != nil {
+                outcome.settled += 1
             }
             await recordWindow(entry, seconds: seconds)
         }
@@ -203,6 +200,19 @@ struct WiltedCloudReconciler: Sendable {
     }
 
     // MARK: Objects and the window record
+
+    /// A retry needs all three identifiers to recover a result for the same audio and image.
+    private static func hasRecoverableResult(_ entry: WiltedCloudSpendEntry) -> Bool {
+        guard entry.saved != true, entry.succeeded != false,
+              let requestID = entry.requestID,
+              UUID(uuidString: requestID) != nil,
+              let sourceHash = entry.sourceHash,
+              !sourceHash.isEmpty, sourceHash.count <= 128,
+              sourceHash.unicodeScalars.allSatisfy({ $0.isASCII && $0.value > 32 && $0.value < 127 }),
+              let digest = entry.imageDigest,
+              digest.wholeMatch(of: #/sha256:[0-9a-f]{64}/#) != nil else { return false }
+        return true
+    }
 
     /// Deletes `in/<id>.raw` and, unless `keepResult`, `out/<id>.json`; an object that is
     /// already gone is fine.

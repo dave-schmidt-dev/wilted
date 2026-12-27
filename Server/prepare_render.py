@@ -270,30 +270,49 @@ def _kill_group(process: subprocess.Popen) -> None:
 
 def _run_child(request: Mapping[str, object], child_environment: Mapping[str, str],
                timeout_seconds: float, work_dir: Path) -> tuple[int, bytes]:
-    """Run the unmodified worker with a bounded stdout file and process group."""
+    """Run the worker with seekable temporary stdin, bounded stdout and process group."""
+    if not isinstance(timeout_seconds, (int, float)) or not math.isfinite(timeout_seconds):
+        raise RenderRejected("render_failed")
+    budget = float(timeout_seconds)
+    if budget <= 0.0:
+        raise RenderRejected("render_timeout")
     work_dir.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(request, sort_keys=True, separators=(",", ":"),
                          ensure_ascii=False, allow_nan=False).encode("utf-8")
-    descriptor, name = tempfile.mkstemp(prefix="worker-stdout-", suffix=".json", dir=work_dir)
+    started = time.monotonic()
+    hard_deadline = started + budget
+    descriptor: int | None = None
+    name: str | None = None
+    stdin_file: BinaryIO | None = None
     process: subprocess.Popen | None = None
     try:
+        descriptor, name = tempfile.mkstemp(prefix="worker-stdout-", suffix=".json", dir=work_dir)
+        try:
+            stdin_file = tempfile.TemporaryFile(mode="w+b", dir=work_dir)
+            stdin_file.write(payload)
+            stdin_file.flush()
+            stdin_file.seek(0)
+        except OSError:
+            raise RenderRejected("render_failed") from None
+        if time.monotonic() >= hard_deadline:
+            raise RenderRejected("render_timeout")
+        command = [
+            sys.executable, "-B", str(WORKER_PATH),
+            "--cloud-render-deadline", f"{hard_deadline:.6f}",
+            "--cloud-render-budget", f"{budget:.6f}",
+        ]
         try:
             process = subprocess.Popen(
-                [sys.executable, "-B", str(WORKER_PATH)], stdin=subprocess.PIPE,
+                command, stdin=stdin_file,
                 stdout=descriptor, stderr=subprocess.DEVNULL, cwd=str(work_dir),
                 env=dict(child_environment), start_new_session=True, close_fds=True)
         except OSError:
-            os.close(descriptor)
             raise RenderRejected("render_failed") from None
         os.close(descriptor)
+        descriptor = None
+        stdin_file.close()
+        stdin_file = None
         timed_out = oversize = False
-        try:
-            assert process.stdin is not None
-            process.stdin.write(payload)
-            process.stdin.close()
-        except (BrokenPipeError, OSError):
-            pass
-        started = time.monotonic()
         while True:
             code = process.poll()
             try:
@@ -305,10 +324,11 @@ def _run_child(request: Mapping[str, object], child_environment: Mapping[str, st
                 break
             if code is not None:
                 break
-            if time.monotonic() - started >= timeout_seconds:
+            remaining = hard_deadline - time.monotonic()
+            if remaining <= 0.0:
                 timed_out = True
                 break
-            time.sleep(0.05)
+            time.sleep(min(0.05, remaining))
         if timed_out:
             raise RenderRejected("render_timeout")
         if oversize:
@@ -319,13 +339,17 @@ def _run_child(request: Mapping[str, object], child_environment: Mapping[str, st
             raise RenderRejected("render_failed")
         return int(process.returncode or 0), data
     finally:
+        if descriptor is not None:
+            with contextlib.suppress(OSError):
+                os.close(descriptor)
+        if stdin_file is not None:
+            with contextlib.suppress(OSError):
+                stdin_file.close()
         if process is not None:
             # Every path: the worker's own ffmpeg can outlive it or a stop signal.
             _kill_group(process)
-            if process.stdin is not None:
-                with contextlib.suppress(OSError):
-                    process.stdin.close()
-        Path(name).unlink(missing_ok=True)
+        if name is not None:
+            Path(name).unlink(missing_ok=True)
 
 
 def _reject_constant(_value: str) -> object:
@@ -379,6 +403,14 @@ def render_worker(*, source: Path, source_sha256: str, source_byte_count: int,
     ready_digest = image_digest or ZERO_IMAGE_DIGEST
     if not isinstance(audio_seconds, (int, float)) or not math.isfinite(audio_seconds):
         raise RenderRejected("render_failed")
+    if timeout_seconds is None:
+        render_limit = audio_seconds / 10.0 + 300.0
+    else:
+        if not isinstance(timeout_seconds, (int, float)) or not math.isfinite(timeout_seconds):
+            raise RenderRejected("render_failed")
+        render_limit = float(timeout_seconds)
+        if render_limit <= 0.0:
+            raise RenderRejected("render_timeout")
     root = Path(work_root)
     work_dir = root / "render-work"
     store_dir = root / "transcript-store"
@@ -395,8 +427,7 @@ def render_worker(*, source: Path, source_sha256: str, source_byte_count: int,
         raise
     except Exception:
         raise RenderRejected("render_failed") from None
-    limit = audio_seconds / 10.0 + 300.0 if timeout_seconds is None else float(timeout_seconds)
-    returncode, data = _run_child(request, _child_environment(env), limit, work_dir)
+    returncode, data = _run_child(request, _child_environment(env), render_limit, work_dir)
     answer = _parse_answer(returncode, data)
     changed = answer.get("audioChanged") is True
     if changed:

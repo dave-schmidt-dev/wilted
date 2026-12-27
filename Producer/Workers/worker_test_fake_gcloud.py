@@ -212,17 +212,10 @@ elif args[:3] == ["run", "jobs", "execute"]:
         listed = json.loads(registry.read_text()) if registry.exists() else []
         listed.append(listed_execution(name, parts, env_value))
         registry.write_text(json.dumps(listed))
-    if scenario.get("executeReply") in ("lost", "never-created"):
-        sys.stderr.write("ERROR: connection reset while starting the execution\n")
-        sys.exit(1)
-    if scenario.get("executeReply") == "garbled":
-        print("not json")
-        sys.exit(0)
-    if not is_prepare:
-        (STATE / "polls").write_text("0")
+    if not is_prepare and scenario.get("executeReply") != "never-created":
         source = STATE / "bucket" / "in" / (request_id + ".raw")
         phases = scenario["phases"]
-        if phases[-1] == "succeeded":
+        if phases[-1] == "succeeded" or scenario.get("prewriteResult"):
             data = source.read_bytes()
             sha, size, seconds = parts[1], parts[2], parts[3]
             assert hashlib.sha256(data).hexdigest() == sha and len(data) == int(size)
@@ -243,10 +236,24 @@ elif args[:3] == ["run", "jobs", "execute"]:
             target = STATE / "bucket" / "out" / (request_id + ".json")
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(json.dumps(document))
+    if scenario.get("executeReply") in ("lost", "never-created"):
+        sys.stderr.write("ERROR: connection reset while starting the execution\n")
+        sys.exit(1)
+    if scenario.get("executeReply") == "garbled":
+        print("not json")
+        sys.exit(0)
+    if not is_prepare:
+        (STATE / "polls").write_text("0")
     print(json.dumps(execution(name, "running")))
 elif args[:4] == ["run", "jobs", "executions", "describe"]:
     delay_any("executions-describe")
     fail("executions-describe")
+    if scenario.get("describeReply") == "lost":
+        sys.stderr.write("ERROR: connection reset while describing the execution\n")
+        sys.exit(1)
+    if scenario.get("describeReply") == "garbled":
+        print("not json")
+        sys.exit(0)
     if not (STATE / "polls").exists():
         registry = STATE / "executions.json"
         listed = json.loads(registry.read_text()) if registry.exists() else []
@@ -373,6 +380,7 @@ class FakeGcloud:
             "phases": ["running", "running", "succeeded"], "runSeconds": 120.5, "start": START,
             "modelHashes": dict(MODEL_HASHES), "fail": {}, "document": {}, "delay": {},
             "lostCreate": [], "downloadPartialBytes": None, "downloadCorrupt": False,
+            "describeReply": None, "prewriteResult": False,
         }
         self.configure(**scenario)
 

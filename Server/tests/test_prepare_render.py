@@ -301,6 +301,68 @@ class RenderTests(unittest.TestCase):
                         execution="e", image_digest="", env={"TMPDIR": str(self.root)},
                         work_root=self.work)
         self.assertEqual(calls, [])
+
+    def test_non_positive_or_non_finite_timeout_never_runs_child(self) -> None:
+        calls = []
+        for bad, expected in ((0.0, "render_timeout"), (-5.0, "render_timeout"),
+                              (float("nan"), "render_failed")):
+            with self.subTest(bad=bad), \
+                    patch.object(prepare_render, "_save_store", side_effect=lambda *_a: calls.append("store")), \
+                    patch.object(prepare_render, "_run_child", side_effect=lambda *_a: calls.append("child")):
+                with self.assertRaisesRegex(prepare_render.RenderRejected, expected):
+                    prepare_render.render_worker(
+                        source=self.source, source_sha256="a" * 64,
+                        source_byte_count=len(self.body), audio_seconds=10.0,
+                        options={}, ads={"outcome": "off"}, transcript=make_transcript(),
+                        execution="e", image_digest="", env={"TMPDIR": str(self.root)},
+                        work_root=self.work, timeout_seconds=bad)
+        self.assertEqual(calls, [])
+
+    def test_loudness_timeout_fallback_preserves_cut_and_uncut_bytes_and_reason(self) -> None:
+        cut_bytes = b"ID3 pre-level ad-cut audio"
+
+        def cut_fallback(request, _env, _timeout, _work_dir):
+            Path(request["outputPath"]).write_bytes(cut_bytes)
+            return 0, json.dumps({
+                "ok": True, "audioPath": request["outputPath"], "audioChanged": True,
+                "audioLoudnessSkippedReason": "loudness-timeout",
+                "keepIntervals": [{"startSeconds": 0.0, "endSeconds": 10.0, "outputStartSeconds": 0.0}],
+                "cues": [{"startSeconds": 0.0, "endSeconds": 2.0, "text": "kept"}],
+            }).encode()
+
+        rendered, _records, _calls = self._render(
+            ads={"outcome": "checked", "breaks": [], "rejected": []},
+            options=options(evenOutVoiceLoudness=True), child=cut_fallback)
+        self.assertTrue(rendered.changed)
+        self.assertEqual(rendered.path, self.work / "prepared.mp3")
+        self.assertEqual(rendered.sha256, hashlib.sha256(cut_bytes).hexdigest())
+        self.assertEqual(rendered.worker["audioLoudnessSkippedReason"], "loudness-timeout")
+        self.assertNotIn("audioLoudness", rendered.worker)
+
+        def uncut_fallback(request, _env, _timeout, _work_dir):
+            return 0, json.dumps({
+                "ok": True, "audioPath": request["audioPath"], "audioChanged": False,
+                "audioLoudnessSkippedReason": "loudness-timeout",
+                "keepIntervals": [], "cues": [],
+            }).encode()
+
+        uncut, _records, _calls = self._render(
+            options=options(evenOutVoiceLoudness=True), child=uncut_fallback)
+        self.assertFalse(uncut.changed)
+        self.assertEqual(uncut.path, self.source)
+        self.assertEqual(uncut.sha256, hashlib.sha256(self.body).hexdigest())
+        self.assertEqual(uncut.worker["audioLoudnessSkippedReason"], "loudness-timeout")
+
+    def test_required_cut_timeout_from_child_fails_render(self) -> None:
+        def timed_out(_request, _env, _timeout, _work_dir):
+            return 1, json.dumps({
+                "ok": False, "code": "cut-render-timeout", "message": "ffmpeg exceeded its limit",
+            }).encode()
+
+        with self.assertRaisesRegex(prepare_render.RenderRejected, "cut-render-timeout"):
+            self._render(
+                ads={"outcome": "checked", "breaks": [], "rejected": []},
+                options=options(), child=timed_out)
 class ChildRunnerTests(unittest.TestCase):
     def test_real_child_timeout_kills_the_process_group(self) -> None:
         with tempfile.TemporaryDirectory(prefix="wilted-child-test-") as temporary:
@@ -336,6 +398,71 @@ class ChildRunnerTests(unittest.TestCase):
                 with self.assertRaisesRegex(prepare_render.RenderRejected, "render_failed"):
                     prepare_render._run_child({}, {"PATH": "/usr/bin:/bin"}, 5.0, root)
             self.assertEqual(list(root.glob("worker-stdout-*")), [])
+
+    def test_private_deadline_passes_only_via_argv_not_env_or_request(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="wilted-child-argv-") as temporary:
+            root = Path(temporary)
+            work = root / "work"
+            script = root / "worker.py"
+            script.write_text(
+                "import json, os, sys\n"
+                "req = json.loads(sys.stdin.read())\n"
+                "json.dump({'ok': True, 'argv': sys.argv[1:], 'env': list(os.environ), 'req': req}, sys.stdout)\n",
+                encoding="utf-8")
+            with patch.object(prepare_render, "WORKER_PATH", script):
+                before = time.monotonic()
+                code, data = prepare_render._run_child(
+                    {"protocolVersion": 2, "evenOutVoiceLoudness": True},
+                    {"PATH": "/usr/bin:/bin", "TMPDIR": str(root)}, 12.0, work)
+                after = time.monotonic()
+            self.assertEqual(code, 0)
+            answer = json.loads(data.decode("utf-8"))
+            argv = answer["argv"]
+            self.assertEqual(argv[0], "--cloud-render-deadline")
+            self.assertEqual(argv[2], "--cloud-render-budget")
+            self.assertAlmostEqual(float(argv[3]), 12.0, places=6)
+            self.assertGreaterEqual(float(argv[1]), before + 12.0 - 0.01)
+            self.assertLessEqual(float(argv[1]), after + 12.0 + 0.01)
+            for key in answer["env"]:
+                self.assertNotIn("DEADLINE", key.upper())
+                self.assertNotIn("BUDGET", key.upper())
+            self.assertEqual(answer["req"], {"protocolVersion": 2, "evenOutVoiceLoudness": True})
+            self.assertEqual(list(work.iterdir()), [])
+
+    def test_large_stdin_with_stalled_child_times_out_and_leaves_no_temp_files(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="wilted-child-stdin-") as temporary:
+            root = Path(temporary)
+            work = root / "work"
+            pid_file = root / "grandchild.pid"
+            script = root / "worker.py"
+            # Never reads stdin: a pipe write >64 KiB would block before polling starts.
+            script.write_text(
+                "import subprocess, sys, time\n"
+                "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+                "time.sleep(60)\n", encoding="utf-8")
+            big_request = {"protocolVersion": 2, "episodeNotes": "x" * 300_000}
+            with patch.object(prepare_render, "WORKER_PATH", script):
+                started = time.monotonic()
+                with self.assertRaisesRegex(prepare_render.RenderRejected, "render_timeout"):
+                    prepare_render._run_child(big_request, {"PATH": "/usr/bin:/bin"}, 0.8, work)
+                self.assertLess(time.monotonic() - started, 8.0)
+            if pid_file.is_file():
+                grandchild = int(pid_file.read_text(encoding="utf-8"))
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline and base._is_running(grandchild):
+                    time.sleep(0.05)
+                self.assertFalse(base._is_running(grandchild))
+            self.assertEqual(list(work.iterdir()), [])
+
+    def test_non_positive_child_timeout_raises_without_spawning(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="wilted-child-zero-") as temporary:
+            work = Path(temporary) / "work"
+            with patch.object(prepare_render.subprocess, "Popen") as popen:
+                for value in (0.0, -1.0):
+                    with self.assertRaisesRegex(prepare_render.RenderRejected, "render_timeout"):
+                        prepare_render._run_child({}, {"PATH": "/usr/bin:/bin"}, value, work)
+            popen.assert_not_called()
 class FakeUploadTransport:
     def __init__(self, existing: bytes | None = None) -> None:
         self.objects: dict[str, bytes] = {}

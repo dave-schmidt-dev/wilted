@@ -1,6 +1,7 @@
 """Worker module split from wilted_pipeline.py."""
 from __future__ import annotations
 import contextlib
+import contextvars
 import difflib
 import errno
 import fcntl
@@ -23,6 +24,126 @@ from . import reporting as _worker_reporting
 from .constants import ALIGNED_TIMING_TAIL_ALLOWANCE_S, FFPROBE_TIMEOUT_S, NOMINATED_SECONDS_FLOOR, NOMINATED_SHARE_FLOOR, RENDER_DURATION_TOLERANCE_S, RENDER_PROGRESS_INTERVAL_S, RENDER_TIMEOUT_S, SILENCE_MIN_KEEP_S, SPLIT_WORD_CONTIGUITY_TOLERANCE_S
 from .render_graph import keep_segment_graph
 from .reporting import WorkerError
+
+
+@dataclass(frozen=True)
+class CloudRenderBounds:
+    """Private monotonic time bounds passed by the cloud prepare server."""
+
+    hard_deadline: float
+    hard_duration_s: float
+
+    @property
+    def cleanup_reserve_s(self) -> float:
+        return min(20.0, self.hard_duration_s / 3.0)
+
+    @property
+    def optional_deadline(self) -> float:
+        return self.hard_deadline - self.cleanup_reserve_s
+
+    @property
+    def silence_detect_limit_s(self) -> float:
+        return self.hard_duration_s / 5.0
+
+    @property
+    def trim_render_limit_s(self) -> float:
+        return self.hard_duration_s / 2.0
+
+
+@dataclass(frozen=True)
+class _StageLimit:
+    deadline: float
+    timeout_code: str | None = None
+
+
+_CLOUD_BOUNDS: contextvars.ContextVar[CloudRenderBounds | None] = contextvars.ContextVar(
+    "wilted_cloud_render_bounds", default=None
+)
+_STAGE_DEADLINE: contextvars.ContextVar[_StageLimit | None] = contextvars.ContextVar(
+    "wilted_stage_deadline", default=None
+)
+
+
+@contextlib.contextmanager
+def cloud_render_bounds(bounds: CloudRenderBounds | None):
+    """Scope private cloud render bounds to one worker invocation."""
+    bounds_token = _CLOUD_BOUNDS.set(bounds)
+    stage_token = _STAGE_DEADLINE.set(None)
+    try:
+        yield bounds
+    finally:
+        _STAGE_DEADLINE.reset(stage_token)
+        _CLOUD_BOUNDS.reset(bounds_token)
+
+
+def active_cloud_bounds() -> CloudRenderBounds | None:
+    """Return the active cloud render bounds, or ``None`` for local runs."""
+    return _CLOUD_BOUNDS.get()
+
+
+def active_deadline() -> tuple[float | None, str | None]:
+    """Return the tightest active ``(monotonic_deadline, timeout_code)``."""
+    stage = _STAGE_DEADLINE.get()
+    bounds = _CLOUD_BOUNDS.get()
+    if bounds is not None and (stage is None or bounds.hard_deadline < stage.deadline):
+        return bounds.hard_deadline, "cut-render-timeout"
+    if stage is None:
+        return None, None
+    return stage.deadline, stage.timeout_code
+
+
+@contextlib.contextmanager
+def stage_deadline(deadline: float | None, *, timeout_code: str | None = None):
+    """Tighten the active deadline for one stage and restore it on exit."""
+    if deadline is None:
+        yield
+        return
+    current_deadline, current_code = active_deadline()
+    if current_deadline is not None and current_deadline < deadline:
+        chosen_deadline = current_deadline
+        chosen_code = current_code
+    else:
+        chosen_deadline = deadline
+        chosen_code = timeout_code if timeout_code is not None else current_code
+    token = _STAGE_DEADLINE.set(_StageLimit(chosen_deadline, chosen_code))
+    try:
+        yield
+    finally:
+        _STAGE_DEADLINE.reset(token)
+
+
+def check_stage_deadline(default_code: str = "cut-render-timeout") -> None:
+    """Fail immediately when the active cloud or stage deadline has already passed."""
+    deadline, stage_code = active_deadline()
+    if deadline is not None and time.monotonic() >= deadline:
+        code = stage_code or default_code
+        raise WorkerError(code, f"cloud render deadline exceeded ({code})")
+
+
+def cleanup_graces(term_s: float = 2.0, kill_s: float = 2.0) -> tuple[float, float]:
+    """Return TERM and KILL wait bounds, staying inside any cloud hard deadline."""
+    bounds = _CLOUD_BOUNDS.get()
+    if bounds is None:
+        return term_s, kill_s
+    remaining = bounds.hard_deadline - time.monotonic()
+    if remaining <= 0.1:
+        return 0.0, min(kill_s, 0.1)
+    return min(term_s, remaining * 0.4), min(kill_s, remaining * 0.4)
+
+
+def _resolve_timeout(normal_timeout_s: float, default_code: str, *, now: float) -> tuple[float, float, str]:
+    """Return ``(effective_s, deadline, timeout_code)`` using a single ``now`` reading."""
+    normal = float(normal_timeout_s)
+    deadline, stage_code = active_deadline()
+    if deadline is None:
+        return normal, now + normal, default_code
+    remaining = deadline - now
+    if remaining <= 0.0:
+        code = stage_code or default_code
+        raise WorkerError(code, f"cloud render deadline exceeded ({code})")
+    if remaining <= normal:
+        return remaining, deadline, stage_code or default_code
+    return normal, now + normal, default_code
 
 @dataclass(frozen=True)
 class KeepInterval:
@@ -178,15 +299,23 @@ def _render_codec_arguments(output_path: Path) -> list[str]:
 
 def _terminate_render(process) -> None:
     """Never leave an ffmpeg child running after its wait has ended."""
-    if process.poll() is not None:
-        return
-    for stop in (process.terminate, process.kill):
-        try:
-            stop()
-            process.wait(timeout=2)
+    try:
+        if process.poll() is not None:
             return
-        except (subprocess.TimeoutExpired, OSError):
-            continue
+        term_grace, kill_grace = cleanup_graces(2.0, 2.0)
+        for stop, grace in (("terminate", term_grace), ("kill", kill_grace)):
+            if stop == "terminate" and grace <= 0.0:
+                continue
+            try:
+                getattr(process, stop)()
+                process.wait(timeout=grace)
+                return
+            except (subprocess.TimeoutExpired, OSError):
+                continue
+    finally:
+        if getattr(process, "stderr", None) is not None:
+            with contextlib.suppress(OSError):
+                process.stderr.close()
 
 def _run_render_with_progress(command: list[str], *, timeout_s: float,
                               stage: str = "ads.cut.render.progress") -> str:
@@ -198,14 +327,20 @@ def _run_render_with_progress(command: list[str], *, timeout_s: float,
     under `stage`, and cut off once it exceeds its limit. Returns ffmpeg's
     stderr, which is where an analysis pass such as `silencedetect` reports.
     """
-    process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     started = time.monotonic()
+    effective_s, deadline, timeout_code = _resolve_timeout(
+        timeout_s, "cut-render-timeout", now=started
+    )
+    process = None
     stderr = ""
     try:
+        process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         while True:
-            remaining = timeout_s - (time.monotonic() - started)
+            remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise WorkerError("cut-render-timeout", f"ffmpeg exceeded its {timeout_s:.0f}s limit")
+                if timeout_code == "cut-render-timeout":
+                    raise WorkerError(timeout_code, f"ffmpeg exceeded its {effective_s:.0f}s limit")
+                raise WorkerError(timeout_code, f"cloud render deadline exceeded ({timeout_code})")
             try:
                 _, stderr = process.communicate(timeout=min(RENDER_PROGRESS_INTERVAL_S, remaining))
             except subprocess.TimeoutExpired:
@@ -213,7 +348,8 @@ def _run_render_with_progress(command: list[str], *, timeout_s: float,
                 continue
             break
     except BaseException:
-        _terminate_render(process)
+        if process is not None:
+            _terminate_render(process)
         raise
     if process.returncode != 0:
         raise WorkerError("cut-render-failed", f"ffmpeg exited {process.returncode}: {(stderr or '').strip()[-2048:]}")
@@ -241,6 +377,7 @@ def render_keep_segments(audio_path: Path, output_path: Path, keeps: list[KeepIn
         declared = sum(keep.duration_s for keep in keeps)
         if not (measured > 0 and measured < float("inf") and abs(measured - declared) <= RENDER_DURATION_TOLERANCE_S):
             raise WorkerError("cut-duration-mismatch", f"rendered {measured:.3f}s but keep map declares {declared:.3f}s")
+        check_stage_deadline("cut-render-timeout")
         os.replace(temporary, output_path)
     except WorkerError:
         raise
@@ -414,14 +551,17 @@ def cues_to_text(cues: list[dict]) -> str:
     return " ".join(cue["text"] for cue in cues).strip()
 
 def probe_duration(audio_path: Path) -> float:
-    import subprocess
-
+    timeout_s, _deadline, timeout_code = _resolve_timeout(
+        FFPROBE_TIMEOUT_S, "probe-timeout", now=time.monotonic()
+    )
     try:
         result = subprocess.run(
             ["ffprobe", "-v", "error", "-show_entries", "format=duration",
              "-of", "default=noprint_wrappers=1:nokey=1", str(audio_path)],
-            capture_output=True, text=True, check=True, timeout=FFPROBE_TIMEOUT_S,
+            capture_output=True, text=True, check=True, timeout=timeout_s,
         )
     except subprocess.TimeoutExpired as error:
-        raise WorkerError("probe-timeout", f"ffprobe did not answer within {FFPROBE_TIMEOUT_S}s") from error
+        if timeout_code == "probe-timeout":
+            raise WorkerError(timeout_code, f"ffprobe did not answer within {timeout_s:g}s") from error
+        raise WorkerError(timeout_code, f"cloud render deadline exceeded ({timeout_code})") from error
     return float(result.stdout.strip())

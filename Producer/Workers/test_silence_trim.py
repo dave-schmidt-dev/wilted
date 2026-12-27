@@ -11,6 +11,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import wave
 from contextlib import redirect_stderr
@@ -21,7 +22,7 @@ from wilted_worker import cue_timing as _worker_cue_timing
 from wilted_worker import labeller_cues as _worker_labeller_cues
 from wilted_worker import labelled_outcome as _worker_labelled_outcome
 from wilted_worker import silence_trim
-from wilted_worker.constants import SILENCE_DETECT_TIMEOUT_S, SILENCE_MAX_KEEP_INTERVALS
+from wilted_worker.constants import RENDER_TIMEOUT_S, SILENCE_DETECT_TIMEOUT_S, SILENCE_MAX_KEEP_INTERVALS
 from wilted_worker.cue_timing import build_keep_map, serialize_keep_map
 from wilted_worker.reporting import WorkerError
 from worker_test_fake_ads import FakeAd
@@ -402,6 +403,180 @@ class RealFfmpegSilenceTests(SilenceTrimTestCase):
             self.assertGreater(start, 0.5)
             self.assertLess(end, duration - 0.5)
             self.assertAlmostEqual(end - start, 0.5, delta=0.06)
+
+
+class CloudSilenceBoundsTests(SilenceTrimTestCase):
+    def test_probe_attributes_the_timeout_to_the_limit_that_expired(self):
+        for remaining, expected in ((0.0, "cut-render-timeout"), (2.0, "cut-render-timeout"),
+                                    (120.0, "probe-timeout")):
+            bounds = _worker_cue_timing.CloudRenderBounds(hard_deadline=100.0 + remaining, hard_duration_s=120.0)
+            with self.subTest(remaining=remaining), _worker_cue_timing.cloud_render_bounds(bounds), \
+                    mock.patch.object(time, "monotonic", return_value=100.0), \
+                    mock.patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("ffprobe", 1)) as probe:
+                with self.assertRaises(WorkerError) as raised:
+                    _worker_cue_timing.probe_duration(Path("prepared.mp3"))
+                self.assertEqual(raised.exception.code, expected)
+                self.assertEqual(probe.call_count, int(remaining > 0))
+
+    def test_cloud_bounds_cap_silence_detection_at_one_fifth_and_normal_limit(self):
+        for hard_s, expected in ((12.0, 2.4), (600.0, 120.0), (8040.0, SILENCE_DETECT_TIMEOUT_S)):
+            with self.subTest(hard_s=hard_s):
+                bounds = _worker_cue_timing.CloudRenderBounds(hard_deadline=100.0 + hard_s, hard_duration_s=hard_s)
+                seen = []
+
+                def fake_run(_cmd, *, timeout_s, stage):
+                    eff, _dl, _code = _worker_cue_timing._resolve_timeout(timeout_s, "cut-render-timeout", now=100.0)
+                    seen.append((timeout_s, eff, stage))
+                    return ""
+
+                with _worker_cue_timing.cloud_render_bounds(bounds), \
+                        mock.patch.object(_worker_cue_timing.time, "monotonic", return_value=100.0), \
+                        mock.patch.object(_worker_cue_timing, "_run_render_with_progress", side_effect=fake_run), \
+                        redirect_stderr(io.StringIO()):
+                    silence_trim.detect_silences(Path("source.mp3"), 60.0)
+                self.assertEqual(seen, [(expected, expected, "audio.silence.detect.progress")])
+
+        # When less than H/5 remains before optional_deadline, optional_deadline wins; past it spawns nothing.
+        bounds = _worker_cue_timing.CloudRenderBounds(hard_deadline=112.0, hard_duration_s=12.0)
+        remaining_seen = []
+
+        def record_remaining(_cmd, *, timeout_s, stage):
+            eff, _dl, _code = _worker_cue_timing._resolve_timeout(timeout_s, "cut-render-timeout", now=107.0)
+            remaining_seen.append(eff)
+            return ""
+
+        with _worker_cue_timing.cloud_render_bounds(bounds), \
+                mock.patch.object(_worker_cue_timing.time, "monotonic", return_value=107.0), \
+                mock.patch.object(_worker_cue_timing, "_run_render_with_progress", side_effect=record_remaining), \
+                redirect_stderr(io.StringIO()):
+            silence_trim.detect_silences(Path("source.mp3"), 60.0)
+        self.assertEqual(remaining_seen, [1.0])
+        with _worker_cue_timing.cloud_render_bounds(bounds), \
+                mock.patch.object(_worker_cue_timing.time, "monotonic", return_value=108.0), \
+                mock.patch.object(_worker_cue_timing, "_run_render_with_progress") as runner, \
+                redirect_stderr(io.StringIO()):
+            with self.assertRaises(WorkerError) as raised:
+                silence_trim.detect_silences(Path("source.mp3"), 60.0)
+        self.assertEqual(raised.exception.code, "cut-render-timeout")
+        runner.assert_not_called()
+
+    def test_stalled_silence_detection_falls_back_reaps_child_and_preserves_cut(self):
+        keeps = build_keep_map([(0.0, 20.0), (40.0, 60.0)])
+        real_popen = subprocess.Popen
+        spawned = []
+
+        def stalled_detect(_cmd, *args, **kwargs):
+            proc = real_popen([sys.executable, "-c", "import time; time.sleep(30)"], *args, **kwargs)
+            spawned.append(proc)
+            return proc
+
+        started = time.monotonic()
+        bounds = _worker_cue_timing.CloudRenderBounds(hard_deadline=started + 1.5, hard_duration_s=1.5)
+        stream = io.StringIO()
+        with _worker_cue_timing.cloud_render_bounds(bounds), \
+                mock.patch.object(_worker_cue_timing.subprocess, "Popen", side_effect=stalled_detect), \
+                redirect_stderr(stream):
+            result = silence_trim.trimmed_keeps(Path("source.mp3"), keeps)
+        self.assertIs(result, keeps)
+        self.assertLess(time.monotonic() - started, 2.5)
+        self.assertEqual(len(spawned), 1)
+        self.assertIsNotNone(spawned[0].returncode)
+        self.assertTrue(spawned[0].stderr.closed)
+        self.assertIn("detection failed: cut-render-timeout", stream.getvalue())
+
+    def test_trim_only_render_caps_at_half_and_falls_back_without_overwriting(self):
+        audio = self.directory / "source.mp3"
+        output = self.directory / "prepared.mp3"
+        audio.write_bytes(b"original audio")
+        output.write_bytes(b"untouched prior")
+
+        # Verify H/2 and RENDER_TIMEOUT_S cap.
+        for hard_s, expected_cap in ((12.0, 6.0), (20000.0, RENDER_TIMEOUT_S)):
+            bounds = _worker_cue_timing.CloudRenderBounds(hard_deadline=100.0 + hard_s, hard_duration_s=hard_s)
+            seen = []
+
+            def capture_render(cmd, *, timeout_s, stage="ads.cut.render.progress"):
+                if stage == "audio.silence.detect.progress":
+                    return silence_report(BURST_SILENCES)
+                eff, _dl, _code = _worker_cue_timing._resolve_timeout(timeout_s, "cut-render-timeout", now=100.0)
+                seen.append(eff)
+                Path(cmd[-1]).write_bytes(b"trimmed")
+                return ""
+
+            with _worker_cue_timing.cloud_render_bounds(bounds), \
+                    mock.patch.object(_worker_cue_timing.time, "monotonic", return_value=100.0), \
+                    mock.patch.object(_worker_cue_timing, "_run_render_with_progress", side_effect=capture_render), \
+                    mock.patch.object(_worker_cue_timing, "probe_duration", return_value=5.5), \
+                    redirect_stderr(io.StringIO()):
+                path, keeps = silence_trim.trim_unedited(audio, output, 16.5)
+            self.assertEqual(path, output)
+            self.assertTrue(keeps)
+            self.assertEqual(seen, [expected_cap])
+
+        # Timeout at render, post-render probe, or right before replace leaves output untouched and cleans temp.
+        for fail_at in ("render", "probe", "before_replace"):
+            with self.subTest(fail_at=fail_at):
+                output.write_bytes(b"untouched prior")
+                now = [100.0]
+                bounds = _worker_cue_timing.CloudRenderBounds(hard_deadline=112.0, hard_duration_s=12.0)
+
+                def render_step(cmd, *, timeout_s, stage="ads.cut.render.progress"):
+                    if stage == "audio.silence.detect.progress":
+                        return silence_report(BURST_SILENCES)
+                    if fail_at == "render":
+                        now[0] = 106.0
+                        _worker_cue_timing.check_stage_deadline("cut-render-timeout")
+                    Path(cmd[-1]).write_bytes(b"temp trim")
+                    return ""
+
+                def probe_step(cmd, *, capture_output, text, check, timeout):
+                    if fail_at == "probe":
+                        now[0] = 106.0
+                        raise subprocess.TimeoutExpired(cmd, timeout)
+                    if fail_at == "before_replace":
+                        now[0] = 106.0
+                    return mock.Mock(stdout="5.5\n")
+
+                stream = io.StringIO()
+                with _worker_cue_timing.cloud_render_bounds(bounds), \
+                        mock.patch.object(_worker_cue_timing.time, "monotonic", side_effect=lambda: now[0]), \
+                        mock.patch.object(_worker_cue_timing, "_run_render_with_progress", side_effect=render_step), \
+                        mock.patch.object(_worker_cue_timing.subprocess, "run", side_effect=probe_step), \
+                        redirect_stderr(stream):
+                    path, keeps = silence_trim.trim_unedited(audio, output, 16.5)
+                self.assertEqual((path, keeps), (audio, []))
+                self.assertEqual(output.read_bytes(), b"untouched prior")
+                self.assertEqual(sorted(p.name for p in self.directory.iterdir()), ["prepared.mp3", "source.mp3"])
+                self.assertIn("render failed:", stream.getvalue())
+
+    def test_required_ad_cut_uses_hard_deadline_and_fails_on_stall(self):
+        audio = self.directory / "source.mp3"
+        output = self.directory / "prepared.mp3"
+        audio.write_bytes(b"original audio")
+        keeps = build_keep_map([(0.0, 10.0)])
+        real_popen = subprocess.Popen
+        spawned = []
+
+        def stalled_cut(_cmd, *args, **kwargs):
+            proc = real_popen([sys.executable, "-c", "import time; time.sleep(30)"], *args, **kwargs)
+            spawned.append(proc)
+            return proc
+
+        started = time.monotonic()
+        bounds = _worker_cue_timing.CloudRenderBounds(hard_deadline=started + 0.5, hard_duration_s=0.5)
+        with _worker_cue_timing.cloud_render_bounds(bounds), \
+                mock.patch.object(_worker_cue_timing.subprocess, "Popen", side_effect=stalled_cut), \
+                redirect_stderr(io.StringIO()):
+            with self.assertRaises(WorkerError) as raised:
+                _worker_cue_timing.render_keep_segments(audio, output, keeps)
+        self.assertEqual(raised.exception.code, "cut-render-timeout")
+        # Required cut runs to hard_deadline (~0.5s), not optional_deadline (~0.33s) or H/2 (~0.25s).
+        self.assertGreaterEqual(time.monotonic() - started, 0.45)
+        self.assertFalse(output.exists())
+        self.assertEqual(len(spawned), 1)
+        self.assertIsNotNone(spawned[0].returncode)
+        self.assertTrue(spawned[0].stderr.closed)
+        self.assertEqual(sorted(p.name for p in self.directory.iterdir()), ["source.mp3"])
 
 
 if __name__ == "__main__":
