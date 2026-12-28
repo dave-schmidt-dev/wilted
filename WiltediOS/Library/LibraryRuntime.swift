@@ -119,6 +119,7 @@ final class LibraryRuntime {
     /// or the shared round it joined.
     func performBackgroundRefresh(run: LibraryBackgroundRefreshRun) async -> Bool {
         await prepare()
+        model.startPhoneWakeSubscriptionIfNeeded()
         return await model.backgroundStateRefresh(owner: run)
     }
 
@@ -185,6 +186,9 @@ final class LibraryRuntime {
     private func attachPushHandler() {
         guard !pushHandlerAttached else { return }
         pushHandlerAttached = true
+        pushHandler.attachCounter { [weak self] newData in
+            self?.model.noteSilentPush(newData: newData)
+        }
         pushHandler.attach { [weak self] in
             guard let self else { return false }
             await self.prepare()

@@ -85,6 +85,8 @@ final class WiltedMacLibrarySyncController {
     private var lastLoggedPhoneWakeFailure: String?
     /// Wake failures written to the log (observed by tests).
     private(set) var phoneWakeFailureLogCount = 0
+    private var phoneWakeSubscriptionTask: Task<Void, Never>?
+    private var phoneWakeSubscriptionEnsured = false
     private var stopped = false
     private var observedInputs: WiltedMacLibraryPublicationInputs?
     private(set) var observedChangeCount = 0
@@ -187,6 +189,7 @@ final class WiltedMacLibrarySyncController {
         await handoff?.tickRound()
         await runRoundSends()
         startPhoneWakeIfDue()
+        startPhoneWakeSubscriptionIfNeeded()
     }
 
     /// Starts the round's phone wake check on its own task, so a slow or hanging wake never delays
@@ -205,6 +208,28 @@ final class WiltedMacLibrarySyncController {
             }
             self?.finishPhoneWake(failure)
         }
+    }
+
+    /// Starts the round's wake-subscription check on its own task, beside the wake send, until it
+    /// succeeds once this launch. A check still in flight keeps the next round from starting another,
+    /// and a slow or hanging check never delays the next round's position checkpoint.
+    private func startPhoneWakeSubscriptionIfNeeded() {
+        guard !stopped, !phoneWakeSubscriptionEnsured, phoneWakeSubscriptionTask == nil else { return }
+        let publisher = publisher
+        phoneWakeSubscriptionTask = Task { [weak self] in
+            let ensured: Bool
+            do { ensured = try await publisher.ensurePhoneWakeSubscription() }
+            catch { ensured = false }
+            self?.finishPhoneWakeSubscription(ensured)
+        }
+    }
+
+    /// Clears the subscription task and stops starting one after it has succeeded once. A closed
+    /// gate or account hold reports itself through its own status and is retried next round; the
+    /// transport logs a request failure once and blocks nothing.
+    private func finishPhoneWakeSubscription(_ ensured: Bool) {
+        phoneWakeSubscriptionTask = nil
+        if ensured { phoneWakeSubscriptionEnsured = true }
     }
 
     /// Clears the wake task and logs a genuine failure once per distinct error; a closed gate or
@@ -279,6 +304,9 @@ final class WiltedMacLibrarySyncController {
     /// Waits for an in-flight phone wake send (tests).
     func waitForPhoneWake() async { await phoneWakeTask?.value }
 
+    /// Waits for an in-flight wake-subscription check (tests).
+    func waitForPhoneWakeSubscription() async { await phoneWakeSubscriptionTask?.value }
+
     func stop() {
         stopped = true
         failRoundSends()
@@ -286,6 +314,7 @@ final class WiltedMacLibrarySyncController {
         inbound?.stop()
         handoff?.stop()
         phoneWakeTask?.cancel()
+        phoneWakeSubscriptionTask?.cancel()
         loop?.cancel()
         publicationHydration?.cancel()
         offerReconcile?.cancel()

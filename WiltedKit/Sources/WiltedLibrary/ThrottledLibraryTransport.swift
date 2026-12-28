@@ -167,8 +167,22 @@ public struct ThrottledLibraryTransport: LibraryTransport {
         try await gate.run(priority: .poll) { try await inner.fetchDeviceLink() }
     }
 
+    /// Skipped while the gate is closed. The wake check often sends nothing, so it must never be the
+    /// probe that reopens a closed gate or take the probe slot from a real request.
     public func sendPhoneWakeIfDue(now: Date) async throws {
+        guard await gate.state == nil else { return }
         try await gate.run(priority: .background) { try await inner.sendPhoneWakeIfDue(now: now) }
+    }
+
+    @discardableResult
+    public func ensurePhoneWakeSubscription() async -> Bool {
+        // Skipped while the gate is closed, for the same reason as the wake check.
+        guard await gate.state == nil else { return false }
+        do {
+            return try await gate.run(priority: .background) { await inner.ensurePhoneWakeSubscription() }
+        } catch {
+            return false
+        }
     }
 
     public func commitFetchedState(_ token: LibraryChangeToken?) async throws {

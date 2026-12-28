@@ -134,8 +134,9 @@ enum WiltedMacLibraryTransports {
         let isTestHost = hostsTests || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
         guard !isTestHost else { return WiltedMacUnavailableLibraryTransport(reason: "iCloud sync is off in tests.") }
         do {
+            let container = CKContainer(identifier: containerIdentifier)
             let outbox = CloudKitLibraryOutbox()
-            let factory = driverFactory(outbox: outbox)
+            let factory = driverFactory(container: container, outbox: outbox)
 #if WILTED_NOTEBOOK_DEVELOPMENT
             let notebookMode: NotebookCloudWriteMode = .development
 #else
@@ -145,7 +146,8 @@ enum WiltedMacLibraryTransports {
             // so the first lookup can never adopt an account the library does not belong to.
             return try CloudKitLibraryTransport(
                 deviceID: deviceID, isLibraryWriter: true, driver: try factory(nil), driverFactory: factory, outbox: outbox,
-                awaitingOwnerSeed: true, notebookCloudWriteMode: notebookMode
+                awaitingOwnerSeed: true, notebookCloudWriteMode: notebookMode,
+                subscriptionStore: LiveCloudKitSubscriptionStore(database: container.privateCloudDatabase)
             )
         } catch {
             return WiltedMacUnavailableLibraryTransport(reason: "iCloud library sync could not start.")
@@ -157,8 +159,7 @@ enum WiltedMacLibraryTransports {
     }
 
 #if WILTED_CLOUDKIT_LIVE
-    private static func driverFactory(outbox: CloudKitLibraryOutbox) -> CloudKitEngineDriverFactory {
-        let container = CKContainer(identifier: containerIdentifier)
+    private static func driverFactory(container: CKContainer, outbox: CloudKitLibraryOutbox) -> CloudKitEngineDriverFactory {
         let database = container.privateCloudDatabase
         let zoneID = LibraryRecordMapper().zoneID
         return { stateData in

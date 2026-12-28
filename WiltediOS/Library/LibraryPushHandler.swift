@@ -8,8 +8,14 @@ import UIKit
 protocol LibraryPushHandling: AnyObject {
     /// Installs the fetch to run on a silent push; replays one that arrived early.
     func attach(_ onSilentPush: @escaping @MainActor () async -> Bool)
+    /// Installs the recorder called with whether each silent push's round returned new data.
+    func attachCounter(_ onPushResult: @escaping @MainActor (Bool) -> Void)
     /// Runs the fetch a silent push asks for and reports whether anything changed.
     func receiveSilentPush() async -> UIBackgroundFetchResult
+}
+
+extension LibraryPushHandling {
+    func attachCounter(_ onPushResult: @escaping @MainActor (Bool) -> Void) {}
 }
 
 /// Routes silent CloudKit pushes to the library model.
@@ -23,6 +29,7 @@ final class LibraryPushHandler: LibraryPushHandling {
     static let shared = LibraryPushHandler()
 
     private var onSilentPush: (@MainActor () async -> Bool)?
+    private var onPushResult: (@MainActor (Bool) -> Void)?
     private var pushWaiting = false
 
     /// Installs the fetch to run on a silent push; replays one that arrived early.
@@ -30,7 +37,16 @@ final class LibraryPushHandler: LibraryPushHandling {
         self.onSilentPush = onSilentPush
         guard pushWaiting else { return }
         pushWaiting = false
-        Task { _ = await onSilentPush() }
+        let recorder = onPushResult
+        Task {
+            let changed = await onSilentPush()
+            recorder?(changed)
+        }
+    }
+
+    /// Installs the recorder called with whether each silent push's round returned new data.
+    func attachCounter(_ onPushResult: @escaping @MainActor (Bool) -> Void) {
+        self.onPushResult = onPushResult
     }
 
     /// Runs the fetch a silent push asks for and reports whether anything changed.
@@ -39,7 +55,9 @@ final class LibraryPushHandler: LibraryPushHandling {
             pushWaiting = true
             return .noData
         }
-        return await onSilentPush() ? .newData : .noData
+        let changed = await onSilentPush()
+        onPushResult?(changed)
+        return changed ? .newData : .noData
     }
 }
 

@@ -239,6 +239,8 @@ public final class CloudKitOperationCounters: @unchecked Sendable {
     private var totalEngineRebuilds: [CloudKitEngineRebuildReason: Int] = [:]
     private var recentRecordReads: [CloudKitRecordReadSample] = []
     private var recentProgressReads: [CloudKitProgressReadSample] = []
+    /// Silent-push callbacks received since launch, for the push archive line.
+    private var silentPushCount = 0
     private var totals = CloudKitOperationTotals()
     private let clock: @Sendable () -> Date
     private let logInterval: TimeInterval
@@ -355,6 +357,25 @@ public final class CloudKitOperationCounters: @unchecked Sendable {
         let summary = self.summary(now: now)
         log.notice("\(summary.description, privacy: .public)")
         archive?.append(summary.description, at: summary.timestamp)
+    }
+
+    /// Appends one already-safe diagnostic line to the configured operation archive, if any.
+    @discardableResult
+    public func appendArchive(_ line: String, at date: Date? = nil) -> Bool {
+        guard let archive else { return false }
+        return archive.append(line, at: date ?? clock())
+    }
+
+    /// Counts one silent-push callback since launch and, when an archive is configured, appends one
+    /// line with that count and whether the round it prompted returned new data. Contains no
+    /// record names, account values or subscription identifiers.
+    public func recordSilentPush(newData: Bool, at date: Date? = nil) {
+        let now = date ?? clock()
+        let count = lock.withLock { () -> Int in
+            silentPushCount += 1
+            return silentPushCount
+        }
+        archive?.append("silent-push count=\(count) newData=\(newData)", at: now)
     }
 
     public func reset() {

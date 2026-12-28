@@ -26,6 +26,9 @@ public enum SyncCadence {
     public static let phoneWakesPerHour: Int = 3
     /// How long one phone wake record read or save may run before it is abandoned.
     public static let phoneWakeRequestTimeout: TimeInterval = 10
+    /// How long one wake-subscription pass (an owner lookup and up to five subscription requests) may
+    /// run before it is abandoned and tried again on a later round. It never holds a round.
+    public static let phoneWakeSubscriptionTimeout: TimeInterval = 30
     /// The Mac reads intents and every device's playback records this often, playing or not.
     public static let pollInterval: TimeInterval = tickInterval
     /// Pinned requests per idle hour for the Mac (one request per 30 s tick).

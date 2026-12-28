@@ -139,6 +139,10 @@ struct WiltedMacAccountGatedLibraryTransport: LibraryTransport {
     func sendPhoneWakeIfDue(now: Date) async throws {
         try await run { try await inner.sendPhoneWakeIfDue(now: now) }
     }
+    @discardableResult
+    func ensurePhoneWakeSubscription() async -> Bool {
+        (try? await run { await inner.ensurePhoneWakeSubscription() }) ?? false
+    }
     func fetchBulletins() async throws -> LibraryBulletins? { try await run { try await inner.fetchBulletins() } }
     func publishHeadlineProjection(_ projection: LibraryHeadlineProjection) async throws {
         try await run { try await inner.publishHeadlineProjection(projection) }

@@ -186,6 +186,29 @@ final class TransportGateTests: XCTestCase {
     }
     private let limited = FakeCloudKitError.cloudKit(code: 7, message: "throttled. Retry after 1.5 seconds.")
 
+    /// The wake check and the subscription check often send nothing, so after the wait they must
+    /// neither reopen a closed gate nor take the probe slot from the next real request.
+    func testWakeAndSubscriptionChecksNeverReopenAClosedGate() async throws {
+        let clock = TestClock()
+        let gate = gate(clock)
+        _ = await attempt(gate, calls: Counter(), failing: limited)
+        let server = InMemoryLibraryServer(writerDeviceID: "mac")
+        let wrapped = ThrottledLibraryTransport(
+            wrapping: InMemoryLibraryTransport(deviceID: "mac", server: server), gate: gate)
+        clock.advance(SyncCadence.backoffBase + 0.1)
+
+        try await wrapped.sendPhoneWakeIfDue(now: clock.now)
+        let ensured = await wrapped.ensurePhoneWakeSubscription()
+        XCTAssertFalse(ensured, "a closed gate leaves the subscription check for a later round")
+        let stillClosed = await gate.state
+        XCTAssertNotNil(stillClosed, "only a real request reopens the gate")
+
+        let probe = await attempt(gate, calls: Counter())
+        XCTAssertNil(probe, "the probe slot is still free for the next real request")
+        let reopened = await gate.state
+        XCTAssertNil(reopened)
+    }
+
     private func gate(_ clock: TestClock, log: ChangeLog = ChangeLog()) -> TransportGate {
         TransportGate(clock: { clock.now }, jitter: { _ in 0 }, onChange: { log.record($0) })
     }

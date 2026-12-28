@@ -213,6 +213,15 @@ actor WiltedMacLibraryPublisher {
         try await verify(context)
     }
 
+    /// Lets the transport keep the one wake-record subscription under the same account hold as
+    /// every other send. Returns true once the transport has ensured it for this launch.
+    func ensurePhoneWakeSubscription() async throws -> Bool {
+        let context = try await captureContext()
+        let ensured = await transport.ensurePhoneWakeSubscription()
+        try await verify(context)
+        return ensured
+    }
+
     /// The channel as last published, or nil; read under the same hold.
     func fetchBulletins() async throws -> LibraryBulletins? {
         let context = try await captureContext()

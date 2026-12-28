@@ -116,8 +116,9 @@ enum LibraryEnvironment {
         guard isLiveAllowed else {
             return (UnavailableLibraryTransport(reason: "iCloud sync is off in tests."), {}, nil)
         }
+        let container = CKContainer(identifier: containerIdentifier)
         let outbox = CloudKitLibraryOutbox()
-        let factory = makeDriverFactory(outbox: outbox)
+        let factory = makeDriverFactory(container: container, outbox: outbox)
         let state = try cursor.map { token -> Data in
             guard let data = Data(base64Encoded: token.rawValue) else { throw CloudKitSyncError.stateCorrupt }
             return data
@@ -130,7 +131,8 @@ enum LibraryEnvironment {
         let transport = try CloudKitLibraryTransport(
             deviceID: deviceID, isLibraryWriter: false, driver: try factory(state), driverFactory: factory,
             outbox: outbox, state: cursor, knownOwnerToken: owner, initialReviewHold: initialReviewHold,
-            counters: CloudKitOperationCounters(archive: .standard()), notebookCloudWriteMode: notebookMode
+            counters: CloudKitOperationCounters(archive: .standard()), notebookCloudWriteMode: notebookMode,
+            subscriptionStore: LiveCloudKitSubscriptionStore(database: container.privateCloudDatabase)
         )
         return (transport, { await transport.resetAfterAccountChange() }, transport.accountChanges)
 #else
@@ -142,8 +144,7 @@ enum LibraryEnvironment {
     /// Live engines on the private database, each bootstrapping `WiltedLibraryZone`. The package's own
     /// `makeLiveFactory` is compiled out because the package target does not carry the live flag, so
     /// the same construction is done here from public API.
-    private static func makeDriverFactory(outbox: CloudKitLibraryOutbox) -> CloudKitEngineDriverFactory {
-        let container = CKContainer(identifier: containerIdentifier)
+    private static func makeDriverFactory(container: CKContainer, outbox: CloudKitLibraryOutbox) -> CloudKitEngineDriverFactory {
         let database = container.privateCloudDatabase
         let zoneID = LibraryRecordMapper().zoneID
         return { stateData in

@@ -332,6 +332,11 @@ public protocol LibraryTransport: Sendable {
     /// Mac only: saves the phone wake record when a phone-visible change is pending and at least
     /// the minimum wake spacing has passed since the last wake. Transports without phone wake do nothing.
     func sendPhoneWakeIfDue(now: Date) async throws
+    /// Keeps the device's single database subscription limited to the wake record type. Returns true
+    /// once it is ensured for this launch. Transports without subscriptions do nothing and report
+    /// true, so a device stops asking after its first round.
+    @discardableResult
+    func ensurePhoneWakeSubscription() async -> Bool
     func commitFetchedState(_ token: LibraryChangeToken?) async throws
     func commitSentState(_ token: LibraryChangeToken?) async throws
 }
@@ -429,6 +434,8 @@ public extension LibraryTransport {
     }
     func fetchDeviceLink() async throws -> LibraryDeviceLink? { nil }
     func sendPhoneWakeIfDue(now: Date) async throws {}
+    @discardableResult
+    func ensurePhoneWakeSubscription() async -> Bool { true }
     func commitFetchedState(_ token: LibraryChangeToken?) async throws {}
     func commitSentState(_ token: LibraryChangeToken?) async throws {}
 }

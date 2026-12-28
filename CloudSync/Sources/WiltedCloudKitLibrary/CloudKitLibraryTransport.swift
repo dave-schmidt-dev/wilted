@@ -25,6 +25,8 @@ public actor CloudKitLibraryTransport: LibraryTransport {
     enum Operation { case fetch, send }
     private let driverFactory: CloudKitEngineDriverFactory
     private let outbox: CloudKitLibraryOutbox
+    /// Lists, saves and deletes database subscriptions; nil when no subscription store is configured.
+    let subscriptionStore: (any CloudKitSubscriptionStore)?
     let sendDiagnosticSuppression: CloudKitSendDiagnostics.Suppression
     let log = Logger(subsystem: "com.zerodelta.wilted", category: "CloudKitLibraryTransport")
     var driver: any CloudKitEngineDriver
@@ -88,6 +90,7 @@ public actor CloudKitLibraryTransport: LibraryTransport {
     var lastObservedOfferGeneration: UInt64?
     var cachedOffers: [LibraryMediaOffer] = []
     var phoneWake = PhoneWakeState()
+    var phoneWakeSubscription = PhoneWakeSubscriptionState()
     var clock: @Sendable () -> Date = { Date() }
     /// Ages the reusable account lookup; keeps counting during sleep and ignores wall-clock changes.
     var monotonicNow: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
@@ -108,6 +111,7 @@ public actor CloudKitLibraryTransport: LibraryTransport {
                 mediaWatchdogInterval: TimeInterval = 300,
                 counters: CloudKitOperationCounters? = nil,
                 notebookCloudWriteMode: NotebookCloudWriteMode = .localOnly,
+                subscriptionStore: (any CloudKitSubscriptionStore)? = nil,
                 accountNotifications: NotificationCenter = .default) throws {
         let opCounters = counters ?? CloudKitOperationCounters()
         let diagnosticSuppression = (driver as? CountingEngineDriver)?.sendDiagnosticSuppression ?? .init()
@@ -117,6 +121,7 @@ public actor CloudKitLibraryTransport: LibraryTransport {
         self.deviceID = deviceID
         self.isLibraryWriter = isLibraryWriter
         self.notebookCloudWriteMode = notebookCloudWriteMode
+        self.subscriptionStore = subscriptionStore
         self.driverFactory = { state in
             let inner = try driverFactory(state)
             // A pre-wrapped driver already counts sends and suppresses its own repeated throws.

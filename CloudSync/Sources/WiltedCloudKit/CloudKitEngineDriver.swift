@@ -257,6 +257,7 @@ public actor LiveCloudKitEngineDriver: CloudKitEngineDriver {
                 automaticallySync: Bool = false,
                 zoneBootstrap: (any CloudKitZoneBootstrap)? = nil,
                 fetchScope: Set<CKRecordZone.ID>? = nil,
+                subscriptionID: CKSubscription.ID? = PhoneWakeNames.subscriptionID,
                 recordProvider: @escaping @Sendable (CKRecord.ID) async -> CKRecord? = { _ in nil },
                 recordFetcher: (@Sendable ([CKRecord.ID]) async throws -> [CKRecord])? = nil,
                 currentAccountResolver: (@Sendable () async throws -> CloudKitAccountIdentity?)? = nil) {
@@ -270,6 +271,8 @@ public actor LiveCloudKitEngineDriver: CloudKitEngineDriver {
         self.delegate = delegate
         var configuration = CKSyncEngine.Configuration(database: database, stateSerialization: stateSerialization, delegate: delegate)
         configuration.automaticallySync = automaticallySync
+        // The engine uses this one wake subscription and never discovers or creates its own.
+        configuration.subscriptionID = subscriptionID
         self.engine = CKSyncEngine(configuration)
         let bootstrap = zoneBootstrap ?? LiveCloudKitZoneBootstrap(database: database)
         self.zoneBootstrap = bootstrap

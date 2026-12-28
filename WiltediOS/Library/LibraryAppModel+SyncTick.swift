@@ -36,6 +36,10 @@ final class LibraryTickState {
     /// The offers as of the last read, with when they were read.
     var offers: [ItemID: LibraryMediaOffer] = [:]
     var offersReadAt: Date?
+    /// True once the wake-record subscription check succeeded this launch.
+    var phoneWakeSubscriptionEnsured = false
+    /// The wake-record subscription check task, if one is running.
+    var phoneWakeSubscriptionTask: Task<Void, Never>?
 }
 
 /// The phone's side of the cadence rule (`SyncCadence`): one `SyncTick` that adjusts for active work,
@@ -47,6 +51,7 @@ extension LibraryAppModel {
     /// restarted from it. While iCloud is rate limiting it sends nothing; the throttle banner already
     /// shows the retry time. Pulls made while a round runs share it.
     func pullToRefresh() async {
+        startPhoneWakeSubscriptionIfNeeded()
         guard let tick = tickState.tick else { await refresh(); return }
         if case let .throttled(state) = await tick.refreshNow() {
             tickLog.info("Pull to refresh held until \(state.retryAt, privacy: .public)")
@@ -98,6 +103,7 @@ extension LibraryAppModel {
 
     /// One round of the tick. A pull is a full refresh; the timer and an event read what is due.
     func syncRound(_ trigger: SyncTick.Trigger) async {
+        startPhoneWakeSubscriptionIfNeeded()
         switch trigger {
         case .refresh:
             await refresh(.full)
@@ -106,6 +112,24 @@ extension LibraryAppModel {
         }
         await syncListenNextRequests()
         await handoffState.interruptions?.syncTick()
+    }
+
+    /// Starts the wake-record subscription check on its own task, without awaiting it, until it
+    /// has succeeded once this launch. A slow or hanging check never delays the round.
+    func startPhoneWakeSubscriptionIfNeeded() {
+        guard !tickState.phoneWakeSubscriptionEnsured, tickState.phoneWakeSubscriptionTask == nil else { return }
+        let transport = self.transport
+        tickState.phoneWakeSubscriptionTask = Task { [weak self] in
+            let ensured = await transport.ensurePhoneWakeSubscription()
+            guard let self else { return }
+            self.tickState.phoneWakeSubscriptionTask = nil
+            if ensured { self.tickState.phoneWakeSubscriptionEnsured = true }
+        }
+    }
+
+    /// Counts one silent-push callback in the transport's existing operation counters and archive.
+    func noteSilentPush(newData: Bool) {
+        operationCounters?.recordSilentPush(newData: newData)
     }
 
     /// The car screen connected (`CarPlaySceneDelegate`). While it stays connected, a paused car
@@ -139,6 +163,7 @@ extension LibraryAppModel {
 
     /// A silent push returns true only when the visible library changed.
     func handleSilentPush() async -> Bool {
+        startPhoneWakeSubscriptionIfNeeded()
         let queuedBefore = queued
         let offersBefore = readyOffers
         let newEpisodesBefore = newEpisodeRows
