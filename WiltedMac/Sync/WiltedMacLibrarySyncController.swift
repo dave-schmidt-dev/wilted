@@ -81,6 +81,10 @@ final class WiltedMacLibrarySyncController {
     private var passTail: Task<Bool, Never>?
     private var syncNowTask: Task<Void, Never>?
     private(set) var syncNowRuns = 0
+    private var phoneWakeTask: Task<Void, Never>?
+    private var lastLoggedPhoneWakeFailure: String?
+    /// Wake failures written to the log (observed by tests).
+    private(set) var phoneWakeFailureLogCount = 0
     private var stopped = false
     private var observedInputs: WiltedMacLibraryPublicationInputs?
     private(set) var observedChangeCount = 0
@@ -182,6 +186,41 @@ final class WiltedMacLibrarySyncController {
         _ = await runPass(includesStats: true)
         await handoff?.tickRound()
         await runRoundSends()
+        startPhoneWakeIfDue()
+    }
+
+    /// Starts the round's phone wake check on its own task, so a slow or hanging wake never delays
+    /// the next round's position checkpoint. A wake still in flight keeps the next round from
+    /// starting a second one.
+    private func startPhoneWakeIfDue() {
+        guard !stopped, phoneWakeTask == nil else { return }
+        let publisher = publisher
+        phoneWakeTask = Task { [weak self] in
+            let failure: (any Error)?
+            do {
+                try await publisher.sendPhoneWakeIfDue()
+                failure = nil
+            } catch {
+                failure = error
+            }
+            self?.finishPhoneWake(failure)
+        }
+    }
+
+    /// Clears the wake task and logs a genuine failure once per distinct error; a closed gate or
+    /// account hold reports itself through its own status, and a wake failure never fails the round.
+    private func finishPhoneWake(_ error: (any Error)?) {
+        phoneWakeTask = nil
+        guard let error else {
+            lastLoggedPhoneWakeFailure = nil
+            return
+        }
+        guard !Self.isPause(error), let safeFailure = Self.safePublishFailure(error) else { return }
+        let failure = String(describing: error)
+        guard failure != lastLoggedPhoneWakeFailure else { return }
+        lastLoggedPhoneWakeFailure = failure
+        phoneWakeFailureLogCount += 1
+        librarySyncLog.error("Phone wake failed \(safeFailure, privacy: .public)")
     }
 
     /// Runs `send` in the next sync round, after the publisher pass, so the round stays the only
@@ -237,12 +276,16 @@ final class WiltedMacLibrarySyncController {
         }
     }
 
+    /// Waits for an in-flight phone wake send (tests).
+    func waitForPhoneWake() async { await phoneWakeTask?.value }
+
     func stop() {
         stopped = true
         failRoundSends()
         account?.stop()
         inbound?.stop()
         handoff?.stop()
+        phoneWakeTask?.cancel()
         loop?.cancel()
         publicationHydration?.cancel()
         offerReconcile?.cancel()

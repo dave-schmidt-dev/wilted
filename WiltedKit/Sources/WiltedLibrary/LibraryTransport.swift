@@ -329,6 +329,9 @@ public protocol LibraryTransport: Sendable {
     func deleteDeviceLink(deviceID: String) async throws
     /// The Mac's link with this device, or nil until the Mac has linked it. Read by name.
     func fetchDeviceLink() async throws -> LibraryDeviceLink?
+    /// Mac only: saves the phone wake record when a phone-visible change is pending and at least
+    /// the minimum wake spacing has passed since the last wake. Transports without phone wake do nothing.
+    func sendPhoneWakeIfDue(now: Date) async throws
     func commitFetchedState(_ token: LibraryChangeToken?) async throws
     func commitSentState(_ token: LibraryChangeToken?) async throws
 }
@@ -425,6 +428,7 @@ public extension LibraryTransport {
         throw LibraryTransportError.transport("device link deletion is not supported by this transport")
     }
     func fetchDeviceLink() async throws -> LibraryDeviceLink? { nil }
+    func sendPhoneWakeIfDue(now: Date) async throws {}
     func commitFetchedState(_ token: LibraryChangeToken?) async throws {}
     func commitSentState(_ token: LibraryChangeToken?) async throws {}
 }

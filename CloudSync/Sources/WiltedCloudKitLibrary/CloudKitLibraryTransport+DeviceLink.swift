@@ -86,6 +86,7 @@ extension CloudKitLibraryTransport {
                 try await driver.deleteRecordsRaw([id])
                 try await observeCurrentOwner(generation: generation)
                 try verifyFetchContext(generation: generation, owner: owner)
+                notePhoneWakeDeleted(id)
                 serverRecords.removeValue(forKey: id.recordName)
                 peers.remove(device: deviceID)
             } catch {

@@ -87,6 +87,7 @@ public actor CloudKitLibraryTransport: LibraryTransport {
     var directoryRecordPresent = false
     var lastObservedOfferGeneration: UInt64?
     var cachedOffers: [LibraryMediaOffer] = []
+    var phoneWake = PhoneWakeState()
     var clock: @Sendable () -> Date = { Date() }
     /// Ages the reusable account lookup; keeps counting during sleep and ignores wall-clock changes.
     var monotonicNow: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
@@ -489,6 +490,8 @@ public actor CloudKitLibraryTransport: LibraryTransport {
         if sendAcc.zoneMissing {
             log.notice("Library zone missing while sending; discarding engine state")
             try await resetAfterServerReset()
+        } else {
+            notePhoneWake(saved: saves, deleted: deletes, result: sendAcc)
         }
         return sendAcc
     }

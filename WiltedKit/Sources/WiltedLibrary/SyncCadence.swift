@@ -20,6 +20,12 @@ public enum SyncCadence {
     public static let phoneIdlePushInterval: TimeInterval = 300
     /// Live check for a connected, paused car while the phone UI is inactive.
     public static let phoneCarPlayPausedInterval: TimeInterval = 300
+    /// Minimum spacing between phone wake records, so many Mac writes wake the phone at most once per 20 minutes.
+    public static let phoneWakeMinimumSpacing: TimeInterval = 1200
+    /// Pinned maximum phone wake records per hour from the Mac.
+    public static let phoneWakesPerHour: Int = 3
+    /// How long one phone wake record read or save may run before it is abandoned.
+    public static let phoneWakeRequestTimeout: TimeInterval = 10
     /// The Mac reads intents and every device's playback records this often, playing or not.
     public static let pollInterval: TimeInterval = tickInterval
     /// Pinned requests per idle hour for the Mac (one request per 30 s tick).

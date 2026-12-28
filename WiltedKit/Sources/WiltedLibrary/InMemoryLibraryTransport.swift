@@ -20,6 +20,7 @@ public actor InMemoryLibraryServer {
     private var directory: LibraryDeviceDirectory?
     private var links: [String: LibraryDeviceLink] = [:]
     private var publication: LibraryPublication?
+    private var phoneWakeAt: Date?
     private var transcripts: [ItemID: LibraryTranscript] = [:]
     private var mediaOffers: [ItemID: LibraryMediaOffer] = [:]
     private var mediaFiles: [ItemID: URL] = [:]
@@ -185,6 +186,15 @@ public actor InMemoryLibraryServer {
 
     func currentPublication() -> LibraryPublication? { publication }
 
+    func sendPhoneWake(at date: Date, from deviceID: String) throws {
+        guard deviceID == writerDeviceID else {
+            throw LibraryTransportError.ownershipViolation("\(deviceID) may not write phone wakes")
+        }
+        phoneWakeAt = date
+    }
+
+    func currentPhoneWakeAt() -> Date? { phoneWakeAt }
+
     func publishTranscript(_ transcript: LibraryTranscript, from deviceID: String) throws {
         guard deviceID == writerDeviceID else {
             throw LibraryTransportError.ownershipViolation("\(deviceID) may not publish transcripts")
@@ -236,6 +246,9 @@ public actor InMemoryLibraryTransport: LibraryTransport {
     private var afterFetch: (@Sendable () async -> Void)?
     private var afterPush: (@Sendable () async -> Void)?
     private var afterPublication: (@Sendable () async -> Void)?
+    private var phoneWakePacer = PhoneWakePacer()
+    private var phoneWakeRead = false
+    private var phoneWakeInFlight = false
     public private(set) var provisionalFetchToken: LibraryChangeToken?
     public private(set) var committedFetchToken: LibraryChangeToken?
     public private(set) var committedSentToken: LibraryChangeToken?
@@ -273,6 +286,7 @@ public actor InMemoryLibraryTransport: LibraryTransport {
 
     public func push(changes: [PendingLibraryChange]) async throws -> LibraryPushResult {
         let result = try await server.push(changes, from: deviceID)
+        if result.acknowledged.contains(where: { $0.key.kind != .listening }) { phoneWakePacer.recordChange() }
         await afterPush?()
         return result
     }
@@ -283,6 +297,7 @@ public actor InMemoryLibraryTransport: LibraryTransport {
 
     public func publishIntentOutcome(_ outcome: IntentOutcome) async throws {
         try await server.publishOutcome(outcome, from: deviceID)
+        phoneWakePacer.recordChange()
     }
 
     public func intentOutcomes() async throws -> [IntentOutcome] { await server.allOutcomes() }
@@ -295,6 +310,7 @@ public actor InMemoryLibraryTransport: LibraryTransport {
 
     public func publishMedia(offer: LibraryMediaOffer, fileURL: URL) async throws {
         try await server.publishMedia(offer, fileURL: fileURL, from: deviceID)
+        phoneWakePacer.recordChange()
     }
 
     public func mediaOffers() async throws -> [LibraryMediaOffer] { await server.allMediaOffers() }
@@ -324,7 +340,10 @@ public actor InMemoryLibraryTransport: LibraryTransport {
         return destination
     }
 
-    public func removeMedia(entryID: ItemID) async throws { try await server.removeMedia(entryID: entryID, from: deviceID) }
+    public func removeMedia(entryID: ItemID) async throws {
+        try await server.removeMedia(entryID: entryID, from: deviceID)
+        phoneWakePacer.recordChange()
+    }
 
     public func publishStats(_ stats: LibraryStats) async throws {
         try await server.publishStats(stats, from: deviceID)
@@ -346,10 +365,12 @@ public actor InMemoryLibraryTransport: LibraryTransport {
 
     public func publishDeviceLink(_ link: LibraryDeviceLink) async throws {
         try await server.publishLink(link, from: deviceID)
+        phoneWakePacer.recordChange()
     }
 
     public func deleteDeviceLink(deviceID: String) async throws {
         try await server.deleteLink(for: deviceID, from: self.deviceID)
+        phoneWakePacer.recordChange()
     }
 
     public func fetchDeviceLink() async throws -> LibraryDeviceLink? { await server.link(for: deviceID) }
@@ -357,8 +378,22 @@ public actor InMemoryLibraryTransport: LibraryTransport {
     public func publishPublication(_ publication: LibraryPublication) async throws {
         let started = generation
         try await server.publishPublication(publication, from: deviceID)
+        phoneWakePacer.recordChange()
         await afterPublication?()
         guard generation == started else { throw LibraryTransportError.superseded }
+    }
+
+    public func sendPhoneWakeIfDue(now: Date) async throws {
+        guard deviceID == server.writerDeviceID, !phoneWakeInFlight else { return }
+        phoneWakeInFlight = true
+        defer { phoneWakeInFlight = false }
+        if !phoneWakeRead {
+            if let existing = await server.currentPhoneWakeAt() { phoneWakePacer.learnLastWake(at: existing) }
+            phoneWakeRead = true
+        }
+        guard phoneWakePacer.isDue(at: now) else { return }
+        try await server.sendPhoneWake(at: now, from: deviceID)
+        phoneWakePacer.recordWakeSent(at: now)
     }
 
     public func readPublication() async throws -> LibraryPublication? {

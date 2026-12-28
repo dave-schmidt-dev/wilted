@@ -17,6 +17,7 @@ public enum CloudKitOperationCaller: String, Sendable, CaseIterable, CustomStrin
     case scan
     case deviceLink
     case publication
+    case phoneWake
 
     public var description: String { rawValue }
 }

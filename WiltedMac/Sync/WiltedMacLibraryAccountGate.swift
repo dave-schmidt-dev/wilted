@@ -136,6 +136,9 @@ struct WiltedMacAccountGatedLibraryTransport: LibraryTransport {
     func publishBulletins(_ bulletins: LibraryBulletins) async throws {
         try await run { try await inner.publishBulletins(bulletins) }
     }
+    func sendPhoneWakeIfDue(now: Date) async throws {
+        try await run { try await inner.sendPhoneWakeIfDue(now: now) }
+    }
     func fetchBulletins() async throws -> LibraryBulletins? { try await run { try await inner.fetchBulletins() } }
     func publishHeadlineProjection(_ projection: LibraryHeadlineProjection) async throws {
         try await run { try await inner.publishHeadlineProjection(projection) }

@@ -39,6 +39,8 @@ public enum LibraryRecordType: String, CaseIterable, Sendable {
     case deviceDirectory = "LibraryDeviceDirectoryRecord"
     /// The Mac's side of the handshake with one device (`LibraryDeviceLink`); only the library writer writes it.
     case deviceLink = "LibraryDeviceLinkRecord"
+    /// The Mac's single wake record, read and written by name; only the library writer writes it.
+    case phoneWake = "PhoneWakeRecord"
 
     /// Record-name prefix. Names for device-written records embed the device id, so each
     /// record has exactly one writer and two devices can never collide on a name.
@@ -64,7 +66,28 @@ public enum LibraryRecordType: String, CaseIterable, Sendable {
         case .headlineProjectionPage: "headlinepage:"
         case .deviceDirectory: "devicedirectory:"
         case .deviceLink: "devicelink:"
+        case .phoneWake: "wake:"
         }
+    }
+
+    /// Whether a write or delete of this record type changes something the phone fetches, so a
+    /// phone wake record should follow. Playback checkpoints, commands, stats, bulletins, headline
+    /// pages, the device directory and the wake record itself never wake the phone.
+    public var wakesPhone: Bool {
+        switch self {
+        case .entry, .source, .slot, .notebookEntry, .offer, .offerIndex,
+             .outcome, .outcomeIndex, .publication, .deviceLink:
+            return true
+        case .nowPlaying, .progress, .listening, .intent, .intentIndex, .stats,
+             .bulletins, .headlineProjectionIndex, .headlineProjectionPage,
+             .deviceDirectory, .phoneWake:
+            return false
+        }
+    }
+
+    /// The record type whose record-name prefix starts `name`, if any.
+    static func type(forRecordName name: String) -> LibraryRecordType? {
+        allCases.first { name.hasPrefix($0.namePrefix) }
     }
 }
 
@@ -183,6 +206,10 @@ public struct LibraryRecordMapper: Sendable {
         try id(.headlineProjectionPage, [generationID, kind.rawValue, String(pageIndex)])
     }
     public var statsRecordID: CKRecord.ID { CKRecord.ID(recordName: LibraryRecordType.stats.namePrefix + "library", zoneID: zoneID) }
+    /// The single phone wake record, read and written by name; only the library writer writes it.
+    public var phoneWakeRecordID: CKRecord.ID {
+        CKRecord.ID(recordName: LibraryRecordType.phoneWake.namePrefix + "phone", zoneID: zoneID)
+    }
 
     public func recordID(intentIndexFor deviceID: String) throws -> CKRecord.ID { try id(.intentIndex, [deviceID]) }
 
@@ -273,6 +300,36 @@ public struct LibraryRecordMapper: Sendable {
 
     public func record(stats: LibraryStats, existing: CKRecord? = nil) throws -> CKRecord {
         try save(.stats, statsRecordID, stats, existing)
+    }
+
+    /// The one-field payload of the phone wake record: when the Mac last asked the phone to fetch.
+    private struct PhoneWakePayload: Codable, Equatable {
+        let sentAt: Date
+    }
+
+    public func record(phoneWakeAt sentAt: Date, existing: CKRecord? = nil) throws -> CKRecord {
+        try save(.phoneWake, phoneWakeRecordID, PhoneWakePayload(sentAt: sentAt), existing)
+    }
+
+    /// The send time stored in a fetched phone wake record.
+    public func phoneWakeSentAt(from record: CKRecord) throws -> Date {
+        guard record.recordType == LibraryRecordType.phoneWake.rawValue else {
+            throw LibraryRecordMapperError.identityMismatch(record.recordID.recordName)
+        }
+        guard record.recordID.zoneID == zoneID else {
+            throw LibraryRecordMapperError.wrongZone(record.recordID.zoneID.zoneName)
+        }
+        guard record.recordID == phoneWakeRecordID else {
+            throw LibraryRecordMapperError.identityMismatch(record.recordID.recordName)
+        }
+        guard let data = record[Self.payloadField] as? Data else {
+            throw LibraryRecordMapperError.missingPayload(record.recordID.recordName)
+        }
+        do {
+            return try Self.decoder.decode(PhoneWakePayload.self, from: data).sentAt
+        } catch {
+            throw LibraryRecordMapperError.malformedPayload(recordName: record.recordID.recordName, reason: String(describing: error))
+        }
     }
 
     public func record(bulletins: LibraryBulletins, existing: CKRecord? = nil) throws -> CKRecord {
@@ -411,6 +468,11 @@ public struct LibraryRecordMapper: Sendable {
                 let value = try Self.decoder.decode(LibraryStats.self, from: data)
                 try expect(name, statsRecordID)
                 return .stats(value)
+            case .phoneWake:
+                // Read by name by the wake pacer; a zone fetch ignores it like an unknown record.
+                _ = try Self.decoder.decode(PhoneWakePayload.self, from: data)
+                try expect(name, phoneWakeRecordID)
+                return .skipped(recordType: record.recordType)
             }
         } catch let error as LibraryRecordMapperError {
             throw error

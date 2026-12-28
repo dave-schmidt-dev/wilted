@@ -205,6 +205,14 @@ actor WiltedMacLibraryPublisher {
         try await verify(context)
     }
 
+    /// Lets the transport save the single phone wake record if its pacer says one is due, under the
+    /// same account hold as every other send.
+    func sendPhoneWakeIfDue() async throws {
+        let context = try await captureContext()
+        try await transport.sendPhoneWakeIfDue(now: clock())
+        try await verify(context)
+    }
+
     /// The channel as last published, or nil; read under the same hold.
     func fetchBulletins() async throws -> LibraryBulletins? {
         let context = try await captureContext()

@@ -139,6 +139,9 @@ public final class CountingLibraryTransport: LibraryTransport, @unchecked Sendab
         note("deleteDeviceLink"); try await inner.deleteDeviceLink(deviceID: deviceID)
     }
     public func fetchDeviceLink() async throws -> LibraryDeviceLink? { note("fetchDeviceLink"); return try await inner.fetchDeviceLink() }
+    public func sendPhoneWakeIfDue(now: Date) async throws {
+        note("sendPhoneWakeIfDue"); try await inner.sendPhoneWakeIfDue(now: now)
+    }
     public func commitFetchedState(_ token: LibraryChangeToken?) async throws {
         note("commitFetchedState"); try await inner.commitFetchedState(token)
     }

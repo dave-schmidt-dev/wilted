@@ -167,6 +167,10 @@ public struct ThrottledLibraryTransport: LibraryTransport {
         try await gate.run(priority: .poll) { try await inner.fetchDeviceLink() }
     }
 
+    public func sendPhoneWakeIfDue(now: Date) async throws {
+        try await gate.run(priority: .background) { try await inner.sendPhoneWakeIfDue(now: now) }
+    }
+
     public func commitFetchedState(_ token: LibraryChangeToken?) async throws {
         try await inner.commitFetchedState(token)
     }
