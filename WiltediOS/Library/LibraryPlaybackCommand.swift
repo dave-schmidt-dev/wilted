@@ -341,6 +341,12 @@ extension LibraryAppModel {
             journal?.note("start-request kind=\(kind) entry=\(row.id.rawValue) title=\"\(row.title.prefix(40))\"")
         }
         let state = commandState
+        if continuationRequest != nil {
+            guard kind == .toggle || kind == .select else { return .superseded }
+            // Fence the transfer immediately. Keep its offer until a local
+            // start succeeds, since a declined play is not a listening choice.
+            continuationRequest = nil
+        }
         if let pending = state.pending {
             // The listener's own command always outranks auto-continue.
             if kind == .automatic, pending.kind != .automatic { return .superseded }
@@ -431,6 +437,7 @@ extension LibraryAppModel {
             guard player.playAdmitted(traceToken: token, preservesStoryQueue: kind == .carResume) else {
                 return failStart(row, player.lastFailure ?? .engineRefused, kind: kind)
             }
+            if isManual { choosePhoneEntry(row.id) }
             // A manual resume of the row that is already loaded adopts its forward suffix only
             // when no valid one exists (empty, or captured around another episode): a suffix
             // that already holds this row is never rebased because progress reordered the list.
@@ -487,7 +494,10 @@ extension LibraryAppModel {
         ) else {
             return failStart(row, player.lastFailure ?? .engineRefused, kind: kind)
         }
-        if isManual { handoffState.forwardSequenceIDs = forwardSequence }
+        if isManual {
+            choosePhoneEntry(row.id)
+            handoffState.forwardSequenceIDs = forwardSequence
+        }
         return position > 0 || hasSavedPlayback ? .resumed : .started
     }
 
@@ -502,6 +512,7 @@ extension LibraryAppModel {
 
     /// The player's command hook: any transport command replaces a pending start and clears a shown failure.
     func playerCommandArrived() {
+        if continuationRequest != nil { withdrawContinuation() }
         if commandState.pending != nil {
             commandState.token &+= 1
             commandState.pending = nil

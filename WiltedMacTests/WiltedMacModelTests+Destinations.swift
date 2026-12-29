@@ -316,11 +316,17 @@ extension WiltedMacModelTests {
             model.larderWaitingEpisodes.count
         )
 
-        // And the view draws every heading and chip from that accessor.
+        // The filter chips exclude the row that is already visible in Active work.
+        let snapshot = model.queuePresentation
+        XCTAssertEqual(snapshot.active.map(\.id), [preparing.id])
+        XCTAssertEqual(snapshot.count(for: .downloaded), 1)
+        XCTAssertEqual(snapshot.primarySections(filter: .downloaded).flatMap(\.items).map(\.id), [downloaded.id])
+        XCTAssertEqual(snapshot.count(for: .available), 1)
+        XCTAssertEqual(snapshot.count(for: .playable), 1)
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let view = try WiltedMacSource.views(root: root)
-        XCTAssertTrue(view.contains("model.larderEpisodes(in: group).count"),
-                      "a heading or chip count must come from the group accessor")
+        XCTAssertTrue(view.contains("count: snapshot.count(for: group)"),
+                      "chip counts must come from the same snapshot as the row list")
         XCTAssertFalse(view.contains("larderQueueSections"),
                        "no parallel filter may rebuild the Larder list")
     }

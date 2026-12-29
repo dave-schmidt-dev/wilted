@@ -8,6 +8,7 @@ struct WiltedMacListenNextNowPlaying: Equatable {
     let storyID: String
     let title: String
     let publisherName: String
+    let continuation: ListenNextContinuation?
 }
 
 extension WiltedMacModel {
@@ -414,10 +415,7 @@ extension WiltedMacModel {
     }
 
     private func larderContinuation(after anchorID: ItemID) -> ListenNextContinuation {
-        let candidates = larderUnfilteredEpisodes(in: .playable).filter {
-            $0.id != anchorID.rawValue && !$0.isAudiobook && !hiddenEpisodeIDs.contains($0.id)
-                && $0.retiredAt == nil && !$0.isPlayed && canPlayEpisode($0)
-        }
+        let candidates = naturalSuccessors(in: larderWaitingEpisodes, excluding: anchorID.rawValue)
         return ListenNextContinuation(
             kind: .macReadyLarder, anchorID: anchorID,
             entryIDs: candidates.compactMap { try? ItemID(rawValue: $0.id) })

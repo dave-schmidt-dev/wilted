@@ -70,10 +70,7 @@ extension WiltedMacModel {
             }
             // The displayed Ready rows (W-INV-032). One immutable candidate set
             // bounds retries while preserving displayed Ready order.
-            let candidates = self.larderUnfilteredEpisodes(in: .playable).filter {
-                $0.id != finishedID && !$0.isAudiobook && !self.hiddenEpisodeIDs.contains($0.id)
-                    && $0.retiredAt == nil && !$0.isPlayed && self.canPlayEpisode($0)
-            }
+            let candidates = self.naturalSuccessors(in: self.larderWaitingEpisodes, excluding: finishedID)
             if let finishedItemID {
                 let continuation = ListenNextContinuation(
                     kind: .macReadyLarder, anchorID: finishedItemID,

@@ -239,6 +239,8 @@ final class LibraryPlayer: ObservableObject {
     /// Told before every transport command (start, play, pause, seek, stop), so a start still
     /// waiting on its cache lookup knows a newer command replaced it.
     var onCommand: (@MainActor () -> Void)?
+    /// A Play button the listener pressed, after admission and engine success.
+    var onExplicitPlay: (@MainActor (ItemID) -> Void)?
     /// Why the last start or play failed; nil once one succeeds.
     private(set) var lastFailure: LibraryStartFailure?
     /// The durable record of commands, starts and stops; nil in tests and previews.
@@ -456,7 +458,7 @@ final class LibraryPlayer: ObservableObject {
     }
 
     func togglePlayPause() {
-        if isPlaying { pause() } else { play() }
+        if isPlaying { pause() } else { handle(.play, onPlay: onExplicitPlay) }
     }
 
     func seek(to seconds: TimeInterval) {

@@ -1,53 +1,33 @@
 import SwiftUI
 
-/// How the Larder's detail region divides between the list and a side Now
-/// Playing pane. The pane is held to a narrow band and the list takes
-/// everything else: extra window width goes to the list the reader is
-/// scanning, not to a player that has nothing more to show. Pure, so the
-/// split is a test rather than a screenshot.
+/// The transport sits above the task. The second column is reserved for
+/// work only when it fits alongside a usable Ready list.
 enum WiltedMacLarderLayout {
-    /// The pane's width range: 30% of the detail region, held to this band.
-    static let paneWidth: ClosedRange<CGFloat> = 420...480
-    static let paneShare: CGFloat = 0.30
-    /// The least width the list keeps beside the pane.
     static let listMinimumWidth: CGFloat = 480
     static let dividerWidth: CGFloat = 1
-
-    /// Not scaled with the text: the pane is artwork and centred controls
-    /// rather than running text, and the owner asked for 420-480pt. Larger
-    /// type is given room by the list, which takes whatever the pane leaves.
+    static let paneWidth: ClosedRange<CGFloat> = 320...400
+    static let paneShare: CGFloat = 0.30
     static func paneColumnWidth(detailWidth: CGFloat) -> CGFloat {
         min(max(detailWidth * paneShare, paneWidth.lowerBound), paneWidth.upperBound)
     }
-
     static func listColumnWidth(detailWidth: CGFloat) -> CGFloat {
         max(0, detailWidth - paneColumnWidth(detailWidth: detailWidth) - dividerWidth)
     }
+    static func workWidth(_ window: CGFloat, scale: WiltedTheme.TextScale) -> CGFloat {
+        max(WiltedTheme.scaled(320, scale: scale), paneColumnWidth(detailWidth: window - 96))
+    }
 }
 
-/// The navigation sidebar keeps its column: labelled when expanded and
-/// wide enough, otherwise the same icon-only rail.
+/// The saved rail preference now controls toolbar labels. Pane mode describes
+/// the work list: alongside Ready or presented from the counted Work button.
 enum WiltedMacSidebarMode: Equatable { case full, rail }
-
-/// Where the Now Playing pane sits: beside the list, or in the bar beneath
-/// it. It is never hidden.
 enum WiltedMacPaneMode: Equatable { case side, bottom }
 
-/// Everything the window's width decides, in one place.
-///
-/// A narrowing window gives up space in a fixed order: the sidebar first
-/// becomes a rail, then the pane drops from the side to the bottom bar. A
-/// widening one reverses both. The pane's mode is decided here, from the
-/// window, rather than from the detail region the sidebar leaves it:
-/// otherwise the sidebar shrinking to a rail would hand the detail region
-/// forty-odd points back and could flip the pane at the very threshold that
-/// caused it. The widths are the ones the layout renders -- the sidebar and
-/// the list scale with the text, the pane and the rail do not.
 struct WiltedMacShellLayout: Equatable {
     let sidebar: WiltedMacSidebarMode
     let pane: WiltedMacPaneMode
 
-    /// The rail holds one icon per destination.
+    /// Legacy geometry constants keep the same minimum width on upgrade.
     static let railWidth: CGFloat = 56
     /// The labelled sidebar's ideal width; the column may be dragged within
     /// `sidebarWidth`, which the thresholds do not chase.
@@ -56,17 +36,18 @@ struct WiltedMacShellLayout: Equatable {
     /// Room left over beyond the columns themselves.
     static let slack: CGFloat = 40
 
-    /// Below this window width the labelled sidebar gives way to the rail.
+    /// Allow the destination labels and the toolbar utilities to coexist
+    /// without reserving the width of the former sidebar.
     static func fullSidebarMinimumWidth(scale: WiltedTheme.TextScale = .standard) -> CGFloat {
-        WiltedTheme.scaled(sidebarIdealWidth, scale: scale) + sideContentWidth(scale: scale)
+        sidePaneMinimumWidth(scale: scale) + 80
     }
 
-    /// Below this window width the pane drops to the bottom bar.
+    /// Below this width Work opens from the task controls.
     static func sidePaneMinimumWidth(scale: WiltedTheme.TextScale = .standard) -> CGFloat {
         railWidth + sideContentWidth(scale: scale)
     }
 
-    /// The narrowest window: the rail and a list, with the bar beneath.
+    /// Preserve the existing resizable window minimum.
     static func windowMinimumWidth(scale: WiltedTheme.TextScale = .standard) -> CGFloat {
         railWidth + WiltedTheme.scaled(WiltedMacLarderLayout.listMinimumWidth, scale: scale) + slack
     }
@@ -85,14 +66,9 @@ struct WiltedMacShellLayout: Equatable {
     }
 
     private static func sideContentWidth(scale: WiltedTheme.TextScale) -> CGFloat {
-        WiltedTheme.scaled(WiltedMacLarderLayout.listMinimumWidth, scale: scale)
-            + WiltedMacLarderLayout.paneWidth.lowerBound
-            + WiltedMacLarderLayout.dividerWidth + slack
+        WiltedTheme.scaled(576 + 320, scale: scale) + 96 - railWidth
     }
 
-    /// The saved preference controls labels, never whether navigation exists.
-    /// False keeps the rail at every width; true expands labels when there is
-    /// room. Both reserve the rail's width before the player can sit beside it.
     static func resolve(
         windowWidth: CGFloat, scale: WiltedTheme.TextScale = .standard, sidebarVisible: Bool = true
     ) -> WiltedMacShellLayout {

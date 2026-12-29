@@ -385,6 +385,25 @@ final class WiltedMacLarderReorderTests: XCTestCase {
         XCTAssertEqual(r.model.larderSort, .oldest, "the listener's newer sort stands")
     }
 
+    func testARefreshDuringARejectedMoveKeepsTheNewerGapAndDownload() async throws {
+        let r = try await rig("visible-gap-download", guids: ["a", "b", "c", "d"])
+        let (a,b,c,d) = (r.raw[0],r.raw[1],r.raw[2],r.raw[3])
+        let first = r.model.beginLarderReorder(moving: d, after: nil)
+        let newer = r.model.beginLarderReorder(moving: c, after: nil)
+        let index = try XCTUnwrap(r.model.episodes.firstIndex { $0.id == b })
+        r.model.episodes[index].downloadState = .completed
+        await r.model.refreshPodcastQueueState()
+        _ = await r.model.finishLarderReorder(newer)
+        struct Refused: Error {}
+        r.model.larderSortWriteHookForTesting = { throw Refused() }
+        let answer = await r.model.finishLarderReorder(first)
+        XCTAssertEqual(answer, .failed)
+        let order = try await durable(r.store)
+        XCTAssertEqual(order, [c, a, b, d])
+        XCTAssertEqual(r.model.podcastQueueIDs, order)
+        XCTAssertEqual(r.model.episodes[index].downloadState, .completed)
+    }
+
     func testAMixedSuccessAndFailureSettlesCustomWithTheDurableOrder() async throws {
         let r = try await rig("reorder-overlap-mixed", guids: ["a", "b", "c", "d"])
         let (a, b, c, d) = (r.raw[0], r.raw[1], r.raw[2], r.raw[3])

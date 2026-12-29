@@ -1,11 +1,105 @@
+import AppKit
 import Foundation
+import SwiftUI
 import XCTest
 import WiltedDomain
+import WiltedLibrary
 import WiltedProducer
 @testable import WiltedMac
 
 @MainActor
 final class WiltedMacFeedDecisionRaceTests: XCTestCase {
+    func testKeptPlayOwnsOneTargetAndMovesOnlyAfterSuccess() async throws {
+        let (model, backend, episode) = makePlaybackCommandModel()
+        addTeardownBlock { await model.close() }
+        await loadPausedThroughOwner(model, episode)
+        model.podcastQueueIDs = [episode.id]
+        model.selectedNavigation = .feeds
+        let receipt = WiltedMacNavigationState.Receipt(episode)
+        model.navigationState.kept = [receipt]
+        XCTAssertEqual(model.keptRows.map(\.id), [receipt])
+        model.playKept(receipt)
+        model.playKept(receipt)
+        await model.waitForPlaybackOperationForTesting()
+        XCTAssertTrue(backend.isPlaying)
+        XCTAssertEqual(model.playback?.itemID?.rawValue, episode.id)
+        _ = await WiltedMacHeadless.eventually("confirmed start opens Larder", timeout: .seconds(1)) {
+            model.selectedNavigation == .larder
+        }
+        XCTAssertTrue(model.queueUI.returnToFeeds)
+        model.selectedNavigation = .feeds
+        XCTAssertFalse(model.queueUI.returnToFeeds)
+        XCTAssertEqual(model.keptRows.map(\.id), [receipt])
+    }
+
+    func testLinkedReceiptRevealsTheRepresentativeWithoutPlayingAnotherSource() async throws {
+        let model = WiltedMacModel(arguments: [], preferences: WiltedMacTestPreferences.ephemeral())
+        addTeardownBlock { await model.close() }
+        let first = try ItemID(rawValue: "original"), other = try ItemID(rawValue: "backing")
+        model.episodes = [first, other].map {
+            WiltedMacEpisode(id: $0.rawValue, title: "Coastal paths", feedTitle: "Field notes",
+                summary: "", artworkURL: nil, releasedAt: Date(timeIntervalSince1970: 1_700_000_000),
+                durationSeconds: 600, playbackSeconds: 0, downloadState: .completed,
+                preparationState: .prepared(summary: "Ready"))
+        }
+        let receipt = WiltedMacNavigationState.Receipt(model.episodes[0])
+        model.navigationState.kept = [receipt]
+        model.podcastQueueIDs = [first.rawValue]
+        model.selectedNavigation = .feeds
+        XCTAssertEqual(model.keptRows.map(\.id), [receipt])
+        let linked = LibraryEpisodeAssociation(groupID: UUID(), representativeID: first,
+            memberIDs: [other, first], associationVersion: 1, isTerminal: false)
+        XCTAssertTrue(linked.isSupported)
+        model.episodeAssociations = [first.rawValue: linked, other.rawValue: linked]
+        model.podcastQueueIDs = [other.rawValue]
+        let generation = model.playbackCommands.generation
+        let phases: [(WiltedMacEpisodeDownloadState, WiltedMacEpisodePreparationState)] = [
+            (.notDownloaded, .notPrepared), (.completed, .notPrepared), (.completed, .failed("Old failure")),
+            (.queued, .notPrepared), (.completed, .prepared(summary: "Ready"))
+        ]
+        for (download, preparation) in phases {
+            model.episodes[0].downloadState = download
+            model.episodes[0].preparationState = preparation
+            for loaded in [false, true] {
+                model.selectedNavigation = .feeds
+                model.isPodcastPlayback = loaded
+                model.currentPodcastEpisodeID = loaded ? other.rawValue : nil
+                let episode = try XCTUnwrap(model.keptRows.first?.episode)
+                let row = WiltedMacWorkRow(model: model, episode: episode, receipt: receipt)
+                XCTAssertFalse(try XCTUnwrap(model.keptRows.first).failed)
+                let bitmap = try WiltedMacHeadless.render(
+                    row.padding(12).background(WiltedTheme.color(.page, scheme: .light)),
+                    size: CGSize(width: 420, height: 180), scale: 2)
+                let words = try WiltedMacHeadless.recognizedLines(in: bitmap, readEnglish: true).map(\.text)
+                if download == .notDownloaded {
+                    let image = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])),
+                                              uniformTypeIdentifier: "public.png")
+                    image.name = loaded ? "linked-raw-player" : "linked-raw-larder"
+                    image.lifetime = .keepAlways
+                    add(image)
+                }
+                XCTAssertTrue(words.joined(separator: " ").contains("Linked episode"), "\(words)")
+                XCTAssertFalse(words.contains { ["Retry", "Cancel", "More", "Download", "Prepare"].contains($0) })
+                model.retryKeptPreparation(episode)
+                XCTAssertTrue(model.podcastPreparationTasks.isEmpty)
+                XCTAssertTrue(words.contains { $0.contains(loaded ? "Show player" : "In Larder") }, "\(words)")
+                XCTAssertFalse(words.contains("Play"))
+                model.playKept(receipt)
+                XCTAssertEqual(model.selectedNavigation, .feeds)
+                model.showLinkedKept(receipt)
+                XCTAssertEqual(model.selectedNavigation, .larder)
+                XCTAssertEqual(model.playbackCommands.generation, generation)
+                XCTAssertEqual(model.podcastQueueIDs, [other.rawValue])
+                XCTAssertTrue(model.queueUI.returnToFeeds)
+                if !loaded {
+                    XCTAssertEqual(model.navigationState.queueFocus, first.rawValue)
+                    XCTAssertEqual(model.queuePresentation.readyIDs, [first.rawValue])
+                    XCTAssertNil(model.larderFilter)
+                }
+            }
+        }
+    }
+
     func testDecisionCommitsWhileAnUnrelatedLedgerWriterIsHeld() async throws {
         let gate = BootstrapGate()
         let fixture = try await makeRaceFixture(count: 1)
@@ -93,6 +187,46 @@ final class WiltedMacFeedDecisionRaceTests: XCTestCase {
         XCTAssertEqual(fixture.model.feedsEpisodes.map(\.id), [retained.id])
         let removalAfterCommit = try await fixture.store.removalKind(for: fixture.itemIDs[0])
         XCTAssertEqual(removalAfterCommit, .retired)
+    }
+
+    func testSavingReceiptHasNoActionsAndFailureRestoresExactDecision() async throws {
+        let f = try await makeRaceFixture(count: 3)
+        let model = f.model
+        let gate = RaceFirstDurableGate()
+        addTeardownBlock { await model.close() }
+        addTeardownBlock { await gate.release() }
+        let first = f.episodes[0], next = f.episodes[1]
+        model.selectedNavigation = .feeds
+        model.navigationState.lastFeedFocus = next.id
+        model.navigationState.selectedFeedEpisodeIDs = [first.id]
+        model.feedDecisionBeforeCommitForTesting = {
+            await gate.holdFirstOnly()
+            throw CocoaError(.fileWriteUnknown)
+        }
+        model.keepEpisode(first)
+        model.keepEpisode(first)
+        await gate.waitUntilHeld()
+        XCTAssertEqual(model.keptRows.map(\.saving), [true])
+        XCTAssertFalse(model.feedsEpisodeCandidates.contains { $0.id == first.id })
+        XCTAssertTrue(model.podcastQueueIDs.isEmpty)
+        model.playKept(.init(first))
+        XCTAssertNil(model.playbackCommands.pending)
+        await gate.release()
+        await waitForFeedDecisionWriters(model)
+        XCTAssertTrue(model.keptRows.isEmpty)
+        XCTAssertTrue(model.feedsEpisodeCandidates.contains { $0.id == first.id })
+        XCTAssertEqual(model.queueUI.attempts[.init(first)], true)
+        XCTAssertEqual(model.navigationState.selectedFeedEpisodeIDs, [first.id])
+        model.feedDecisionBeforeCommitForTesting = nil
+        model.keepEpisode(first)
+        await waitForFeedDecisionWriters(model)
+        XCTAssertEqual(model.keptRows.map(\.id), [.init(first)])
+        XCTAssertEqual(model.keptRows.map(\.saving), [false])
+        XCTAssertEqual(model.navigationState.lastFeedFocus, next.id)
+        XCTAssertEqual(model.selectedNavigation, .feeds)
+        XCTAssertNil(model.playback?.itemID)
+        model.navigationState.kept = []
+        XCTAssertEqual(model.podcastQueueIDs, [first.id])
     }
 
     private func makeRaceFixture(count: Int) async throws -> RaceFixture {

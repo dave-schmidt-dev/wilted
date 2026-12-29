@@ -112,7 +112,7 @@ extension WiltedVisualSystemTests {
         // The lifecycle filter owns the Ready count, including articles; no duplicate page aggregate.
         XCTAssertFalse(larder.contains("Text(\"Ready:"))
         let sections = try String(contentsOf: macRoot.appendingPathComponent("Views/WiltedMacLarderView+Sections.swift"), encoding: .utf8)
-        XCTAssertTrue(sections.contains("count: model.larderEpisodes(in: group).count + model.larderArticles(in: group).count"))
+        XCTAssertTrue(sections.contains("count: snapshot.count(for: group)"))
         XCTAssertTrue(sections.contains("filterChip(group, label: group.displayName"))
     }
 
@@ -144,8 +144,8 @@ extension WiltedVisualSystemTests {
         XCTAssertTrue(source.contains("model.playbackStatusMessage != \"Paused\""))
         XCTAssertFalse(source.contains(".opacity(model.playbackStatusMessage =="))
         XCTAssertFalse(source.contains("if let error = model.playbackError"))
-        XCTAssertTrue(source.contains("wilted-player-recoverable-error"))
-        XCTAssertTrue(source.contains("Button(\"Recover audio\") { model.recoverAudioRoute() }"))
+        XCTAssertTrue(source.contains("wilted-player-retry-playback"))
+        XCTAssertTrue(source.contains("Button(\"Recover audio\") { showingMore = false; model.recoverAudioRoute() }"))
         XCTAssertTrue(source.contains("wilted-player-route-recovery"))
         XCTAssertTrue(source.contains("if model.audioRouteFault"))
 
@@ -188,34 +188,27 @@ extension WiltedVisualSystemTests {
         let player = try XCTUnwrap(source.range(of: "struct WiltedMacPlayerContent")?.lowerBound)
         let playerSource = source[player...]
 
-        XCTAssertTrue(source.contains("WiltedMacFullWindowPlayer("))
-        XCTAssertTrue(source.contains("wilted-player-full-window"))
+        XCTAssertTrue(source.contains("WiltedMacQueueReader("))
+        XCTAssertFalse(source.contains("wilted-player-full-window"))
         XCTAssertTrue(source.contains("wilted-player-collapse"))
         XCTAssertTrue(source.contains("wilted-player-item-title"))
         XCTAssertTrue(source.contains("WiltedMacPlayerContent("))
         XCTAssertFalse(playerSource.contains("maxHeight: 170"))
-        XCTAssertTrue(playerSource.contains("maxHeight: .infinity"))
-        // Every destination, the Larder included, is made unavailable behind
-        // the full-window overlay, which is what keeps duplicate live controls
-        // out of the accessibility tree.
-        XCTAssertTrue(source.contains(".allowsHitTesting(playerPresentation == nil)"))
-        XCTAssertTrue(source.contains(".accessibilityHidden(playerPresentation != nil)"))
-        XCTAssertTrue(source.contains(".disabled(playerPresentation != nil)"))
-        // The sidebar no longer clears the presentation itself: every
-        // navigation change is retired by the detail's onChange, while
-        // collapsing keeps its own clear.
+        XCTAssertTrue(source.contains(".allowsHitTesting(reader.wrappedValue == nil)"))
+        XCTAssertTrue(source.contains(".accessibilityHidden(reader.wrappedValue != nil)"))
+        XCTAssertTrue(source.contains(".disabled(reader.wrappedValue != nil)"))
         XCTAssertTrue(source.contains("model.selectedNavigation = $0"))
         XCTAssertTrue(source.contains(".onChange(of: model.selectedNavigation) {"))
-        XCTAssertTrue(source.contains("playerPresentation = nil\n                        playerFocusRequest = section"))
+        XCTAssertTrue(source.contains("playerFocusRequest = section == nil ?"))
         XCTAssertTrue(source.contains("case .larder:"))
         XCTAssertTrue(source.contains("WiltedMacLarderView("))
-        XCTAssertTrue(source.contains("presentation: $playerPresentation"))
+        XCTAssertTrue(source.contains("presentation: reader"))
         XCTAssertTrue(source.contains("wilted-mac-larder-detail"))
         XCTAssertTrue(source.contains(".draggable(episode.id)"))
         XCTAssertTrue(source.contains(".dropDestination(for: String.self)"))
         XCTAssertTrue(source.contains("Prepare all now (\\(model.larderPreparableEpisodes.count))"))
         XCTAssertTrue(source.contains("\"Needs preparation\""))
-        XCTAssertTrue(source.contains("Label(\"Group by: \\(model.larderGrouping.rawValue)\""))
+        XCTAssertTrue(source.contains("Picker(\"Group by\", selection: $model.larderGrouping)"))
         XCTAssertTrue(source.contains("wilted-larder-grouping"))
         XCTAssertTrue(larder.contains("WiltedMacEpisodeListSortControls("))
         XCTAssertTrue(larder.contains("sort: $model.larderSort"))
@@ -273,8 +266,9 @@ extension WiltedVisualSystemTests {
         // The button is its own branch, not the else of the progress branch, so new
         // arrivals can still be started while earlier rows run.
         XCTAssertFalse(bulkAction.contains("} else if !actionable.isEmpty"))
-        XCTAssertTrue(source.contains("inFlightVerb: \"Downloading\""))
-        XCTAssertTrue(source.contains("inFlightVerb: \"Preparing\""))
+        XCTAssertTrue(source.contains("batch: model.queueUI.downloadBatch"))
+        XCTAssertTrue(source.contains("batch: model.queueUI.prepareBatch"))
+        XCTAssertTrue(bulkAction.contains("batch.intersection(inFlight.map(\\.id)).count"))
         XCTAssertFalse(source.contains("Button(\"Download all new ("))
     }
 

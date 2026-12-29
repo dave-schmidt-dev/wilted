@@ -176,3 +176,84 @@ extension WiltedMacEpisodePresentationSections {
         return date.formatted(date: .abbreviated, time: .omitted)
     }
 }
+
+/// A single render's view of the queue. References never mutate or replace the
+/// durable member order. Work remains reachable even under a Ready filter.
+struct WiltedMacQueuePresentation {
+    let ready: [WiltedMacLarderSection]
+    let active: [WiltedMacLibraryItem]
+    let waiting: [WiltedMacLarderSection]
+    let failures: [WiltedMacLibraryItem]
+    let nextID: String?
+    let readyIDs: [String]
+    private let readyCount: Int
+
+    /// Count only the entries this chip can reveal. Active and failed rows live in Work.
+    func count(for group: WiltedMacLarderGroup) -> Int {
+        if group == .playable { return readyCount }
+        return waiting.first { $0.statusGroup == group }?.items.count ?? 0
+    }
+
+    var nextOutsideFilter: Bool { nextID.map { !readyIDs.contains($0) } ?? false }
+    var workCount: Int { active.count + failures.count + waiting.reduce(0) { $0 + $1.items.count } }
+
+    func primarySections(filter: WiltedMacLarderGroup?) -> [WiltedMacLarderSection] {
+        guard let filter, filter != .playable else { return ready }
+        return waiting.filter { $0.statusGroup == filter && !$0.items.isEmpty }
+    }
+
+    init(items: [WiltedMacLibraryItem], nextID: String?, grouping: WiltedMacLarderGrouping,
+         sort: WiltedMacLarderSort, direction: WiltedMacLarderSortDirection,
+         filter: WiltedMacLarderGroup?, isDeferred: (String) -> Bool) {
+        self.nextID = nextID
+        var available: [WiltedMacLibraryItem] = []
+        var downloaded: [WiltedMacLibraryItem] = []
+        var playable: [WiltedMacLibraryItem] = []
+        var busy: [WiltedMacLibraryItem] = []
+        var failed: [WiltedMacLibraryItem] = []
+        for item in items {
+            switch item {
+            case .article(let article):
+                if article.isReady { playable.append(item) } else { busy.append(item) }
+            case .episode(let episode), .audiobook(let episode):
+                let group = WiltedMacModel.larderGroup(for: episode)
+                if group == .playable { playable.append(item) }
+                else if episode.downloadState.isInFlight ||
+                    (episode.preparationState.isRunning && !isDeferred(episode.id)) { busy.append(item) }
+                else if episode.lifecyclePresentation.isFailure { failed.append(item) }
+                else if group == .downloaded { downloaded.append(item) }
+                else { available.append(item) }
+            }
+        }
+        readyCount = playable.count
+        active = busy
+        failures = failed
+        func section(_ group: WiltedMacLarderGroup, _ rows: [WiltedMacLibraryItem]) -> WiltedMacLarderSection {
+            WiltedMacLarderSection(id: "status-\(group.rawValue)", title: group.displayName,
+                                   detail: group.detail, statusGroup: group, items: rows)
+        }
+        waiting = [section(.downloaded, downloaded), section(.available, available)]
+        let ordered = WiltedMacEpisodePresentationSections.presentationOrder(
+            playable, sort: sort, direction: direction)
+        let shown = filter == nil || filter == .playable ? ordered : []
+        switch grouping {
+        case .status: ready = shown.isEmpty ? [] : [section(.playable, shown)]
+        case .date:
+            ready = WiltedMacEpisodePresentationSections.publicationDateSections(
+                shown, calendar: .autoupdatingCurrent, now: Date())
+        case .feed:
+            var keys: [String] = []
+            var groups: [String: [WiltedMacLibraryItem]] = [:]
+            for item in shown {
+                let feed = WiltedMacModel.larderFeedTitle(for: item)
+                if groups[feed] == nil { keys.append(feed) }
+                groups[feed, default: []].append(item)
+            }
+            ready = keys.map {
+                WiltedMacLarderSection(id: "feed-\($0)", title: $0, detail: nil,
+                                       statusGroup: nil, items: groups[$0] ?? [])
+            }
+        }
+        readyIDs = ready.flatMap { $0.items.map(\.id) }
+    }
+}

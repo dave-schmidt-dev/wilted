@@ -7,11 +7,37 @@ import Foundation
 struct WiltedMacNavigationState: Codable, Equatable {
     static let empty = WiltedMacNavigationState()
 
+    enum SideList: String, Codable { case work, kept, chooser }
+    struct Receipt: Codable, Equatable, Hashable, Identifiable {
+        let feedID: String?
+        let episodeID: String
+        var id: Self { self }
+        init(_ episode: WiltedMacEpisode) {
+            feedID = episode.feedID
+            episodeID = episode.id
+        }
+        func matches(_ episode: WiltedMacEpisode) -> Bool {
+            episode.id == episodeID && episode.feedID == feedID
+        }
+    }
+    struct Reader: Codable, Equatable {
+        var section: String
+        let itemID: String
+        let destination: String
+        var returnAnchor: String?
+        var clipID: String?
+        var follows = true
+    }
+    var sideList: SideList?
+    var kept: [Receipt] = []
+    var reader: Reader?
+    var lastFeedFocus: String?
+    var queueFocus: String?
     var selectedFeedEpisodeIDs: Set<String> = []
     var isOffListExpanded = false
     /// The top visible anchor of each destination, keyed by `WiltedMacNavigation.rawValue`.
     var scrollAnchors: [String: String] = [:]
-    /// A `WiltedMacLarderGroup.rawValue`, nil for "All waiting".
+    /// A `WiltedMacLarderGroup.rawValue`, nil for the default Ready view.
     var larderFilter: String?
     var librarySearchQuery = ""
     var urlDraft = ""
@@ -21,6 +47,7 @@ struct WiltedMacNavigationState: Codable, Equatable {
 
     /// `larderFilter` is stored under `menuFilter`, the name it had before the Menu became the Larder.
     private enum CodingKeys: String, CodingKey {
+        case sideList, kept, reader, lastFeedFocus, queueFocus
         case selectedFeedEpisodeIDs, isOffListExpanded, scrollAnchors
         case larderFilter = "menuFilter"
         case librarySearchQuery, urlDraft, podcastFeedDraft
@@ -30,6 +57,11 @@ struct WiltedMacNavigationState: Codable, Equatable {
     /// what it can and defaults the rest.
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
+        sideList = try? values.decode(SideList.self, forKey: .sideList)
+        kept = (try? values.decode([Receipt].self, forKey: .kept)) ?? []
+        reader = try? values.decode(Reader.self, forKey: .reader)
+        lastFeedFocus = try values.decodeIfPresent(String.self, forKey: .lastFeedFocus)
+        queueFocus = try values.decodeIfPresent(String.self, forKey: .queueFocus)
         selectedFeedEpisodeIDs = try values.decodeIfPresent(Set<String>.self, forKey: .selectedFeedEpisodeIDs) ?? []
         isOffListExpanded = try values.decodeIfPresent(Bool.self, forKey: .isOffListExpanded) ?? false
         scrollAnchors = Self.migratingLegacyAnchors(
@@ -60,8 +92,9 @@ struct WiltedMacNavigationState: Codable, Equatable {
     func pruned(knownEpisodeIDs: Set<String>) -> WiltedMacNavigationState {
         var result = self
         result.selectedFeedEpisodeIDs.formIntersection(knownEpisodeIDs)
-        let destinations = Set(WiltedMacNavigation.allCases.map(\.rawValue))
-        result.scrollAnchors = scrollAnchors.filter { destinations.contains($0.key) }
+        if let lastFeedFocus, !knownEpisodeIDs.contains(lastFeedFocus) { result.lastFeedFocus = nil }
+        result.kept.removeAll { !knownEpisodeIDs.contains($0.episodeID) }
+        result.scrollAnchors = scrollAnchors.filter { WiltedMacNavigation(rawValue: $0.key) != nil }
         if let filter = larderFilter, WiltedMacLarderGroup(rawValue: filter) == nil { result.larderFilter = nil }
         return result
     }

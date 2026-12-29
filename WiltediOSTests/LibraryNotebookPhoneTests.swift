@@ -188,6 +188,52 @@ final class LibraryNotebookPhoneTests: XCTestCase {
         XCTAssertFalse(state.excerptPendingIDs.contains(entryB.id))
     }
 
+    func testNoteRefreshPreservesDirtyTextAndRejectsStaleSave() async throws {
+        let model = makeLocalModel()
+        let state = model.notebookPhoneState
+        state.bind(ownerToken: "owner-a", deviceID: "phone", generation: 0, reviewHold: false)
+        let scope = try XCTUnwrap(state.activeScope)
+        let first = try notebookEntry(note: "Original")
+        XCTAssertTrue(state.store(first, serverVersion: 1))
+        var draft = LibraryNoteDraft(first.note)
+        let clean = try notebookEntry(note: "Updated on Mac")
+        XCTAssertTrue(state.store(clean, serverVersion: 2))
+        draft.refresh(clean.note)
+        XCTAssertEqual(draft.text, clean.note)
+        XCTAssertNil(draft.incoming)
+
+        draft.text = "In progress"
+        let next = try notebookEntry(note: "Another edit")
+        XCTAssertTrue(state.store(next, serverVersion: 3))
+        draft.refresh(next.note)
+        XCTAssertEqual(draft.text, "In progress")
+        XCTAssertEqual(draft.incoming, next.note)
+        let stale = await model.updateNotebookNote(clean, scope: scope, note: draft.text)
+        XCTAssertFalse(stale)
+        XCTAssertEqual(state.entry(id: first.id), next)
+        var accepted = draft
+        accepted.acceptIncoming()
+        XCTAssertNil(accepted.incoming)
+        XCTAssertEqual(accepted.text, next.note)
+
+        let reapplied = await model.updateNotebookNote(next, scope: scope, note: draft.text)
+        XCTAssertTrue(reapplied)
+        let saved = try XCTUnwrap(state.entry(id: first.id))
+        draft.refresh(saved.note)
+        XCTAssertNil(draft.incoming)
+        XCTAssertEqual(draft.base, "In progress")
+
+        await model.undoNotebookCapture(id: saved.id)
+        let deleted = await model.updateNotebookNote(saved, scope: scope, note: "Too late")
+        XCTAssertFalse(deleted)
+        XCTAssertNil(state.entry(id: saved.id))
+        state.bind(ownerToken: "owner-b", deviceID: "phone", generation: 1, reviewHold: false)
+        XCTAssertTrue(state.store(next))
+        let switched = await model.updateNotebookNote(next, scope: scope, note: "Wrong owner")
+        XCTAssertFalse(switched)
+        XCTAssertEqual(state.entry(id: next.id), next)
+    }
+
     func testCaptureUndoPersistsATombstoneAndNeverRestoresLateText() async throws {
         let model = makeLocalModel()
         model.notebookPhoneState.bind(ownerToken: "owner-a", deviceID: "phone", generation: 0, reviewHold: false)

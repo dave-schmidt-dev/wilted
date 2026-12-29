@@ -52,8 +52,18 @@ struct WiltedMacSettingsView: View {
     var body: some View {
         ScrollViewReader { reader in
             VStack(spacing: 0) {
-                settingsTabs { tab in
-                    model.settingsSection = tab.sections[0]
+                ViewThatFits(in: .horizontal) {
+                    settingsTabs { model.settingsSection = $0.sections[0] }
+                        .fixedSize(horizontal: true, vertical: false)
+                    Menu {
+                        ForEach(WiltedMacSettingsTab.allCases) { tab in
+                            Button(tab.title) { model.settingsSection = tab.sections[0] }
+                        }
+                    } label: { Label(model.settingsTab.title, systemImage: "list.bullet") }
+                        .accessibilityLabel("Jump to settings group")
+                        .accessibilityValue(model.settingsTab.title)
+                        .frame(maxWidth: 360)
+                        .padding(.vertical, WiltedTheme.Spacing.small)
                 }
                 GeometryReader { viewport in
                     WiltedMacDestination(
@@ -195,7 +205,7 @@ struct WiltedMacSettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("wilted-reading-font")
-                Toggle("Show counts in the sidebar", isOn: Binding(
+                Toggle("Show counts in navigation", isOn: Binding(
                     get: { model.showsSidebarCounts },
                     set: { model.showsSidebarCounts = $0 }
                 ))
@@ -215,7 +225,7 @@ struct WiltedMacSettingsView: View {
             + "System contrast follows your Mac's Increase Contrast setting; Higher uses the stronger palette in light and dark. "
             + "The reading font changes transcript prose, cue text, and Notebook excerpts and notes. "
             + "OpenDyslexic by Abbie Gonzalez is bundled under the SIL Open Font License. "
-            + "Sidebar counts number the episodes ready to play beside Larder and the episodes still to decide beside Feeds.")
+            + "Show the ready count beside Larder and the number of decisions beside Feeds in the toolbar and destination picker.")
     }
 
     var automationHelp: WiltedMacHelpContent {

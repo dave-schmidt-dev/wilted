@@ -2,6 +2,56 @@ import SwiftUI
 import WiltedDomain
 import WiltedLibrary
 
+/// Uses the same owner-scoped capture and Undo as the full player.
+struct LibraryQuickClip: View {
+    @ObservedObject var model: LibraryAppModel
+    @ObservedObject var player: LibraryPlayer
+    @ObservedObject var state: LibraryNotebookPhoneState
+
+    var body: some View {
+        Button {
+            guard let item = player.item else { return }
+            let position = player.position
+            Task { await model.captureNotebookClip(for: item, at: position, capturedOn: .iphone) }
+        } label: {
+            if state.isCaptureInProgress { WiltedLoadingMotif(size: .compact) }
+            else { Image(systemName: "bookmark") }
+        }
+        .disabled(state.isCaptureInProgress)
+        .accessibilityLabel("Save last 30 seconds")
+        .accessibilityIdentifier("wilted-player-mini-save-clip")
+    }
+}
+
+/// Feedback can wrap without taking any width from transport or Other device.
+struct LibraryQuickClipFeedback: View {
+    let model: LibraryAppModel
+    @ObservedObject var state: LibraryNotebookPhoneState
+
+    var body: some View {
+        if state.lastCapturedEntryID != nil || state.notice != nil {
+            HStack(spacing: WiltedTheme.Spacing.small) {
+                let status = state.lastCapturedEntryID.map { model.notebookStatus(for: $0) }
+                if let message = state.notice ?? status {
+                    Text(message).wiltedFont(.utility)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("wilted-player-mini-clip-status")
+                }
+                if let id = state.lastCapturedEntryID {
+                    Button { Task { await model.undoNotebookCapture(id: id) } } label: {
+                        Text("Undo").fixedSize()
+                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityValue(model.notebookStatus(for: id))
+                    .accessibilityIdentifier("wilted-player-mini-clip-undo")
+                }
+            }
+            .padding(.horizontal, WiltedTheme.Spacing.medium)
+            .frame(minHeight: 44)
+        }
+    }
+}
+
 struct LibraryNotebookCaptureControl: View {
     @ObservedObject var model: LibraryAppModel
     @ObservedObject var player: LibraryPlayer
@@ -108,7 +158,31 @@ struct LibraryNotebookView: View {
         headlineAvailabilityMessage ?? "Save a podcast moment or headline to keep it here."
     }
 
+    @FocusState private var editingNote: ItemID?
+
     var body: some View {
+        ScrollViewReader { proxy in
+            entries
+                .onChange(of: editingNote) { _, id in
+                    if let id { proxy.scrollTo(id, anchor: .top) }
+                }
+                .onGeometryChange(for: CGFloat.self) { geometry in
+                    geometry.size.height - geometry.safeAreaInsets.bottom
+                } action: { _ in
+                    if let editingNote { proxy.scrollTo(editingNote, anchor: .top) }
+                }
+        }
+        .toolbar(editingNote == nil ? .automatic : .hidden, for: .tabBar)
+        .toolbar {
+            if editingNote != nil {
+                ToolbarItem(placement: .keyboard) {
+                    Button("Done") { editingNote = nil }
+                }
+            }
+        }
+    }
+
+    private var entries: some View {
         List {
             if let headlineAvailabilityMessage,
                (!notebook.entries.isEmpty || !savedHeadlineStories.isEmpty) {
@@ -197,17 +271,22 @@ struct LibraryNotebookView: View {
                 }
             }
             if !notebook.entries.isEmpty {
-                Section("Saved moments") {
+                Section {
                     ForEach(notebook.entries) { entry in
-                        LibraryNotebookEntryCard(entry: entry, model: model, player: player, notebook: notebook)
+                        LibraryNotebookEntryCard(entry: entry, model: model, player: player,
+                            notebook: notebook, editingNote: $editingNote)
+                            .id(entry.id)
                             .listRowInsets(EdgeInsets(
                                 top: WiltedTheme.Spacing.small, leading: WiltedTheme.Spacing.medium,
                                 bottom: WiltedTheme.Spacing.small, trailing: WiltedTheme.Spacing.medium))
                             .listRowBackground(Color.clear)
                     }
+                } header: {
+                    if editingNote == nil { Text("Saved moments") }
                 }
             }
         }
+        .id(notebook.activeScope)
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(WiltedTheme.color(.page, scheme: colorScheme))
@@ -219,85 +298,130 @@ struct LibraryNotebookView: View {
     }
 }
 
+/// A draft is local to one live card. Accepting the saved text or pressing
+/// Reapply is the only way to resolve a refresh that overlaps an edit.
+struct LibraryNoteDraft {
+    private(set) var base: String
+    var text: String
+    private(set) var incoming: String?
+
+    init(_ note: String?) {
+        base = note ?? ""
+        text = base
+    }
+
+    mutating func refresh(_ note: String?) {
+        let saved = note ?? ""
+        if text == base || text.trimmingCharacters(in: .whitespacesAndNewlines) == saved {
+            self = Self(saved)
+        } else {
+            incoming = saved == base ? nil : saved
+        }
+    }
+
+    mutating func acceptIncoming() {
+        if let incoming { self = Self(incoming) }
+    }
+}
+
 private struct LibraryNotebookEntryCard: View {
     let entry: LibraryNotebookEntry
     @ObservedObject var model: LibraryAppModel
     @ObservedObject var player: LibraryPlayer
     @ObservedObject var notebook: LibraryNotebookPhoneState
     @Environment(\.colorScheme) private var colorScheme
-    @State private var noteDraft: String
+    let editingNote: FocusState<ItemID?>.Binding
+    @State private var noteDraft: LibraryNoteDraft
     @State private var confirmingDelete = false
 
     init(
         entry: LibraryNotebookEntry, model: LibraryAppModel, player: LibraryPlayer,
-        notebook: LibraryNotebookPhoneState
+        notebook: LibraryNotebookPhoneState, editingNote: FocusState<ItemID?>.Binding
     ) {
         self.entry = entry
         self.model = model
         self.player = player
         self.notebook = notebook
-        _noteDraft = State(initialValue: entry.note ?? "")
+        self.editingNote = editingNote
+        _noteDraft = State(initialValue: LibraryNoteDraft(entry.note))
     }
 
     private var command: LibraryNotebookOutbox.Command? {
         notebook.commands.last(where: { $0.entry.id == entry.id })
     }
 
+    @ViewBuilder private var clipContext: some View {
+        HStack(alignment: .top, spacing: WiltedTheme.Spacing.small) {
+            VStack(alignment: .leading, spacing: WiltedTheme.Spacing.xSmall) {
+                Text(entry.sourceTitle)
+                    .wiltedFont(.body)
+                    .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
+                    .fixedSize(horizontal: false, vertical: true)
+                if let sourceName = entry.sourceName, !sourceName.isEmpty {
+                    Text(sourceName)
+                        .wiltedFont(.utility)
+                        .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                }
+            }
+            Spacer(minLength: 0)
+            Text(entry.kind == .clip ? "Clip" : String(describing: entry.kind).capitalized)
+                .wiltedFont(.utility)
+                .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+        }
+
+        if let start = entry.startSeconds, let end = entry.endSeconds {
+            Text("\(LibraryClockFormat.duration(start))–\(LibraryClockFormat.duration(end))")
+                .wiltedFont(.utility)
+                .monospacedDigit()
+                .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                .accessibilityLabel("Clip from \(LibraryClockFormat.duration(start)) to \(LibraryClockFormat.duration(end))")
+        }
+        if let excerpt = entry.textExcerpt, !excerpt.isEmpty {
+            Text(excerpt)
+                .wiltedReadingFont()
+                .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("wilted-notebook-excerpt-\(entry.id.rawValue)")
+        } else if notebook.excerptPendingIDs.contains(entry.id) {
+            Label("Checking for transcript text", systemImage: "text.alignleft")
+                .wiltedFont(.utility)
+        }
+
+        Link(destination: entry.sourceURL) {
+            Label("Open original source", systemImage: "arrow.up.right.square")
+                .wiltedFont(.utility)
+                .frame(minHeight: WiltedTheme.Spacing.minimumTouchTarget)
+        }
+        .accessibilityIdentifier("wilted-notebook-source-\(entry.id.rawValue)")
+    }
+
     private var hasChangedNote: Bool {
-        noteDraft.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty != entry.note
+        noteDraft.text.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty != entry.note
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: WiltedTheme.Spacing.medium) {
-            HStack(alignment: .top, spacing: WiltedTheme.Spacing.small) {
-                VStack(alignment: .leading, spacing: WiltedTheme.Spacing.xSmall) {
-                    Text(entry.sourceTitle)
-                        .wiltedFont(.body)
-                        .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let sourceName = entry.sourceName, !sourceName.isEmpty {
-                        Text(sourceName)
-                            .wiltedFont(.utility)
-                            .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                    }
-                }
-                Spacer(minLength: 0)
-                Text(entry.kind == .clip ? "Clip" : String(describing: entry.kind).capitalized)
-                    .wiltedFont(.utility)
-                    .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+            if editingNote.wrappedValue == entry.id {
+                Text(entry.sourceTitle).wiltedFont(.utility).lineLimit(1)
+            } else {
+                clipContext
             }
-
-            if let start = entry.startSeconds, let end = entry.endSeconds {
-                Text("\(LibraryClockFormat.duration(start))–\(LibraryClockFormat.duration(end))")
-                    .wiltedFont(.utility)
-                    .monospacedDigit()
-                    .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                    .accessibilityLabel("Clip from \(LibraryClockFormat.duration(start)) to \(LibraryClockFormat.duration(end))")
-            }
-            if let excerpt = entry.textExcerpt, !excerpt.isEmpty {
-                Text(excerpt)
-                    .wiltedReadingFont()
-                    .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("wilted-notebook-excerpt-\(entry.id.rawValue)")
-            } else if notebook.excerptPendingIDs.contains(entry.id) {
-                Label("Checking for transcript text", systemImage: "text.alignleft")
-                    .wiltedFont(.utility)
-            }
-
-            Link(destination: entry.sourceURL) {
-                Label("Open original source", systemImage: "arrow.up.right.square")
-                    .wiltedFont(.utility)
-                    .frame(minHeight: WiltedTheme.Spacing.minimumTouchTarget)
-            }
-            .accessibilityIdentifier("wilted-notebook-source-\(entry.id.rawValue)")
-
-            TextField("Add a note", text: $noteDraft, axis: .vertical)
+            if noteDraft.incoming != nil { Text("Your draft").wiltedFont(.utility) }
+            TextField("Add a note", text: $noteDraft.text, axis: .vertical)
+                .focused(editingNote, equals: entry.id)
                 .wiltedReadingFont()
-                .lineLimit(2...5)
+                .lineLimit(editingNote.wrappedValue == entry.id ? 1...5 : 2...5)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("wilted-notebook-note-\(entry.id.rawValue)")
-                .onChange(of: entry.note) { _, value in noteDraft = value ?? "" }
+                .onChange(of: entry.note) { _, value in noteDraft.refresh(value) }
+
+            if let incoming = noteDraft.incoming {
+                Text("Newer saved note").wiltedFont(.utility)
+                Text(incoming.isEmpty ? "No note" : incoming).wiltedReadingFont()
+                Button("Use saved note") { noteDraft.acceptIncoming() }
+                    .frame(minHeight: WiltedTheme.Spacing.minimumTouchTarget)
+                    .accessibilityIdentifier("wilted-notebook-accept-note-\(entry.id.rawValue)")
+            }
 
             HStack(spacing: WiltedTheme.Spacing.medium) {
                 if entry.kind == .clip, entry.sourceKind == .podcast {
@@ -310,8 +434,12 @@ private struct LibraryNotebookEntryCard: View {
                     .disabled(!notebook.replayableIDs.contains(entry.id))
                     .accessibilityIdentifier("wilted-notebook-replay-\(entry.id.rawValue)")
                 }
-                Button("Save note") { Task { _ = await model.updateNotebookNote(id: entry.id, note: noteDraft) } }
-                    .disabled(!hasChangedNote)
+                Button(noteDraft.incoming == nil ? "Save note" : "Reapply") {
+                    let value = noteDraft.text
+                    guard let scope = notebook.activeScope else { return }
+                    Task { _ = await model.updateNotebookNote(entry, scope: scope, note: value) }
+                }
+                    .disabled(!hasChangedNote || (noteDraft.incoming ?? noteDraft.base) != (entry.note ?? ""))
                     .frame(minHeight: WiltedTheme.Spacing.minimumTouchTarget)
                     .accessibilityIdentifier("wilted-notebook-save-note-\(entry.id.rawValue)")
                 Spacer(minLength: 0)

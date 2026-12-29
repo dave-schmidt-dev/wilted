@@ -14,6 +14,7 @@ extension WiltedMacJourneyUITests {
 
         // Creation is optimistic: the row, its entry and the selected page
         // appear before the delayed durable write has run.
+        app.openDestinationPicker()
         let creating = element(app, "wilted-sidebar-playlist-saving-\(playlistID)")
         XCTAssertTrue(creating.waitForExistence(timeout: 3), "the new playlist row shows its pending create")
         let pageSaving = element(app, "wilted-playlist-saving")
@@ -24,6 +25,7 @@ extension WiltedMacJourneyUITests {
         try releasePlaylistWrite(1)
         XCTAssertTrue(creating.waitForNonExistence(timeout: 10), "the create's durable write settles")
         XCTAssertTrue(pageSaving.waitForNonExistence(timeout: 10))
+        app.closeDestinationPicker()
         try waitForPlaylistWriteAcknowledgments(1)
 
         // Rename while a fresh delayed write is pending: the new name is on
@@ -34,7 +36,9 @@ extension WiltedMacJourneyUITests {
         let name = try renamePlaylist(app, to: "Field Notes List")
         XCTAssertTrue(pageSaving.waitForExistence(timeout: 3), "the rename is pending before its durable write")
         XCTAssertTrue(words(pageSaving).contains("Saving playlist"))
+        app.openDestinationPicker()
         XCTAssertTrue(element(app, "wilted-sidebar-playlist-saving-\(playlistID)").waitForExistence(timeout: 3))
+        app.closeDestinationPicker()
         let title = app.staticTexts.matching(
             NSPredicate(format: "label == %@ OR value == %@", name, name)
         ).firstMatch
@@ -57,14 +61,17 @@ extension WiltedMacJourneyUITests {
 
         // That the rename and its entry survive a relaunch is proved headlessly
         // (`WiltedMacPlaylistRelaunchTests`), so this run keeps its one launch.
+        app.openDestinationPicker()
         let sidebarRow = app.descendants(matching: .any)["wilted-navigation-playlist:\(playlistID)"]
         XCTAssertTrue(sidebarRow.waitForExistence(timeout: 10), "the renamed playlist keeps its sidebar row")
         // The row names its kind for VoiceOver, as `WiltedMacSidebarRow` describes it.
         XCTAssertEqual(sidebarRow.label, "\(name), Manual playlist")
+        app.closeDestinationPicker()
         // Leave the playlist first, so selecting it again is the row click's doing.
         try openLarderForEpisode(app, id: episodeID)
         // The row's centre falls between the name and its kind tag, so this
         // click also proves the whole row, not just its drawn text, selects.
+        app.openDestinationPicker()
         sidebarRow.click()
         XCTAssertTrue(rename.waitForExistence(timeout: 10), "the sidebar row selects the playlist page")
         XCTAssertTrue(title.waitForExistence(timeout: 10), "the renamed playlist heading is on its page")
@@ -74,6 +81,7 @@ extension WiltedMacJourneyUITests {
 
         // Delete before playback: the active episode moves to Now Playing, so
         // the waiting-row retention check belongs before that transition.
+        app.openDestinationPicker()
         sidebarRow.click()
         XCTAssertTrue(title.waitForExistence(timeout: 10), "the selected playlist shows its heading")
         let delete = app.buttons["wilted-playlist-delete"]
@@ -82,6 +90,7 @@ extension WiltedMacJourneyUITests {
         let confirm = app.sheets.firstMatch.buttons["Delete Playlist"]
         try requireControl(confirm, name: "Confirm Delete Playlist")
         confirm.click()
+        app.openDestinationPicker()
         XCTAssertTrue(element(app, "wilted-navigation-larder").isSelected,
                       "deleting the selected playlist falls back to the Larder")
         XCTAssertTrue(app.buttons["wilted-larder-show-notes-\(episodeID)"].waitForExistence(timeout: 10),
@@ -91,6 +100,7 @@ extension WiltedMacJourneyUITests {
         XCTAssertTrue(sidebarRow.waitForNonExistence(timeout: 5), "the deleted playlist's row stays gone")
         XCTAssertFalse(element(app, "wilted-sidebar-playlist-error-\(playlistID)").exists,
                        "the durable delete did not fail")
+        app.closeDestinationPicker()
         attachWindow(app, name: "Manual playlist deleted, episode kept")
 
         // The retained episode still plays after deleting its playlist, and the
@@ -99,24 +109,23 @@ extension WiltedMacJourneyUITests {
         let play = app.buttons["wilted-larder-play-\(episodeID)"]
         XCTAssertTrue(play.waitForExistence(timeout: 10))
         try clickVerified(play, in: app, name: "Play \(episodeID)", label: "Play Quiet Machines now")
+        element(app, "wilted-player-menu").click()
         let share = element(app, "wilted-player-share")
         XCTAssertTrue(share.waitForExistence(timeout: 10))
-        XCTAssertEqual(share.label, "Share")
-        let shareEntries = app.descendants(matching: .any).matching(NSPredicate(
-            format: "identifier == 'wilted-player-share' OR identifier == 'wilted-player-share-options'"))
-        XCTAssertEqual(shareEntries.count, 1, "the player exposes one Share entry")
-        try clickVerified(share, in: app, name: "Share")
-        let summary = app.menuItems["Transcript summary…"]
-        XCTAssertTrue(summary.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.menuItems["Share link"].exists || app.menuItems["Share title and show"].exists,
-                      "the same menu also offers the current item's regular share action")
-        summary.click()
-        let includeSummary = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label == 'Include transcript summary'")
-        ).firstMatch
-        XCTAssertTrue(includeSummary.waitForExistence(timeout: 5), "Transcript summary opens its panel")
+        XCTAssertEqual(share.label, "Share with summary")
+        let options = element(app, "wilted-player-share-options")
+        try clickVerified(options, in: app, name: "More share options")
+        XCTAssertTrue(app.menuItems["Share link"].waitForExistence(timeout: 2)
+                      || app.menuItems["Share episode details"].exists)
         app.typeKey(.escape, modifierFlags: [])
-        XCTAssertTrue(includeSummary.waitForNonExistence(timeout: 5), "the panel closes without sharing")
+        if !share.exists { element(app, "wilted-player-menu").click() }
+        try clickVerified(share, in: app, name: "Share with summary")
+        let panel = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier IN %@", ["wilted-share-summary-progress", "wilted-share-summary-preview",
+                                         "wilted-share-summary-error"])).firstMatch
+        XCTAssertTrue(panel.waitForExistence(timeout: 5), "Summary opens in the playback actions popover")
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(panel.waitForNonExistence(timeout: 5), "The panel closes without sharing")
     }
 
     /// The automatic editor: help opens and closes, copied rules, a grouped
@@ -133,7 +142,8 @@ extension WiltedMacJourneyUITests {
         try waitForPlaylistWriteAcknowledgments(1)
         let editRules = app.buttons["wilted-playlist-edit-rules"]
         try requireControl(editRules, name: "Edit Rules", timeout: 10)
-        element(app, "wilted-navigation-larder").click()
+        app.queueDestination("larder").click()
+        app.openDestinationPicker()
         let playlistRow = element(app, "wilted-navigation-playlist:\(playlistID)")
         playlistRow.rightClick()
         let settings = app.menuItems["Settings…"]
@@ -143,6 +153,7 @@ extension WiltedMacJourneyUITests {
         try requireElement(sheet, name: "Rules sheet", timeout: 10)
         app.typeKey(.escape, modifierFlags: [])
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+        app.openDestinationPicker()
         playlistRow.click()
         editRules.click()
         try requireElement(sheet, name: "Rules sheet", timeout: 10)
@@ -230,18 +241,32 @@ extension WiltedMacJourneyUITests {
         XCTAssertTrue(element(app, "wilted-playlist-edit-rules").waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["wilted-playlist-show-notes-\(previewID)"].waitForExistence(timeout: 10),
                       "the saved automatic playlist holds its matching entry")
+        app.openDestinationPicker()
         XCTAssertTrue(element(app, "wilted-navigation-playlist:\(playlistID)").exists,
-                      "the saved automatic playlist remains in the sidebar")
+                      "the saved automatic playlist remains in the destination picker")
+        app.closeDestinationPicker()
         try waitForPlaylistWriteAcknowledgments(2)
         attachWindow(app, name: "Automatic playlist saved")
     }
 
+    private func assertDestination(_ route: String, in app: XCUIApplication) {
+        XCTAssertTrue(element(app, "wilted-mac-\(route)-detail").waitForExistence(timeout: 10))
+        let toolbar = element(app, "wilted-destination-\(route)")
+        if toolbar.exists {
+            XCTAssertTrue(toolbar.isSelected)
+        } else {
+            app.openDestinationPicker()
+            XCTAssertTrue(element(app, "wilted-navigation-\(route)").isSelected)
+            app.closeDestinationPicker()
+        }
+    }
+
     /// Keeps the prepared fixture episode from Feeds and returns its ID.
     private func keepFixtureEpisode(_ app: XCUIApplication) throws -> String {
-        let feeds = element(app, "wilted-navigation-feeds")
+        let feeds = app.queueDestination("feeds")
         try requireControl(feeds, name: "Feeds", timeout: 10)
         feeds.click()
-        XCTAssertTrue(feeds.isSelected)
+        assertDestination("feeds", in: app)
         let episodeTitle = app.buttons.matching(
             NSPredicate(format: "identifier BEGINSWITH 'wilted-feeds-show-notes-' AND label == 'Show notes for Quiet Machines'")
         ).firstMatch
@@ -255,10 +280,10 @@ extension WiltedMacJourneyUITests {
     }
 
     private func openLarderForEpisode(_ app: XCUIApplication, id: String) throws {
-        let larder = element(app, "wilted-navigation-larder")
+        let larder = app.queueDestination("larder")
         try requireControl(larder, name: "Larder")
         larder.click()
-        XCTAssertTrue(larder.isSelected)
+        assertDestination("larder", in: app)
         XCTAssertTrue(app.buttons["wilted-larder-show-notes-\(id)"].waitForExistence(timeout: 10),
                       "the kept episode's visible title is in the Larder")
     }
@@ -275,6 +300,7 @@ extension WiltedMacJourneyUITests {
     }
 
     private func createAutomaticPlaylist(_ app: XCUIApplication) throws -> String {
+        app.openDestinationPicker()
         // macOS exports the Section header identifier on this MenuButton.
         let menu = app.descendants(matching: .menuButton).matching(
             identifier: "wilted-sidebar-playlists-header"
@@ -289,6 +315,9 @@ extension WiltedMacJourneyUITests {
     }
 
     private func newPlaylistID(_ app: XCUIApplication) -> String? {
+        XCTAssertTrue(element(app, "wilted-playlist-saving").waitForExistence(timeout: 5))
+        app.openDestinationPicker()
+        defer { app.closeDestinationPicker() }
         let row = app.descendants(matching: .any).matching(
             NSPredicate(format: "identifier BEGINSWITH 'wilted-navigation-playlist:'")
         ).firstMatch

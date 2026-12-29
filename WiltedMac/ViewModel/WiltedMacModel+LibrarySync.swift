@@ -375,6 +375,10 @@ extension WiltedMacModel {
                 self?.invalidateShareComposerStates()
                 self?.librarySyncActivity.publicationOwner = nil
             }
+            account.onBinding = { [weak self, weak account] binding in
+                guard let self, let account, self.libraryAccount === account else { return }
+                self.observeNotebookOwner(binding?.ownerToken)
+            }
             account.onStatus = { [weak self] status in self?.libraryAccountStatus = status }
             libraryAccountStatus = account.status
             account.start()

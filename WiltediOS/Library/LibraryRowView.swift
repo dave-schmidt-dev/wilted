@@ -50,9 +50,14 @@ struct LibraryRowView: View {
                         ForEach(voiceOverActions, id: \.name) { action in Button(action.name, action: action.perform) }
                     }
                     .accessibilityIdentifier("wilted-library-title-\(row.id.rawValue)")
-                HStack(spacing: WiltedTheme.Spacing.small) {
-                    LibraryRowMetadataView(row: row, namesShow: showsShowName)
-                    Spacer(minLength: 0)
+                LibraryRowMetadataView(row: row, namesShow: showsShowName)
+                // Keep the action in a predictable place even if device
+                // checkpoints or a removal message need additional lines.
+                HStack(alignment: .top, spacing: WiltedTheme.Spacing.xSmall) {
+                    LibraryEpisodeActions(
+                        row: row, media: media, isPlaying: isPlaying, onMedia: onMedia, canRequestAudio: canRequestAudio,
+                        onPlay: onPlay, decisionActions: decisionActions, decisionStatus: decisionStatus,
+                        onDecision: onDecision, onCancelDecision: onCancelDecision)
                     if let showSettingsRoute {
                         NavigationLink(value: showSettingsRoute) {
                             Image(systemName: "slider.horizontal.3")
@@ -67,17 +72,9 @@ struct LibraryRowView: View {
                         .accessibilityIdentifier("wilted-library-row-show-settings-\(row.id.rawValue)")
                     }
                 }
-                if let status = Self.listeningStatus(row: row, progress: progress, completed: isCompleted) {
-                    Text(status)
-                        .wiltedFont(.utility)
-                        .foregroundStyle(secondary)
-                        .accessibilityIdentifier("wilted-library-listening-status-\(row.id.rawValue)")
-                }
-                if isCompleted {
-                    Text("Played")
-                        .wiltedFont(.utility)
-                        .foregroundStyle(secondary)
-                        .accessibilityIdentifier("wilted-library-completed-\(row.id.rawValue)")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: WiltedTheme.Spacing.small) { statusLabels }
+                    VStack(alignment: .leading, spacing: WiltedTheme.Spacing.xSmall) { statusLabels }
                 }
                 if !isCompleted, let fraction = CarEpisodeList.fraction(progress, duration: row.durationSeconds) {
                     ProgressView(value: fraction)
@@ -93,15 +90,31 @@ struct LibraryRowView: View {
                         .accessibilityIdentifier("wilted-library-removal-\(row.id.rawValue)")
                 }
                 LibraryCheckpointLine(row: row, player: player, deviceKind: deviceKind, identifier: "wilted-library-checkpoint-\(row.id.rawValue)")
-                LibraryEpisodeActions(
-                    row: row, media: media, isPlaying: isPlaying, onMedia: onMedia, canRequestAudio: canRequestAudio,
-                    onPlay: onPlay, decisionActions: decisionActions, decisionStatus: decisionStatus,
-                    onDecision: onDecision, onCancelDecision: onCancelDecision)
             }
         }
         .frame(maxWidth: .infinity, minHeight: WiltedTheme.Spacing.minimumTouchTarget, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("wilted-library-row-\(row.id.rawValue)")
+    }
+
+    @ViewBuilder private var statusLabels: some View {
+        if let status = Self.listeningStatus(row: row, progress: progress, completed: isCompleted) {
+            Text(status)
+                .wiltedFont(.utility)
+                .foregroundStyle(secondary)
+                .accessibilityIdentifier("wilted-library-listening-status-\(row.id.rawValue)")
+        }
+        if isCompleted {
+            Text("Played")
+                .wiltedFont(.utility)
+                .foregroundStyle(secondary)
+                .accessibilityIdentifier("wilted-library-completed-\(row.id.rawValue)")
+        }
+        if !row.isPreparationOnly && (media == .onPhone || media == .available) {
+            Text(media == .onPhone ? "On this device" : canRequestAudio ? "Download to listen" : "Not downloaded")
+                .wiltedFont(.utility)
+                .foregroundStyle(secondary)
+        }
     }
 
     /// Playback status stays separate from the factual metadata line. Nil means duration or

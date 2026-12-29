@@ -1,17 +1,16 @@
 import AppKit
 import SwiftUI
+import Vision
 import XCTest
 @testable import WiltedMac
 
-/// One placement rule for the player and a deliberate sidebar toggle. The width bands are pure; the
-/// hosted renders prove the root view draws the same bar or pane on every destination.
+/// The toolbar and Work respond independently to width. The player remains above every task.
 @MainActor
 final class WiltedMacShellLayoutTests: XCTestCase {
     private let destinations: [WiltedMacNavigation] = [.feeds, .larder, .notebook, .settings]
     private let fixture = ["--wilted-ui-fixture-ready", "--wilted-ui-fixture-podcasts"]
 
-    /// One window width inside each band, for the shown sidebar: narrow (bottom bar), side (rail
-    /// and side pane) and full (labelled sidebar and side pane).
+    /// Sample both sides of the Work and toolbar breakpoints.
     private var bands: [(name: String, width: CGFloat, expected: WiltedMacShellLayout)] {
         let side = WiltedMacShellLayout.sidePaneMinimumWidth()
         let full = WiltedMacShellLayout.fullSidebarMinimumWidth()
@@ -43,8 +42,7 @@ final class WiltedMacShellLayoutTests: XCTestCase {
         }
     }
 
-    func testCollapsedSidebarRetainsTheExistingRailAndReservesItsSpace() {
-        XCTAssertEqual(WiltedMacShellLayout.railWidth, 56, "the accepted icon rail stays the same width")
+    func testCompactToolbarLeavesTheSameWidthForWorkAtEveryDestination() {
         for scale in [WiltedTheme.TextScale.standard, .large] {
             let minimum = WiltedMacShellLayout.windowMinimumWidth(scale: scale)
             let sideThreshold = WiltedMacShellLayout.sidePaneMinimumWidth(scale: scale)
@@ -55,22 +53,18 @@ final class WiltedMacShellLayoutTests: XCTestCase {
                         for: destination, windowWidth: width, scale: scale, sidebarVisible: false)
                     XCTAssertEqual(collapsed.sidebar, .rail, "\(destination) \(scale) width=\(width): collapse retains navigation")
                     XCTAssertEqual(collapsed.pane, width >= sideThreshold ? .side : .bottom,
-                                   "the pane cannot use the 56pt reserved for navigation")
+                                   "the Work threshold stays independent of toolbar labels")
                 }
                 let expanded = WiltedMacShellLayout.resolve(
                     for: destination, windowWidth: wide, scale: scale, sidebarVisible: true)
                 XCTAssertEqual(expanded.sidebar, .full, "the same preference expands labels when there is room")
             }
-            let minimumDetailWithRail = minimum - WiltedMacShellLayout.railWidth
-            XCTAssertEqual(minimumDetailWithRail,
-                WiltedTheme.scaled(WiltedMacLarderLayout.listMinimumWidth, scale: scale) + WiltedMacShellLayout.slack,
-                "minimum window geometry includes the rail instead of handing its width to the detail")
+            XCTAssertGreaterThanOrEqual(minimum, WiltedTheme.scaled(WiltedMacLarderLayout.listMinimumWidth, scale: scale))
         }
-        // A collapsed sidebar keeps the rail at every width and reserves room for it.
         let side = WiltedMacShellLayout.sidePaneMinimumWidth()
         for width in stride(from: CGFloat(0), through: 2_500, by: 25) {
             XCTAssertEqual(WiltedMacShellLayout.resolve(windowWidth: width, sidebarVisible: false).sidebar, .rail,
-                           "collapsed keeps the rail, width=\(width)")
+                           "compact keeps the destination picker, width=\(width)")
         }
         XCTAssertEqual(WiltedMacShellLayout.resolve(windowWidth: side - 1, sidebarVisible: false),
                        WiltedMacShellLayout(sidebar: .rail, pane: .bottom), "collapsed just below the side threshold")
@@ -130,10 +124,10 @@ final class WiltedMacShellLayoutTests: XCTestCase {
         await model.fixturePodcastInstallTask?.value
         await model.waitForLifetimeStatisticsForTesting()
         do {
-            XCTAssertEqual(model.sidebarToggleTitle, "Collapse Sidebar")
+            XCTAssertEqual(model.sidebarToggleTitle, "Use compact navigation")
             model.toggleSidebar()
             XCTAssertFalse(model.isSidebarVisible)
-            XCTAssertEqual(model.sidebarToggleTitle, "Expand Sidebar")
+            XCTAssertEqual(model.sidebarToggleTitle, "Show destination labels")
             model.toggleSidebar()
             XCTAssertTrue(model.isSidebarVisible)
 
@@ -153,7 +147,7 @@ final class WiltedMacShellLayoutTests: XCTestCase {
                 contentsOf: WiltedMacHeadless.sourceRoot().appendingPathComponent("WiltedMac/WiltedMacApp.swift"),
                 encoding: .utf8)
             XCTAssertTrue(app.contains("CommandGroup(replacing: .sidebar)"), "the system command has no split view to act on")
-            XCTAssertTrue(app.contains("model.toggleSidebar()"))
+            XCTAssertTrue(app.contains("model.queueUI.pickerPresented.toggle()"))
             XCTAssertTrue(app.contains(".keyboardShortcut(\"s\", modifiers: [.control, .command])"), "⌃⌘S")
             XCTAssertFalse(app.contains("SidebarCommands()"))
             XCTAssertFalse(root.contains("NavigationSplitView {") || root.contains("NavigationSplitView("), "the custom column stays")
@@ -166,7 +160,154 @@ final class WiltedMacShellLayoutTests: XCTestCase {
         await model.close()
     }
 
-    // MARK: Hosted root: the same bar or pane on every destination
+    func testNotesReturnsBothFocusChannelsToThePersistentMoreButton() throws {
+        let player = try WiltedMacHeadless.viewSource("WiltedMacPlayerContent.swift")
+        let start = try XCTUnwrap(player.range(of: "private var more: some View"))
+        let popover = try XCTUnwrap(player.range(of: ".popover(isPresented: $showingMore)", range: start.upperBound..<player.endIndex))
+        let button = player[start.upperBound..<popover.lowerBound]
+        XCTAssertTrue(button.contains(#"Button("More")"#))
+        XCTAssertTrue(button.contains(".focused($keyboardFocus, equals: .notes)"))
+        XCTAssertTrue(button.contains(".accessibilityFocused($accessibilityFocus, equals: .notes)"))
+        let request = try XCTUnwrap(player.range(of: ".task(id: focusRequest)"))
+        let end = try XCTUnwrap(player.range(of: "\n        }", range: request.upperBound..<player.endIndex))
+        let restore = player[request.upperBound..<end.lowerBound]
+        XCTAssertTrue(restore.contains("keyboardFocus = focusRequest"))
+        XCTAssertTrue(restore.contains("accessibilityFocus = focusRequest"))
+        let reader = try WiltedMacHeadless.viewSource("WiltedMacQueueReader.swift")
+        XCTAssertTrue(reader.contains(".onExitCommand(perform: close)"))
+        XCTAssertTrue(reader.contains("Button(action: close)"))
+        let root = try WiltedMacHeadless.viewSource("WiltedMacRootView.swift")
+        XCTAssertTrue(root.contains("playerFocusRequest = section == nil ? (playerPresentation ?? model.readerSection) : nil"))
+    }
+
+    func testQueueWindowAtMinimumAndWorkBreakpoints() async throws {
+        let model = await makeRootModel()
+        addTeardownBlock { await model.close() }
+        XCTAssertEqual(WiltedMacLarderLayout.workWidth(1280, scale: .standard), 355.2, accuracy: 1)
+        XCTAssertEqual(model.queuePresentation.nextID, "queue-1")
+        for scale in [WiltedTheme.TextScale.standard, .largest] {
+            model.setTextScale(scale)
+            let split = WiltedMacShellLayout.sidePaneMinimumWidth(scale: scale)
+            let labels = WiltedMacShellLayout.fullSidebarMinimumWidth(scale: scale)
+            let minimum = WiltedMacShellLayout.windowMinimumWidth(scale: scale)
+            for width in [minimum, split - 1, split, split + 1, labels - 1, labels, labels + 1, 1280] {
+                let height: CGFloat = width == minimum ? 592 : 752
+                let image = try WiltedMacHeadless.render(WiltedMacRootView(model: model),
+                    size: CGSize(width: width, height: height))
+                XCTAssertEqual(image.pixelsWide, Int(width))
+                XCTAssertEqual(image.pixelsHigh, Int(height))
+                let task = NSRect(x: 0, y: 230, width: width * 0.65, height: height - 250)
+                XCTAssertGreaterThan(WiltedMacHeadless.distinctColorCount(in: image, region: task), 8)
+                let png = try XCTUnwrap(image.representation(using: .png, properties: [:]))
+                let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+                attachment.name = "queue-\(scale)-\(Int(width))x\(Int(height))"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+        }
+    }
+
+    /// NSHostingView excludes title-bar chrome. Host each actual ToolbarItem
+    /// label and action in its production order, above the mounted root.
+    func testQueueTasksWithEligiblePlayerAndToolbarContents() async throws {
+        let (model, backend, episode) = makePlaybackCommandModel()
+        addTeardownBlock { await model.close() }
+        await loadPausedThroughOwner(model, episode)
+        await model.waitForPlaybackPresentationForTesting()
+        XCTAssertTrue(model.offersQueueClip && model.offersAdFeedback)
+        let artwork = try XCTUnwrap(model.larderDemoArtworkURL())
+        let rows = (1...18).map { index in
+            WiltedMacEpisode(id: "ready-\(index)",
+                title: index == 1 ? "Where the tide turns" : "The last ship across the inland sea · \(index)",
+                feedTitle: "Field Notes", summary: "A night by the water.", artworkURL: index % 3 == 1 ? artwork : nil,
+                releasedAt: Date(timeIntervalSince1970: 1_700_000_000), durationSeconds: 1482,
+                playbackSeconds: 0, downloadState: index > 12 ? .notDownloaded : .completed,
+                preparationState: index > 12 ? .notPrepared : .prepared(summary: "Ready"))
+        }
+        model.episodes = [episode] + rows
+        model.episodes[3].preparationState = .failed("Worker interrupted")
+        model.preparationFailureCauses[model.episodes[3].id] = "Speech unavailable"
+        model.episodes[4].preparationState = .preparing(stage: "Transcribing")
+        model.episodes[5].downloadState = .downloading(received: 12, expected: 24)
+        model.episodes[6].preparationState = .notPrepared
+        model.podcastQueueIDs = [episode.id] + rows.prefix(12).map(\.id)
+        model.navigationState.kept = [3, 4, 6, 2].map { .init(model.episodes[$0]) }
+        model.currentTranscript = WiltedMacTranscript(availability: .available,
+            text: "The tide is turning.", cues: [
+                WiltedMacTranscriptCue(id: 0, startSeconds: 0, endSeconds: 6, text: "The tide is turning."),
+                WiltedMacTranscriptCue(id: 1, startSeconds: 6, endSeconds: 10, text: "Watch the shoreline.")
+            ], timingSource: "synced")
+        let root = WiltedMacRootView(model: model)
+        for scale in [WiltedTheme.TextScale.standard, .large, .largest] {
+            model.setTextScale(scale)
+            let minimum = WiltedMacShellLayout.windowMinimumWidth(scale: scale)
+            let width = scale == .large ? 1280 : minimum
+            let compact = WiltedMacShellLayout.resolve(windowWidth: width, scale: scale,
+                sidebarVisible: model.isSidebarVisible).sidebar == .rail
+            if width == 1280 { XCTAssertFalse(compact) }
+            model.showsSidebarCounts = scale != .standard
+            XCTAssertEqual(model.sidebarCount(for: .larder), model.showsSidebarCounts ? model.queuePresentation.readyIDs.count : nil)
+            XCTAssertEqual(model.sidebarCount(for: .feeds), model.showsSidebarCounts ? model.feedsDecisionCount : nil)
+            XCTAssertGreaterThanOrEqual(width, minimum)
+            let size = CGSize(width: width, height: width == minimum ? 592 : 752)
+            for (name, destination) in [("ready", WiltedMacNavigation.larder), ("feeds", .feeds),
+                                        ("transcript", .feeds), ("settings", .settings)] {
+                model.selectedNavigation = destination
+                model.setReader(name == "transcript" ? .transcript : nil)
+                if name == "transcript" { model.navigationState.reader?.follows = false }
+                let content = VStack(spacing: 0) {
+                    HStack {
+                        if !compact { root.wordmarkContent }
+                        root.destinationButton(compact: compact)
+                        Spacer()
+                        if !compact { WiltedMacQueueDestinations(model: model) }
+                        Spacer()
+                        WiltedMacQueueUtilities(model: model, compact: compact)
+                        root.addButtonContent
+                        root.settingsButtonContent
+                    }
+                    .padding(10)
+                    Divider()
+                    root
+                }.background(Color.white)
+                let host = WiltedMacHeadless.hosted(content, size: size)
+                defer { host.window.contentView = nil }
+                try await Task.sleep(for: .milliseconds(150))
+                let image = try WiltedMacHeadless.snapshot(of: host.view)
+                let attachment = XCTAttachment(data: try XCTUnwrap(image.representation(using: .png, properties: [:])),
+                                               uniformTypeIdentifier: "public.png")
+                attachment.name = "tasks-\(name)-\(Int(width))"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+                if name == "ready" || name == "feeds" {
+                    var required = ["ad here", "save clip", "more"]
+                    required += name == "ready" ? ["ready", "larder"] : ["keep", "skip"]
+                    if !compact { required += ["larder", "feeds", "playlists", "notebook"] }
+                    try assertVisible(required, in: image)
+                }
+                XCTAssertEqual(model.playback?.itemID?.rawValue, episode.id)
+                XCTAssertFalse(backend.isPlaying)
+            }
+        }
+    }
+
+    private func assertVisible(_ labels: [String], in image: NSBitmapImageRep) throws {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.minimumTextHeight = 0.004
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
+        let words = (request.results ?? []).compactMap { line in
+            line.topCandidates(1).first.map { ($0.string.lowercased(), line.boundingBox) }
+        }
+        let interior = CGRect(x: 0.004, y: 0.004, width: 0.992, height: 0.992)
+        for label in labels {
+            XCTAssertTrue(words.contains { $0.0.contains(label) && interior.contains($0.1) },
+                          "\(label) at \(image.pixelsWide): \(words.map(\.0))")
+        }
+    }
+
+    // MARK: Hosted root: the same transport on every destination
 
     /// One ready fixture model per test; the renders below switch its destination or sidebar state.
     private func makeRootModel() async -> WiltedMacModel {
@@ -176,6 +317,27 @@ final class WiltedMacShellLayoutTests: XCTestCase {
         await model.fixtureInstallTask?.value
         await model.fixturePodcastInstallTask?.value
         await model.waitForLifetimeStatisticsForTesting()
+        model.episodes = (0..<240).map { index in
+            var row = WiltedMacEpisode(id: "queue-\(index)",
+                title: index == 0 ? "Where the tide turns" : (index == 1 ? "Night signals" : "Listening near the water · \(index)"),
+                feedTitle: "Field Notes", summary: "", artworkURL: nil,
+                releasedAt: Date(timeIntervalSince1970: 1_700_000_000),
+                durationSeconds: 1482, playbackSeconds: 0, downloadState: .completed,
+                preparationState: .prepared(summary: "Ready"))
+            row.publishedAt = row.releasedAt
+            row.sourceDurationSeconds = 1482
+            return row
+        }
+        model.episodes[7].downloadState = .downloading(received: 18, expected: 40)
+        model.episodes[8].preparationState = .preparing(stage: "Transcribing")
+        model.episodes[9].preparationState = .failed("Interrupted")
+        model.episodes[10].preparationState = .notPrepared
+        model.podcastQueueIDs = model.episodes.map(\.id)
+        model.currentPodcastEpisodeID = "queue-0"
+        model.isPodcastPlayback = true
+        model.isNowPlaying = true
+        model.playbackDurationSeconds = 1482
+        model.playbackPositionSeconds = 522
         return model
     }
 
@@ -201,13 +363,13 @@ final class WiltedMacShellLayoutTests: XCTestCase {
         return out
     }
 
-    func testTheSidePaneIsPixelIdenticalOnEveryDestinationAtWideWidth() async throws {
+    func testTransportIsPixelIdenticalOnEveryDestinationAtWideWidth() async throws {
         var panes: [[UInt8]] = []
         let model = await makeRootModel()
         do {
             for destination in destinations {
                 let bitmap = try renderRoot(model, destination, width: 1_200)
-                let region = NSRect(x: 1_200 - 400, y: 0, width: 400, height: 700)
+                let region = NSRect(x: 0, y: 0, width: 1_200, height: 78)
                 XCTAssertGreaterThan(WiltedMacHeadless.distinctColorCount(in: bitmap, region: region), 3,
                                      "\(destination): the side pane drew")
                 panes.append(bytes(bitmap, in: region))
@@ -220,14 +382,13 @@ final class WiltedMacShellLayoutTests: XCTestCase {
         XCTAssertTrue(panes.dropFirst().allSatisfy { $0 == panes[0] }, "one pane, same place, every destination")
     }
 
-    func testTheBottomBarIsPixelIdenticalOnEveryDestinationAtNarrowWidth() async throws {
+    func testTransportIsPixelIdenticalOnEveryDestinationAtNarrowWidth() async throws {
         var bars: [[UInt8]] = []
         let model = await makeRootModel()
         do {
             for destination in destinations {
                 let bitmap = try renderRoot(model, destination, width: 900)
-                // The bar is the strip under the rail-wide sidebar column, below the destination content.
-                let bar = NSRect(x: 64, y: 700 - 46, width: 900 - 64, height: 46)
+                let bar = NSRect(x: 0, y: 0, width: 900, height: 78)
                 XCTAssertGreaterThan(WiltedMacHeadless.distinctColorCount(in: bitmap, region: bar), 3,
                                      "\(destination): the bottom bar drew")
                 bars.append(bytes(bitmap, in: bar))
@@ -257,11 +418,10 @@ final class WiltedMacShellLayoutTests: XCTestCase {
                 let expanded = try renderRoot(iconModel, .larder, width: width, appearance: appearance)
                 let collapsed = try renderRoot(iconModel, .larder, width: width, sidebarVisible: false, appearance: appearance)
                 XCTAssertEqual(collapsed.pixelsWide, Int(width))
-                let column = NSRect(x: 0, y: 0, width: WiltedTheme.scaled(WiltedMacShellLayout.sidebarIdealWidth, scale: scale), height: 700)
-                XCTAssertNotEqual(bytes(expanded, in: column), bytes(collapsed, in: column), "labels collapse but navigation retains its rail")
-                let pane = NSRect(x: width - 400, y: 0, width: 400, height: 700)
-                XCTAssertGreaterThan(WiltedMacHeadless.distinctColorCount(in: collapsed, region: pane), 3, "the pane still draws")
-                XCTAssertEqual(bytes(expanded, in: pane), bytes(collapsed, in: pane), "collapse does not change the side pane")
+                let transport = NSRect(x: 0, y: 0, width: width, height: 78)
+                XCTAssertGreaterThan(WiltedMacHeadless.distinctColorCount(in: collapsed, region: transport), 3)
+                XCTAssertEqual(bytes(expanded, in: transport), bytes(collapsed, in: transport),
+                               "collapsing navigation leaves the same transport")
                 for (mode, bitmap) in [("expanded", expanded), ("collapsed", collapsed)] {
                     let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])),
                                                    uniformTypeIdentifier: "public.png")

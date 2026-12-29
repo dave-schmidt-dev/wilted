@@ -51,7 +51,7 @@ final class WiltedMacJourneyUITests: XCTestCase {
     /// journey reads the state but never changes Login Item registration.
     func testBackgroundSettingsExposeAccessibleConsentAndHistory() throws {
         let app = try openFixture(["--wilted-ui-fixture-ready"], prefix: "background-settings")
-        let settings = element(app, "wilted-navigation-settings")
+        let settings = app.queueDestination("settings")
         XCTAssertTrue(settings.waitForExistence(timeout: 10))
         settings.click()
         XCTAssertTrue(element(app, "wilted-mac-settings").waitForExistence(timeout: 10))

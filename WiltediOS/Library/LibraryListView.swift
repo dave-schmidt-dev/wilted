@@ -9,6 +9,7 @@ struct LibraryRoot: View {
     @StateObject private var model: LibraryAppModel
     @StateObject private var player: LibraryPlayer
     @StateObject private var settings: LibrarySettingsStore
+    @SceneStorage("wilted.library.destination") private var destination = LibraryQueueTabs.Destination.larder.rawValue
     @State private var isPlayerPresented = false
     @State private var isSettingsPresented = false
     @State private var isAddPresented = false
@@ -31,27 +32,9 @@ struct LibraryRoot: View {
     }
 
     private var readyLibrary: some View {
-        NavigationStack {
-            LibraryListView(
-                model: model, playingID: player.status == .playing ? player.item?.entryID : nil,
-                onPlay: { row in Task { await model.playCached(row) } }, player: player,
-                defaultSpeed: settings.defaultSpeed,
-                sort: settings.listSort, group: settings.listGroup,
-                onOrganize: { sort, group in settings.listSort = sort; settings.listGroup = group })
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button { isSettingsPresented = true } label: { Label("Settings", systemImage: "gearshape") }
-                            .frame(minWidth: WiltedTheme.Spacing.minimumTouchTarget, minHeight: WiltedTheme.Spacing.minimumTouchTarget)
-                            .accessibilityIdentifier("wilted-library-settings-button")
-                    }
-                    // Add sits in the root's bar, beside the list's own Sort and Filter menus.
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button { isAddPresented = true } label: { Label("Add", systemImage: "plus") }
-                            .frame(minWidth: WiltedTheme.Spacing.minimumTouchTarget, minHeight: WiltedTheme.Spacing.minimumTouchTarget)
-                            .accessibilityIdentifier("wilted-library-add-button")
-                    }
-                }
-        }
+        LibraryQueueTabs(model: model, player: player, settings: settings, destination: $destination,
+            onExpand: { isPlayerPresented = true }, onSettings: { isSettingsPresented = true },
+            onAdd: { isAddPresented = true })
     }
 
     var body: some View {
@@ -66,16 +49,6 @@ struct LibraryRoot: View {
                 .accessibilityIdentifier("wilted-library-startup-loading")
             } else {
                 readyLibrary
-            }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
-                if LibraryContinueBanner.isVisible(model) { LibraryContinueBanner(model: model) }
-                if player.item != nil || player.status != .idle || model.playbackCommand != nil {
-                    LibraryMiniPlayer(
-                        player: player, onExpand: { isPlayerPresented = true }, command: model.playbackCommand,
-                        onRetry: { Task { await model.retryFailedStart() } })
-                }
             }
         }
         .sheet(isPresented: $isPlayerPresented) {
@@ -153,6 +126,8 @@ struct LibraryListView: View {
     /// Whether the Larder's bottom Headlines disclosure is open. Owned here so a pull to refresh or a
     /// trip into the archive and back keeps the reader's choice; a fresh Larder always starts closed.
     @State private var headlinesExpanded = false
+    @State private var compactSlot = false
+    @State private var shortViewport = false
 
     /// The entry the player is playing right now; its row offers Pause instead of Play.
     var playingID: ItemID?
@@ -166,13 +141,31 @@ struct LibraryListView: View {
     var group: LibraryGroupOption = .none
     /// Changes the layout; nil hides the Sort and Group menu (previews).
     var onOrganize: ((LibrarySortOption, LibraryGroupOption) -> Void)?
+    var onExpand: (() -> Void)?
+    var isSelected = true
 
     var body: some View {
-        let rows = model.visibleRows
+        let slot = player.map { LibraryListeningSlot.resolve(model, $0) } ?? .empty
+        VStack(spacing: 0) {
+            if isSelected, let player, let onExpand {
+                LibraryListeningHeader(model: model, player: player, slot: slot,
+                    compact: compactSlot || shortViewport,
+                    onExpand: onExpand, showDetails: { opened = $0 })
+            }
+            queue(excluding: onExpand == nil ? nil : slot.entryID)
+        }
+        .onGeometryChange(for: Bool.self) { $0.size.height < 370 } action: { shortViewport = $0 }
+        .searchable(text: $model.searchText, prompt: "Search episodes")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { listControls }
+    }
+
+    private func queue(excluding active: ItemID?) -> some View {
+        let rows = model.waitingRows(excluding: active)
         let progress = model.logicalProgress
         let finished = model.logicalFinished
         let sections = LibraryListing.organize(rows, sort: sort, group: group)
-        List {
+        return List {
             if let completion = model.completionRestoreTarget {
                 Section {
                     Button("Restore completion") { restoreCompletion(completion) }
@@ -189,20 +182,10 @@ struct LibraryListView: View {
             if model.showsMacLinkNotice {
                 Section { LibraryMacLinkNotice(deviceKind: model.deviceKind) }
             }
-            if let player {
-                Section {
-                    NavigationLink {
-                        LibraryNotebookView(model: model, player: player)
-                    } label: {
-                        Label("Notebook", systemImage: "bookmark")
-                            .frame(maxWidth: .infinity, minHeight: WiltedTheme.Spacing.minimumTouchTarget, alignment: .leading)
-                    }
-                    .accessibilityIdentifier("wilted-library-notebook-button")
-                }
-            }
-            LibraryNewEpisodesSection(model: model)
             if rows.isEmpty {
-                emptyState
+                if active != nil && (!model.visibleRows.isEmpty || model.searchText.isEmpty && model.filter == .all && model.kindFilter == .all) {
+                    Section { Text("Nothing else in this list.").wiltedFont(.body) }
+                } else { emptyState }
             } else {
                 if let note = LibraryToolbar.orderNote(sort: sort) {
                     Section {
@@ -236,26 +219,13 @@ struct LibraryListView: View {
         .scrollContentBackground(.hidden)
         .background(WiltedTheme.color(.page, scheme: colorScheme))
         .overlay { LibraryWatermark() }
-        .refreshable { await model.pullToRefresh() }
-        .searchable(text: $model.searchText, prompt: "Search episodes")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                HStack(spacing: WiltedTheme.Spacing.small) {
-                    Image(.larder).foregroundStyle(WiltedTheme.color(.wiltedLeaf, scheme: colorScheme))
-                    Text(WiltedScreenCopy.library)
-                }
-                .wiltedFont(.title)
-                .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("wilted-library-navigation-title")
-                .accessibilityAddTraits(.isHeader)
-            }
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if onOrganize != nil { organizeMenu }
-                filterMenu
-            }
+        .onScrollGeometryChange(for: Int.self) { geometry in
+            let distance = geometry.contentOffset.y + geometry.contentInsets.top
+            return distance > 90 ? 1 : distance < 12 ? -1 : 0
+        } action: { _, state in
+            if state != 0 { compactSlot = state > 0 }
         }
+        .refreshable { await model.pullToRefresh() }
         .confirmationDialog(
             confirming?.title ?? "", isPresented: isConfirming,
             titleVisibility: .visible, presenting: confirming
@@ -278,6 +248,21 @@ struct LibraryListView: View {
             }
         }
         .accessibilityIdentifier("wilted-library-list")
+    }
+
+    @ToolbarContentBuilder private var listControls: some ToolbarContent {
+        ToolbarItem(placement: .principal) {
+            HStack(spacing: WiltedTheme.Spacing.small) {
+                Image(.larder).foregroundStyle(WiltedTheme.color(.wiltedLeaf, scheme: colorScheme))
+                Text(WiltedScreenCopy.library)
+            }
+            .wiltedFont(.title)
+            .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("wilted-library-navigation-title")
+            .accessibilityAddTraits(.isHeader)
+        }
+        ToolbarItem(placement: .topBarTrailing) { filterMenu }
     }
 
     /// One Larder row, its swipes and its VoiceOver actions. A row under a feed section header is
@@ -432,6 +417,7 @@ struct LibraryListView: View {
 
     private var filterMenu: some View {
         Menu {
+            if onOrganize != nil { organizeMenu }
             Section("Show") {
                 Picker("Show", selection: $model.filter) {
                     ForEach(LibraryFilter.allCases) { Text($0.title).tag($0) }

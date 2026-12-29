@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Keep playback and the actual next item in view across Mac tasks. Open Work, track a newly kept episode, add to a playlist or read a transcript and return to the same queue position.
+- Switch between Larder, New and Notebook on iPhone with one player. Cancel a Mac handoff without losing a newer selection. On either platform, review a conflicting saved note before replacing a draft.
+
 ## [0.16.2] - 2026-12-28
 
 ### Added

@@ -113,7 +113,10 @@ final class WiltediOSPixelSnapshotTests: XCTestCase {
         case .larder:
             break
         case .larderGrouped:
-            app.buttons["wilted-library-organize"].tap()
+            app.buttons["wilted-library-filter"].tap()
+            let organize = any["wilted-library-organize"].firstMatch
+            XCTAssertTrue(organize.waitForExistence(timeout: 5))
+            organize.tap()
             app.buttons["Feed"].tap()
             XCTAssertTrue(any["wilted-library-group-Fixture Show"].firstMatch.waitForExistence(timeout: 5))
             XCTAssertTrue(any["wilted-library-group-Second Fixture Show"].firstMatch.waitForExistence(timeout: 5))
@@ -172,10 +175,15 @@ final class WiltediOSPixelSnapshotTests: XCTestCase {
         case .larder, .larderGrouped, .filterArticles, .bookRow, .reportRow, .nowPlayingBulletin:
             let navigationTitle = any["wilted-library-navigation-title"].firstMatch
             XCTAssertTrue(navigationTitle.waitForExistence(timeout: 5))
-            let notebookLink = any["wilted-library-notebook-button"].firstMatch
-            XCTAssertTrue(notebookLink.waitForExistence(timeout: 5))
-            XCTAssertTrue(notebookLink.isHittable, "Notebook remains a visible one-tap destination")
-            XCTAssertGreaterThanOrEqual(notebookLink.frame.height, 44, "Notebook keeps a 44-point tap target")
+            let tabs = app.tabBars.firstMatch
+            XCTAssertTrue(tabs.waitForExistence(timeout: 5))
+            for name in ["Larder", "New", "Notebook"] {
+                let tab = tabs.buttons[name]
+                XCTAssertTrue(tab.isHittable, "\(name) is a one-tap destination")
+                XCTAssertGreaterThanOrEqual(tab.frame.height, 44)
+                XCTAssertTrue(app.windows.firstMatch.frame.contains(tab.frame))
+            }
+            XCTAssertTrue(tabs.buttons["Larder"].isSelected)
         default:
             break
         }

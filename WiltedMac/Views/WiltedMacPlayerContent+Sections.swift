@@ -61,26 +61,6 @@ extension WiltedMacPlayerContent {
     }
 
     @ViewBuilder
-    func expandedContent(_ target: WiltedMacPlayerSection) -> some View {
-        switch target {
-        case .transcript:
-            transcriptContent
-                .accessibilityIdentifier(target.expandedAccessibilityIdentifier)
-        case .notes:
-            notesContent
-                .accessibilityIdentifier(target.expandedAccessibilityIdentifier)
-        }
-    }
-
-    private var transcriptContent: some View {
-        WiltedMacTranscriptPanel(model: model, viewportHeight: layout.synchronizedTranscriptViewportHeight)
-    }
-
-    private var notesContent: some View {
-        WiltedMacNotesPanel(model: model)
-    }
-
-    @ViewBuilder
     var artwork: some View {
         if let url = model.currentEpisode?.artworkURL {
             AsyncImage(url: url) { image in
@@ -112,12 +92,7 @@ extension WiltedMacPlayerContent {
     }
 
     func collapsePresentation() {
-        guard let presentation else { return }
-        if layout == .fullWindow {
-            onCollapse(presentation)
-        } else {
-            self.presentation = nil
-        }
+        presentation = nil
     }
 
     func transport(
@@ -130,7 +105,15 @@ extension WiltedMacPlayerContent {
             && model.playbackCommands.pending?.usesPlayPauseButtonFeedback == true
         return Button(action: action) {
             Image(systemName: symbol)
-                .wiltedSquare(28)
+                .wiltedSquare(id == WiltedScreenCopy.playerPlayPauseIdentifier ? 40 : 28)
+                .foregroundStyle(id == WiltedScreenCopy.playerPlayPauseIdentifier
+                    ? WiltedTheme.color(.card, scheme: colorScheme)
+                    : WiltedTheme.color(.primaryText, scheme: colorScheme))
+                .background {
+                    if id == WiltedScreenCopy.playerPlayPauseIdentifier {
+                        Circle().fill(WiltedTheme.color(.wiltedLeaf, scheme: colorScheme))
+                    }
+                }
                 .opacity(busy ? 0 : 1)
                 .overlay {
                     if busy { WiltedLoadingMotif(size: .compact) }

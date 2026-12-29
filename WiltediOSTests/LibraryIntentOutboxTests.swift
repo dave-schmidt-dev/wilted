@@ -267,6 +267,31 @@ final class LibraryIntentOutboxTests: XCTestCase {
 
     // MARK: replay after relaunch, no duplicate
 
+    func testPendingNewChoiceSurvivesRelaunchWithoutPreparingOrDownloading() async throws {
+        try await seed()
+        let fresh = id("fresh")
+        try await macPush([.entry(try LibraryEntry(id: fresh, kind: .podcastEpisode, sourceID: id("show"),
+            title: "An undecided episode", summary: "", publishedAt: now, durationSeconds: 600))])
+        try await mac.publishStats(LibraryStats(supportedIntentActions: ["decideNewEpisode"]))
+        let first = launch(OutboxSendScript(.fail))
+        await first.refresh()
+        await first.chooseNewEpisode(.keep, entryID: fresh)
+        let pending = try XCTUnwrap(first.decisions.first)
+        XCTAssertEqual(savedIDs(), [pending.id])
+        let online = OutboxSendScript(.deliver)
+        let second = launch(online)
+        await second.loadLocalState()
+        let restored = try XCTUnwrap(second.newEpisodeRows.first)
+        XCTAssertEqual(restored.id, fresh)
+        XCTAssertNotNil(second.newEpisodeStatus(for: restored))
+        await second.refresh()
+        XCTAssertEqual(online.attempts, [pending.id])
+        let sent = try await mac.listIntents()
+        XCTAssertEqual(sent.map(\.action), [.decideNewEpisode(entryID: fresh, decision: .keep)])
+        XCTAssertEqual(second.mediaState(for: fresh), .available)
+        XCTAssertEqual(second.newEpisodeRows.map(\.id), [fresh])
+    }
+
     func testAnUnsentDecisionSurvivesARelaunchAndIsSentOnceWithItsOwnID() async throws {
         try await seed()
         let offline = OutboxSendScript(.fail)

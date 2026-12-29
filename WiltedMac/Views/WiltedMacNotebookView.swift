@@ -6,24 +6,33 @@ struct WiltedMacNotebookView: View {
     @Bindable private var model: WiltedMacModel
     @Environment(\.colorScheme) private var colorScheme
     @State private var entries: [LibraryNotebookEntry] = []
-    @State private var noteDrafts: [String: String] = [:]
+    private let owner: Int
+    private let focusedClip: LibraryNotebookEntry?
+    @State private var audioAvailable: [String: Bool] = [:]
     @State private var deletedEntry: LibraryNotebookEntry?
     @State private var status: String?
     @State private var isBusy = false
 
-    init(model: WiltedMacModel) { _model = Bindable(model) }
+    init(model: WiltedMacModel, focusedClip: LibraryNotebookEntry? = nil) {
+        _model = Bindable(model)
+        self.focusedClip = focusedClip
+        owner = model.queueUI.ownerGeneration
+    }
 
     private var canCapture: Bool {
-        model.isPodcastPlayback && model.playback?.itemID != nil && model.playback?.revisionID != nil
+        model.offersQueueClip
     }
 
     private var savedStories: [LibraryHeadlineStory] {
-        model.headlineCatalogState.projection?.saved ?? []
+        focusedClip == nil ? model.headlineCatalogState.projection?.saved ?? [] : []
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: WiltedTheme.Spacing.medium) {
-            HStack(alignment: .firstTextBaseline) {
+            if focusedClip != nil {
+                Text(focusedClip?.isDeleted == true ? "Deleted clip" : "Saved clip").wiltedFont(.title)
+            } else {
+                HStack(alignment: .firstTextBaseline) {
                 Text("Notebook")
                     .font(.system(size: WiltedTheme.scaled(NSFont.preferredFont(forTextStyle: .title1).pointSize, scale: model.textScale), weight: .semibold))
                 Spacer()
@@ -35,6 +44,7 @@ struct WiltedMacNotebookView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(!canCapture || isBusy)
                 .accessibilityIdentifier("wilted-notebook-capture-clip")
+                }
             }
 
             if let status {
@@ -43,7 +53,7 @@ struct WiltedMacNotebookView: View {
                     .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
                     .accessibilityIdentifier("wilted-notebook-status")
             }
-            if model.headlineCatalogState.projectionMessage != nil {
+            if focusedClip == nil, model.headlineCatalogState.projectionMessage != nil {
                 Text("Saved stories could not be loaded. Try again later.")
                     .wiltedFont(.caption)
                     .foregroundStyle(WiltedTheme.color(.degraded, scheme: colorScheme))
@@ -55,7 +65,7 @@ struct WiltedMacNotebookView: View {
                     .foregroundStyle(WiltedTheme.color(.degraded, scheme: colorScheme))
                     .accessibilityIdentifier("wilted-notebook-audio-unavailable")
             }
-            if let deletedEntry {
+            if let deletedEntry = focusedClip.flatMap({ $0.isDeleted ? $0 : nil }) ?? deletedEntry {
                 HStack(spacing: WiltedTheme.Spacing.small) {
                     Text("Clip deleted.")
                     Button("Undo") { Task { await undoDelete(deletedEntry) } }
@@ -65,7 +75,7 @@ struct WiltedMacNotebookView: View {
                 .wiltedFont(.caption)
             }
 
-            if entries.isEmpty && savedStories.isEmpty && model.headlineCatalogState.projectionMessage == nil {
+            if focusedClip == nil && entries.isEmpty && savedStories.isEmpty && model.headlineCatalogState.projectionMessage == nil {
                 ContentUnavailableView {
                     Label("Notebook is empty", systemImage: "book.closed")
                 } description: {
@@ -83,8 +93,8 @@ struct WiltedMacNotebookView: View {
                                     stopReading: {})
                             }
                         }
-                        let savedEntries = entries.filter { !$0.isDeleted }
-                        if !savedEntries.isEmpty {
+                        let savedEntries = (focusedClip.map { [$0] } ?? entries).filter { !$0.isDeleted }
+                        if focusedClip == nil && !savedEntries.isEmpty {
                             sectionTitle("Saved moments")
                         }
                         ForEach(savedEntries) { entry in
@@ -96,10 +106,13 @@ struct WiltedMacNotebookView: View {
                 .accessibilityIdentifier("wilted-notebook-entries")
             }
         }
-        .padding(WiltedTheme.Spacing.large)
+        .padding(focusedClip == nil ? WiltedTheme.Spacing.large : 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(WiltedTheme.color(.page, scheme: colorScheme))
-        .task {
+        // The destination stays mounted behind the reader. On return it
+        // needs the reader’s committed values, including a replacement Undo ID.
+        .task(id: model.navigationState.reader?.clipID) {
+            guard focusedClip == nil, model.navigationState.reader?.clipID == nil else { return }
             model.headlineCatalogState.refresh()
             await reload()
         }
@@ -145,22 +158,32 @@ struct WiltedMacNotebookView: View {
                     .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
             }
 
+            let key = entry.id.rawValue
+            let newer = model.queueUI.noteDrafts[key].flatMap { $0.base == entry ? nil : entry }
+            if let newer {
+                Text("Newer note").wiltedFont(.utility)
+                Text(newer.note ?? "No note").wiltedReadingFont().textSelection(.enabled)
+                Text("Your draft").wiltedFont(.utility)
+            }
             TextField("Add a note", text: draft(for: entry), axis: .vertical)
                 .textFieldStyle(.roundedBorder)
                 .wiltedReadingFont()
                 .lineLimit(2...5)
                 .accessibilityIdentifier("wilted-notebook-note-\(entry.id.rawValue)")
 
-            HStack {
+            if audioAvailable[key] == false {
+                Text("Original audio unavailable.").wiltedFont(.utility)
+            }
+            WiltedMacFlowLayout {
                 Button {
                     model.playNotebookClip(entry)
                 } label: {
                     Label("Play clip", systemImage: "play.fill")
                 }
                 .buttonStyle(.bordered)
+                .disabled(audioAvailable[key] != true)
                 .accessibilityIdentifier("wilted-notebook-play-\(entry.id.rawValue)")
-                Spacer()
-                Button("Save note") { Task { await saveNote(for: entry) } }
+                Button(newer == nil ? "Save note" : "Reapply") { Task { await saveNote(for: newer ?? entry) } }
                     .buttonStyle(.borderless)
                     .disabled(isBusy)
                     .accessibilityIdentifier("wilted-notebook-save-note-\(entry.id.rawValue)")
@@ -174,6 +197,10 @@ struct WiltedMacNotebookView: View {
                 .accessibilityIdentifier("wilted-notebook-delete-\(entry.id.rawValue)")
             }
         }
+        .task(id: entry.id) {
+            let available = await model.clipAudioAvailable(entry)
+            if !Task.isCancelled { audioAvailable[entry.id.rawValue] = available }
+        }
         .padding(WiltedTheme.Spacing.medium)
         .background(WiltedTheme.color(.card, scheme: colorScheme), in: RoundedRectangle(cornerRadius: 12))
         .overlay {
@@ -185,8 +212,13 @@ struct WiltedMacNotebookView: View {
 
     private func draft(for entry: LibraryNotebookEntry) -> Binding<String> {
         Binding(
-            get: { noteDrafts[entry.id.rawValue] ?? entry.note ?? "" },
-            set: { noteDrafts[entry.id.rawValue] = $0 }
+            get: { model.queueUI.noteDrafts[entry.id.rawValue]?.text ?? entry.note ?? "" },
+            set: { value in
+                guard owner == model.queueUI.ownerGeneration else { return }
+                let id = entry.id.rawValue
+                let base = model.queueUI.noteDrafts[id]?.base ?? entry
+                model.queueUI.noteDrafts[id] = .init(base: base, text: value)
+            }
         )
     }
 
@@ -203,10 +235,10 @@ struct WiltedMacNotebookView: View {
     @MainActor
     private func reload() async {
         do {
-            entries = try await model.loadNotebookEntries()
-            for entry in entries where noteDrafts[entry.id.rawValue] == nil {
-                noteDrafts[entry.id.rawValue] = entry.note ?? ""
-            }
+            entries = []
+            let loaded = try await model.loadNotebookEntries()
+            guard !Task.isCancelled, owner == model.queueUI.ownerGeneration else { return }
+            entries = loaded
             if status == "Notebook is unavailable right now." { status = nil }
         } catch {
             status = "Notebook is unavailable right now."
@@ -215,13 +247,12 @@ struct WiltedMacNotebookView: View {
 
     @MainActor
     private func capture() async {
-        guard !isBusy else { return }
+        guard !isBusy, owner == model.queueUI.ownerGeneration else { return }
         isBusy = true
         defer { isBusy = false }
         do {
             let entry = try await model.captureNotebookClip()
             entries.insert(entry, at: 0)
-            noteDrafts[entry.id.rawValue] = ""
             status = "Clip saved."
         } catch let error as WiltedMacNotebookError {
             status = error.message
@@ -232,13 +263,29 @@ struct WiltedMacNotebookView: View {
 
     @MainActor
     private func saveNote(for entry: LibraryNotebookEntry) async {
-        guard !isBusy else { return }
+        guard !isBusy, owner == model.queueUI.ownerGeneration else { return }
         isBusy = true
         defer { isBusy = false }
         do {
-            let updated = try await model.saveNotebookNote(entry, note: noteDrafts[entry.id.rawValue])
-            if let index = entries.firstIndex(where: { $0.id == entry.id }) { entries[index] = updated }
+            let updated = try await model.saveNotebookDraft(entry)
+            guard owner == model.queueUI.ownerGeneration,
+                  focusedClip == nil || model.queueUI.readerClip == updated else { return }
+            if let index = entries.firstIndex(of: entry) { entries[index] = updated }
             status = "Note saved."
+        } catch let changed as WiltedChangedNote {
+            guard owner == model.queueUI.ownerGeneration, changed.current.id == entry.id,
+                  changed.current.sourceItemID == entry.sourceItemID,
+                  changed.current.sourceRevision == entry.sourceRevision else { return }
+            if focusedClip != nil {
+                guard model.queueUI.readerClip == changed.current else { return }
+            } else {
+                guard let index = entries.firstIndex(of: entry) else { return }
+                entries[index] = changed.current
+            }
+            if model.queueUI.noteDrafts[entry.id.rawValue] == nil {
+                model.queueUI.noteDrafts[entry.id.rawValue] = .init(base: entry, text: entry.note ?? "")
+            }
+            status = "This note changed. Compare it before reapplying."
         } catch {
             status = "Note could not be saved. Your text is still here."
         }
@@ -246,12 +293,13 @@ struct WiltedMacNotebookView: View {
 
     @MainActor
     private func delete(_ entry: LibraryNotebookEntry) async {
-        guard !isBusy else { return }
+        guard !isBusy, owner == model.queueUI.ownerGeneration else { return }
         isBusy = true
         defer { isBusy = false }
         do {
-            guard let tombstone = try await model.deleteNotebookEntry(entry) else { return }
-            deletedEntry = tombstone
+            guard let tombstone = try await model.deleteNotebookEntry(entry), owner == model.queueUI.ownerGeneration else { return }
+            model.queueUI.noteDrafts[entry.id.rawValue] = nil
+            if focusedClip == nil { deletedEntry = tombstone }
             entries.removeAll { $0.id == entry.id }
             status = nil
         } catch {
@@ -261,13 +309,12 @@ struct WiltedMacNotebookView: View {
 
     @MainActor
     private func undoDelete(_ entry: LibraryNotebookEntry) async {
-        guard !isBusy else { return }
+        guard !isBusy, owner == model.queueUI.ownerGeneration else { return }
         isBusy = true
         defer { isBusy = false }
         do {
             if let restored = try await model.undoNotebookDelete(entry) {
                 entries.insert(restored, at: 0)
-                noteDrafts[restored.id.rawValue] = restored.note ?? ""
                 deletedEntry = nil
                 status = "Clip restored."
             }

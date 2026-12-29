@@ -59,8 +59,11 @@ final class WiltedMacOwnerFeedbackJourneyTests: XCTestCase {
         XCTAssertGreaterThan(WiltedMacHeadless.distinctColorCount(in: bitmap), 8, "Feeds rendered blank")
 
         let feeds = try WiltedMacHeadless.viewSource("WiltedMacFeedsView.swift")
-        XCTAssertNotNil(feeds.range(of: "inbox(candidates).id(\"feeds-inbox\")\n            feedManagement.id(\"feeds-subscriptions\")\n            WiltedMacLinkedEpisodesSection(model: model).id(\"feeds-linked-episodes\")\n            restorableEpisodes.id(\"feeds-off-list\")"),
-                        "Off the list remains after the feed-management card and the linked-episodes section")
+        var remaining = feeds[...]
+        for block in ["feeds-inbox", "feeds-subscriptions", "feeds-linked-episodes", "feeds-off-list"] {
+            let anchor = try XCTUnwrap(remaining.range(of: ".id(\"\(block)\")"), block)
+            remaining = remaining[anchor.upperBound...]
+        }
         for identifier in ["wilted-feeds-metadata-", "wilted-feeds-keep-", "wilted-feeds-skip-"] {
             let sources = try ["WiltedMacFeedsComponents.swift", "WiltedMacFeedsView.swift"]
                 .map { try WiltedMacHeadless.viewSource($0) }.joined()
@@ -131,8 +134,8 @@ final class WiltedMacOwnerFeedbackJourneyTests: XCTestCase {
         XCTAssertEqual(model.feedsEpisodes.map(\.id), [first.id], "Restore returns exactly the restored row")
 
         let feeds = try WiltedMacHeadless.viewSource("WiltedMacFeedsView.swift")
-        XCTAssertTrue(feeds.contains(".onChange(of: visibleIDs)"))
-        XCTAssertTrue(feeds.contains("selectedFeedEpisodeIDs.formIntersection(currentVisibleIDs)"),
+        XCTAssertTrue(feeds.contains(".onChange(of: visible.map(\\.id))"))
+        XCTAssertTrue(feeds.contains("selectedFeedEpisodeIDs.formIntersection(Set(current).union(pending))"),
                       "rows that left the list leave the selection, so a restored row returns unselected")
         XCTAssertTrue(feeds.contains("Button(\"Keep selected\")"))
         XCTAssertTrue(feeds.contains(".disabled(selected.isEmpty ||"),

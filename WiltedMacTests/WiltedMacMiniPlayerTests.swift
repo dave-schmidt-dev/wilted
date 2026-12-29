@@ -29,8 +29,13 @@ final class WiltedMacMiniPlayerTests: XCTestCase {
             XCTAssertFalse(short.contains("Restart"), "\(scale): only the simple controls: \(short)")
         }
         model.setTextScale(.standard)
+        let before = model.playerSubjectID
+        let below = try text(of: model, width: 576, height: 319, name: "mini-319")
+        let above = try text(of: model, width: 576, height: 320, name: "task-320")
+        XCTAssertNotEqual(below, above)
+        XCTAssertEqual(model.playerSubjectID, before)
         let tall = try text(of: model, width: 900, height: 900, name: "tall")
-        XCTAssertTrue(tall.contains("Larder"), "the destination is back: \(tall)")
+        XCTAssertTrue(tall.contains("Ready") || tall.contains("queue yet"), "the destination is back: \(tall)")
     }
 
     private func text(of model: WiltedMacModel, width: CGFloat, height: CGFloat, name: String) throws -> String {

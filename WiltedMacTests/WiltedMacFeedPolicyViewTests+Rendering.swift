@@ -149,6 +149,19 @@ extension WiltedMacFeedPolicyViewTests {
         XCTAssertEqual(board.policy(for: subscription.id), committedPolicy)
     }
 
+    func capacityLines(_ model: WiltedMacModel, board: WiltedMacFeedPolicyBoard, width: CGFloat) throws -> [String] {
+        let view = WiltedMacFeedsView(model: model, policyBoard: board)
+            .environment(\.wiltedTextScale, model.textScale)
+        let bitmap = try WiltedMacHeadless.render(view, size: CGSize(width: width, height: 1_400), scale: 2)
+        XCTAssertEqual(bitmap.pixelsWide, Int(width) * 2)
+        let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])),
+                                      uniformTypeIdentifier: "public.png")
+        attachment.name = "waiting-for-space-\(model.feedsEpisodeCandidates.count)-rows-\(Int(width))"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        return try WiltedMacHeadless.recognizedLines(in: bitmap, readEnglish: true).map(\.text)
+    }
+
     /// OCR uses the exact canvas so page layout changes do not clip the visible controls. The dark
     /// pass only attaches an image for a person to look at, so a test that reads text renders light only.
     func capture<V: View>(

@@ -62,7 +62,9 @@ final class LibraryAppModel: ObservableObject {
     @Published private(set) var lastCacheCommittedAt: Date?
     /// Account-associated author evidence; never describes exact displayed snapshot equality.
     @Published private(set) var lastObservedPublication: LibraryPublication?
-    @Published private(set) var accountQuarantined = false
+    @Published private(set) var accountQuarantined = false {
+        didSet { if accountQuarantined { resetListeningChoice() } }
+    }
     /// On-demand audio state per entry; an entry with no value is `.available`. Written by
     /// `LibraryAppModel+Media`, which owns the request, download, verify and cache flow.
     @Published var media: [ItemID: LibraryMediaState] = [:]
@@ -72,9 +74,9 @@ final class LibraryAppModel: ObservableObject {
     @Published var deviceLinked = false
     /// This phone's own lifetime totals, shown in Settings. Never synced.
     let phoneStats: LibraryPhoneStatsStore
-    /// What "Continue from Mac" would do right now; nil when no other device outranks this one.
-    /// Written by `LibraryAppModel+Handoff`.
+    @Published var continuationRequest: LibraryContinuationRequest?
     @Published var continuation: LibraryContinuation?
+    @Published var preferredPhoneEntry: ItemID?
     /// Why the phone stopped or could not hand over, in words; nil when there is nothing to say.
     @Published var handoffMessage: String?
     /// Decisions sent to the Mac and not yet settled; written by `LibraryAppModel+Decisions`.
@@ -530,7 +532,7 @@ final class LibraryAppModel: ObservableObject {
         checkpoints = [:]
         handoffState.savedCheckpoints = [:]
         handoffState.ownPositions = [:]
-        continuation = nil
+        resetListeningChoice()
         completedDisplayRows = nil
         completedDisplayContent = nil
         discardDecisionsAfterAccountChange()

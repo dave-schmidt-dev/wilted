@@ -170,10 +170,7 @@ final class WiltedMacFeedPolicyViewTests: XCTestCase {
         let waiting = board.waitingEpisodes(forFeed: fixture.feed)
         XCTAssertEqual(waiting.map(\.id), [fixture.ids["b"]!, fixture.ids["c"]!])
 
-        let shown = try WiltedMacHeadless.recognizedText(
-            WiltedMacFeedsView(model: fixture.model, policyBoard: board),
-            size: CGSize(width: 1_000, height: 2_000)
-        )
+        let shown = try capacityLines(fixture.model, board: board, width: 1_000)
         XCTAssertEqual(shown.filter { $0.caseInsensitiveCompare("Waiting for space") == .orderedSame }.count, 2, "\(shown)")
         for title in ["Episode b", "Episode c"] {
             XCTAssertTrue(shown.contains { $0.contains(title) }, "\(title) in \(shown)")
@@ -195,10 +192,8 @@ final class WiltedMacFeedPolicyViewTests: XCTestCase {
             let board = WiltedMacFeedPolicyBoard(model: fixture.model)
             await board.reload()
             XCTAssertTrue(board.waitingEpisodes(forFeed: fixture.feed).isEmpty, "\(policy)")
-            let shown = try WiltedMacHeadless.recognizedText(
-                WiltedMacFeedsView(model: fixture.model, policyBoard: board),
-                size: CGSize(width: 1_000, height: 2_000)
-            )
+            let shown = try capacityLines(fixture.model, board: board, width: 1_000)
+            XCTAssertTrue(shown.contains { $0.contains("Episode a") }, "negative control must render its rows")
             XCTAssertFalse(shown.contains { $0.contains("Waiting for space") }, "\(shown)")
             XCTAssertFalse(shown.contains { $0.contains("never removes") }, "\(shown)")
         }
@@ -304,9 +299,7 @@ final class WiltedMacFeedPolicyViewTests: XCTestCase {
         let subscription = try XCTUnwrap(fixture.model.subscriptions.first)
         let narrowWidth = WiltedMacShellLayout.windowMinimumWidth(scale: fixture.model.textScale)
         XCTAssertGreaterThan(narrowWidth, 0)
-        let feeds = try WiltedMacHeadless.recognizedText(
-            WiltedMacFeedsView(model: fixture.model, policyBoard: board), size: CGSize(width: narrowWidth, height: 2_000)
-        ).joined(separator: "\n")
+        let feeds = try capacityLines(fixture.model, board: board, width: narrowWidth).joined(separator: "\n")
         XCTAssertEqual(feeds.split(separator: "\n").filter { String($0).caseInsensitiveCompare("Waiting for space") == .orderedSame }.count, 1, "\(narrowWidth): \(feeds)")
         XCTAssertTrue(feeds.contains("never removes"), "\(narrowWidth): \(feeds)")
         // No per-show playback rows exist yet (speed and start point are WL-I1/WL-19), so the empty

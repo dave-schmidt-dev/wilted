@@ -247,7 +247,7 @@ final class WiltedLoadingMotifTests: XCTestCase {
         let source = try WiltedMacHeadless.viewSource("WiltedMacLarderView+Rows.swift")
         let start = try XCTUnwrap(source.range(of: "private func prepareAgainStatus"))
         let end = try XCTUnwrap(source.range(
-            of: "private func preparationFailureCause", range: start.upperBound..<source.endIndex))
+            of: "func preparationFailureCause", range: start.upperBound..<source.endIndex))
         let statusSource = String(source[start.lowerBound..<end.lowerBound])
         XCTAssertTrue(statusSource.contains("WiltedLoadingMotif(size: .compact)"))
         XCTAssertTrue(statusSource.contains("Button { model.cancelEpisodePreparation(episode) } label:"))
@@ -298,16 +298,29 @@ final class WiltedLoadingMotifTests: XCTestCase {
                                       columns: stopX, yTop: stopY, matching: isDarkPixel)
         XCTAssertLessThan(idleStop.count, 8, "idle row retains no visible Stop glyph; count=\(idleStop.count)")
 
-        let playX = (playCenter - 24)..<(playCenter + 24), playY = (middle - 60)..<(middle + 80)
+        // Play is a light triangle inset in a 32-point leaf disc. Measure both separately:
+        // dark ink would measure the background and white outside the disc is not a glyph.
+        let discX = (playCenter - 42)..<(playCenter + 42), discY = (middle - 40)..<(middle + 44)
+        for pixels in [runningPixels, idlePixels] {
+            let disc = matchingPixels(in: pixels, width: bitmap.pixelsWide, height: bitmap.pixelsHigh,
+                                      columns: discX, yTop: discY, matching: isLeafPixel)
+            XCTAssertTrue(isMeasuredInk(disc, center: CGPoint(x: playCenter, y: middle + 2),
+                                        width: 61...66, height: 61...66, tolerance: 3))
+            XCTAssertGreaterThan(disc.count, 2_700)
+        }
+        let playX = (playCenter - 20)..<(playCenter + 20), playY = (middle - 18)..<(middle + 22)
+        let triangle: (UInt8, UInt8, UInt8, UInt8) -> Bool = { r, g, b, a in
+            a > 220 && min(r, g, b) > 210
+        }
         let playPixels = matchingPixels(in: runningPixels, width: bitmap.pixelsWide, height: bitmap.pixelsHigh,
-                                        columns: playX, yTop: playY, matching: isDarkPixel)
+                                        columns: playX, yTop: playY, matching: triangle)
         let playBounds = try XCTUnwrap(pixelBounds(playPixels), "Play glyph is absent from its action slot")
-        XCTAssertGreaterThanOrEqual(playPixels.count, 12, "Play slot contains meaningful dark glyph ink")
+        XCTAssertGreaterThanOrEqual(playPixels.count, 65, "Play slot contains a visible light glyph")
         XCTAssertTrue(isMeasuredInk(playPixels, center: CGPoint(x: playCenter, y: middle + 2),
-                                    width: 5...38, height: 7...38, tolerance: 35),
+                                    width: 10...24, height: 12...26, tolerance: 4),
                       "Play glyph bounds \(playBounds) are outside its measured slot")
         let idlePlayPixels = matchingPixels(in: idlePixels, width: idleBitmap.pixelsWide, height: idleBitmap.pixelsHigh,
-                                            columns: playX, yTop: playY, matching: isDarkPixel)
+                                            columns: playX, yTop: playY, matching: triangle)
         let idlePlayBounds = try XCTUnwrap(pixelBounds(idlePlayPixels), "idle row lost its visible Play glyph")
         XCTAssertGreaterThanOrEqual(idlePlayPixels.count, 12, "idle Play remains visible")
         XCTAssertLessThanOrEqual(abs(playPixels.count - idlePlayPixels.count), max(8, playPixels.count / 4),

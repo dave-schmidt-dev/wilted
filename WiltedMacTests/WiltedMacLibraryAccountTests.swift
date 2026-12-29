@@ -170,6 +170,83 @@ final class WiltedMacLibraryAccountTests: XCTestCase {
 
     private func token(_ name: String) -> String { CloudKitAccountIdentity.token(for: name) }
 
+    func testQueueOwnerChangesBeforeOpeningAndAcrossAwaitingControllerReplacement() async throws {
+        let (model, store) = try await launch(wiltedTemporaryDirectory("queue-owner"))
+        addTeardownBlock { await model.close() }
+        let clip = try LibraryNotebookEntry(
+            id: ItemID(rawValue: "private-clip"), sourceItemID: ItemID(rawValue: "episode"),
+            sourceRevision: RevisionID(rawValue: "revision"), sourceTitle: "Private excerpt", sourceURL: feedURL,
+            startSeconds: 1, endSeconds: 3, capturedOn: .mac)
+        let row = WiltedMacEpisode(id: "episode", title: "Episode", feedTitle: "Show", summary: "", artworkURL: nil,
+            releasedAt: Date(), durationSeconds: 30, playbackSeconds: 3, downloadState: .completed)
+        func edit() -> Int {
+            model.navigationState.reader = .init(section: "transcript", itemID: row.id, destination: "larder",
+                                                  clipID: clip.id.rawValue)
+            model.navigationState.kept = [.init(row)]
+            model.queueUI.readerClip = clip
+            model.queueUI.noteDrafts[clip.id.rawValue] = .init(base: clip, text: "Local only")
+            return model.queueUI.ownerGeneration
+        }
+        func assertInvalidated(_ generation: Int) {
+            XCTAssertGreaterThan(model.queueUI.ownerGeneration, generation)
+            XCTAssertNil(model.queueUI.readerClip)
+            XCTAssertNil(model.navigationState.reader)
+            XCTAssertTrue(model.queueUI.noteDrafts.isEmpty)
+            XCTAssertTrue(model.navigationState.kept.isEmpty)
+        }
+        let local = await model.notebookLocalScope()
+        let unbound = try XCTUnwrap(local)
+        XCTAssertNil(unbound.ownerToken)
+        try await store.saveNotebookEntry(clip, in: unbound)
+        let prior = try await model.loadNotebookEntries()
+        XCTAssertEqual(prior, [clip])
+        XCTAssertNil(model.libraryAccountStatus)
+        let direct = edit()
+        model.libraryAccountStatus = .active
+        assertInvalidated(direct)
+        model.libraryAccountStatus = nil
+
+        let first = WiltedMacLibraryAccountFixture()
+        let localEdit = edit()
+        try start(model, first, pair().1)
+        try await eventually("local binding hydrated") { !first.seeds.isEmpty }
+        XCTAssertEqual(model.libraryAccountStatus, .awaitingAccount)
+        XCTAssertEqual(model.queueUI.ownerGeneration, localEdit)
+        first.signIn(recordName: ownerName)
+        try await eventually("first empty catalog owner") { model.libraryAccountStatus == .active }
+        assertInvalidated(localEdit)
+        let nowBound = try await model.loadNotebookEntries()
+        XCTAssertTrue(nowBound.isEmpty)
+        let retained = try await store.notebookEntries(in: unbound, includingDeleted: false)
+        XCTAssertEqual(retained, [clip], "no local clip was migrated or discarded")
+        await relaunchBoundary(model)
+
+        let a = WiltedMacLibraryAccountFixture()
+        try start(model, a, pair().1)
+        try await eventually("restored binder seeded") { !a.seeds.isEmpty }
+        XCTAssertEqual(model.libraryAccountStatus, .awaitingAccount)
+        let firstScope = await model.notebookLocalScope()
+        try await store.saveNotebookEntry(clip, in: XCTUnwrap(firstScope))
+        let opened = try await model.loadNotebookEntries()
+        XCTAssertEqual(opened, [clip])
+        let priorOwner = edit()
+        await relaunchBoundary(model)
+        try await store.save(libraryAccountBinding: LocalLibraryAccountBinding(state: .bound, ownerToken: token(otherName)))
+        let b = WiltedMacLibraryAccountFixture()
+        try start(model, b, pair().1)
+        XCTAssertEqual(model.queueUI.ownerGeneration, priorOwner)
+        try await eventually("replacement hydrated without status signal") { !b.seeds.isEmpty }
+        XCTAssertEqual(model.libraryAccountStatus, .awaitingAccount)
+        assertInvalidated(priorOwner)
+        let replacement = try await model.loadNotebookEntries()
+        XCTAssertTrue(replacement.isEmpty)
+        a.emit(.ownershipConfirmed)
+        b.emit(.ownershipConfirmed)
+        try await eventually("only the replacement opens") { model.libraryAccountStatus == .active }
+        XCTAssertTrue(model.libraryAccount?.approvedPublicationOwner == token(otherName))
+        assertInvalidated(priorOwner)
+    }
+
     // MARK: First approval and relaunch
 
     func testFirstOwnerOfAnEmptyLibraryBindsAndSurvivesRelaunchWithoutReview() async throws {

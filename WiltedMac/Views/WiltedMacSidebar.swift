@@ -42,12 +42,11 @@ struct WiltedMacSidebar: View {
             .scrollContentBackground(.hidden)
             .background(WiltedTheme.color(.page, scheme: colorScheme))
             .tint(WiltedTheme.color(.wiltedLeaf, scheme: colorScheme))
-            .task { await model.loadPlaylists() }
+            .task { if !model.playlists.isLoaded { await model.loadPlaylists() } }
             if mode == .full { totals } else { railReadyTotal }
             publicationFooter
         }
         .background(WiltedTheme.color(.page, scheme: colorScheme))
-        .modifier(WiltedMacPlaylistPrompts(model: model))
     }
 
     /// The sync line in words: what the full sidebar draws, and how the footer's help begins.

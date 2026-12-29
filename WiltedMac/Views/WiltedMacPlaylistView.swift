@@ -49,16 +49,64 @@ struct WiltedMacPlaylistView: View {
         )
     }
 
+    @State private var query = ""
+
     var body: some View {
+        GeometryReader { proxy in
+            let wide = proxy.size.width >= WiltedMacShellLayout.sidePaneMinimumWidth(scale: model.textScale)
+            HStack(spacing: 0) {
+                members(wide: wide)
+                if wide, let list = model.playlist(playlistID), list.kind == .manual {
+                    Divider()
+                    chooser(list).frame(width: proxy.size.width * 0.39)
+                }
+            }
+        }
+        .onChange(of: playlistID) { query = "" }
+    }
+
+    private func chooser(_ list: Playlist) -> some View {
+        let choices = model.playlistChoices(for: list, query: query)
+        return VStack(alignment: .leading, spacing: WiltedTheme.Spacing.medium) {
+            Text("Add from Larder").wiltedFont(.title)
+            TextField("Search ready items", text: $query).textFieldStyle(.roundedBorder)
+            if choices.isEmpty {
+                Text(query.isEmpty ? "No other ready items." : "No matches in Ready.").wiltedFont(.body)
+                Button("Add article…") { model.presentAddSheet() }
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
+                    ForEach(choices, id: \.id) { item in
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(item.title).wiltedFont(.body).lineLimit(2)
+                                Text(item.source).wiltedFont(.utility).lineLimit(1)
+                            }
+                            Spacer()
+                            Button("Add") { Task { await model.addToPlaylist(list.id, entryID: item.id) } }
+                                .disabled(model.playlistOperation(list.id) != nil)
+                                .accessibilityLabel("Add \(item.title) to \(list.name)")
+                        }
+                        Divider()
+                    }
+                }
+            }
+        }
+        .padding(WiltedTheme.Spacing.large)
+        .background(WiltedTheme.color(.page, scheme: colorScheme))
+    }
+
+    @ViewBuilder private func members(wide: Bool) -> some View {
         if let playlist = model.playlist(playlistID) {
             let items = model.playlistItems(
                 playlist, sort: playlistSort.wrappedValue, direction: playlistDirection.wrappedValue
             )
             WiltedMacDestination(
                 title: playlist.name, identifier: "wilted-playlist-\(playlist.id)",
+                scrollAnchor: model.scrollAnchor(for: .playlist(playlistID)),
                 titleAccessory: { titleActions(playlist) }
             ) {
-                header(playlist, items: items)
+                header(playlist, items: items, wide: wide)
                 WiltedMacEpisodeListSortControls(
                     label: "Playlist", identifierPrefix: "wilted-playlist",
                     sort: playlistSort, direction: playlistDirection
@@ -83,7 +131,7 @@ struct WiltedMacPlaylistView: View {
                 if items.isEmpty {
                     empty(playlist)
                 } else {
-                    VStack(spacing: 0) {
+                    LazyVStack(spacing: 0) {
                         ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                             row(item, index: index, count: items.count, playlist: playlist, items: items)
                             Divider()
@@ -100,7 +148,7 @@ struct WiltedMacPlaylistView: View {
         }
     }
 
-    private func header(_ playlist: Playlist, items: [WiltedMacLibraryItem]) -> some View {
+    private func header(_ playlist: Playlist, items: [WiltedMacLibraryItem], wide: Bool) -> some View {
         HStack(spacing: WiltedTheme.Spacing.medium) {
             Button {
                 model.playPlaylist(
@@ -124,6 +172,15 @@ struct WiltedMacPlaylistView: View {
                 .accessibilityIdentifier("wilted-playlist-saving")
             }
             Spacer()
+            if !wide, playlist.kind == .manual {
+                let show = Binding(get: { model.navigationState.sideList == .chooser },
+                                   set: { model.navigationState.sideList = $0 ? .chooser : nil })
+                Button("Add from Larder") { show.wrappedValue.toggle() }
+                    .accessibilityIdentifier("wilted-playlist-chooser")
+                    .popover(isPresented: show) {
+                        chooser(playlist).frame(width: WiltedTheme.scaled(370, scale: model.textScale), height: 400)
+                    }
+            }
             if playlist.kind == .automatic {
                 Button("Edit Rules…") { isEditingRules = true }
                     .disabled(model.playlists.ruleReadErrors[playlist.id] != nil)

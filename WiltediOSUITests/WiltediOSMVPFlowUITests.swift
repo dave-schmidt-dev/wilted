@@ -23,33 +23,37 @@ final class WiltediOSMVPFlowUITests: XCTestCase {
         }
 
         XCTContext.runActivity(named: "Sort and Group are display only") { _ in
-            let organize = app.buttons["wilted-library-organize"]
-            XCTAssertTrue(organize.waitForExistence(timeout: 10))
+            @MainActor func openOrganize() {
+                app.buttons["wilted-library-filter"].tap()
+                let organize = app.descendants(matching: .any)["wilted-library-organize"].firstMatch
+                XCTAssertTrue(organize.waitForExistence(timeout: 5))
+                organize.tap()
+            }
             let note = app.descendants(matching: .any)["wilted-library-order-note"].firstMatch
             let group = app.descendants(matching: .any)["wilted-library-group-Fixture Show"].firstMatch
             let count = app.descendants(matching: .any)["wilted-library-count"].firstMatch
             XCTAssertFalse(note.exists, "the default is the play order, with nothing to explain")
 
-            organize.tap()
+            openOrganize()
             app.buttons["Newest"].tap()
             XCTAssertTrue(note.waitForExistence(timeout: 5))
             XCTAssertTrue(note.label.contains("Sorted by Newest"), note.label)
             XCTAssertTrue(note.label.contains("play order"), note.label)
-            organize.tap()
+            openOrganize()
             app.buttons["Play order"].tap()
             XCTAssertTrue(waitForDisappearance(of: note))
 
-            organize.tap()
+            openOrganize()
             app.buttons["Feed"].tap()
             XCTAssertTrue(group.waitForExistence(timeout: 5))
-            organize.tap()
+            openOrganize()
             app.buttons["No Grouping"].tap()
             XCTAssertTrue(count.waitForExistence(timeout: 5))
             XCTAssertFalse(group.exists)
 
-            organize.tap()
+            openOrganize()
             app.buttons["Newest"].tap()
-            organize.tap()
+            openOrganize()
             app.buttons["Feed"].tap()
             XCTAssertTrue(group.waitForExistence(timeout: 5))
             XCTAssertTrue(note.exists)

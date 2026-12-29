@@ -1,4 +1,7 @@
 import Foundation
+import WiltedCloudKit
+import WiltedDomain
+import WiltedLibrary
 import WiltedProducer
 import XCTest
 @testable import WiltedMac
@@ -98,6 +101,9 @@ final class WiltedMacNavigationStateTests: XCTestCase {
         await model.waitForStoreBootstrap()
         let playlist = try await created(model, .manual, "Gone soon")
         XCTAssertEqual(model.selectedNavigation, .playlist(playlist.id))
+        model.selectedNavigation = .settings
+        model.toggleSettingsTask()
+        XCTAssertEqual(model.selectedNavigation, .playlist(playlist.id))
 
         await model.deletePlaylist(playlist.id)
         XCTAssertEqual(model.selectedNavigation, .larder)
@@ -139,7 +145,7 @@ final class WiltedMacNavigationStateTests: XCTestCase {
         preferences.set(try JSONEncoder().encode(stored), forKey: WiltedMacModel.navigationStatePreferenceKey)
 
         let model = model(preferences)
-        XCTAssertNil(model.larderFilter, "an unknown filter is All waiting")
+        XCTAssertNil(model.larderFilter, "an unknown filter defaults to Ready")
         XCTAssertEqual(model.librarySearchQuery, "kept")
         model.installEpisodeForTesting(episode("here"))
         model.pruneNavigationState()
@@ -166,6 +172,58 @@ final class WiltedMacNavigationStateTests: XCTestCase {
         let encoded = try JSONEncoder().encode(restored)
         XCTAssertTrue(try XCTUnwrap(String(data: encoded, encoding: .utf8)).contains("\"menuFilter\""))
         XCTAssertEqual(WiltedMacNavigationState.restored(from: encoded), restored)
+    }
+
+    func testQueueReaderAndKeptReferencesRestoreThenPruneWithoutReapplyingSort() async throws {
+        let prefs = WiltedMacTestPreferences.ephemeral()
+        let first = model(prefs)
+        var kept = episode("keep")
+        kept.feedID = "feed"
+        first.navigationState.sideList = .kept
+        first.navigationState.kept = [.init(kept), .init(episode("removed"))]
+        first.navigationState.queueFocus = "removed"
+        first.navigationState.lastFeedFocus = "removed"
+        first.navigationState.reader = .init(section: "notes", itemID: "keep",
+                                             destination: "larder", returnAnchor: "queue-row-removed")
+        first.scrollAnchor(for: .larder).wrappedValue = "queue-row-removed"
+        let second = WiltedMacModel(arguments: [], stateDirectoryOverride: wiltedTemporaryDirectory("bound-restore"),
+                                    preferences: prefs)
+        addTeardownBlock { await second.close() }
+        XCTAssertEqual(second.navigationState, first.navigationState)
+        let store = try LocalLibraryStore(url: second.libraryURL)
+        second.store = store
+        let owner = CloudKitAccountIdentity.token(for: "reader-owner")
+        try await store.save(libraryAccountBinding: LocalLibraryAccountBinding(state: .bound, ownerToken: owner))
+        let fixture = WiltedMacLibraryAccountFixture()
+        let transport = InMemoryLibraryTransport(deviceID: "mac", server: InMemoryLibraryServer(writerDeviceID: "mac"))
+        XCTAssertTrue(second.startLibrarySyncIfEnabled(environment: ["WILTED_LIBRARY_SYNC": "1"],
+            transport: transport, account: fixture.source))
+        XCTAssertEqual(second.libraryAccountStatus, .awaitingAccount)
+        fixture.emit(.ownershipConfirmed)
+        await WiltedMacHeadless.eventually("persisted owner confirmed") { second.libraryAccountStatus == .active }
+        XCTAssertEqual(second.libraryAccountStatus, .active)
+        XCTAssertTrue(second.libraryAccount?.approvedPublicationOwner == owner)
+        XCTAssertEqual(second.navigationState, first.navigationState)
+        await second.closeLibraryControllersForTermination()
+        XCTAssertEqual(model(prefs).navigationState, first.navigationState)
+        second.episodes = [kept]
+        second.larderSort = .alphabetical
+        second.pruneNavigationState()
+        XCTAssertEqual(second.navigationState.kept, [.init(kept)])
+        XCTAssertNil(second.navigationState.queueFocus)
+        XCTAssertNil(second.navigationState.lastFeedFocus)
+        XCTAssertNil(second.scrollAnchor(for: .larder).wrappedValue)
+        XCTAssertNil(second.navigationState.reader?.returnAnchor)
+        XCTAssertEqual(second.navigationState.reader?.section, "notes")
+        XCTAssertEqual(second.larderSort, .alphabetical)
+        second.episodes[0].feedID = "other"
+        second.pruneNavigationState()
+        XCTAssertTrue(second.navigationState.kept.isEmpty)
+        second.episodes = []
+        second.pruneNavigationState()
+        XCTAssertNil(second.navigationState.reader)
+        second.clearNavigationState()
+        XCTAssertEqual(model(prefs).navigationState, .empty)
     }
 
     func testAStoredMenuSelectionRestoresToTheLarder() {
@@ -221,12 +279,13 @@ final class WiltedMacNavigationStateTests: XCTestCase {
         XCTAssertTrue(feeds.contains("WiltedMacFeedHistoryView(model: model)"))
         XCTAssertTrue(feeds.contains("Button(\"Done\") { presentedSheet = nil }"))
         XCTAssertTrue(feeds.contains("model.navigationState.selectedFeedEpisodeIDs"))
-        for (file, destination) in [
-            ("WiltedMacFeedsView.swift", ".feeds"), ("WiltedMacLarderView.swift", ".larder"),
-        ] {
-            let source = try WiltedMacHeadless.viewSource(file)
-            XCTAssertTrue(source.contains("scrollAnchor: model.scrollAnchor(for: \(destination))"), file)
-        }
+        XCTAssertTrue(feeds.contains(".scrollTargetLayout()"))
+        XCTAssertTrue(feeds.contains(".scrollPosition(id: model.scrollAnchor(for: .feeds), anchor: .top)"))
+        let larder = try WiltedMacHeadless.viewSource("WiltedMacLarderView.swift")
+        XCTAssertTrue(larder.contains("queueRows(snapshot, scrollAnchor: model.scrollAnchor(for: .larder))"))
+        let rows = try WiltedMacHeadless.viewSource("WiltedMacLarderView+Sections.swift")
+        XCTAssertTrue(rows.contains(".scrollTargetLayout()"))
+        XCTAssertTrue(rows.contains(".scrollPosition(id: scrollAnchor, anchor: .top)"))
         let layout = try WiltedMacHeadless.viewSource("WiltedMacDestination.swift")
         XCTAssertTrue(layout.contains("if let scrollAnchor"), "destinations bind only when they have a saved anchor")
         XCTAssertTrue(layout.contains("scrollView.scrollPosition(id: scrollAnchor, anchor: .top)"),

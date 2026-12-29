@@ -29,6 +29,7 @@ struct WiltedMacFeedsView: View {
     @State private var feedRemoval = WiltedMacRemovalFlow()
     @State private var feedRenameInteraction = WiltedMacFeedRenameInteraction()
     @FocusState private var focusedFeedID: String?
+    @FocusState private var decisionFocus: String?
     @State private var presentedSheet: Sheet?
     @State private var policyBoard: WiltedMacFeedPolicyBoard
     @State private var collapsedFeedSections: Set<WiltedMacFeedSection.Kind> = []
@@ -80,27 +81,70 @@ struct WiltedMacFeedsView: View {
     }
 
     var body: some View {
-        let candidates = model.feedsEpisodeCandidates
-        return WiltedMacDestination(
-            title: WiltedScreenCopy.feeds, identifier: "wilted-mac-feeds-detail",
-            scrollAnchor: model.scrollAnchor(for: .feeds)
-        ) {
-            // Reserve the same header while there is another decision under the pointer.
-            if candidates.isEmpty {
-                feedHeader.id("feeds-refresh")
-            } else {
-                ViewThatFits(in: .vertical) {
-                    feedHeader.fixedSize(horizontal: false, vertical: true)
-                    ScrollView(.vertical) { feedHeader }
+        GeometryReader { proxy in
+            let wide = proxy.size.width >= WiltedMacShellLayout.sidePaneMinimumWidth(scale: textScale)
+            let rows = model.keptRows
+            let show = Binding(get: { model.navigationState.sideList == .kept },
+                               set: { model.navigationState.sideList = $0 ? .kept : nil })
+            HStack(spacing: 0) {
+                decisions(showKept: wide ? nil : show)
+                if wide {
+                    Divider()
+                    WiltedMacJustKept(model: model, rows: rows)
+                        .frame(width: proxy.size.width * 0.37)
                 }
-                .frame(height: WiltedTheme.scaled(72, scale: textScale), alignment: .top)
-                .id("feeds-refresh")
             }
-            inbox(candidates).id("feeds-inbox")
-            feedManagement.id("feeds-subscriptions")
-            WiltedMacLinkedEpisodesSection(model: model).id("feeds-linked-episodes")
-            restorableEpisodes.id("feeds-off-list")
         }
+        .background(WiltedTheme.color(.page, scheme: colorScheme))
+        .onChange(of: decisionFocus) { _, value in
+            if let value { model.navigationState.lastFeedFocus = value }
+        }
+    }
+
+    private func decisions(showKept: Binding<Bool>?) -> some View {
+        let candidates = model.feedsEpisodeCandidates
+        let count = candidates.count + model.feedsOfferedArticles.count
+        return ScrollView {
+            VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
+                HStack(spacing: WiltedTheme.Spacing.small) {
+                    Text(count == 0 ? WiltedScreenCopy.feeds : "New episodes")
+                        .wiltedFont(.title)
+                        .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
+                        .accessibilityAddTraits(.isHeader)
+                    if count > 0 {
+                        Text("\(count)").wiltedFont(.utility)
+                            .accessibilityIdentifier("wilted-feeds-count")
+                    }
+                    Spacer(minLength: 0)
+                    refreshHeader.fixedSize().id("feeds-refresh")
+                    if let showKept {
+                        Button("Just kept \(model.keptRows.count)") { showKept.wrappedValue.toggle() }
+                            .fixedSize()
+                            .popover(isPresented: showKept) {
+                                WiltedMacJustKept(model: model, rows: model.keptRows)
+                                    .frame(width: WiltedTheme.scaled(370, scale: textScale), height: 362)
+                            }
+                    }
+                }
+                .frame(minHeight: WiltedTheme.scaled(32, scale: textScale))
+                .id("destination-top")
+                let refreshing = model.isRefreshingPodcasts || model.automaticFeedRefreshInFlight
+                WiltedMacLastRefreshedLabel(model: model, identifier: "wilted-podcast-last-updated")
+                    .opacity(refreshing ? 0 : 1)
+                    .accessibilityHidden(refreshing)
+                    .allowsHitTesting(!refreshing)
+                inbox(candidates).id("feeds-inbox")
+                // A multiline result must not move the next pair of decision buttons.
+                if model.podcastOperationMessage != nil { WiltedMacPodcastOperationMessage(model: model) }
+                feedManagement.id("feeds-subscriptions")
+                WiltedMacLinkedEpisodesSection(model: model).id("feeds-linked-episodes")
+                restorableEpisodes.id("feeds-off-list")
+            }
+            .scrollTargetLayout()
+            .padding(WiltedTheme.Spacing.medium)
+        }
+        .scrollPosition(id: model.scrollAnchor(for: .feeds), anchor: .top)
+        .accessibilityIdentifier("wilted-mac-feeds-detail")
         .sheet(item: $presentedSheet) { sheet in
             VStack(spacing: 0) {
                 HStack {
@@ -171,46 +215,45 @@ struct WiltedMacFeedsView: View {
                     .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
                     .accessibilityIdentifier("wilted-feeds-empty")
             } else {
-                HStack {
-                    Text("New episodes")
-                        .wiltedFont(.title)
-                        .foregroundStyle(WiltedTheme.color(.primaryText, scheme: colorScheme))
-                    Spacer()
-                    Text("\(visible.count + articles.count)")
-                        .wiltedFont(.utility)
-                        .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                        .accessibilityIdentifier("wilted-feeds-count")
+                // Sorting and actions share one line. Selecting another episode
+                // must never move the next Keep or Skip target under the pointer.
+                HStack(spacing: WiltedTheme.Spacing.small) {
+                    if !visible.isEmpty {
+                        WiltedMacFeedsSelectionControl(
+                            state: selected.isEmpty ? .off : (selected.count == visible.count ? .on : .mixed),
+                            identifier: "wilted-feeds-select-all"
+                        ) {
+                            selectedFeedEpisodeIDs = selected.count == visible.count ? [] : visibleIDs
+                        }
+                        .fixedSize()
+                    }
+                    Spacer(minLength: 0)
+                    if selected.isEmpty {
+                        WiltedMacEpisodeListSortControls(
+                            label: "Feeds", identifierPrefix: "wilted-feeds",
+                            sort: inboxSort, direction: inboxDirection
+                        )
+                        .fixedSize()
+                        Toggle("Labels", isOn: $showsEpisodeLabels)
+                            .accessibilityLabel("Show episode labels")
+                            .toggleStyle(.switch)
+                            .help("Suggestions only. Labels never change Keep, Skip, or feed rules.")
+                            .accessibilityIdentifier("wilted-feeds-episode-labels-toggle")
+                    } else {
+                        Text("\(selected.count) selected")
+                            .wiltedFont(.utility)
+                            .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                        Button("Keep selected") { model.decideFeedEpisodes(.keep, episodes: selected) }
+                            .disabled(selected.isEmpty || selected.contains { model.pendingFeedDecisionIDs.contains($0.id) })
+                            .accessibilityIdentifier("wilted-feeds-keep-selected")
+                        Button("Skip selected") { model.decideFeedEpisodes(.skip, episodes: selected, offerUndo: true) }
+                            .disabled(selected.isEmpty || selected.contains { model.pendingFeedDecisionIDs.contains($0.id) })
+                            .accessibilityIdentifier("wilted-feeds-skip-selected")
+                    }
                 }
-                WiltedMacEpisodeListSortControls(
-                    label: "Feeds", identifierPrefix: "wilted-feeds",
-                    sort: inboxSort, direction: inboxDirection
-                )
-                Toggle("Show episode labels", isOn: $showsEpisodeLabels)
-                    .toggleStyle(.switch)
-                    .accessibilityIdentifier("wilted-feeds-episode-labels-toggle")
-                Text("Suggestions only. Labels never change Keep, Skip, or feed rules.")
-                    .wiltedFont(.utility)
-                    .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                .frame(minHeight: WiltedTheme.scaled(28, scale: textScale))
             }
             if !visible.isEmpty {
-                HStack(spacing: WiltedTheme.Spacing.small) {
-                    WiltedMacFeedsSelectionControl(
-                        state: selected.isEmpty ? .off : (selected.count == visible.count ? .on : .mixed),
-                        identifier: "wilted-feeds-select-all"
-                    ) {
-                        selectedFeedEpisodeIDs = selected.count == visible.count ? [] : visibleIDs
-                    }
-                    Text("\(selected.count) selected")
-                        .wiltedFont(.utility)
-                        .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                    Spacer()
-                    Button("Keep selected") { model.decideFeedEpisodes(.keep, episodes: selected) }
-                        .disabled(selected.isEmpty || selected.contains { model.pendingFeedDecisionIDs.contains($0.id) })
-                        .accessibilityIdentifier("wilted-feeds-keep-selected")
-                    Button("Skip selected") { model.decideFeedEpisodes(.skip, episodes: selected, offerUndo: true) }
-                        .disabled(selected.isEmpty || selected.contains { model.pendingFeedDecisionIDs.contains($0.id) })
-                        .accessibilityIdentifier("wilted-feeds-skip-selected")
-                }
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(visible.enumerated()), id: \.element.id) { index, episode in
                         if index > 0 { Divider() }
@@ -225,6 +268,10 @@ struct WiltedMacFeedsView: View {
                                 else { selectedFeedEpisodeIDs.remove(episode.id) }
                             }
                         )
+                        .focusable()
+                        .focused($decisionFocus, equals: episode.id)
+                        .onKeyPress(.return) { model.keepEpisode(episode); return .handled }
+                        .id("decision-row-\(episode.id)")
                     }
                 }
                 .wiltedCard(colorScheme)
@@ -255,15 +302,19 @@ struct WiltedMacFeedsView: View {
                 .wiltedCard(colorScheme)
             }
         }
-        .onChange(of: visibleIDs) { _, currentVisibleIDs in
-            selectedFeedEpisodeIDs.formIntersection(currentVisibleIDs)
+        .onAppear {
+            if let id = model.navigationState.lastFeedFocus, visibleIDs.contains(id) { decisionFocus = id }
         }
-    }
-
-    private var feedHeader: some View {
-        VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
-            refreshHeader
-            WiltedMacPodcastOperationMessage(model: model)
+        .onChange(of: visible.map(\.id)) { previous, current in
+            let pending = model.pendingFeedDecisionIDs
+            selectedFeedEpisodeIDs.formIntersection(Set(current).union(pending))
+            // Only a disappearing decision moves focus. Restored failures,
+            // refreshes and newly arrived receipts never steal Retry focus.
+            let anchor = decisionFocus ?? model.navigationState.lastFeedFocus
+            guard let index = previous.firstIndex(where: { pending.contains($0) }),
+                  anchor.map({ pending.contains($0) || !current.contains($0) }) ?? true else { return }
+            decisionFocus = current.isEmpty ? nil : current[min(index, current.count - 1)]
+            model.navigationState.lastFeedFocus = decisionFocus
         }
     }
 
@@ -271,8 +322,6 @@ struct WiltedMacFeedsView: View {
     /// The same location remains live while network work is in flight.
     private var refreshHeader: some View {
         HStack(spacing: WiltedTheme.Spacing.medium) {
-            // The destination's own title is the page's one "Feeds" heading.
-            Spacer()
             if model.isRefreshingPodcasts || model.automaticFeedRefreshInFlight {
                 ProgressView().controlSize(.small).accessibilityIdentifier("wilted-podcast-refresh-progress")
                 Text("Refreshing")
@@ -284,7 +333,6 @@ struct WiltedMacFeedsView: View {
                         .accessibilityIdentifier("wilted-podcast-refresh-cancel")
                 }
             } else {
-                WiltedMacLastRefreshedLabel(model: model, identifier: "wilted-podcast-last-updated")
                 Button { model.refreshPodcastFeeds() } label: {
                     HStack(spacing: WiltedTheme.Spacing.small) {
                         Image("feed-refresh-circular-arrow")

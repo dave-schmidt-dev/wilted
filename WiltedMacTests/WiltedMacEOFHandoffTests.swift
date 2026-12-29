@@ -53,6 +53,10 @@ extension WiltedMacModelTests {
         XCTAssertEqual(model.currentPodcastEpisodeID, ids[0].rawValue)
         XCTAssertTrue(model.isPlaying)
 
+        model.librarySearchQuery = "not in this feed"
+        XCTAssertEqual(model.queuePresentation.nextID, ids[1].rawValue)
+        XCTAssertTrue(model.queuePresentation.nextOutsideFilter)
+        XCTAssertEqual(model.podcastQueueIDs, ids.map(\.rawValue))
         let generation = backend.loadedGeneration
         let completion = try XCTUnwrap(backend.completionHandler)
         backend.currentTime = backend.duration

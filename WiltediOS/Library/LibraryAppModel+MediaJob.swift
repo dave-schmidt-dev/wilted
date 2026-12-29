@@ -85,6 +85,9 @@ extension LibraryAppModel {
     /// Stops a request and returns the row to "Get audio". Its job leaves the file and nothing more is
     /// sent for it.
     func cancelMediaRequest(entryID: ItemID) {
+        if continuationRequest?.offer.entryID == entryID {
+            withdrawContinuation(reason: "Download canceled. You can try again.")
+        }
         if cloudState.downloadJobs[entryID] != nil {
             cancelCloudDownload(entryID: entryID)
             return

@@ -157,7 +157,7 @@ final class WiltedMacPlaybackHandoffTests: XCTestCase {
         XCTAssertEqual(model.playbackStatusMessage, "Loading next episode…")
         XCTAssertEqual(model.playbackStatusTone, .caution)
 
-        let pane = WiltedMacNowPlayingPane(model: model, state: .constant(WiltedMacPaneState()))
+        let pane = WiltedMacCompactPlayer(model: model)
         let paneLines = try WiltedMacHeadless.recognizedText(pane)
         let paneText = paneLines.joined(separator: " ").replacingOccurrences(of: "...", with: "…")
         XCTAssertTrue(paneText.contains("Loading next episode…"), paneText)

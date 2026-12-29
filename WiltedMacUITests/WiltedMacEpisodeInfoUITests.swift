@@ -63,7 +63,7 @@ extension WiltedMacJourneyUITests {
 
     func test06EpisodeInfoJourneyAcrossFeedsHistoryAndPlayer() throws {
         let app = try launchFixture()
-        let feeds = element(app, "wilted-navigation-feeds")
+        let feeds = app.queueDestination("feeds")
         XCTAssertTrue(feeds.waitForExistence(timeout: 10))
         feeds.click()
         let title = app.buttons.matching(
@@ -95,13 +95,13 @@ extension WiltedMacJourneyUITests {
         // gives the player a prepared episode without assuming Restore also
         // reacquires media from the synthetic feed's unreachable URL.
         let playing = try launchFixture()
-        let playingFeeds = element(playing, "wilted-navigation-feeds")
+        let playingFeeds = playing.queueDestination("feeds")
         XCTAssertTrue(playingFeeds.waitForExistence(timeout: 10))
         playingFeeds.click()
         let keep = playing.buttons["wilted-feeds-keep-\(episodeID)"]
         XCTAssertTrue(keep.waitForExistence(timeout: 10))
         keep.click()
-        element(playing, "wilted-navigation-larder").click()
+        playing.queueDestination("larder").click()
         let play = playing.buttons["wilted-larder-play-\(episodeID)"]
         XCTAssertTrue(play.waitForExistence(timeout: 10))
         let playReady = XCTNSPredicateExpectation(
@@ -121,7 +121,7 @@ extension WiltedMacJourneyUITests {
         }
         // Settings leaves the player visible while keeping the Larder title
         // out of the query, so this click proves the actual player entry point.
-        element(playing, "wilted-navigation-settings").click()
+        playing.queueDestination("settings").click()
         XCTAssertTrue(element(playing, "wilted-settings-tab-listening").waitForExistence(timeout: 5))
         let playerTitle = playing.buttons["wilted-player-show-notes-\(episodeID)"]
         XCTAssertTrue(playerTitle.waitForExistence(timeout: 10))
@@ -157,7 +157,7 @@ extension WiltedMacJourneyUITests {
     }
 
     private func openFeedsNotes(_ app: XCUIApplication) -> String {
-        let feeds = element(app, "wilted-navigation-feeds")
+        let feeds = app.queueDestination("feeds")
         XCTAssertTrue(feeds.waitForExistence(timeout: 10))
         feeds.click()
         let title = app.buttons.matching(

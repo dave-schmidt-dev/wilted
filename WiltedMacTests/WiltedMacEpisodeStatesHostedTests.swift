@@ -150,15 +150,13 @@ final class WiltedMacEpisodeStatesHostedTests: XCTestCase {
         XCTAssertEqual(undated.currentEpisode?.presentation.playerSubtitleLabel, "Show - Publication date unknown")
 
         let surfaces: [(String, AnyView, CGSize)] = [
-            ("side", AnyView(WiltedMacNowPlayingPane(model: undated, state: .constant(WiltedMacPaneState()))),
-             CGSize(width: 420, height: 700)),
+            ("side", AnyView(WiltedMacHeadless.playerTask(undated, .transcript)),
+             CGSize(width: 600, height: 700)),
             ("bottom", AnyView(WiltedMacCompactPlayer(model: undated)), CGSize(width: 1100, height: 240)),
-            ("full", AnyView(WiltedMacFullWindowPlayer(
-                model: undated, presentation: .constant(nil), onSelect: { _ in }, onCollapse: { _ in })),
+            ("full", AnyView(WiltedMacHeadless.playerTask(undated, nil)),
              WiltedMacHeadless.windowCanvas),
         ]
         for (name, view, size) in surfaces {
-            // The side pane shares its header with Share, so at its narrowest the subtitle may wrap (never truncate).
             let captured = try capturedText(view, size: size)
             let attachment = XCTAttachment(
                 data: try XCTUnwrap(captured.bitmap.representation(using: .png, properties: [:])),
@@ -180,6 +178,10 @@ final class WiltedMacEpisodeStatesHostedTests: XCTestCase {
 
     func testSortControlNamesItselfAndShowsADirectionOnlyForACalculatedSort() throws {
         let model = WiltedMacModel(arguments: [], preferences: WiltedMacTestPreferences.ephemeral())
+        let value = episode(notes: nil, published: Date())
+        model.installEpisodeForTesting(value)
+        model.podcastQueueIDs = [value.id]
+        XCTAssertEqual(model.queuePresentation.readyIDs, [value.id])
         let larder = { try self.text(WiltedMacLarderView(model: model, paneMode: .side)) }
         var shown = try larder()
         XCTAssertTrue(shown.contains("Sort by: Custom"), shown)

@@ -127,8 +127,7 @@ final class WiltedMacPlaybackJourneyTests: XCTestCase {
             size: CGSize(width: 760, height: 150)).joined(separator: " ")
         XCTAssertTrue(larderText.contains("Saved 7 min"), larderText)
         XCTAssertFalse(larderText.contains("of ads"), "the Larder row keeps the breakdown for its tooltip: \(larderText)")
-        let playerText = try WiltedMacHeadless.recognizedText(WiltedMacFullWindowPlayer(
-            model: model, presentation: .constant(.transcript), onSelect: { _ in }, onCollapse: { _ in }))
+        let playerText = try WiltedMacHeadless.recognizedText(WiltedMacHeadless.playerActions(model))
             .joined(separator: " ")
         XCTAssertTrue(playerText.contains("Saved 7 min: 5 of ads, 2 of pauses"), playerText)
 
@@ -138,71 +137,30 @@ final class WiltedMacPlaybackJourneyTests: XCTestCase {
                 WiltedMacCompactPlayer(model: model, presentation: .constant(section), focusRequest: nil),
                 size: CGSize(width: 1100, height: 520))
             XCTAssertGreaterThan(WiltedMacHeadless.distinctColorCount(in: rail), 8, "rail \(section) rendered blank")
-            let full = try WiltedMacHeadless.render(WiltedMacFullWindowPlayer(
-                model: model, presentation: .constant(section), onSelect: { _ in }, onCollapse: { _ in }))
+            let full = try WiltedMacHeadless.render(WiltedMacHeadless.playerTask(model, section))
             XCTAssertGreaterThan(WiltedMacHeadless.distinctColorCount(in: full), 8, "full \(section) rendered blank")
         }
     }
 
-    func testPaneShowsSpeedOnTheTabRowAndKeepsRareActionsInALabelledMoreMenu() throws {
-        let source = try WiltedMacHeadless.viewSource("WiltedMacNowPlayingPane.swift")
-        func section(_ start: String, until end: String) throws -> String {
-            let begin = try XCTUnwrap(source.range(of: start))
-            let finish = try XCTUnwrap(source.range(of: end, range: begin.upperBound..<source.endIndex))
-            return String(source[begin.lowerBound..<finish.lowerBound])
+    func testBothWidthsKeepTheRateVisibleAndSecondaryActionsInMore() throws {
+        let source = try WiltedMacHeadless.viewSource("WiltedMacPlayerContent.swift")
+        let start = try XCTUnwrap(source.range(of: "struct WiltedMacPlaybackActions:"))
+        let end = try XCTUnwrap(source.range(of: "private var volumeControl:"))
+        let actions = source[start.upperBound..<end.lowerBound]
+        for part in ["model.restartPlayback()", "if model.audioRouteFault {", "model.recoverAudioRoute()",
+                     "WiltedMacPlaybackShareLink(model: model)", "volumeControl", "chapterControls(title:",
+                     "wilted-player-notes", "wilted-player-restart", "wilted-player-route-recovery"] {
+            XCTAssertTrue(actions.contains(part), part)
         }
-        let header = try section("private var header:", until: "private var title:")
-        XCTAssertTrue(header.contains("HStack("), "horizontal artwork/title header")
-        XCTAssertTrue(header.contains("WiltedTheme.scaled(48, scale: model.textScale)"))
-        XCTAssertFalse(header.contains("size: 110"))
-        XCTAssertFalse(header.contains("Menu"), "the header is artwork, title and Share; nothing else joins it")
-        let transport = try section("private var transportRow:", until: "private var completionControl:")
-        XCTAssertTrue(transport.contains("completionControl"))
-        XCTAssertTrue(transport.contains("moreMenu"))
-        XCTAssertFalse(transport.contains("speedMenu"), "speed sits on the reader's tab row")
-        XCTAssertTrue(transport.contains(".keyboardShortcut(\"r\", modifiers: .command)"))
-        XCTAssertTrue(transport.contains("model.restartPlayback()"), "Cmd-R works while More is closed")
-        let completion = try section("private var completionControl:", until: "private var moreMenu:")
-        XCTAssertTrue(completion.contains("model.markCurrentPlaybackCompleted()"))
-        XCTAssertTrue(completion.contains(".disabled(model.playbackCompletionIsSettled)"))
-        XCTAssertTrue(completion.contains("wilted-player-mark-completed"))
-        let more = try section("private var moreMenu:", until: "var playbackActions:")
-        XCTAssertTrue(more.contains("Menu(\"More\") { playbackActions }"), "a labelled native pull-down")
-        XCTAssertTrue(more.contains("wilted-player-menu"))
-        for retired in [".popover(", "showsPlaybackActions", "\"ellipsis\""] {
-            XCTAssertFalse(source.contains(retired), "the More popover is retired: \(retired)")
+        XCTAssertFalse(actions.contains(".keyboardShortcut("))
+        XCTAssertFalse(actions.contains("markCurrentPlaybackCompleted"))
+        for part in ["controls; speed", "transcript; speed; completion; more", "PlaybackSpeeds.all",
+                     "model.setPlaybackRate($0)", ".accessibilityLabel(\"Speed\")", "wilted-player-speed",
+                     "WiltedMacSpeedSaveLine(model: model)", "Button(\"More\")", "model.markCurrentPlaybackCompleted()",
+                     ".onKeyPress(.space)", ".keyboardShortcut(.leftArrow, modifiers: [.command, .shift])",
+                     ".keyboardShortcut(.rightArrow, modifiers: [.command, .shift])"] {
+            XCTAssertTrue(source.contains(part), part)
         }
-        let actions = try section("var playbackActions:", until: "var share:")
-        for action in ["model.restartPlayback()", "model.recoverAudioRoute()"] {
-            XCTAssertTrue(actions.contains(action), action)
-        }
-        for absent in ["share", "Speed", "markCurrentPlaybackCompleted"] {
-            XCTAssertFalse(actions.contains(absent), "the More menu holds only Restart and Recover audio: \(absent)")
-        }
-        XCTAssertTrue(actions.contains("wilted-player-restart"))
-        XCTAssertTrue(actions.contains("wilted-player-route-recovery"))
-        XCTAssertTrue(actions.contains("if model.audioRouteFault {"))
-        XCTAssertFalse(actions.contains(".keyboardShortcut("), "a closed menu's item shortcut is not live")
-        XCTAssertEqual(WiltedMacHeadless.occurrences(of: ".keyboardShortcut(\"r\", modifiers: .command)", in: source), 1,
-                       "exactly one Cmd-R binding")
-        let tabs = try section("private var tabs:", until: "private var speedMenu:")
-        let row = ["HStack(", ".pickerStyle(.segmented)", "Spacer(", "speedMenu"].map { tabs.range(of: $0)?.lowerBound }
-        XCTAssertFalse(row.contains(nil), "Speed shares the Transcript/Notes row")
-        XCTAssertEqual(row.compactMap { $0 }, row.compactMap { $0 }.sorted(), "Speed ends the tab row")
-        let speed = try section("private var speedMenu:", until: "/// The scrubber's two end labels.")
-        for part in ["Menu {", "PlaybackSpeeds.all", "model.setPlaybackRate($0)", ".pickerStyle(.inline)",
-                     "Text(\"Speed \\(model.playbackRate, specifier: \"%g\")×\")",
-                     ".accessibilityLabel(\"Speed\")", ".accessibilityValue(", "wilted-player-speed"] {
-            XCTAssertTrue(speed.contains(part), part)
-        }
-        for identifier in ["wilted-player-menu", "wilted-player-speed", "wilted-player-mark-completed",
-                           "wilted-player-restart", "wilted-player-route-recovery"] {
-            XCTAssertEqual(WiltedMacHeadless.occurrences(of: "\"\(identifier)\"", in: source), 1, identifier)
-        }
-        XCTAssertTrue(source.contains("WiltedMacSpeedSaveLine(model: model)"))
-        XCTAssertTrue(source.contains(".onKeyPress(.space)"))
-        XCTAssertTrue(source.contains(".keyboardShortcut(.leftArrow, modifiers: [.command, .shift])"))
-        XCTAssertTrue(source.contains(".keyboardShortcut(.rightArrow, modifiers: [.command, .shift])"))
     }
 
     func testPaneActionsChangeRateRestartAndCompleteTheLoadedEpisode() async throws {
@@ -258,8 +216,8 @@ final class WiltedMacPlaybackJourneyTests: XCTestCase {
         }
         XCTAssertTrue(content.contains("label: model.isPlaying ? \"Pause\" : \"Play\""))
         XCTAssertTrue(content.contains(".onKeyPress(.space)"), "Space must invoke the primary transport")
-        XCTAssertTrue(content.contains("if model.selectedNavigation != .larder {"),
-                      "the player offers a way back to the Larder only off the Larder")
+        let reader = try WiltedMacHeadless.viewSource("WiltedMacQueueReader.swift")
+        XCTAssertTrue(reader.contains("wilted-player-collapse"))
         XCTAssertTrue(content.contains("wilted-player-menu"))
         XCTAssertTrue(content.contains("if model.audioRouteFault {"),
                       "Recover audio appears only after route recovery fails")
@@ -270,7 +228,7 @@ final class WiltedMacPlaybackJourneyTests: XCTestCase {
         let retire = try XCTUnwrap(root.range(of: ".onChange(of: model.selectedNavigation) {"))
         XCTAssertTrue(String(root[retire.upperBound...].prefix(80)).contains("playerPresentation = nil"),
                       "no overlay may still contain the player after a navigation change")
-        XCTAssertTrue(root.contains(".allowsHitTesting(playerPresentation == nil)"))
+        XCTAssertTrue(root.contains(".allowsHitTesting(reader.wrappedValue == nil)"))
 
         let sections = try WiltedMacHeadless.viewSource("WiltedMacLarderView+Sections.swift")
         for identifier in ["wilted-larder-play-first", "wilted-larder-prepare-all"] {

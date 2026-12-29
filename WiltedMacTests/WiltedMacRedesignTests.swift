@@ -15,21 +15,18 @@ final class WiltedMacRedesignTests: XCTestCase {
         model.selectedNavigation = .larder
         model.podcastQueueIDs = model.episodes.map(\.id)
         let wide = WiltedMacShellLayout.fullSidebarMinimumWidth(scale: model.textScale) + 100
-        let rail = WiltedMacShellLayout.sidePaneMinimumWidth(scale: model.textScale) + 1
-        for (name, width, visible, summaryExpected) in [
-            ("full", wide, true, false), ("rail", rail, true, true), ("collapsed", wide, false, true)
+        let rail = WiltedMacShellLayout.windowMinimumWidth(scale: model.textScale)
+        for (name, width, visible) in [
+            ("full", wide, true), ("rail", rail, true), ("collapsed", wide, false)
         ] {
             model.isSidebarVisible = visible
             let view = WiltedMacRootView(model: model)
             let size = CGSize(width: width, height: 1_400)
             let text = try WiltedMacHeadless.recognizedText(view, size: size).joined(separator: " ")
-            XCTAssertEqual(text.contains("Audio in Larder:"), summaryExpected, "\(name): \(text)")
+            XCTAssertTrue(text.localizedCaseInsensitiveContains(name == "rail" ? "Work" : "Waiting"), "\(name): \(text)")
             XCTAssertFalse(text.contains("Ready:"), "\(name): the lifecycle filter already owns this count: \(text)")
             XCTAssertTrue(text.contains("Ready"), "section/standing total remains: \(text)")
-            if name == "full" {
-                XCTAssertTrue(text.localizedCaseInsensitiveContains("Needs Prep"), text)
-                XCTAssertTrue(text.localizedCaseInsensitiveContains("In Larder"), text)
-            }
+            if name != "rail" { XCTAssertTrue(text.localizedCaseInsensitiveContains("Search"), text) }
             XCTAssertFalse(text.contains("Playback follows Ready episodes"), text)
             XCTAssertFalse(text.contains("downloaded and prepared, playable right now"), text)
             try retainCopyEvidence(WiltedMacHeadless.render(view, size: size), name: "larder-\(name)-light")
@@ -59,14 +56,14 @@ final class WiltedMacRedesignTests: XCTestCase {
         for width in stride(from: from, through: 3_000, by: 50) {
             let pane = WiltedMacLarderLayout.paneColumnWidth(detailWidth: width)
             let list = WiltedMacLarderLayout.listColumnWidth(detailWidth: width)
-            XCTAssertGreaterThanOrEqual(pane, 420)
-            XCTAssertLessThanOrEqual(pane, 480)
+            XCTAssertGreaterThanOrEqual(pane, 320)
+            XCTAssertLessThanOrEqual(pane, 400)
             XCTAssertEqual(pane + list + 1, width, accuracy: 0.001, "no width is lost between the two")
             XCTAssertGreaterThanOrEqual(list, WiltedMacLarderLayout.listMinimumWidth)
             XCTAssertGreaterThanOrEqual(list, previousList, "extra width never shrinks the list")
             previousList = list
         }
-        XCTAssertEqual(WiltedMacLarderLayout.paneColumnWidth(detailWidth: 3_000), 480,
+        XCTAssertEqual(WiltedMacLarderLayout.paneColumnWidth(detailWidth: 3_000), 400,
                        "a very wide window does not widen the pane past its cap")
     }
 
@@ -75,8 +72,8 @@ final class WiltedMacRedesignTests: XCTestCase {
     func testNarrowingGivesUpTheSidebarBeforeThePane() {
         let full = WiltedMacShellLayout.fullSidebarMinimumWidth()
         let side = WiltedMacShellLayout.sidePaneMinimumWidth()
-        XCTAssertEqual(full, 168 + 480 + 420 + 1 + 40, "sidebar + list + pane + divider + slack")
-        XCTAssertEqual(side, 56 + 480 + 420 + 1 + 40, "rail + list + pane + divider + slack")
+        XCTAssertEqual(full, side + 80, "reserve room for destination labels")
+        XCTAssertEqual(side, 576 + 320 + 96, "Ready, Work and spacing")
         XCTAssertLessThan(side, full, "the rail comes before the bottom bar")
         XCTAssertEqual(WiltedMacShellLayout.resolve(windowWidth: full),
                        WiltedMacShellLayout(sidebar: .full, pane: .side))
@@ -114,12 +111,9 @@ final class WiltedMacRedesignTests: XCTestCase {
             var rankOfPrevious = 0
             for width in stride(from: windowMinimum, through: 3_000, by: 5) {
                 let layout = WiltedMacShellLayout.resolve(windowWidth: width, scale: scale)
-                let sidebarWidth = layout.sidebar == .rail
-                    ? WiltedMacShellLayout.railWidth
-                    : WiltedTheme.scaled(WiltedMacShellLayout.sidebarIdealWidth, scale: scale)
-                let pane = layout.pane == .side ? WiltedMacLarderLayout.paneWidth.lowerBound + 1 : 0
-                XCTAssertGreaterThanOrEqual(width - sidebarWidth - pane, listMinimum,
-                                            "\(scale) \(width)")
+                let spacing: CGFloat = layout.pane == .side ? 96 : 32
+                let work = layout.pane == .side ? WiltedMacLarderLayout.workWidth(width, scale: scale) + 1 : 0
+                XCTAssertGreaterThanOrEqual(width - spacing - work, listMinimum, "\(scale) \(width)")
                 let rank = (layout.sidebar == .full ? 1 : 0) + (layout.pane == .side ? 1 : 0)
                 XCTAssertGreaterThanOrEqual(rank, rankOfPrevious, "widening never takes an area away")
                 rankOfPrevious = rank
@@ -145,7 +139,7 @@ final class WiltedMacRedesignTests: XCTestCase {
         let root = try String(contentsOf: views.appendingPathComponent("WiltedMacRootView.swift"), encoding: .utf8)
         let larder = try String(contentsOf: views.appendingPathComponent("WiltedMacLarderView.swift"), encoding: .utf8)
         XCTAssertFalse(root.contains("NavigationSplitView("))
-        XCTAssertTrue(root.contains(".frame(width: sidebarColumnWidth)"))
+        XCTAssertTrue(root.contains("ToolbarItem(placement: .navigation) { sidebarToggleContent }"))
         XCTAssertFalse(root.contains("shell.sidebar != .hidden"), "collapse never removes navigation")
         XCTAssertTrue(root.contains(".frame(minWidth: WiltedMacShellLayout.windowMinimumWidth("))
         // Reported 2026-12-21: with no minimum height the window shrank to the headline ticker alone.
@@ -237,59 +231,51 @@ final class WiltedMacRedesignTests: XCTestCase {
         XCTAssertEqual(LibraryWatermark.fittedSize(in: .zero), 0, "no room draws nothing rather than a negative size")
     }
 
-    // MARK: Pane state survives the layout switch
-
-    func testPaneStateIsReaderOwnedAndOnlyAnEpisodeChangeResetsFollowing() {
-        var state = WiltedMacPaneState()
-        state.tab = .notes
-        state.followsPlayback = false
-        // The Larder owns this value, so resolving the layout around it --
-        // two-pane, stacked, two-pane again -- never reaches it.
+    func testReaderFollowsOnlyItsOriginalSubjectThroughLayoutChanges() async throws {
+        let (model, _, episode) = makePlaybackCommandModel()
+        addTeardownBlock { await model.close() }
+        await loadPausedThroughOwner(model, episode)
+        model.setReader(.transcript)
+        model.navigationState.reader?.follows = false
         for width in [1_600, 700, 1_600] as [CGFloat] {
             _ = WiltedMacShellLayout.resolve(windowWidth: width)
+            XCTAssertEqual(model.readerSection, .transcript)
+            XCTAssertEqual(model.navigationState.reader?.follows, false)
         }
-        XCTAssertEqual(state.tab, .notes)
-        XCTAssertFalse(state.followsPlayback)
-        state.episodeChanged()
-        XCTAssertTrue(state.followsPlayback, "a new episode starts at its own line")
-        XCTAssertEqual(state.tab, .notes, "the reader's tab stays")
+        model.navigationState.reader = .init(section: "transcript", itemID: "prior-episode",
+                                               destination: model.selectedNavigation.rawValue)
+        XCTAssertNil(model.readerSection)
     }
 
-    /// Narrow, open Notes in the full-window player, collapse, widen: the pane
-    /// opens on Notes. The state's owner takes the collapse, since the pane is
-    /// not mounted while the window is narrow.
-    func testCollapsingTheFullWindowPlayerCarriesItsSectionToThePane() throws {
-        var state = WiltedMacPaneState()
-        state.followsPlayback = false
-        state.collapsed(to: .notes)
-        XCTAssertEqual(state.tab, .notes)
-        XCTAssertTrue(state.followsPlayback)
-        state.collapsed(to: .transcript)
-        XCTAssertEqual(state.tab, .transcript)
-        let views = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("WiltedMac/Views")
-        let root = try String(contentsOf: views.appendingPathComponent("WiltedMacRootView.swift"), encoding: .utf8)
-        XCTAssertTrue(root.contains("paneState.collapsed(to: section)"))
+    func testReturningFromReaderRestoresTheSameDestinationAndAnchor() async throws {
+        let (model, _, episode) = makePlaybackCommandModel()
+        addTeardownBlock { await model.close() }
+        await loadPausedThroughOwner(model, episode)
+        model.selectedNavigation = .feeds
+        let key = model.selectedNavigation.rawValue
+        model.navigationState.scrollAnchors[key] = "kept"
+        model.setReader(.notes)
+        model.navigationState.scrollAnchors[key] = "changed-underneath"
+        model.setReader(.transcript)
+        XCTAssertEqual(model.readerSection, .transcript)
+        model.setReader(nil)
+        XCTAssertEqual(model.selectedNavigation, .feeds)
+        XCTAssertEqual(model.navigationState.scrollAnchors[key], "kept")
+        XCTAssertNil(model.readerSection)
     }
 
-    /// The state's owner, which outlives the pane, watches the episode; the
-    /// pane (unmounted when narrow) must not be the only observer.
-    func testEpisodeChangeIsObservedByTheStateOwnerNotThePane() throws {
-        let views = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("WiltedMac/Views")
-        let root = try String(contentsOf: views.appendingPathComponent("WiltedMacRootView.swift"), encoding: .utf8)
-        let pane = try String(contentsOf: views.appendingPathComponent("WiltedMacNowPlayingPane.swift"), encoding: .utf8)
-        XCTAssertTrue(root.contains("paneState.episodeChanged()"))
-        XCTAssertFalse(pane.contains("state.episodeChanged()"))
-    }
-
-    func testTabChangeResumesFollowing() {
-        var state = WiltedMacPaneState()
-        state.followsPlayback = false
-        state.tab = .notes
-        state.tabChanged()
-        XCTAssertTrue(state.followsPlayback)
-        XCTAssertEqual(state.tab, .notes)
+    func testManualFollowPauseSurvivesNotesUntilTheReaderIsClosed() async throws {
+        let (model, _, episode) = makePlaybackCommandModel()
+        addTeardownBlock { await model.close() }
+        await loadPausedThroughOwner(model, episode)
+        model.setReader(.transcript)
+        model.navigationState.reader?.follows = false
+        model.setReader(.notes)
+        model.setReader(.transcript)
+        XCTAssertEqual(model.navigationState.reader?.follows, false)
+        model.setReader(nil)
+        model.setReader(.transcript)
+        XCTAssertEqual(model.navigationState.reader?.follows, true)
     }
 
     func testMacSearchHasNoPlaceholderAndRetainsItsAccessibleLabel() throws {
@@ -300,7 +286,9 @@ final class WiltedMacRedesignTests: XCTestCase {
         XCTAssertTrue(source.contains("setAccessibilityLabel(\"Search episodes\")"))
         XCTAssertTrue(source.contains("field.placeholderString = \"\""))
         XCTAssertTrue(source.contains("window.makeFirstResponder(field)"))
-        XCTAssertTrue(source.contains(".focusedSceneValue(\\.wiltedLarderSearchFocus, searchFocusAction)"))
+        XCTAssertTrue(source.contains(".focusedSceneValue(\\.wiltedLarderSearchFocus, {"))
+        XCTAssertTrue(source.contains("searchFocusAction?()"))
+        XCTAssertTrue(source.contains("Text(\"Search\")"), "Keep a visible label when the query is empty")
         XCTAssertTrue(source.contains("field.windowChanged = { [weak self] field in self?.windowChanged(field) }"))
         XCTAssertTrue(source.contains("registerFocusAction(nil)"))
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -387,15 +375,13 @@ final class WiltedMacRedesignTests: XCTestCase {
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("WiltedMac/Views/WiltedMacLarderView.swift")
         let source = try String(contentsOf: url, encoding: .utf8)
-        XCTAssertEqual(source.components(separatedBy: "WiltedMacDestination(").count - 1, 1,
-                       "one list destination, not one per layout")
+        XCTAssertEqual(source.components(separatedBy: "queueRows(snapshot,").count - 1, 1)
         XCTAssertFalse(source.contains("switch paneMode"))
-        XCTAssertFalse(source.contains("WiltedMacNowPlayingPane("))
-        let root = try String(contentsOf: url.deletingLastPathComponent().appendingPathComponent("WiltedMacRootView.swift"), encoding: .utf8)
-        XCTAssertEqual(root.components(separatedBy: "WiltedMacNowPlayingPane(model: model, state: $paneState)").count - 1, 1)
-        XCTAssertTrue(root.contains("@State private var paneState = WiltedMacPaneState()"))
-        XCTAssertTrue(root.contains("playerPresentation == nil && shell.pane == .bottom"))
-        XCTAssertFalse(root.contains("model.selectedNavigation != .larder"))
+        let root = try WiltedMacHeadless.viewSource("WiltedMacRootView.swift")
+        XCTAssertEqual(root.components(separatedBy: "WiltedMacCompactPlayer(model:").count - 1, 1)
+        XCTAssertEqual(root.components(separatedBy: "WiltedMacQueueReader(model:").count - 1, 1)
+        XCTAssertTrue(root.contains(".onChange(of: model.playerSubjectID)"))
+        XCTAssertTrue(root.contains(".accessibilityHidden(reader.wrappedValue != nil)"))
     }
 
     // MARK: Transcript mapping
@@ -488,14 +474,10 @@ final class WiltedMacRedesignTests: XCTestCase {
         XCTAssertEqual(WiltedMacNavigation.settings.symbolName, WiltedNavigation.settings.symbolName)
     }
 
-    /// Selected B uses a compact 48-point cover to leave height for the reader.
-    func testPaneArtworkUsesSelectedBCompact48PointSide() throws {
-        let source = try String(
-            contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-                .deletingLastPathComponent().appendingPathComponent("WiltedMac/Views/WiltedMacNowPlayingPane.swift"),
-            encoding: .utf8)
-        XCTAssertTrue(source.contains("WiltedTheme.scaled(48, scale: model.textScale)"))
-        XCTAssertFalse(source.contains("WiltedTheme.scaled(110, scale: model.textScale)"))
+    func testPlayerArtworkAndFallbackUseTheSameCompactSide() throws {
+        let source = try WiltedMacHeadless.viewSource("WiltedMacPlayerContent+Sections.swift")
+        XCTAssertTrue(source.contains(".wiltedSquare(44)"))
+        XCTAssertTrue(source.contains(".cabbage, size: 44)"))
         XCTAssertFalse(source.contains("size: 220"))
     }
 }

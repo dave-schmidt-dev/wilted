@@ -71,8 +71,11 @@ extension WiltedMacModelTests {
 
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let view = try WiltedMacSource.views(root: root)
-        XCTAssertTrue(view.contains("model.larderUpcomingEpisodeIDs.count"))
-        XCTAssertTrue(view.contains("Open Larder with \\(model.larderUpcomingEpisodeIDs.count) episodes"))
+        model.showsSidebarCounts = true
+        XCTAssertEqual(model.sidebarCount(for: .larder), model.queuePresentation.readyIDs.count)
+        XCTAssertEqual(model.queuePresentation.workCount, 2)
+        XCTAssertTrue(view.contains("model.sidebarCount(for: route)"))
+        XCTAssertTrue(view.contains("model.sidebarCount(for: model.selectedNavigation)"))
         XCTAssertTrue(view.contains("model.larderAudioSummary"))
     }
 

@@ -4,9 +4,7 @@ import Vision
 import XCTest
 @testable import WiltedMac
 
-/// The bottom-bar composition has to fit inside the window from `windowMinimumWidth` upward. It did not:
-/// the scrubber row (a visible slider label, section buttons and a fixed-width volume slider) was wider
-/// than the 496pt a minimum window leaves it, which pushed Share and the volume off the right edge.
+/// The fixed transport spans each task and must fit the real window at every supported scale.
 @MainActor
 final class WiltedMacNarrowLayoutTests: XCTestCase {
     /// One render of the minimum-width Larder answers both questions: each episode keeps its own date and
@@ -20,7 +18,7 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
                                "\(screen): each episode owns one date line; the article has a separate date: \(text)")
             }
             XCTAssertTrue(text.contains("1h 02m"), "\(screen): \(text)")
-            XCTAssertTrue(text.contains("Remove all 10 from Larder"), "\(screen): \(text)")
+            XCTAssertTrue(!text.contains("Remove all 10 from Larder"), "\(screen): \(text)")
         }
     }
 
@@ -28,6 +26,16 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
     private struct MinimumLarderCapture {
         let texts: [(visible: Bool, text: String)]
         let releaseDates: [Date]
+    }
+
+    /// Removal lives in the filter popover. Its label must still cover exactly this section.
+    private func assertGroupActions(_ model: WiltedMacModel, count: Int) throws {
+        let section = try XCTUnwrap(model.queuePresentation.primarySections(filter: .playable).first)
+        XCTAssertEqual(section.items.count, count)
+        let larder = WiltedMacLarderView(model: model, paneMode: .bottom)
+        let controls = VStack { larder.groupActions(.playable, section: section) }
+        let labels = try WiltedMacHeadless.recognizedText(controls, size: CGSize(width: 392, height: 160))
+        XCTAssertTrue(labels.contains { $0.contains("Remove all \(count) from Larder") }, "\(labels)")
     }
 
     private func minimumLarderCapture() async throws -> MinimumLarderCapture {
@@ -42,6 +50,7 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
         model.podcastQueueIDs = model.episodes.map(\.id); model.selectedNavigation = .larder
         let width = WiltedMacShellLayout.windowMinimumWidth(scale: .standard)
         XCTAssertEqual(width, 576)
+        try assertGroupActions(model, count: 10)
         var texts: [(visible: Bool, text: String)] = []
         for visible in [true, false] {
             model.isSidebarVisible = visible
@@ -71,6 +80,7 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
                 preparationState: .prepared(summary: "Ready"))
         }
         model.podcastQueueIDs = model.episodes.map(\.id); model.selectedNavigation = .larder
+        try assertGroupActions(model, count: 4)
         for scale in [WiltedTheme.TextScale.standard, .large] {
             model.setTextScale(scale)
             let minimum = WiltedMacShellLayout.windowMinimumWidth(scale: scale)
@@ -93,7 +103,7 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
                                        "Each episode owns one date line; the article has a separate date: \(text)")
                     }
                     XCTAssertTrue(text.contains("1h 02m"), text)
-                    XCTAssertTrue(text.contains("Remove all 4 from Larder"), text)
+                    XCTAssertTrue(!text.contains("Remove all 4 from Larder"), text)
                     XCTAssertEqual(text.components(separatedBy: "Evening").count - 1, 3, "each one-line title remains visible: \(text)")
                     // The dark renders only fed attachments, never an assertion, so only the light capture is kept.
                     let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])),
@@ -372,7 +382,13 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
                 durationSeconds: 3723, createdAt: published)
             for width in [WiltedMacShellLayout.windowMinimumWidth(scale: .standard) - WiltedMacShellLayout.railWidth, CGFloat(1400)] {
                 let row = WiltedMacArticleRow(model: model, article: article).environment(\.wiltedTextScale, .standard)
-                let lines = try WiltedMacHeadless.recognizedLines(row, size: CGSize(width: width, height: 200))
+                // Read the factual column separately. The triangle and the adjacent
+                // ellipsis can otherwise be recognized as a fourth line of punctuation.
+                let full = try WiltedMacHeadless.render(row.padding(24).background(Color.white),
+                    size: CGSize(width: width + 48, height: 200), scale: 2)
+                let facts = try XCTUnwrap(full.cgImage?.cropping(to: CGRect(
+                    x: 120, y: 0, width: min(1_440, (width - 204) * 2), height: 400)))
+                let lines = try WiltedMacHeadless.recognizedLines(in: NSBitmapImageRep(cgImage: facts), readEnglish: true)
                 var baselines: [CGFloat] = []
                 for line in lines where !baselines.contains(where: { abs($0 - line.top) < 0.025 }) { baselines.append(line.top) }
                 XCTAssertEqual(baselines.count, 3, "ready=\(ready) width=\(width): \(lines)")
@@ -417,7 +433,8 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
         for y in 0..<height {
             for x in (width * 3 / 4)..<width {
                 if let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
-                   max(color.redComponent, color.greenComponent, color.blueComponent) < 0.4 {
+                   color.alphaComponent > 0.95,
+                   min(color.redComponent, color.greenComponent, color.blueComponent) > 0.75 {
                     ink.insert(y * width + x)
                 }
             }
@@ -469,35 +486,15 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
     }
 
     private struct BarWidthCase {
-        let name: String
         let scale: WiltedTheme.TextScale
-        let windowWidth: CGFloat
-        let sidebar: WiltedMacSidebarMode
         let width: CGFloat
+        var name: String { "\(scale) at \(width)" }
     }
 
-    /// Derive the player viewport from the actual shell columns. The compact player adds its own
-    /// horizontal inset; the OCR canvas must not add another margin inside that viewport.
     private var barWidths: [BarWidthCase] {
         WiltedTheme.TextScale.allCases.flatMap { scale -> [BarWidthCase] in
             let minimum = WiltedMacShellLayout.windowMinimumWidth(scale: scale)
-            let configurations: [(name: String, windowWidth: CGFloat, sidebarVisible: Bool)] = [
-                ("\(scale) minimum, automatic rail", minimum, true),
-                ("\(scale) minimum, collapsed rail", minimum, false),
-                ("\(scale) minimum+44, automatic rail", minimum + 44, true),
-            ]
-            return configurations.map { configuration in
-                let layout = WiltedMacShellLayout.resolve(
-                    windowWidth: configuration.windowWidth, scale: scale,
-                    sidebarVisible: configuration.sidebarVisible)
-                let sidebarWidth = layout.sidebar == .rail
-                    ? WiltedMacShellLayout.railWidth
-                    : WiltedTheme.scaled(WiltedMacShellLayout.sidebarIdealWidth, scale: scale)
-                return BarWidthCase(
-                    name: configuration.name, scale: scale, windowWidth: configuration.windowWidth,
-                    sidebar: layout.sidebar,
-                    width: configuration.windowWidth - sidebarWidth - WiltedMacLarderLayout.dividerWidth)
-            }
+            return [minimum, minimum + 44].map { BarWidthCase(scale: scale, width: $0) }
         }
     }
 
@@ -528,17 +525,6 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
         return WiltedMacPlayerOCRLines.lines(boxes, size: size)
     }
 
-    private func playerViewportWidth(
-        windowWidth: CGFloat, scale: WiltedTheme.TextScale, sidebarVisible: Bool
-    ) -> CGFloat {
-        let layout = WiltedMacShellLayout.resolve(
-            windowWidth: windowWidth, scale: scale, sidebarVisible: sidebarVisible)
-        let sidebarWidth = layout.sidebar == .rail
-            ? WiltedMacShellLayout.railWidth
-            : WiltedTheme.scaled(WiltedMacShellLayout.sidebarIdealWidth, scale: scale)
-        return windowWidth - sidebarWidth - WiltedMacLarderLayout.dividerWidth
-    }
-
     private func bar(_ model: WiltedMacModel, scale: WiltedTheme.TextScale) -> some View {
         WiltedMacCompactPlayer(model: model).environment(\.wiltedTextScale, scale)
     }
@@ -553,17 +539,12 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
             for navigation in [WiltedMacNavigation.larder, .feeds] where link == nil || navigation == .larder {
                 let model = playingModel(link: link, navigation: navigation)
                 for available in barWidths {
-                    XCTAssertEqual(available.sidebar, .rail, "\(available.name) retains the rail")
-                    XCTAssertEqual(available.width,
-                                   available.windowWidth - WiltedMacShellLayout.railWidth
-                                       - WiltedMacLarderLayout.dividerWidth,
-                                   "\(available.name) reserves the rail and split divider")
+                    model.setTextScale(available.scale)
                     let lines = try recognizedPlayerLines(
                         bar(model, scale: available.scale), size: CGSize(width: available.width, height: 260),
                         pixelScale: 3, readEnglish: true)
                     if navigation == .larder { larderLines["\(link != nil)-\(available.name)"] = lines }
-                    var expected = ["of 30:00", "Transcript", "Notes"]
-                    if navigation != .larder { expected.append("Larder") }
+                    let expected = ["1:00", "29:00", "Transcript", "Mark completed", "More"]
                     for text in expected {
                         XCTAssertTrue(
                             lines.contains { $0.text.contains(text) },
@@ -579,8 +560,7 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
             let linkedLines = try XCTUnwrap(larderLines["true-\(available.name)"])
             XCTAssertEqual(lines.map(\.text), linkedLines.map(\.text),
                            "text sharing adds no wider warning at \(available.name)")
-            XCTAssertTrue(lines.contains { $0.text.contains("Share") },
-                          "a readable Share action remains at \(available.name): \(lines.map(\.text))")
+            XCTAssertFalse(lines.contains { $0.text.contains("Restart") }, "secondary actions stay in More")
             XCTAssertFalse(lines.contains { $0.text.contains("Playback position") },
                            "the scrubber's label is for assistive technology only")
         }
@@ -590,47 +570,42 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
     func testTheBarKeepsItsOneRowFormWhereTheWindowHasRoom() throws {
         let model = playingModel(link: page)
         let minimum = WiltedMacShellLayout.windowMinimumWidth(scale: .standard)
-        let wideWindow = WiltedMacShellLayout.sidePaneMinimumWidth(scale: .standard) - 1
-        let wideLayout = WiltedMacShellLayout.resolve(windowWidth: wideWindow, scale: .standard)
-        XCTAssertEqual(wideLayout.pane, .bottom, "the compact player remains in the bottom bar at this width")
-        let wideSize = CGSize(width: playerViewportWidth(
-            windowWidth: wideWindow, scale: .standard, sidebarVisible: true), height: 220)
-        let narrowSize = CGSize(width: playerViewportWidth(
-            windowWidth: minimum, scale: .standard, sidebarVisible: true), height: 260)
-        let wide = try recognizedPlayerLines(WiltedMacCompactPlayer(model: model), size: wideSize)
-        let narrow = try recognizedPlayerLines(WiltedMacCompactPlayer(model: model), size: narrowSize)
+        model.setTextScale(.standard)
+        let wideSize = CGSize(width: 1280, height: 220)
+        let narrowSize = CGSize(width: minimum, height: 260)
+        let wide = try recognizedPlayerLines(bar(model, scale: .standard), size: wideSize)
+        let narrow = try recognizedPlayerLines(bar(model, scale: .standard), size: narrowSize)
         XCTAssertEqual(model.playbackProgressSpokenLabel, "1 minute of 30 minutes",
                        "the visible readout's exact duration remains available accessibly")
-        XCTAssertTrue(wide.contains { $0.text.contains("1:00 of 30:0") },
-                      "the visible wide readout and its row are recognized: \(wide.map(\.text))")
-        XCTAssertTrue(wide.contains { $0.text.contains("Share with summary") },
-                      "the wide player keeps the full action label: \(wide.map(\.text))")
-        XCTAssertTrue(narrow.contains { $0.text.contains("Share") },
-                      "the minimum-width player keeps a readable share label: \(narrow.map(\.text))")
+        for lines in [wide, narrow] {
+            XCTAssertTrue(lines.contains { $0.text.contains("1:00") }, "\(lines)")
+            XCTAssertTrue(lines.contains { $0.text.contains("29:00") }, "\(lines)")
+            XCTAssertTrue(lines.contains { $0.text.contains("More") }, "\(lines)")
+        }
         // Vision reports the vertical position as a fraction of the image; this is points.
         func top(_ lines: [(text: String, top: CGFloat)], _ label: String, in size: CGSize) throws -> CGFloat {
             try XCTUnwrap(lines.first { $0.text.contains(label) },
                           "\(label) is drawn in OCR output \(lines.map(\.text))").top * size.height
         }
-        XCTAssertEqual(try top(wide, "Transcript", in: wideSize), try top(wide, "1:00 of 30:0", in: wideSize), accuracy: 12,
-                       "wide: the scrubber's readout and the section buttons share a row")
-        XCTAssertGreaterThan(
-            try top(narrow, "Transcript", in: narrowSize), try top(narrow, "of 30:00", in: narrowSize) + 8,
-            "narrow: the section buttons wrap beneath the scrubber")
+        XCTAssertLessThan(try top(wide, "Transcript", in: wideSize),
+                          try top(wide, "1:00", in: wideSize) - 8,
+                          "The wide action group sits beside transport, above elapsed time")
+        XCTAssertGreaterThan(try top(narrow, "Transcript", in: narrowSize),
+                             try top(narrow, "1:00", in: narrowSize) + 8,
+                             "At minimum width the controls wrap below the scrubber")
     }
 
-    /// The side pane is the narrowest playback surface: 420 points whatever
-    /// the window. At the largest text and with either reading face, the
-    /// whole-episode controls and reader row stay visible.
+    /// At the largest text and with either reading face, keep the actions visible.
     func testTheNarrowestNowPlayingPaneKeepsActionsInsideAtLargestTextInBothFonts() async throws {
         XCTAssertTrue(WiltedReadingFontRegistry.registerBundledFont())
         let model = playingModel(link: page)
         model.setTextScale(.largest)
-        let width = WiltedMacLarderLayout.paneWidth.lowerBound
+        model.playbackRate = 1.25
+        let width = WiltedMacShellLayout.windowMinimumWidth(scale: .largest)
         let size = CGSize(width: width, height: 900)
         for font in WiltedTheme.ReadingFont.allCases {
             model.setReadingFont(font)
-            let pane = WiltedMacNowPlayingPane(model: model, state: .constant(WiltedMacPaneState()))
+            let pane = WiltedMacHeadless.playerTask(model, .transcript)
                 .environment(\.wiltedTextScale, .largest)
                 .environment(\.wiltedReadingFont, font)
                 .frame(width: size.width, height: size.height)
@@ -640,11 +615,10 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
             let completion = try XCTUnwrap(lines.first { $0.text.contains("Mark completed") }, visibleText)
             let more = try XCTUnwrap(lines.first { $0.text == "More" || $0.text.contains("More") }, visibleText)
             let transcript = try XCTUnwrap(lines.first { $0.text.contains("Transcript") }, visibleText)
-            let notes = try XCTUnwrap(lines.first { $0.text == "Notes" || $0.text.contains("Notes") }, visibleText)
-            let speed = try XCTUnwrap(lines.first { $0.text.contains("Speed") }, visibleText)
+            let speed = try XCTUnwrap(lines.first { $0.text.contains("1.25") }, visibleText)
             for (label, frame) in [
                 ("Mark completed", completion.frame), ("More", more.frame), ("Transcript", transcript.frame),
-                ("Notes", notes.frame), ("Speed", speed.frame),
+                ("Speed", speed.frame),
             ] {
                 XCTAssertGreaterThanOrEqual(frame.minX, 0, "\(label) starts inside the pane for \(font): \(frame)")
                 XCTAssertLessThanOrEqual(frame.maxX, width, "\(label) ends inside the pane for \(font): \(frame)")
@@ -655,8 +629,6 @@ final class WiltedMacNarrowLayoutTests: XCTestCase {
                               "Mark completed and More share the fitted action row for \(font): \(visibleText)")
             XCTAssertGreaterThan(more.frame.minX, completion.frame.maxX,
                                  "More has a separate visible slot after completion for \(font): \(visibleText)")
-            XCTAssertLessThan(abs(transcript.frame.midY - notes.frame.midY), 6,
-                              "both reading tabs stay on one row for \(font): \(visibleText)")
             XCTAssertLessThan(abs(transcript.frame.midY - speed.frame.midY), 6,
                               "Speed stays at the end of the reading row for \(font): \(visibleText)")
             XCTAssertTrue(visibleText.contains("More"), "More remains visible for \(font): \(visibleText)")

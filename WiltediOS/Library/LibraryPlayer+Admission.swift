@@ -1,4 +1,5 @@
 import Foundation
+import WiltedDomain
 
 /// Production audio can discard the retained decoder when its item is invalidated.
 protocol LibraryAudioUnloading: AnyObject {
@@ -14,7 +15,7 @@ extension LibraryPlayer {
 
     /// System callbacks stay nonblocking; only an admitted current target can resume or hold.
     @discardableResult
-    func handle(_ command: LibraryRemoteCommand) -> Bool {
+    func handle(_ command: LibraryRemoteCommand, onPlay: (@MainActor (ItemID) -> Void)? = nil) -> Bool {
         guard let item else { return false }
         cancelAdmission()
         var needsAdmission = false
@@ -32,7 +33,7 @@ extension LibraryPlayer {
             return true
         default: break
         }
-        guard needsAdmission, let authorizePlayback else { return performAdmitted(command) }
+        guard needsAdmission, let authorizePlayback else { return performAdmitted(command, onPlay: onPlay) }
         invalidatePlaybackRun()
         let epoch = admissionEpoch
         var resumes = false
@@ -50,7 +51,7 @@ extension LibraryPlayer {
             self.admissionTask = nil
             guard admitted else { self.invalidateLoadedItem(reason: .playbackAdmissionDenied); return }
             if let target { self.adoptPausedPosition(target) }
-            _ = self.performAdmitted(command)
+            _ = self.performAdmitted(command, onPlay: onPlay)
         }
         return true
     }
@@ -66,10 +67,11 @@ extension LibraryPlayer {
     }
 
     @discardableResult
-    func performAdmitted(_ command: LibraryRemoteCommand) -> Bool {
-        guard item != nil else { return false }
+    func performAdmitted(_ command: LibraryRemoteCommand, onPlay: (@MainActor (ItemID) -> Void)? = nil) -> Bool {
+        guard let item else { return false }
         switch command {
-        case .play: playAdmitted()
+        case .play:
+            if playAdmitted() { onPlay?(item.entryID) }
         case .pause: pause(reason: "remote-command")
         case .togglePlayPause:
             if isPlaying, !engineStopPending { pause(reason: "remote-command") }

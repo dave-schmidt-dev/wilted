@@ -21,9 +21,9 @@ final class WiltedEpisodePresentationTests: XCTestCase {
             ("off-list", AnyView(WiltedMacEpisodeMetadata(episode: value, lifecycleLabel: "Skipped", identifier: "off-list")), CGSize(width: 600, height: 180)),
             ("larder", AnyView(WiltedMacEpisodeMetadata(episode: value, identifier: "larder", isLarder: true)), CGSize(width: 600, height: 180)),
             ("notes", AnyView(WiltedMacEpisodeNotes(episode: value, prefix: "fixture") { EmptyView() }), CGSize(width: 460, height: 400)),
-            ("side", AnyView(WiltedMacNowPlayingPane(model: model, state: .constant(WiltedMacPaneState()))), CGSize(width: 600, height: 800)),
+            ("side", AnyView(WiltedMacHeadless.playerTask(model, .transcript)), CGSize(width: 600, height: 800)),
             ("compact", AnyView(WiltedMacCompactPlayer(model: model)), CGSize(width: 800, height: 300)),
-            ("full-player", AnyView(WiltedMacFullWindowPlayer(model: model, presentation: .constant(.transcript), onSelect: { _ in }, onCollapse: { _ in })), CGSize(width: 1100, height: 700)),
+            ("full-player", AnyView(WiltedMacHeadless.playerTask(model, .transcript)), CGSize(width: 1100, height: 700)),
         ]
         for (name, view, size) in views {
             let text = try WiltedMacHeadless.recognizedText(view, size: size).joined(separator: " ")
@@ -210,11 +210,14 @@ final class WiltedEpisodePresentationTests: XCTestCase {
         XCTAssertTrue(history.contains("isLarder: true"))
         XCTAssertTrue(views.contains(".buttonStyle(.borderedProminent)"))
         XCTAssertTrue(views.contains(".buttonStyle(.bordered)"))
-        XCTAssertTrue(sections.contains("WiltedMacEpisodePresentationSections.displaySections"))
+        XCTAssertTrue(sections.contains("snapshot.primarySections(filter: model.larderFilter)"))
+        XCTAssertTrue(sections.contains("WiltedMacEpisodePresentationSections.visibleNumbering(sections)"))
         let sectionPresentation = try String(contentsOf: root.appendingPathComponent(
             "WiltedMac/Views/WiltedMacLarderSectionPresentation.swift"), encoding: .utf8
         )
         XCTAssertTrue(sectionPresentation.contains("Unknown publication date"))
+        XCTAssertTrue(sectionPresentation.contains("WiltedMacEpisodePresentationSections.presentationOrder("))
+        XCTAssertTrue(sectionPresentation.contains("WiltedMacEpisodePresentationSections.publicationDateSections("))
         XCTAssertTrue(sections.contains("automatic download setting"))
         XCTAssertTrue(sections.contains("emptyDownloadedCopy"))
         XCTAssertTrue(sections.contains("downloadEverythingOnLarder"))

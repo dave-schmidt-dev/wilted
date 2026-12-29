@@ -57,6 +57,30 @@ final class WiltedMacLarderDropTests: XCTestCase {
         XCTAssertEqual(durable, expected, "the store holds the dropped order", file: file, line: line)
     }
 
+    func testDraggedRowAndGapMustRemainVisibleWhenTheSearchChanges() async throws {
+        let (model, store, ids) = try await model()
+        addTeardownBlock { await model.close() }
+        // The queue-only store has no subscribed feed. Supply its four visible
+        // episode rows, while the real controller still commits the move.
+        model.episodes = zip(ids, ["a", "b", "c", "d"]).map { id, guid in
+            WiltedMacEpisode(id: id, title: "Episode \(guid)", feedTitle: "Show",
+                summary: "", artworkURL: nil, releasedAt: created.date, durationSeconds: 90,
+                playbackSeconds: 0, downloadState: .completed, preparationState: .prepared(summary: "Ready"))
+        }
+        XCTAssertEqual(model.movableQueueIDs, ids)
+        model.librarySearchQuery = "Episode d"
+        XCTAssertEqual(model.movableQueueIDs, [ids[3]])
+        XCTAssertFalse(model.dropVisibleQueueRows([ids[0]], before: ids[3]))
+        XCTAssertFalse(model.dropVisibleQueueRows([ids[3]], before: ids[1]))
+        XCTAssertFalse(model.dropVisibleQueueRows([ids[0]], before: nil))
+        XCTAssertEqual(model.podcastQueueIDs, ids)
+        model.librarySearchQuery = ""
+        model.episodes[try XCTUnwrap(model.episodes.firstIndex { $0.id == ids[1] })].downloadState = .queued
+        XCTAssertEqual(model.movableQueueIDs, [ids[0], ids[2], ids[3]])
+        model.moveVisibleQueueRow(ids[2], by: -1)
+        try await expectQueue([ids[2], ids[0], ids[1], ids[3]], model, store)
+    }
+
     func testDroppingMovesAnEpisodeToFirstMiddleAndLastPositions() async throws {
         let (model, store, ids) = try await model()
         let (a, b, c, d) = (ids[0], ids[1], ids[2], ids[3])
@@ -108,8 +132,8 @@ final class WiltedMacLarderDropTests: XCTestCase {
     func testViewsRouteEveryDropThroughTheValidatingEntryPoint() throws {
         let rows = try WiltedMacHeadless.viewSource("WiltedMacLarderView+Rows.swift")
         let sections = try WiltedMacHeadless.viewSource("WiltedMacLarderView+Sections.swift")
-        XCTAssertEqual(WiltedMacHeadless.occurrences(of: "model.dropLarderEpisodes(draggedIDs, before: episode.id)", in: rows), 1)
-        XCTAssertEqual(WiltedMacHeadless.occurrences(of: "model.dropLarderEpisodes(draggedIDs, before: nil)", in: sections), 1)
+        XCTAssertEqual(WiltedMacHeadless.occurrences(of: "model.dropVisibleQueueRows(draggedIDs, before: episode.id)", in: rows), 1)
+        XCTAssertEqual(WiltedMacHeadless.occurrences(of: "model.dropVisibleQueueRows(draggedIDs, before: nil)", in: sections), 1)
         for source in [rows, sections] {
             XCTAssertFalse(source.contains("draggedIDs.first"), "a drop must not read only the first payload")
         }

@@ -69,3 +69,17 @@ extension WiltedMacModel {
     }
 }
 #endif
+
+extension WiltedMacModel {
+    /// Re-resolve the captured source at press time. An earlier rendered Retry
+    /// cannot re-admit finished work or select another copy after refresh.
+    func retryKeptPreparation(_ shown: WiltedMacEpisode) {
+        guard let current = episodes.first(where: WiltedMacNavigationState.Receipt(shown).matches),
+              backingEpisode(for: current)?.id == shown.id,
+              current.downloadState == .completed, case .failed = current.preparationState,
+              current.retiredAt == nil, current.removalKind == nil,
+              !pendingFeedDecisionIDs.contains(current.id),
+              !logicalMemberIDs(current.id).isDisjoint(with: podcastQueueIDs) else { return }
+        prepareEpisode(current)
+    }
+}

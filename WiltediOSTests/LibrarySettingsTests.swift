@@ -391,7 +391,8 @@ extension LibrarySettingsTests {
     func testPhoneSettingsIdentifierInventory() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let paths = ["WiltediOS/Library/LibrarySettingsView.swift", "WiltediOS/Library/LibrarySettingsFormat.swift",
-                     "WiltediOS/Library/LibraryListView.swift", "Shared/WiltedRootView.swift",
+                     "WiltediOS/Library/LibraryListView.swift", "WiltediOS/Library/LibraryQueueTabs.swift",
+                     "Shared/WiltedRootView.swift",
                      "WiltediOS/Library/LibrarySettingsBulletinsCard.swift"]
         let sources = try paths.map { try String(contentsOf: root.appendingPathComponent($0), encoding: .utf8) }.joined()
         let identifiers = [

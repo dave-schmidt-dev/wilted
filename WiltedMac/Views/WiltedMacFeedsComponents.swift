@@ -81,7 +81,8 @@ struct WiltedMacFeedsEpisodeRow: View {
                 }
                 if isWaitingForSpace {
                     Text("Waiting for space")
-                        .wiltedFont(.utility)
+                        .wiltedFont(.body)
+                        .fixedSize(horizontal: false, vertical: true)
                         .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
                         .accessibilityIdentifier("wilted-feeds-waiting-\(episode.id)")
                 }
@@ -99,6 +100,10 @@ struct WiltedMacFeedsEpisodeRow: View {
                         .wiltedFont(.utility)
                         .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
                         .accessibilityIdentifier("wilted-feeds-decision-failed-\(episode.id)")
+                    if let keep = model.queueUI.attempts[.init(episode)] {
+                        Button("Try again") { decide(keep ? .keep : .skip) }
+                            .accessibilityLabel("Try \(keep ? "keeping" : "skipping") \(episode.title) again")
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -397,10 +402,7 @@ struct WiltedMacLarderArticleAction: View {
     var body: some View {
         Group {
             if article.isReady {
-                Button(action: play) {
-                    Label("Play", systemImage: "play.fill")
-                }
-                .labelStyle(.iconOnly)
+                Button(action: play) { WiltedMacReadyPlayIcon() }
                 .help("Play")
                 .accessibilityLabel("Play \(article.title)")
                 .accessibilityIdentifier("wilted-open-now-playing")

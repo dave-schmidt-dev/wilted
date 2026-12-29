@@ -89,9 +89,7 @@ final class WiltedMacPodcastChapterTests: XCTestCase {
         XCTAssertEqual(model.currentEpisode?.selectedPodcastChapterIndex, 1)
         XCTAssertEqual(model.currentChapterTitle, "Sponsor")
 
-        let player = WiltedMacPlayerContent(
-            model: model, presentation: .constant(nil), layout: .rail,
-            focusRequest: nil, onCollapse: { _ in })
+        let player = WiltedMacHeadless.playerActions(model)
         let text = try WiltedMacHeadless.recognizedText(player, size: CGSize(width: 1_000, height: 700)).joined(separator: " ")
         XCTAssertTrue(text.contains("Sponsor"), text)
         XCTAssertTrue(text.contains("Chapter 2 of 3"), text)

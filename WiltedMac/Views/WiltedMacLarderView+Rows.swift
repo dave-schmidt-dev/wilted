@@ -15,12 +15,13 @@ extension WiltedMacLarderView {
         _ episode: WiltedMacEpisode,
         position: Int,
         count: Int,
-        showsGroupName: Bool
+        showsGroupName: Bool,
+        nextLabel: String? = nil
     ) -> some View {
-        WiltedMacLarderRowContent(larder: self, episode: episode, position: position, count: count, showsGroupName: showsGroupName)
+        WiltedMacLarderRowContent(larder: self, episode: episode, position: position, count: count, showsGroupName: showsGroupName, nextLabel: nextLabel)
     }
 
-    func rowContent(_ episode: WiltedMacEpisode, position: Int, count: Int, showsGroupName: Bool, scheme colorScheme: ColorScheme) -> some View {
+    func rowContent(_ episode: WiltedMacEpisode, position: Int, count: Int, showsGroupName: Bool, nextLabel: String?, scheme colorScheme: ColorScheme) -> some View {
         let group = WiltedMacModel.larderGroup(for: episode)
         return VStack(spacing: 0) {
             Rectangle()
@@ -126,6 +127,13 @@ extension WiltedMacLarderView {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            if let nextLabel {
+                Text(nextLabel)
+                    .wiltedFont(.utility)
+                    .foregroundStyle(WiltedTheme.color(.wiltedLeaf, scheme: colorScheme))
+                    .fixedSize()
+                    .accessibilityIdentifier("wilted-queue-next")
+            }
             // `circle.grid.2x3.fill` is not in the system symbol set -- the
             // handle drew as a blank square on every Larder row, so the reorder
             // affordance was invisible. Checked against NSImage before
@@ -139,10 +147,10 @@ extension WiltedMacLarderView {
                 .help("Drag to reorder")
                 .accessibilityLabel("Reorder \(episode.title)")
                 .accessibilityAction(named: Text("Move earlier")) {
-                    model.moveLarderEpisode(episode.id, by: -1)
+                    model.moveVisibleQueueRow(episode.id, by: -1)
                 }
                 .accessibilityAction(named: Text("Move later")) {
-                    model.moveLarderEpisode(episode.id, by: 1)
+                    model.moveVisibleQueueRow(episode.id, by: 1)
                 }
             if group == .downloaded, let cause = preparationFailureCause(episode, group: group) {
                 Text(cause)
@@ -190,7 +198,7 @@ extension WiltedMacLarderView {
         }
         .padding(.vertical, WiltedTheme.Spacing.small)
         .dropDestination(for: String.self) { draggedIDs, _ in
-            model.dropLarderEpisodes(draggedIDs, before: episode.id)
+            model.dropVisibleQueueRows(draggedIDs, before: episode.id)
         } isTargeted: { targeted in
             dropTargetID = targeted ? episode.id : nil
         }
@@ -198,26 +206,28 @@ extension WiltedMacLarderView {
         .accessibilityLabel("\(episode.title), number \(position) in Larder")
         .accessibilityValue("\(position) of \(count)")
         .accessibilityIdentifier("wilted-larder-row-\(episode.id)")
-        .contextMenu {
-            WiltedMacAddToPlaylistMenu(model: model, entryID: episode.id)
-            showSettingsAction(feedID: episode.feedID)
-            if model.canShowInFinder(episode) {
-                Button("Show in Finder") { model.showInFinder(episode) }
-                    .accessibilityIdentifier("wilted-larder-show-in-finder-\(episode.id)")
+        .contextMenu { episodeActions(episode) }
+    }
+
+    @ViewBuilder func episodeActions(_ episode: WiltedMacEpisode) -> some View {
+        WiltedMacAddToPlaylistMenu(model: model, entryID: episode.id)
+        showSettingsAction(feedID: episode.feedID)
+        if model.canShowInFinder(episode) {
+            Button("Show in Finder") { model.showInFinder(episode) }
+                .accessibilityIdentifier("wilted-larder-show-in-finder-\(episode.id)")
+        }
+        if model.canPrepareAgain(episode) {
+            Divider()
+            Button(model.prepareAgainMenuTitle(for: episode)) { model.prepareAgain(episode) }
+                .accessibilityIdentifier("wilted-larder-prepare-again-\(episode.id)")
+        }
+        // Only for a link an earlier version made; Wilted no longer links episodes.
+        if model.linkedEpisodeAssociation(for: episode) != nil {
+            Divider()
+            Button("Unlink Episodes\u{2026}") {
+                Task { unlinkReview = await model.prepareLinkedEpisodeUnlink(for: episode) }
             }
-            if model.canPrepareAgain(episode) {
-                Divider()
-                Button(model.prepareAgainMenuTitle(for: episode)) { model.prepareAgain(episode) }
-                    .accessibilityIdentifier("wilted-larder-prepare-again-\(episode.id)")
-            }
-            // Only for a link an earlier version made; Wilted no longer links episodes.
-            if model.linkedEpisodeAssociation(for: episode) != nil {
-                Divider()
-                Button("Unlink Episodes\u{2026}") {
-                    Task { unlinkReview = await model.prepareLinkedEpisodeUnlink(for: episode) }
-                }
-                .accessibilityIdentifier("wilted-larder-unlink-\(episode.id)")
-            }
+            .accessibilityIdentifier("wilted-larder-unlink-\(episode.id)")
         }
     }
 
@@ -310,7 +320,7 @@ extension WiltedMacLarderView {
 
     /// The short cause beside a failed preparation's Retry: the typed cause
     /// from this session, or a plain "failed" for a failure found at launch.
-    private func preparationFailureCause(_ episode: WiltedMacEpisode, group: WiltedMacLarderGroup) -> String? {
+    func preparationFailureCause(_ episode: WiltedMacEpisode, group: WiltedMacLarderGroup) -> String? {
         guard case .failed(let message) = episode.preparationState else { return nil }
         if let cause = model.preparationFailureCauses[episode.id] { return cause }
         if group == .available {
@@ -368,7 +378,9 @@ extension WiltedMacLarderView {
                     && model.playbackCommands.pending?.command.itemID == episode.id
                 Button { model.playLarderEpisode(episode) } label: {
                     if opening { WiltedLoadingMotif(size: .compact) }
-                    else { Label("Play now", systemImage: "play.fill") }
+                    else {
+                        WiltedMacReadyPlayIcon()
+                    }
                 }
                 .labelStyle(.iconOnly)
                 .disabled(opening)
@@ -475,6 +487,18 @@ extension WiltedMacLarderView {
     }
 }
 
+/// A single primary action column for all playable items, including articles.
+struct WiltedMacReadyPlayIcon: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Image(systemName: "play.fill")
+            .frame(width: 32, height: 32)
+            .foregroundStyle(WiltedTheme.color(.card, scheme: colorScheme))
+            .background(Circle().fill(WiltedTheme.color(.wiltedLeaf, scheme: colorScheme)))
+    }
+}
+
 /// A morning report's artwork: the produce tile's shape with a sunrise, since a report has no show.
 struct WiltedMacReportTile: View {
     @Environment(\.colorScheme) private var colorScheme
@@ -501,9 +525,10 @@ private struct WiltedMacLarderRowContent: View {
     let position: Int
     let count: Int
     let showsGroupName: Bool
+    let nextLabel: String?
     @Environment(\.colorScheme) private var colorScheme
     var body: some View {
-        larder.rowContent(episode, position: position, count: count, showsGroupName: showsGroupName, scheme: colorScheme)
+        larder.rowContent(episode, position: position, count: count, showsGroupName: showsGroupName, nextLabel: nextLabel, scheme: colorScheme)
     }
 }
 
@@ -520,7 +545,7 @@ private struct WiltedMacLarderNextStepControl: View {
     }
 }
 
-private struct WiltedMacThreeLineNotesTitle: View {
+struct WiltedMacThreeLineNotesTitle: View {
     let episode: WiltedMacEpisode
     let source: WiltedMacEpisodeInfoSource
     @State private var isPresented = false

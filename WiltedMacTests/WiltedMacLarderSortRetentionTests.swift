@@ -1,5 +1,6 @@
 import Foundation
 import WiltedDomain
+import WiltedLibrary
 import WiltedProducer
 import XCTest
 @testable import WiltedMac
@@ -80,6 +81,48 @@ final class WiltedMacLarderSortRetentionTests: XCTestCase {
         )
     }
 
+    func testQueueSnapshotUsesOneLinkedRowAndRetainsHiddenAndCurrentEntriesAcrossRefresh() throws {
+        let model = WiltedMacModel(arguments: [], preferences: WiltedMacTestPreferences.ephemeral())
+        let epoch = Date(timeIntervalSince1970: 1_700_000_000)
+        model.episodes = (0..<400).map { index in
+            WiltedMacEpisode(id: "id-\(index)", title: "Title \(index)", feedTitle: "Show",
+                summary: "", artworkURL: nil, releasedAt: epoch, durationSeconds: 600,
+                playbackSeconds: 0, downloadState: .completed, preparationState: .prepared(summary: "Ready"))
+        }
+        model.episodes[0].preparationState = .preparing(stage: "Transcribing")
+        model.episodes[1].preparationState = .notPrepared
+        model.episodes[4].preparationState = .failed("Interrupted")
+        model.episodes[5].downloadState = .notDownloaded
+        model.episodes[6].playbackSeconds = 12
+        let a = try ItemID(rawValue: "id-1"), b = try ItemID(rawValue: "id-2")
+        let linked = LibraryEpisodeAssociation(groupID: UUID(), representativeID: a,
+            memberIDs: [a, b], associationVersion: 1, isTerminal: false)
+        model.episodeAssociations = [a.rawValue: linked, b.rawValue: linked]
+        model.isPodcastPlayback = true
+        model.currentPodcastEpisodeID = "id-3"
+        let order = model.episodes.map(\.id)
+        model.podcastQueueIDs = order
+        let before = model.larderUnfilteredEpisodes(in: .playable).map(\.id)
+        let view = model.queuePresentation
+        XCTAssertEqual(view.readyIDs, before)
+        XCTAssertEqual(view.nextID, a.rawValue)
+        XCTAssertEqual(model.naturalSuccessors(in: model.larderWaitingEpisodes, excluding: "id-3").first?.id, b.rawValue)
+        XCTAssertFalse(view.readyIDs.contains("id-3"))
+        XCTAssertFalse(view.readyIDs.contains(b.rawValue))
+        XCTAssertEqual(view.active.map(\.id), ["id-0"])
+        XCTAssertEqual(view.failures.map(\.id), ["id-4"])
+        XCTAssertEqual(view.workCount, 3)
+        model.librarySearchQuery = "Title 399"
+        XCTAssertEqual(model.queuePresentation.readyIDs, ["id-399"])
+        XCTAssertTrue(model.queuePresentation.nextOutsideFilter)
+        model.episodes[0].preparationState = .prepared(summary: "Done")
+        XCTAssertEqual(model.queuePresentation.nextID, "id-0")
+        model.revealQueuedItem("id-0")
+        XCTAssertEqual(model.queuePresentation.readyIDs.first, "id-0")
+        XCTAssertFalse(model.queuePresentation.nextOutsideFilter)
+        XCTAssertEqual(model.podcastQueueIDs, order)
+    }
+
     func testAgeDescendingSortSurvivesGenericPlay() async throws {
         let rig = try await makeRig("generic-play")
         rig.model.larderSort = .age
@@ -134,6 +177,9 @@ final class WiltedMacLarderSortRetentionTests: XCTestCase {
 
         let displayedSuccessor = try XCTUnwrap(rig.model.larderUnfilteredEpisodes(in: .playable)
             .first { $0.id != rig.firstID.rawValue && rig.model.canPlayEpisode($0) })
+        rig.model.librarySearchQuery = "no titles match this"
+        XCTAssertTrue(rig.model.queuePresentation.nextOutsideFilter)
+        XCTAssertEqual(rig.model.queuePresentation.nextID, displayedSuccessor.id)
         await rig.model.simulatePodcastPlaybackReachedEndForTesting()
         rig.model.simulatePodcastPlaybackFinishedForTesting()
         await rig.model.waitForPlaybackOperationForTesting()

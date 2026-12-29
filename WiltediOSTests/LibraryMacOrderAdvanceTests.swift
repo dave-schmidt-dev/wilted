@@ -158,6 +158,11 @@ final class LibraryMacOrderAdvanceTests: XCTestCase {
         await start(rig, "c")
         XCTAssertEqual(rig.player.item?.entryID, id("c"))
 
+        let slot = LibraryListeningSlot.resolve(rig.model, rig.player)
+        XCTAssertEqual(slot, .local(id("c")))
+        XCTAssertEqual(rig.model.waitingRows(excluding: slot.entryID).map(\.id), ["a", "b", "d"].map(id))
+        XCTAssertEqual(rig.model.queued.map(\.id), ["a", "b", "c", "d"].map(id))
+        XCTAssertNotNil(rig.model.logicalRow(for: id("c")))
         rig.engine.finishNaturally()
         await settle()
         XCTAssertEqual(rig.player.item?.entryID, id("a"), "In Mac order, natural end starts the first not-completed row from the top")

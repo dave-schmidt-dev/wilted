@@ -10,6 +10,7 @@ extension WiltedPixelSnapshotTests {
             let model = WiltedMacModel(
                 arguments: [], stateDirectoryOverride: wiltedTemporaryDirectory("now-playing-search-\(appearance)"),
                 preferences: WiltedMacTestPreferences.ephemeral())
+            model.setTextScale(.standard)
             let episode = WiltedMacEpisode(
                 id: "pane-search-machines", title: "Quiet Machines", feedTitle: "Field Notes",
                 summary: "A walk through the machines.", notes: nil, artworkURL: nil,
@@ -24,7 +25,7 @@ extension WiltedPixelSnapshotTests {
                 }, timingSource: "Synthetic fixture")
             model.currentTranscriptSearch.setQuery("quiet")
 
-            let pane = WiltedMacNowPlayingPane(model: model, state: .constant(WiltedMacPaneState()))
+            let pane = WiltedMacHeadless.playerTask(model, .transcript)
             let image = render(
                 pane,
                 variant: .init(appearance: appearance, dynamicType: .standard, reduceMotion: false),
@@ -40,12 +41,13 @@ extension WiltedPixelSnapshotTests {
         }
     }
 
-    /// The owner-selected compact pane, using the native synthetic podcast and reader content.
+    /// The persistent transport and transcript reader with a synthetic podcast.
     func testNowPlayingPanePixelBaselines() throws {
         for appearance in WiltedAppearance.allCases {
             let model = WiltedMacModel(
                 arguments: [], stateDirectoryOverride: wiltedTemporaryDirectory("now-playing-pane-\(appearance)"),
                 preferences: WiltedMacTestPreferences.ephemeral())
+            model.setTextScale(.standard)
             let episode = WiltedMacEpisode(
                 id: "pane-quiet-machines", title: "Quiet Machines", feedTitle: "Field Notes",
                 summary: "A walk through the machines that keep the field office quiet.",
@@ -65,7 +67,7 @@ extension WiltedPixelSnapshotTests {
                                           endSeconds: Double((index + 1) * 75), text: text, speaker: "Host")
                 }, timingSource: "Synthetic fixture")
             let image = render(
-                WiltedMacNowPlayingPane(model: model, state: .constant(WiltedMacPaneState())),
+                WiltedMacHeadless.playerTask(model, .transcript),
                 variant: .init(appearance: appearance, dynamicType: .standard, reduceMotion: false),
                 size: CGSize(width: 640, height: 740))
             let bitmap = try XCTUnwrap(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))

@@ -8,10 +8,11 @@ extension WiltedMacModel {
     /// Cloud writes still require the separately verified Development transport.
     func notebookLocalScope() async -> NotebookLocalScope? {
         guard let store else { return nil }
-        let activeBinding = librarySyncController?.account?.binding
-        let persistedBinding = activeBinding == nil ? try? await store.libraryAccountBinding() : nil
-        let owner = activeBinding?.ownerToken ?? persistedBinding?.ownerToken
-        return try? NotebookLocalScope(ownerToken: owner, deviceID: libraryDeviceID())
+        let generation = queueUI.ownerGeneration
+        let account = libraryAccount
+        let persisted = account?.binding == nil ? try? await store.libraryAccountBinding() : nil
+        guard self.store === store, account === libraryAccount, generation == queueUI.ownerGeneration else { return nil }
+        return observeNotebookOwner((account?.binding ?? persisted)?.ownerToken)
     }
 
     func loadNotebookEntries() async throws -> [LibraryNotebookEntry] {
@@ -51,7 +52,7 @@ extension WiltedMacModel {
         if let transcript = try? await store.transcript(for: itemID, revisionID: revisionID),
            transcript.availability == .available, transcript.timing != .none,
            let cues = transcript.cues {
-            let selected = cues.filter { $0.endSeconds >= clipStart && $0.startSeconds <= finalEnd }
+            let selected = cues.filter { $0.endSeconds > clipStart && $0.startSeconds < clipEnd }
             if let first = selected.first, let last = selected.last {
                 clipStart = max(0, min(clipStart, first.startSeconds))
                 finalEnd = min(duration, max(finalEnd, last.endSeconds))
@@ -77,8 +78,35 @@ extension WiltedMacModel {
         return entry
     }
 
+    /// A focused clip can move between two different SwiftUI subtrees. Keep
+    /// the committed value, including the Undo tombstone, with the reader.
+    func publishReaderClip(_ updated: LibraryNotebookEntry?, replacing entry: LibraryNotebookEntry, owner: Int) {
+        guard owner == queueUI.ownerGeneration, let updated, queueUI.readerClip == entry,
+              navigationState.reader?.clipID == entry.id.rawValue,
+              navigationState.reader?.itemID == entry.sourceItemID.rawValue,
+              updated.sourceItemID == entry.sourceItemID, updated.sourceRevision == entry.sourceRevision,
+              updated.id == entry.id || (entry.isDeleted && !updated.isDeleted) else { return }
+        queueUI.readerClip = updated
+        navigationState.reader?.clipID = updated.id.rawValue
+    }
+
+    /// Both Save and Reapply use the value being compared on screen. Keep
+    /// any typing that arrived while the store was committing the earlier text.
+    func saveNotebookDraft(_ entry: LibraryNotebookEntry) async throws -> LibraryNotebookEntry {
+        let owner = queueUI.ownerGeneration
+        let key = entry.id.rawValue
+        let draft = queueUI.noteDrafts[key]
+        let updated = try await saveNotebookNote(entry, note: draft?.text ?? entry.note)
+        guard owner == queueUI.ownerGeneration, let current = queueUI.noteDrafts[key],
+              current.base == (draft?.base ?? entry) else { return updated }
+        queueUI.noteDrafts[key] = current.text == draft?.text ? nil : .init(base: updated, text: current.text)
+        return updated
+    }
+
     func saveNotebookNote(_ entry: LibraryNotebookEntry, note: String?) async throws -> LibraryNotebookEntry {
-        guard let store, let scope = await notebookLocalScope() else { throw WiltedMacNotebookError.storeUnavailable }
+        let owner = queueUI.ownerGeneration
+        guard let store, let scope = await notebookLocalScope(),
+              owner == queueUI.ownerGeneration else { throw WiltedMacNotebookError.storeUnavailable }
         let updated = try LibraryNotebookEntry(
             id: entry.id, createdAt: entry.createdAt, kind: entry.kind, sourceKind: entry.sourceKind,
             sourceItemID: entry.sourceItemID, sourceRevision: entry.sourceRevision,
@@ -87,19 +115,42 @@ extension WiltedMacModel {
             note: note, tags: entry.tags, capturedOn: entry.capturedOn, reviewed: entry.reviewed,
             updatedAt: Date(), deletedAt: entry.deletedAt
         )
-        _ = try await store.saveNotebookEntry(updated, in: scope)
+        do {
+            try await store.saveCurrentNote(updated, replacing: entry, in: scope)
+        } catch let changed as WiltedChangedNote {
+            // Keep the draft's original base. Both reader layouts can then compare
+            // it with the current store value, even after hiding the editor.
+            publishReaderClip(changed.current, replacing: entry, owner: owner)
+            throw changed
+        }
+        publishReaderClip(updated, replacing: entry, owner: owner)
         return updated
     }
 
+    func clipAudioAvailable(_ entry: LibraryNotebookEntry) async -> Bool {
+        guard let store, entry.kind == .clip, entry.sourceKind == .podcast, !entry.isDeleted,
+              let stored = try? await store.readyRevision(for: entry.sourceItemID, revisionID: entry.sourceRevision)
+        else { return false }
+        return FileManager.default.fileExists(atPath: stored.mediaURL.path)
+    }
+
     func deleteNotebookEntry(_ entry: LibraryNotebookEntry) async throws -> LibraryNotebookEntry? {
-        guard let store, let scope = await notebookLocalScope() else { throw WiltedMacNotebookError.storeUnavailable }
-        return try await store.tombstoneNotebookEntry(id: entry.id, in: scope)
+        let owner = queueUI.ownerGeneration
+        guard let store, let scope = await notebookLocalScope(),
+              owner == queueUI.ownerGeneration else { throw WiltedMacNotebookError.storeUnavailable }
+        let deleted = try await store.tombstoneNotebookEntry(id: entry.id, in: scope)
+        publishReaderClip(deleted, replacing: entry, owner: owner)
+        return deleted
     }
 
     func undoNotebookDelete(_ entry: LibraryNotebookEntry) async throws -> LibraryNotebookEntry? {
-        guard let store, let scope = await notebookLocalScope() else { throw WiltedMacNotebookError.storeUnavailable }
+        let owner = queueUI.ownerGeneration
+        guard let store, let scope = await notebookLocalScope(),
+              owner == queueUI.ownerGeneration else { throw WiltedMacNotebookError.storeUnavailable }
         let newID = try ItemID(rawValue: "notebook-\(UUID().uuidString.lowercased())")
-        return try await store.restoreNotebookEntry(id: entry.id, as: newID, in: scope)
+        let restored = try await store.restoreNotebookEntry(id: entry.id, as: newID, in: scope)
+        publishReaderClip(restored, replacing: entry, owner: owner)
+        return restored
     }
 
     /// Uses only the saved source revision. If routine cleanup reclaimed it,
@@ -136,6 +187,23 @@ extension WiltedMacModel {
                 self.playbackError = "Original audio unavailable."
             }
         }
+    }
+}
+
+struct WiltedChangedNote: Error {
+    let current: LibraryNotebookEntry
+}
+
+private extension LocalLibraryStore {
+    /// Compare and save in one store turn. Local edits can share a server
+    /// version, so a version comparison alone is insufficient.
+    func saveCurrentNote(_ value: LibraryNotebookEntry, replacing base: LibraryNotebookEntry,
+                         in scope: NotebookLocalScope) throws {
+        guard let current = try notebookEntry(id: base.id, in: scope), !current.isDeleted else {
+            throw LibraryNotebookStoreError.tombstoneCannotBeReused
+        }
+        guard current == base else { throw WiltedChangedNote(current: current) }
+        try saveNotebookEntry(value, in: scope)
     }
 }
 

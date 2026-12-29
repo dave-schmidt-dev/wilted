@@ -20,6 +20,11 @@ extension WiltedMacModel {
         if decision == .skip, !offerUndo {
             for id in ids { withdrawPreparationRequest(for: id) }
         }
+        if decision == .keep || decision == .skip {
+            let refs = captured.map(WiltedMacNavigationState.Receipt.init)
+            for ref in refs { queueUI.attempts[ref] = decision == .keep }
+            if decision == .keep { queueUI.saving.insert(contentsOf: refs, at: 0) }
+        }
         pendingFeedDecisionIDs.formUnion(ids)
         failedFeedDecisionIDs.subtract(ids)
         let token = UUID()
@@ -165,6 +170,15 @@ extension WiltedMacModel {
     }
 
     private func settleFeedDecision(_ ids: [String], committed: Set<String>) {
+        let settled = Set(ids)
+        let kept = queueUI.saving.filter { committed.contains($0.episodeID) && settled.contains($0.episodeID) }
+        queueUI.saving.removeAll { settled.contains($0.episodeID) }
+        queueUI.attempts = queueUI.attempts.filter { !committed.contains($0.key.episodeID) }
+        if !kept.isEmpty {
+            let inserted = Set(kept)
+            navigationState.kept = kept + navigationState.kept.filter { !inserted.contains($0) }
+        }
+        navigationState.selectedFeedEpisodeIDs.subtract(committed)
         pendingFeedDecisionIDs.subtract(ids)
         failedFeedDecisionIDs.subtract(committed)
         failedFeedDecisionIDs.formUnion(ids.filter { !committed.contains($0) })

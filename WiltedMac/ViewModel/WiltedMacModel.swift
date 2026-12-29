@@ -146,18 +146,20 @@ final class WiltedMacModel {
     var playlists = WiltedMacPlaylistsState()
     var selectedNavigation: WiltedMacNavigation = .larder {
         didSet {
+            if oldValue != selectedNavigation {
+                queueUI.navigationSerial += 1
+                if selectedNavigation == .settings { queueUI.beforeSettings = oldValue }
+                if selectedNavigation != .larder && selectedNavigation != .settings { queueUI.returnToFeeds = false }
+            }
             preferences.set(selectedNavigation.rawValue, forKey: Self.selectedNavigationPreferenceKey)
         }
     }
-    /// The reader's explicit choice to show or hide the navigation sidebar.
-    /// Shown by default; `WiltedMacShellLayout` still turns a shown sidebar
-    /// into a rail when the window is narrow.
+    let queueUI = WiltedMacQueueUI()
+    /// The saved rail preference now chooses compact toolbar navigation.
     var isSidebarVisible = true {
         didSet { preferences.set(isSidebarVisible, forKey: Self.sidebarVisiblePreferenceKey) }
     }
-    /// The reader's choice to number the Larder and Feeds rows: ready
-    /// episodes beside Larder, episodes still to decide beside Feeds. Off by
-    /// default; the sidebar's totals already carry the waiting times.
+    /// Optional ready and undecided counts in the toolbar and picker.
     var showsSidebarCounts = false {
         didSet { preferences.set(showsSidebarCounts, forKey: Self.sidebarCountsPreferenceKey) }
     }
@@ -361,7 +363,7 @@ final class WiltedMacModel {
     /// Why and until when CloudKit calls are paused (library sync gate, Sync card); nil while they run.
     var libraryThrottle: TransportGateState?
     /// Whether library sync may send for the signed-in iCloud account (Task 5.0); nil while off.
-    var libraryAccountStatus: WiltedMacLibraryAccountStatus?
+    var libraryAccountStatus: WiltedMacLibraryAccountStatus? { didSet { accountScopeChanged(from: oldValue) } }
     /// The library publisher's and inbound poller's own results on this Mac (Task 5.2).
     var librarySyncActivity = WiltedMacLibrarySyncActivity()
     /// Podcast feeds Wilted follows, newest subscription first.

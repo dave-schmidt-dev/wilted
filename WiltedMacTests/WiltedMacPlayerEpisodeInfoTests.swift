@@ -4,14 +4,14 @@ import XCTest
 
 @MainActor
 final class WiltedMacPlayerEpisodeInfoTests: XCTestCase {
-    func testPlayingEpisodeTitleOpensInfoInPaneAndRail() async throws {
+    func testPlayingEpisodeTitleOpensInfoInReaderAndTransport() async throws {
         let model = makeModel()
         let first = episode("first", title: "First episode")
         model.installPlaybackStateForTesting(episode: first, isPlaying: false, position: 0, duration: 120)
-        let pane = try text(WiltedMacNowPlayingPane(model: model, state: .constant(WiltedMacPaneState())))
+        let pane = try text(WiltedMacHeadless.playerTask(model, .transcript))
         let rail = try text(WiltedMacPlayerContent(
             model: model, presentation: .constant(nil), layout: .rail,
-            focusRequest: nil, onCollapse: { _ in }))
+            focusRequest: nil))
         XCTAssertTrue(pane.contains(first.title), pane)
         XCTAssertTrue(rail.contains(first.title), rail)
         let source = model.episodeInfoSource(id: first.id, showTitle: first.feedTitle)
@@ -42,15 +42,12 @@ final class WiltedMacPlayerEpisodeInfoTests: XCTestCase {
         XCTAssertTrue(title.contains(".accessibilityIdentifier(labelIdentifier)"))
         XCTAssertTrue(title.contains("wilted-player-show-notes-\\(episode.id)"))
         XCTAssertTrue(title.contains("source: model.episodeInfoSource(id: episode.id, showTitle: episode.feedTitle)"))
-        for file in ["WiltedMacNowPlayingPane.swift", "WiltedMacPlayerContent.swift"] {
-            let caller = try WiltedMacHeadless.viewSource(file)
-            XCTAssertTrue(caller.contains("WiltedMacPlayerEpisodeTitle("))
-            XCTAssertTrue(caller.contains("labelIdentifier: \"wilted-player-item-title\""))
-        }
+        let player = try WiltedMacHeadless.viewSource("WiltedMacPlayerContent.swift")
+        XCTAssertEqual(WiltedMacHeadless.occurrences(of: "WiltedMacPlayerEpisodeTitle(", in: player), 1)
+        XCTAssertTrue(player.contains("labelIdentifier: \"wilted-player-item-title\""))
         let root = try WiltedMacHeadless.viewSource("WiltedMacRootView.swift")
-        XCTAssertTrue(root.contains("if shell.pane == .side"))
-        XCTAssertTrue(root.contains("playerPresentation == nil && shell.pane == .bottom"),
-                      "pane and rail must not expose duplicate title identifiers")
+        XCTAssertEqual(WiltedMacHeadless.occurrences(of: "WiltedMacCompactPlayer(", in: root), 1)
+        XCTAssertFalse(try WiltedMacHeadless.viewSource("WiltedMacQueueReader.swift").contains("wilted-player-item-title"))
     }
 
     func testArticleAndIdleTitlesStayPlainText() throws {

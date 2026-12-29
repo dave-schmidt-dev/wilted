@@ -370,14 +370,9 @@ final class WiltedMacNowPlayingTests: XCTestCase {
     }
 
     /// The pane and the full player share one control, so neither can disagree about the fallback.
-    func testBothPlayersUseTheSameShareControl() throws {
-        for view in ["WiltedMacNowPlayingPane.swift", "WiltedMacPlayerContent.swift"] {
-            let source = try WiltedMacHeadless.viewSource(view)
-            XCTAssertTrue(source.contains("WiltedMacPlaybackShareLink(model: model)"), view)
-        }
-        let pane = try WiltedMacHeadless.viewSource("WiltedMacNowPlayingPane.swift")
-        XCTAssertFalse(pane.contains("currentPlaybackShareURL"), "the pane must not build its own share")
+    func testMoreUsesTheSharedPlaybackShareControl() throws {
         let player = try WiltedMacHeadless.viewSource("WiltedMacPlayerContent.swift")
+        XCTAssertEqual(WiltedMacHeadless.occurrences(of: "WiltedMacPlaybackShareLink(model: model)", in: player), 1)
         let composer = try WiltedMacHeadless.viewSource("WiltedMacShareComposer.swift")
         XCTAssertEqual(WiltedMacHeadless.occurrences(of: #".accessibilityLabel("Share with summary")"#, in: composer), 1)
         XCTAssertEqual(WiltedMacHeadless.occurrences(of: #".accessibilityIdentifier("wilted-player-share")"#, in: composer), 1)
@@ -385,31 +380,17 @@ final class WiltedMacNowPlayingTests: XCTestCase {
                        "only the shared control reads it")
     }
 
-    /// Share is a direct control beside the title and Mark completed reads as a button; neither
-    /// hides in the More menu or looks like loose text.
-    func testPaneShareSitsBesideTheTitleAndMarkCompletedIsABorderedButton() throws {
-        let source = try WiltedMacHeadless.viewSource("WiltedMacNowPlayingPane.swift")
-        func section(_ start: String, until end: String) throws -> String {
-            let begin = try XCTUnwrap(source.range(of: start), start)
-            let finish = try XCTUnwrap(source.range(of: end, range: begin.upperBound..<source.endIndex), end)
-            return String(source[begin.lowerBound..<finish.lowerBound])
-        }
-        let header = try section("private var header:", until: "@ViewBuilder private var artwork")
-        let headerLines = header.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-        let titleLine = try XCTUnwrap(headerLines.firstIndex { $0.contains("wilted-player-item-title") }, "title in header")
-        XCTAssertTrue(headerLines[titleLine...].contains { $0.hasPrefix("share") }, "Share follows the title block inside the header HStack")
-        XCTAssertEqual(WiltedMacHeadless.occurrences(of: "WiltedMacPlaybackShareLink(model: model)", in: source), 1,
-                       "one Share definition, mounted in the header")
-        let actions = try section("var playbackActions:", until: "var share:")
-        XCTAssertFalse(actions.contains("share"), "the More menu does not hold Share")
-        XCTAssertFalse(actions.contains("wilted-player-share"))
-        let completion = try section("private var completionControl:", until: "private var moreMenu:")
-        XCTAssertTrue(completion.contains(".buttonStyle(.bordered)"))
-        XCTAssertFalse(completion.contains(".buttonStyle(.borderless)"))
-        XCTAssertFalse(completion.contains(".wiltedFont(.utility)"), "bordered button keeps the native control font")
-        XCTAssertTrue(completion.contains("\"Mark completed\""))
-        XCTAssertTrue(completion.contains(".disabled(model.playbackCompletionIsSettled)"))
-        XCTAssertTrue(completion.contains("wilted-player-mark-completed"))
+    func testBothPlayerWidthsKeepCompletionVisibleAndSharingInMore() throws {
+        let source = try WiltedMacHeadless.viewSource("WiltedMacPlayerContent.swift")
+        let start = try XCTUnwrap(source.range(of: "struct WiltedMacPlaybackActions:"))
+        let end = try XCTUnwrap(source.range(of: "private var volumeControl:"))
+        let actions = source[start.upperBound..<end.lowerBound]
+        XCTAssertTrue(actions.contains("WiltedMacPlaybackShareLink(model: model)"))
+        XCTAssertFalse(actions.contains("markCurrentPlaybackCompleted"))
+        XCTAssertEqual(WiltedMacHeadless.occurrences(of: "completion; more", in: source), 2)
+        XCTAssertTrue(source.contains("\"Mark completed\""))
+        XCTAssertTrue(source.contains(".disabled(!model.hasCurrentPlayback || model.playbackCompletionIsSettled)"))
+        XCTAssertTrue(source.contains("wilted-player-mark-completed"))
     }
 
     // MARK: - Fixtures
@@ -432,13 +413,12 @@ final class WiltedMacNowPlayingTests: XCTestCase {
             var item = episode(id: hasNotes ? "notes-present" : "notes-absent")
             item.notes = hasNotes ? "The fixture describes a quiet machine." : nil
             model.installPlaybackStateForTesting(episode: item, isPlaying: false, position: 0, duration: 1_800)
-            let view = WiltedMacFullWindowPlayer(model: model, presentation: .constant(.notes),
-                                               onSelect: { _ in }, onCollapse: { _ in })
+            let view = WiltedMacHeadless.playerTask(model, .notes)
             let size = CGSize(width: 1_100, height: 900)
             let lines = try WiltedMacHeadless.recognizedText(view, size: size)
             XCTAssertFalse(lines.contains("Notes"), "subtitle absent: \(lines)")
             XCTAssertFalse(lines.contains("Show Notes"), "heading absent: \(lines)")
-            XCTAssertEqual(lines.filter { $0.contains("Hide Notes") }.count, 1, "\(lines)")
+            XCTAssertEqual(lines.filter { $0.contains("Return to") }.count, 1, "\(lines)")
             XCTAssertTrue(lines.joined(separator: " ").contains(hasNotes ? "quiet machine" : "did not include show notes"), "\(lines)")
             try retainCopyEvidence(WiltedMacHeadless.render(view, size: size),
                                    name: hasNotes ? "fullplayer-notes-light" : "fullplayer-notes-empty-light")

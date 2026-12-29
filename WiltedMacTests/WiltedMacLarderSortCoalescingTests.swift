@@ -1,5 +1,6 @@
 import Foundation
 import WiltedDomain
+import WiltedLibrary
 import WiltedProducer
 import XCTest
 @testable import WiltedMac
@@ -363,6 +364,79 @@ final class WiltedMacLarderSortCoalescingTests: XCTestCase {
     private func section(_ group: WiltedMacLarderGroup, _ items: [WiltedMacLibraryItem]) -> WiltedMacLarderSection {
         WiltedMacLarderSection(
             id: "status-\(group.rawValue)", title: group.displayName, detail: nil, statusGroup: group, items: items)
+    }
+
+    func testQueueMarkerFollowsTheLoadedMediaAndStoryContinuation() throws {
+        let model = WiltedMacModel(arguments: [], preferences: WiltedMacTestPreferences.ephemeral())
+        let first = episodeRow("first", seconds: 600)
+        let second = episodeRow("second", seconds: 600)
+        model.episodes = [first, book("book", title: "A book"), second]
+        model.podcastQueueIDs = model.episodes.map(\.id)
+        model.articles = [article("reading", ready: true)]
+        XCTAssertEqual(model.queuePresentation.nextID, first.id)
+        model.queueUI.readyStories = ["ahead"]
+        model.selectedArticleID = "reading"
+        model.isNowPlaying = true
+        model.larderKind = .articles
+        XCTAssertNil(model.queuePresentation.nextID)
+        XCTAssertFalse(model.queuePresentation.nextOutsideFilter)
+        XCTAssertNil(model.queuePrecedence)
+        XCTAssertNil(model.naturalPodcastEndHandler(for: try ItemID(rawValue: "reading")))
+        model.selectedArticleID = nil
+        model.isPodcastPlayback = true
+        model.currentPodcastEpisodeID = "book"
+        XCTAssertNil(model.queuePresentation.nextID)
+        XCTAssertNil(model.queuePrecedence)
+        XCTAssertNil(model.naturalPodcastEndHandler(for: try ItemID(rawValue: "book")))
+        model.currentPodcastEpisodeID = second.id
+        XCTAssertTrue(model.queuePresentation.nextOutsideFilter)
+        XCTAssertEqual(model.queuePresentation.nextID, first.id)
+        model.currentPodcastEpisodeID = nil
+        model.isPodcastPlayback = false
+        model.larderKind = .all
+        let anchor = try ItemID(rawValue: "anchor")
+        let suffix = try [ItemID(rawValue: "gone"), ItemID(rawValue: second.id)]
+        for kind in [ListenNextContinuation.Kind.macReadyLarder, .macPlaylist] {
+            model.currentListenNextStory = .init(requestID: "r", storyID: "s", title: "Reading", publisherName: "News",
+                continuation: .init(kind: kind, anchorID: anchor, entryIDs: suffix))
+            XCTAssertEqual(model.queuePresentation.nextID, kind == .macReadyLarder ? second.id : nil)
+        }
+    }
+
+    func testFilterCountsOnlyRowsTheSelectionReveals() {
+        let model = WiltedMacModel(arguments: [], preferences: WiltedMacTestPreferences.ephemeral())
+        model.episodes = ["ready", "preparing", "getting", "failed", "broken", "waiting", "new"].map {
+            episodeRow($0, seconds: 120)
+        }
+        model.episodes[1].preparationState = .preparing(stage: "Transcribing")
+        model.episodes[2].downloadState = .queued
+        model.episodes[3].preparationState = .failed("Failed")
+        model.episodes[4].downloadState = .failed
+        model.episodes[5].preparationState = .notPrepared
+        model.episodes[6].downloadState = .notDownloaded
+        model.podcastQueueIDs = model.episodes.map(\.id)
+        model.articles = [article("read", ready: true), article("busy", ready: false)]
+        let before = model.queuePresentation
+        XCTAssertEqual(before.count(for: .playable), 2)
+        XCTAssertEqual(before.count(for: .available), 1)
+        XCTAssertEqual(before.count(for: .downloaded), 1)
+        XCTAssertEqual(before.failures.count, 2)
+        XCTAssertEqual(before.active.count, 3)
+        for group in WiltedMacLarderGroup.allCases {
+            model.larderFilter = group
+            let visible = model.queuePresentation.primarySections(filter: group).flatMap(\.items)
+            XCTAssertEqual(visible.count, before.count(for: group))
+            XCTAssertEqual(model.queuePresentation.count(for: .playable), 2)
+        }
+        model.larderFilter = .playable
+        XCTAssertTrue(model.showsReady)
+        model.larderFilter = .available
+        XCTAssertFalse(model.showsReady)
+        model.revealQueuedItem("ready")
+        XCTAssertNil(model.larderFilter)
+        XCTAssertTrue(model.showsReady)
+        XCTAssertEqual(model.queuePresentation.nextID, "ready")
+        XCTAssertFalse(model.queuePresentation.nextOutsideFilter)
     }
 
     func testStatusGroupsKeepTheFixedOrderReadyDownloadedNotDownloadedActiveWork() {

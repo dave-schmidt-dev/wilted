@@ -68,6 +68,7 @@ final class WiltedMacFeedsStructureTests: XCTestCase {
         XCTAssertEqual(model.feedsEpisodeCandidates.map(\.id), [long.id])
         model.podcastOperationMessage = String(repeating: "A long operation status. ", count: 16)
         model.isRefreshingPodcasts = true
+        model.navigationState.selectedFeedEpisodeIDs = [long.id]
         await Task.yield()
         let after = try WiltedMacHeadless.snapshot(of: host.view)
         let updated = try WiltedMacHeadless.recognizedLines(in: after)
@@ -194,7 +195,7 @@ final class WiltedMacFeedsStructureTests: XCTestCase {
         model.undoableSkip = episode
 
         let shown = try lines(model).map(\.text)
-        XCTAssertEqual(shown.filter { $0 == "Feeds" }.count, 1, "one Feeds heading: \(shown)")
+        XCTAssertEqual(shown.filter { $0.contains("New episodes") }.count, 1, "one inbox heading: \(shown)")
         XCTAssertEqual(shown.filter { $0.contains("Skipped Quiet Machines") }.count, 1, "one operation message: \(shown)")
         XCTAssertFalse(shown.contains { $0.contains("Undo") }, "Undo is the window's toast: \(shown)")
         XCTAssertFalse(shown.contains { $0.hasPrefix("Last updated") }, "the label is Last refreshed")
@@ -220,7 +221,7 @@ final class WiltedMacFeedsStructureTests: XCTestCase {
         await WiltedMacHeadless.eventually("the skipped episode is off the list") { !model.skippedFeedEpisodes.isEmpty }
 
         let shown = try lines(model)
-        let heading = try XCTUnwrap(index(of: "Feeds", in: shown), "\(shown.map(\.text))")
+        let heading = try XCTUnwrap(index(of: model.feedsEpisodeCandidates.isEmpty && model.feedsOfferedArticles.isEmpty ? "Feeds" : "New episodes", in: shown), "\(shown.map(\.text))")
         let refreshed = try XCTUnwrap(index(of: "Last refreshed", in: shown), "\(shown.map(\.text))")
         let subscriptions = try XCTUnwrap(index(of: "Subscriptions", in: shown), "\(shown.map(\.text))")
         let offList = try XCTUnwrap(index(of: "Off the list", in: shown), "\(shown.map(\.text))")
@@ -313,28 +314,22 @@ final class WiltedMacFeedsStructureTests: XCTestCase {
             WiltedMacLarderView(model: model, paneMode: .side), size: CGSize(width: 1_000, height: 1_200))
         let text = lines.map(\.text)
         let copy = try XCTUnwrap(text.firstIndex { $0.contains("Downloaded audio is empty") }, "\(text)")
-        // The selected chip keeps the group's heading (and its help) directly above the copy.
-        XCTAssertTrue(copy > 0 && text[copy - 1].hasPrefix("Downloaded"), "\(text)")
+        XCTAssertTrue(text.prefix(copy).contains { $0.hasPrefix("Downloaded") }, "\(text)")
+        XCTAssertTrue(text.contains { $0.contains("Show Ready") }, "\(text)")
     }
 
-    /// Owner report 2026-10-12: an empty Downloaded group lost its heading and help. The default
-    /// Larder keeps every empty status group; a search shows only groups with matching rows.
-    func testEmptyStatusGroupsShowInTheDefaultLarderButNotDuringASearch() async throws {
+    func testWaitingGroupsRemainReachableWithoutClutteringReadyOrMatchingSearches() async throws {
         let model = await WiltedMacHeadless.model(self, ["--wilted-ui-fixture-ready"])
-        XCTAssertTrue(model.larderEpisodes(in: .downloaded).isEmpty)
-        let larder = {
-            try WiltedMacHeadless.recognizedText(
-                WiltedMacLarderView(model: model, paneMode: .side), size: CGSize(width: 1_000, height: 1_200))
-        }
-        let emptyGroup = "No episode is in this group"
-        let shown = try larder()
-        XCTAssertTrue(shown.contains { $0.contains(emptyGroup) }, "\(shown)")
-        XCTAssertTrue(shown.contains { $0.hasPrefix("Downloaded") }, "\(shown)")
-
-        // The ready fixture's Larder holds articles, not episodes.
-        model.librarySearchQuery = try XCTUnwrap(model.larderFilteredItems.first?.title, "\(shown)")
-        let searched = try larder()
-        XCTAssertFalse(searched.contains { $0.contains(emptyGroup) }, "\(searched)")
+        let larder = WiltedMacLarderView(model: model, paneMode: .bottom)
+        let compact = try WiltedMacHeadless.recognizedText(larder, size: CGSize(width: 740, height: 700))
+        XCTAssertTrue(compact.contains { $0.contains("Work") }, "\(compact)")
+        let work = try WiltedMacHeadless.recognizedText(larder.workList(model.queuePresentation),
+                                                        size: CGSize(width: 400, height: 410))
+        XCTAssertTrue(work.contains { $0.contains("Needs preparation") }, "\(work)")
+        XCTAssertTrue(work.contains { $0.contains("Not downloaded") }, "\(work)")
+        model.librarySearchQuery = try XCTUnwrap(model.larderFilteredItems.first?.title)
+        let searched = try WiltedMacHeadless.recognizedText(larder, size: CGSize(width: 740, height: 700))
+        XCTAssertFalse(searched.contains { $0.contains("No episode is in this group") })
     }
 
     /// Owner report 2026-10-12: every Feeds visit drew "Capacity loading" for a second or two, because

@@ -9,8 +9,6 @@ struct WiltedMacPlayerContent: View {
     @Binding var presentation: WiltedMacPlayerSection?
     let layout: WiltedMacPlayerLayout
     private let focusRequest: WiltedMacPlayerSection?
-    let onCollapse: (WiltedMacPlayerSection) -> Void
-    private let onSelect: (WiltedMacPlayerSection) -> Void
     @FocusState var primaryTransportFocused: Bool
     @FocusState private var keyboardFocus: WiltedMacPlayerSection?
     @AccessibilityFocusState private var accessibilityFocus: WiltedMacPlayerSection?
@@ -19,48 +17,12 @@ struct WiltedMacPlayerContent: View {
         model: WiltedMacModel,
         presentation: Binding<WiltedMacPlayerSection?>,
         layout: WiltedMacPlayerLayout,
-        focusRequest: WiltedMacPlayerSection?,
-        onCollapse: @escaping (WiltedMacPlayerSection) -> Void,
-        onSelect: @escaping (WiltedMacPlayerSection) -> Void = { _ in }
+        focusRequest: WiltedMacPlayerSection?
     ) {
         self.model = model
         _presentation = presentation
         self.layout = layout
         self.focusRequest = focusRequest
-        self.onCollapse = onCollapse
-        self.onSelect = onSelect
-    }
-
-    /// The chapter line and its previous and next steps.
-    private func chapterControls(title: String) -> some View {
-        HStack(spacing: WiltedTheme.Spacing.small) {
-            Spacer(minLength: 0)
-            transport("chevron.left", label: "Previous chapter", id: "wilted-player-previous-chapter") {
-                model.selectPreviousChapter()
-            }
-            .disabled(!model.canSelectPreviousChapter)
-            VStack(spacing: 2) {
-                Text(title)
-                    .lineLimit(1)
-                    .wiltedFont(.body)
-                    .accessibilityIdentifier("wilted-player-chapter-title")
-                if let position = model.currentChapterPositionLabel {
-                    Text(position)
-                        .wiltedFont(.utility)
-                        .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                        .accessibilityIdentifier("wilted-player-chapter-position")
-                }
-            }
-            .frame(minWidth: 220)
-            if model.canShowPodcastChapterList { WiltedMacPodcastChapterMenu(model: model) }
-            transport("chevron.right", label: "Next chapter", id: "wilted-player-next-chapter") {
-                model.selectNextChapter()
-            }
-            .disabled(!model.canSelectNextChapter)
-            Spacer(minLength: 0)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("wilted-player-chapters")
     }
 
     /// Chooses the exact spoken, pending, or last-spoken story, never an unrelated recent row.
@@ -88,27 +50,13 @@ struct WiltedMacPlayerContent: View {
         return nil
     }
 
+    @State private var showingMore = false
+
     var body: some View {
         VStack(spacing: WiltedTheme.Spacing.small) {
-            if layout == .fullWindow {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Now Playing")
-                            .wiltedFont(.display)
-                        if presentation != .notes {
-                            Text(presentation?.title ?? "")
-                                .wiltedFont(.utility)
-                                .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                        }
-                    }
-                    Spacer()
-                    Button("Collapse") { collapsePresentation() }
-                        .accessibilityIdentifier("wilted-player-collapse")
-                }
-            }
             if layout == .mini {
                 miniRow
-            } else if model.hasCurrentPlayback {
+            } else if model.hasCurrentPlayback || model.currentListenNextStory != nil {
                 #if canImport(WiltedProducer)
                 if let bulletin = model.speakingBulletin, bulletin.kind == .alert {
                     WiltedMacBulletinBanner(
@@ -118,177 +66,19 @@ struct WiltedMacPlayerContent: View {
                     }
                 }
                 #endif
-                HStack(spacing: WiltedTheme.Spacing.medium) {
-                artwork
-                VStack(alignment: .leading, spacing: 2) {
-                    WiltedMacPlayerEpisodeTitle(
-                        model: model, title: title, font: .body, titleLineLimit: 1,
-                        labelIdentifier: "wilted-player-item-title")
-                    Text(detail)
-                        .lineLimit(1)
-                        .wiltedFont(.utility)
-                        .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                        .accessibilityLabel(detail)
-                    WiltedMacSavedTimeLine(
-                        text: model.currentEpisodeTimeSavedSummary,
-                        identifier: "wilted-player-time-saved"
-                    )
+                ViewThatFits(in: .horizontal) {
+                    wideBand
+                    compactBand
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                // Label hidden and width unconstrained: with both, an 82pt
-                // picker showed "Speed" and clipped the value to a sliver.
-                Picker("Speed", selection: Binding(
-                    get: { model.playbackRate }, set: { model.setPlaybackRate($0) }
-                )) {
-                    ForEach(PlaybackSpeeds.all, id: \.self) {
-                        Text("\($0, specifier: "%g")×").tag($0)
-                    }
-                }
-                .labelsHidden()
-                .fixedSize()
-                .disabled(!model.hasCurrentPlayback)
-                .accessibilityLabel("Speed")
-                .accessibilityIdentifier("wilted-player-speed")
-
-                if model.isPodcastPlayback {
-                    Menu {
-                        Button("Use this speed for this show") {
-                            Task { await model.savePlaybackSpeedForCurrentShow(model.playbackRate) }
-                        }
-                    } label: {
-                        Image(systemName: "slider.horizontal.3")
-                            .frame(minWidth: 24, minHeight: 24)
-                    }
-                    .buttonStyle(.borderless)
-                    .help("Show speed options")
-                    .accessibilityLabel("Show speed options")
-                    .accessibilityIdentifier("wilted-player-use-speed-for-show")
-                }
-
-                WiltedMacPlaybackShareLink(model: model)
-            }
-            WiltedMacSpeedSaveLine(model: model)
-
-            HStack(spacing: WiltedTheme.Spacing.medium) {
-                transport("backward.end.fill", label: "Previous episode", id: "wilted-player-previous") {
-                    model.previousPlayback()
-                }
-                .disabled(!model.canSelectPreviousEpisode)
-                .keyboardShortcut(.leftArrow, modifiers: [.command, .shift])
-                transport("gobackward.15", label: "Rewind 15 seconds", id: WiltedScreenCopy.playerRewindIdentifier) {
-                    model.rewind()
-                }
-                .disabled(!model.hasCurrentPlayback)
-                .keyboardShortcut(.leftArrow, modifiers: .command)
-                transport(
-                    model.isPlaying ? "pause.fill" : "play.fill",
-                    label: model.isPlaying ? "Pause" : "Play",
-                    id: WiltedScreenCopy.playerPlayPauseIdentifier
-                ) {
-                    model.togglePlayback()
-                }
-                .disabled(!model.hasCurrentPlayback)
-                .focusable()
-                .focused($primaryTransportFocused)
-                .focusEffectDisabled(hidesTransportFocusRing)
-                .onKeyPress(.space) {
-                    guard model.hasCurrentPlayback else { return .ignored }
-                    model.togglePlayback()
-                    return .handled
-                }
-                transport("goforward.30", label: "Skip forward 30 seconds", id: WiltedScreenCopy.playerForwardIdentifier) {
-                    model.forward()
-                }
-                .disabled(!model.hasCurrentPlayback)
-                .keyboardShortcut(.rightArrow, modifiers: .command)
-                transport("forward.end.fill", label: "Next episode", id: "wilted-player-next") {
-                    model.nextPlayback()
-                }
-                .disabled(!model.canSelectNextEpisode)
-                .keyboardShortcut(.rightArrow, modifiers: [.command, .shift])
-                Button("Restart") { model.restartPlayback() }
-                    .disabled(!model.hasCurrentPlayback)
-                    .keyboardShortcut("r", modifiers: .command)
-                    .accessibilityIdentifier("wilted-player-restart")
-                // Beside Restart because they are the same kind of decision
-                // about the whole episode rather than about the playhead: one
-                // says start over, the other says done with it. The label goes
-                // past tense once the press has nothing left to do, which is
-                // the only thing on this row that changes, so the press is
-                // visible. It follows the retirement rather than the written
-                // record: an episode marked finished but still on the shelf
-                // still has the half the listener can see left to do.
-                Button(model.playbackCompletionIsSettled ? "Completed" : "Mark completed") {
-                    model.markCurrentPlaybackCompleted()
-                }
-                .disabled(!model.hasCurrentPlayback || model.playbackCompletionIsSettled)
-                .accessibilityIdentifier("wilted-player-mark-completed")
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("wilted-player-keyboard-transports")
-
-            // A book plays as one file with chapter marks: the chapter under the playhead, and steps
-            // that seek within the file. Absent for episodes and for books without marks.
-            if let chapterTitle = model.currentChapterTitle {
-                chapterControls(title: chapterTitle)
-            }
-
-            // One row where the window has the room; below that the scrubber keeps its own line and
-            // the section buttons and volume wrap beneath it, so nothing runs past the window at
-            // `WiltedMacShellLayout.windowMinimumWidth`.
-            ViewThatFits(in: .horizontal) {
-                HStack {
-                    scrubber.frame(minWidth: Self.scrubberMinimumWidth)
-                    progressReadout
-                    sectionButtons
-                    volumeControl
-                }
-                VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
-                    HStack {
-                        scrubber
-                        progressReadout
-                    }
-                    WiltedMacFlowLayout {
-                        sectionButtons
-                        volumeControl
-                    }
-                }
-            }
-
-            // Under the scrubber here too, as in the side pane: a narrow window has no side pane,
-            // so the rail and the full-window player are then the only places to give ad feedback.
-            #if canImport(WiltedProducer)
-            WiltedMacAdFeedbackBar(model: model)
-            #endif
-
-            if model.playbackError != nil,
-               model.playbackCommands.pending?.usesPlayPauseButtonFeedback != true {
-                // The status is the sole fault sentence. This container keeps
-                // the established recovery identifier without rendering it a
-                // second time.
-                VStack(alignment: .leading, spacing: 0) {
-                    playbackStatus
-                }
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("wilted-player-recoverable-error")
-            } else {
+                .frame(minWidth: 0, maxWidth: .infinity)
+                WiltedMacSpeedSaveLine(model: model)
                 playbackStatus
-            }
-
-            if let presentation {
-                Divider()
-                expandedContent(presentation)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            }
-
-            // Play progress belongs to its button, never an inserted row.
-            if let status = model.playbackOperationStatus, status != model.playbackStatusMessage,
-               status != WiltedMacPlaybackCopy.starting {
-                Text(status)
-                    .wiltedFont(.utility)
-                    .accessibilityIdentifier("wilted-player-operation-status")
-            }
+                if let message = model.queueUI.captureMessage { Text(message).wiltedFont(.utility) }
+                if let status = model.playbackOperationStatus, status != model.playbackStatusMessage,
+                   status != WiltedMacPlaybackCopy.starting {
+                    Text(status).wiltedFont(.utility)
+                        .accessibilityIdentifier("wilted-player-operation-status")
+                }
             } else {
                 minimizedIdlePlayer
             }
@@ -299,7 +89,7 @@ struct WiltedMacPlayerContent: View {
         .task(id: model.hasCurrentPlayback) {
             guard model.hasCurrentPlayback else { return }
             await Task.yield()
-            if layout != .fullWindow, presentation == nil, keyboardFocus == nil {
+            if presentation == nil, keyboardFocus == nil {
                 primaryTransportFocused = true
             }
             await model.subscribeToPlaybackReadout()
@@ -307,7 +97,9 @@ struct WiltedMacPlayerContent: View {
         .task(id: focusRequest) {
             guard layout == .rail, let focusRequest else { return }
             await Task.yield()
+            guard !Task.isCancelled, presentation == nil else { return }
             keyboardFocus = focusRequest
+            accessibilityFocus = focusRequest
         }
     }
 
@@ -336,39 +128,174 @@ struct WiltedMacPlayerContent: View {
             .fixedSize()
     }
 
-    @ViewBuilder private var sectionButtons: some View {
-        expansionButton("Transcript", expansion: .transcript, id: "wilted-player-transcript")
-        // Show notes belong to episodes; an article has its own text.
-        if model.currentEpisode != nil {
-            expansionButton("Notes", expansion: .notes, id: "wilted-player-notes")
-        }
-        if model.selectedNavigation != .larder {
-            Button("Larder (\(model.larderUpcomingEpisodeIDs.count))") {
-                presentation = nil
-                model.openLarder()
+    private var identity: some View {
+        HStack(spacing: WiltedTheme.Spacing.medium) {
+            artwork
+            VStack(alignment: .leading, spacing: WiltedTheme.Spacing.xSmall) {
+                if let story = model.currentListenNextStory {
+                    Text(story.title).wiltedFont(.title).lineLimit(1)
+                    Text(story.publisherName).wiltedFont(.utility).lineLimit(1)
+                } else {
+                    WiltedMacPlayerEpisodeTitle(model: model, title: title, font: .title,
+                        titleLineLimit: 1, labelIdentifier: "wilted-player-item-title")
+                    Text(detail).wiltedFont(.utility).lineLimit(1).help(detail)
+                        .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                }
+                // A pending Play is answered by its button. Keep the current
+                // device line until the command settles so the timeline stays put.
+                if model.playbackCommands.pending?.usesPlayPauseButtonFeedback == true
+                    || model.playbackStatusMessage == "Playing" || model.playbackStatusMessage == "Paused" {
+                    Text(model.isPlaying ? "Playing on this Mac" : "Paused on this Mac")
+                        .wiltedFont(.utility)
+                        .foregroundStyle(WiltedTheme.color(.wiltedLeaf, scheme: colorScheme))
+                }
+                if let status = model.queuePrecedence {
+                    Text(status).wiltedFont(.utility).lineLimit(2).help(status)
+                        .accessibilityIdentifier("wilted-queue-precedence")
+                }
             }
-                .accessibilityLabel("Open Larder with \(model.larderUpcomingEpisodeIDs.count) episodes")
-                .accessibilityIdentifier("wilted-player-menu")
-        }
-
-        if model.audioRouteFault {
-            Button("Recover audio") { model.recoverAudioRoute() }
-                .accessibilityIdentifier("wilted-player-route-recovery")
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    private var volumeControl: some View {
-        HStack {
-            Image(systemName: "speaker.fill")
-                .accessibilityHidden(true)
-            Slider(value: Binding(
-                get: { model.playbackVolume }, set: { model.setPlaybackVolume($0) }
-            ), in: 0...1)
-            .frame(width: 90)
-            .disabled(!model.hasCurrentPlayback)
-            .accessibilityLabel("Volume")
-            .accessibilityIdentifier("wilted-player-volume")
+    private var timeline: some View {
+        HStack(spacing: WiltedTheme.Spacing.small) {
+            Text(WiltedMacScrubberLabels.elapsed(model.playbackPositionSeconds)).fixedSize()
+            scrubber.frame(minWidth: Self.scrubberMinimumWidth)
+            Text(WiltedMacScrubberLabels.remaining(position: model.playbackPositionSeconds,
+                                                    duration: model.playbackDurationSeconds)).fixedSize()
         }
+        .monospacedDigit()
+        .wiltedFont(.utility)
+    }
+
+    private var controls: some View {
+        HStack(spacing: WiltedTheme.Spacing.small) {
+            transport("backward.end.fill", label: "Previous episode", id: "wilted-player-previous") {
+                model.previousPlayback()
+            }
+            .disabled(!model.canSelectPreviousEpisode)
+            .keyboardShortcut(.leftArrow, modifiers: [.command, .shift])
+            transport("gobackward.15", label: "Rewind 15 seconds", id: WiltedScreenCopy.playerRewindIdentifier) {
+                model.rewind()
+            }
+            .disabled(!model.hasCurrentPlayback)
+            .keyboardShortcut(.leftArrow, modifiers: .command)
+            transport(
+                model.isPlaying ? "pause.fill" : "play.fill",
+                label: model.isPlaying ? "Pause" : "Play",
+                id: WiltedScreenCopy.playerPlayPauseIdentifier
+            ) {
+                model.togglePlayback()
+            }
+            .disabled(!model.hasCurrentPlayback)
+            .focusable()
+            .focused($primaryTransportFocused)
+            .focusEffectDisabled(hidesTransportFocusRing)
+            .onKeyPress(.space) {
+                guard model.hasCurrentPlayback else { return .ignored }
+                model.togglePlayback()
+                return .handled
+            }
+            transport("goforward.30", label: "Skip forward 30 seconds", id: WiltedScreenCopy.playerForwardIdentifier) {
+                model.forward()
+            }
+            .disabled(!model.hasCurrentPlayback)
+            .keyboardShortcut(.rightArrow, modifiers: .command)
+            transport("forward.end.fill", label: "Next episode", id: "wilted-player-next") {
+                model.nextPlayback()
+            }
+            .disabled(!model.canSelectNextEpisode)
+            .keyboardShortcut(.rightArrow, modifiers: [.command, .shift])
+        }
+        .fixedSize()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("wilted-player-keyboard-transports")
+    }
+
+    private var speed: some View {
+        Picker("Speed", selection: Binding(
+            get: { model.playbackRate }, set: { model.setPlaybackRate($0) }
+        )) {
+            ForEach(PlaybackSpeeds.all, id: \.self) {
+                Text("\($0, specifier: "%g")×").tag($0)
+            }
+        }
+        .labelsHidden()
+        .fixedSize()
+        .disabled(!model.hasCurrentPlayback)
+        .accessibilityLabel("Speed")
+        .accessibilityIdentifier("wilted-player-speed")
+    }
+
+    private var wideBand: some View {
+        HStack(spacing: WiltedTheme.Spacing.xLarge) {
+            identity.frame(minWidth: WiltedTheme.scaled(260, scale: model.textScale),
+                           idealWidth: WiltedTheme.scaled(260, scale: model.textScale),
+                           maxWidth: .infinity)
+            VStack(spacing: WiltedTheme.Spacing.medium) {
+                HStack { controls; speed }
+                timeline
+            }
+            .frame(width: WiltedTheme.scaled(340, scale: model.textScale))
+            VStack(alignment: .leading, spacing: WiltedTheme.Spacing.large) {
+                HStack { transcript; completion; more }
+                HStack { WiltedMacAdFeedbackBar(model: model); Spacer(minLength: 0); clip }
+            }
+            .frame(minWidth: WiltedTheme.scaled(374, scale: model.textScale))
+        }
+        .padding(.horizontal, WiltedTheme.Spacing.large)
+        .padding(.vertical, WiltedTheme.Spacing.medium)
+    }
+
+    private var compactBand: some View {
+        VStack(spacing: WiltedTheme.Spacing.small) {
+            HStack { identity; controls }
+            timeline
+            HStack { transcript; speed; completion; more }
+            if model.offersQueueClip || model.offersAdFeedback || model.adFeedback.acknowledgement != nil {
+                HStack { WiltedMacAdFeedbackBar(model: model); Spacer(minLength: 0); clip }
+            }
+        }
+    }
+
+    private var transcript: some View {
+        expansionButton("Transcript", expansion: .transcript, id: "wilted-player-transcript")
+    }
+
+    private var completion: some View {
+        Button(model.playbackCompletionIsSettled ? "Completed" : "Mark completed") {
+            model.markCurrentPlaybackCompleted()
+        }
+        .disabled(!model.hasCurrentPlayback || model.playbackCompletionIsSettled)
+        .accessibilityIdentifier("wilted-player-mark-completed")
+    }
+
+    @ViewBuilder private var clip: some View {
+        if model.offersQueueClip {
+            Button {
+                showingMore = false
+                Task { await model.saveQueueClip() }
+            } label: {
+                if model.queueUI.capturing { WiltedLoadingMotif(size: .compact) }
+                else { Label("Save clip", systemImage: "bookmark") }
+            }
+            .help("Save the last 30 seconds")
+            .disabled(model.queueUI.capturing)
+            .accessibilityIdentifier("wilted-player-save-clip")
+        }
+    }
+
+    private var more: some View {
+        Button("More") { showingMore.toggle() }
+            .focusable()
+            .focused($keyboardFocus, equals: .notes)
+            .accessibilityFocused($accessibilityFocus, equals: .notes)
+            .help("More playback actions")
+            .accessibilityIdentifier("wilted-player-menu")
+            .popover(isPresented: $showingMore) {
+                WiltedMacPlaybackActions(model: model, showingMore: $showingMore) { toggle(.notes) }
+            }
     }
 
     @ViewBuilder
@@ -377,10 +304,6 @@ struct WiltedMacPlayerContent: View {
         expansion target: WiltedMacPlayerSection,
         id: String
     ) -> some View {
-        // The same button closes what it opened, and says so: the pane pushes
-        // the list up rather than covering it, and nothing else on screen
-        // explained how to get the room back.
-        //
         // Both titles are laid out, with only one visible, so the control keeps
         // one width across the toggle. Letting it resize left the focus ring
         // drawn at the wider "Hide ..." size after the title had gone back to
@@ -416,9 +339,6 @@ struct WiltedMacPlayerContent: View {
             collapsePresentation()
         } else {
             presentation = target
-            if layout == .fullWindow {
-                onSelect(target)
-            }
             primaryTransportFocused = false
             Task { @MainActor in
                 await Task.yield()
@@ -427,6 +347,102 @@ struct WiltedMacPlayerContent: View {
         }
     }
 
+}
+
+/// More has its own appearance and focus environment when presented in a popover.
+struct WiltedMacPlaybackActions: View {
+    @Bindable var model: WiltedMacModel
+    @Binding var showingMore: Bool
+    let openNotes: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: WiltedTheme.Spacing.medium) {
+            if model.currentEpisode != nil {
+                Button("Notes") {
+                    showingMore = false
+                    openNotes()
+                }
+                .accessibilityIdentifier("wilted-player-notes")
+            }
+            if let title = model.currentChapterTitle { chapterControls(title: title) }
+            volumeControl
+            if model.isPodcastPlayback, model.currentEpisode?.isAudiobook == false {
+                Button("Use this speed for this show") {
+                    Task { await model.savePlaybackSpeedForCurrentShow(model.playbackRate) }
+                }
+                .accessibilityIdentifier("wilted-player-use-speed-for-show")
+            }
+            WiltedMacSavedTimeLine(text: model.currentEpisodeTimeSavedSummary,
+                                   identifier: "wilted-player-time-saved")
+            WiltedMacPlaybackShareLink(model: model)
+            Button("Restart") { showingMore = false; model.restartPlayback() }
+                .accessibilityIdentifier("wilted-player-restart")
+            if model.audioRouteFault {
+                Button("Recover audio") { showingMore = false; model.recoverAudioRoute() }
+                    .accessibilityIdentifier("wilted-player-route-recovery")
+            }
+        }
+        .padding(WiltedTheme.Spacing.large)
+    }
+
+    private var volumeControl: some View {
+        HStack {
+            Image(systemName: "speaker.fill")
+                .accessibilityHidden(true)
+            Slider(value: Binding(
+                get: { model.playbackVolume }, set: { model.setPlaybackVolume($0) }
+            ), in: 0...1)
+            .frame(width: 90)
+            .disabled(!model.hasCurrentPlayback)
+            .accessibilityLabel("Volume")
+            .accessibilityIdentifier("wilted-player-volume")
+        }
+    }
+
+    /// The chapter line and its previous and next steps.
+    private func chapterControls(title: String) -> some View {
+        HStack(spacing: WiltedTheme.Spacing.small) {
+            Spacer(minLength: 0)
+            chapterButton("chevron.left", label: "Previous chapter", id: "wilted-player-previous-chapter") {
+                model.selectPreviousChapter()
+            }
+            .disabled(!model.canSelectPreviousChapter)
+            VStack(spacing: 2) {
+                Text(title)
+                    .lineLimit(1)
+                    .wiltedFont(.body)
+                    .accessibilityIdentifier("wilted-player-chapter-title")
+                if let position = model.currentChapterPositionLabel {
+                    Text(position)
+                        .wiltedFont(.utility)
+                        .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                        .accessibilityIdentifier("wilted-player-chapter-position")
+                }
+            }
+            .frame(minWidth: 220)
+            if model.canShowPodcastChapterList { WiltedMacPodcastChapterMenu(model: model) }
+            chapterButton("chevron.right", label: "Next chapter", id: "wilted-player-next-chapter") {
+                model.selectNextChapter()
+            }
+            .disabled(!model.canSelectNextChapter)
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("wilted-player-chapters")
+    }
+
+    private func chapterButton(
+        _ symbol: String, label: String, id: String, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).wiltedSquare(28)
+        }
+        .buttonStyle(.borderless)
+        .help(label)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(id)
+    }
 }
 
 /// Share for what is playing: an article's or an episode's own page when there is one, otherwise

@@ -434,6 +434,7 @@ final class LibraryPlaybackCommandTests: XCTestCase {
         XCTAssertEqual(rig.model.playbackCommand, .failed(entryID: id("a"), title: "Episode A", failure: .engineRefused))
         XCTAssertEqual(rig.model.playbackCommand?.text, "Playback refused. Your position is kept.")
         XCTAssertEqual(rig.player.status, .failed("The audio engine refused to play"))
+        XCTAssertNil(rig.model.preferredPhoneEntry)
 
         let refusedAgain = await rig.model.retryFailedStart()
         XCTAssertEqual(refusedAgain, .failed(.engineRefused))
@@ -442,9 +443,25 @@ final class LibraryPlaybackCommandTests: XCTestCase {
         rig.engine.refusesPlay = false
         let retried = await rig.model.retryFailedStart()
         XCTAssertEqual(retried, .resumed)
+        XCTAssertEqual(rig.model.preferredPhoneEntry, id("a"))
         XCTAssertNil(rig.model.playbackCommand)
         XCTAssertTrue(rig.player.isPlaying)
         XCTAssertEqual(rig.engine.loads, 1, "Retry plays the loaded file; it is not loaded again")
+    }
+
+    func testTransportIntentRequiresTheEngineToAcceptPlay() async throws {
+        let rig = try await makeRig()
+        rig.engine.refusesPlay = true
+        let refused = await rig.model.playCached(try rig.row("a"))
+        XCTAssertEqual(refused, .failed(.engineRefused))
+        XCTAssertNotNil(rig.player.item)
+        rig.player.togglePlayPause()
+        XCTAssertFalse(rig.player.isPlaying)
+        XCTAssertNil(rig.model.preferredPhoneEntry)
+        rig.engine.refusesPlay = false
+        rig.player.togglePlayPause()
+        XCTAssertTrue(rig.player.isPlaying)
+        XCTAssertEqual(rig.model.preferredPhoneEntry, id("a"))
     }
 
     func testMissingAudioFailsWithItsOwnMessageAndLeavesThePlayerAlone() async throws {

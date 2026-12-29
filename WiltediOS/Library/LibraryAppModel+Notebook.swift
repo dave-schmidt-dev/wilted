@@ -208,9 +208,10 @@ extension LibraryAppModel {
         return restored
     }
 
-    func updateNotebookNote(id: ItemID, note: String?) async -> Bool {
-        guard canMutateNotebook, let current = notebookPhoneState.entry(id: id),
-              let scope = notebookPhoneState.activeScope else { return false }
+    func updateNotebookNote(_ current: LibraryNotebookEntry, scope: NotebookLocalScope, note: String?) async -> Bool {
+        let id = current.id
+        guard canMutateNotebook, notebookPhoneState.activeScope == scope,
+              notebookPhoneState.entry(id: id) == current else { return false }
         let normalized = note?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         guard let updated = try? LibraryNotebookEntry(
             id: current.id, createdAt: current.createdAt, kind: current.kind, sourceKind: current.sourceKind,
@@ -222,6 +223,8 @@ extension LibraryAppModel {
             return false
         }
         let version = await notebookBaseVersion(for: id)
+        guard canMutateNotebook, notebookPhoneState.activeScope == scope,
+              notebookPhoneState.entry(id: id) == current else { return false }
         let existing = notebookPhoneState.commands.last(where: { $0.entry.id == id })
         if let existing, existing.delivery == .sent {
             // Keep the new local draft; a fresh versioned write follows the immutable sent receipt.

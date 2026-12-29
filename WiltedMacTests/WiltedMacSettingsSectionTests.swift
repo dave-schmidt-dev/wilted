@@ -187,6 +187,41 @@ final class WiltedMacSettingsSectionTests: XCTestCase {
         await model.close()
     }
 
+    func testPickerSettingsReturnsToEachOriginAndReconcilesMissingPlaylist() {
+        let model = settingsModel()
+        for origin in [WiltedMacNavigation.feeds, .notebook, .larder, .playlist("deleted")] {
+            model.selectedNavigation = origin
+            model.selectedNavigation = .settings
+            model.selectedNavigation = .settings
+            XCTAssertEqual(model.queueUI.beforeSettings, origin)
+            model.toggleSettingsTask()
+            XCTAssertEqual(model.selectedNavigation, origin == .playlist("deleted") ? .larder : origin)
+        }
+    }
+
+    func testSyncHoldOpensDevicesWithoutApprovingAndReturnsToTheTask() {
+        let model = settingsModel()
+        model.selectedNavigation = .feeds
+        model.toggleSettingsTask()
+        model.settingsSection = .providers
+        model.libraryAccountStatus = .reviewRequired(.switchAccounts)
+        model.openLibrarySyncSettings()
+        XCTAssertEqual(model.selectedNavigation, .settings)
+        XCTAssertEqual(model.settingsSection, .devices)
+        XCTAssertEqual(model.settingsTab, .libraryAndSync)
+        XCTAssertEqual(model.libraryAccountStatus, .reviewRequired(.switchAccounts))
+        model.toggleSettingsTask()
+        XCTAssertEqual(model.selectedNavigation, .feeds)
+
+        model.settingsSection = .general
+        model.libraryAccountStatus = .noAccount
+        model.openLibrarySyncSettings()
+        XCTAssertEqual(model.settingsSection, .devices)
+        XCTAssertEqual(model.libraryAccountStatus, .noAccount)
+        model.toggleSettingsTask()
+        XCTAssertEqual(model.selectedNavigation, .feeds)
+    }
+
     func testTabSelectionTargetsItsFirstSectionAndRestores() {
         let preferences = WiltedMacTestPreferences.ephemeral()
         let model = settingsModel(preferences: preferences)

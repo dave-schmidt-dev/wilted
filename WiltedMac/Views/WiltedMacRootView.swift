@@ -11,16 +11,8 @@ enum WiltedMacStartupAccessibility {
     static let recovery = "wilted-mac-startup-recovery"
 }
 
-/// The producer window.
-///
-/// One sidebar of permanent destinations, and exactly one of them filling the
-/// detail region. The previous composition rendered the Library surface
-/// unconditionally and merely *appended* a player pane, so selecting a
-/// destination changed nothing, the sidebar repeated the article list the
-/// detail already showed, and "Add an article" stayed in the middle of the
-/// window no matter what was selected. Owner acceptance rejected that on
-/// 2026-08-25. Playback no longer needs to sit beside the producer surface to
-/// stay reachable: the player shares one placement across every destination.
+/// One window owns navigation and a single, persistent transport. A reader
+/// replaces only the selected task, never playback or its clock.
 struct WiltedMacRootView: View {
     @Bindable private var model: WiltedMacModel
     @Environment(\.colorScheme) private var colorScheme
@@ -28,23 +20,26 @@ struct WiltedMacRootView: View {
     @State private var playerFocusRequest: WiltedMacPlayerSection?
     @State private var windowWidth: CGFloat = 0
     @State private var windowHeight: CGFloat = 0
-    @State private var paneState = WiltedMacPaneState()
     @State private var headlineToastState = WiltedMacHeadlineToastState()
     @State private var isHoveringHeadlineToast = false
     @State private var headlineToastTimer = WiltedMacHeadlineToastTimer()
     /// Outlives each Feeds visit, so a revisit draws cached capacity while Feeds refreshes it.
     @State private var feedPolicyBoard: WiltedMacFeedPolicyBoard
 
-    /// What the window's width gives the sidebar and the Now Playing pane.
+    /// Resolve toolbar and task widths from the actual window.
     private var shell: WiltedMacShellLayout {
         WiltedMacShellLayout.resolve(
             for: model.selectedNavigation, windowWidth: windowWidth,
             scale: model.textScale, sidebarVisible: model.isSidebarVisible)
     }
     private var showsMiniPlayer: Bool { WiltedMacShellLayout.showsMiniPlayer(windowHeight: windowHeight) }
-    /// All destinations share the same placement at the same window width.
-    private var showsBottomBar: Bool {
-        playerPresentation == nil && shell.pane == .bottom
+
+    private var reader: Binding<WiltedMacPlayerSection?> {
+        Binding(get: { playerPresentation ?? model.readerSection }, set: { section in
+            playerFocusRequest = section == nil ? (playerPresentation ?? model.readerSection) : nil
+            playerPresentation = nil
+            model.setReader(section)
+        })
     }
 
     init(model: WiltedMacModel, initialPlayerPresentation: WiltedMacPlayerSection? = nil) {
@@ -80,8 +75,6 @@ struct WiltedMacRootView: View {
     }
 
     private var readyRoot: some View {
-        // The window's width, not the detail's: the rail hands the detail
-        // width back, and a threshold read from it would chase its own result.
         VStack(spacing: 0) {
             GeometryReader { proxy in
                 splitView
@@ -115,6 +108,10 @@ struct WiltedMacRootView: View {
             }
         }
 #endif
+        .task {
+            guard !WiltedMacModel.hostsTests else { return }
+            await model.restoreStoryIndicators()
+        }
         .onAppear { considerHeadlineToast(headlineToastCandidate) }
         .onChange(of: headlineToastEventID) { _, _ in
             considerHeadlineToast(headlineToastCandidate)
@@ -135,12 +132,6 @@ struct WiltedMacRootView: View {
             withAnimation(.easeOut(duration: 0.2)) { headlineToastState.reset() }
         }
         .onDisappear { headlineToastTimer.cancel() }
-    }
-
-    private var sidebarColumnWidth: CGFloat {
-        shell.sidebar == .rail
-            ? WiltedMacShellLayout.railWidth
-            : WiltedTheme.scaled(WiltedMacShellLayout.sidebarIdealWidth, scale: model.textScale)
     }
 
 #if canImport(WiltedProducer)
@@ -249,104 +240,92 @@ struct WiltedMacRootView: View {
         if isHovering { headlineToastTimer.pause() } else { headlineToastTimer.resume() }
     }
 
-    private var detailContent: some View {
-        ZStack {
-            VStack(spacing: 0) {
-                GeometryReader { geometry in
-                    HStack(spacing: 0) {
-                        Group {
-                            switch model.selectedNavigation {
-                            case .feeds:
-                                WiltedMacFeedsView(model: model, policyBoard: feedPolicyBoard)
-                            case .notebook:
-                                WiltedMacNotebookView(model: model)
-                            case .larder:
-                                WiltedMacLarderView(
-                                    model: model, paneMode: shell.pane, sidebarMode: shell.sidebar,
-                                    policyBoard: feedPolicyBoard
-                                )
-                            case .settings:
-                                WiltedMacSettingsView(model: model, policyBoard: feedPolicyBoard)
-                            case .playlist(let id):
-                                WiltedMacPlaylistView(model: model, playlistID: id)
-                            }
-                        }
-                        if shell.pane == .side {
-                            Divider()
-                            WiltedMacNowPlayingPane(model: model, state: $paneState)
-                                .frame(width: WiltedMacLarderLayout.paneColumnWidth(detailWidth: geometry.size.width))
-                        }
-                    }
-                }
-                // Over the content and clear of the bottom bar. The full-window
-                // player covers this region, so it carries the toast itself.
-                .modifier(WiltedMacUndoToastHost(center: model.undoToast, isPresenting: playerPresentation == nil))
-                if showsBottomBar {
-                    Divider()
-                    WiltedMacCompactPlayer(
-                        model: model,
-                        presentation: $playerPresentation,
-                        focusRequest: playerFocusRequest
-                    )
-                }
-            }
-            // Keep the selected destination mounted so Collapse returns to
-            // the same scroll position, but make its controls unavailable
-            // while the full-window player is presented. Otherwise the
-            // overlay would leave duplicate live controls in the AX tree.
-            // Every destination shares the side pane or the bottom bar,
-            // plus the full-window presentation here.
-            .allowsHitTesting(playerPresentation == nil)
-            .accessibilityHidden(playerPresentation != nil)
-            .disabled(playerPresentation != nil)
-
-            if playerPresentation != nil {
-                WiltedMacFullWindowPlayer(
-                    model: model,
-                    presentation: $playerPresentation,
-                    onSelect: { playerPresentation = $0 },
-                    onCollapse: { section in
-                        playerPresentation = nil
-                        playerFocusRequest = section
-                        paneState.collapsed(to: section)
-                    }
-                )
-                .modifier(WiltedMacUndoToastHost(center: model.undoToast))
-            }
+    @ViewBuilder private var destination: some View {
+        switch model.selectedNavigation {
+        case .feeds: WiltedMacFeedsView(model: model, policyBoard: feedPolicyBoard)
+        case .notebook: WiltedMacNotebookView(model: model).id(model.queueUI.ownerGeneration)
+        case .larder:
+            WiltedMacLarderView(model: model, paneMode: shell.pane, sidebarMode: shell.sidebar,
+                                policyBoard: feedPolicyBoard)
+        case .settings: WiltedMacSettingsView(model: model, policyBoard: feedPolicyBoard)
+        case .playlist(let id): WiltedMacPlaylistView(model: model, playlistID: id)
         }
-        // The full-window player belongs to the destination that presented
-        // it. Every writer of `selectedNavigation` -- the sidebar and the
-        // model's own open/restore paths -- retires it here, so no
-        // destination change can leave the overlay behind. The collapse
-        // callback keeps its own clear above: collapsing is not a
-        // navigation change.
-        .onChange(of: model.selectedNavigation) {
-            playerPresentation = nil
-        }
-        .onChange(of: model.currentPodcastEpisodeID) { paneState.episodeChanged() }
     }
 
-    /// The sidebar is a column of this view rather than a NavigationSplitView
-    /// column: the split view keeps the width it first laid out and ignores a
-    /// new fixed width at run time, so it cannot become a rail on resize. The
-    /// sidebar already draws its own page background, so nothing native is lost.
-    private var splitView: some View {
-        HStack(spacing: 0) {
-            WiltedMacSidebar(model: model, mode: shell.sidebar) {
-                model.selectedNavigation = $0
+    private var detailContent: some View {
+        VStack(spacing: 0) {
+            if let hold = model.libraryAccountStatus, !hold.allowsSync {
+                HStack {
+                    Label(model.librarySyncStatus.headline, systemImage: "exclamationmark.triangle")
+                        .wiltedFont(.utility)
+                    Spacer()
+                    Button(hold.needsReview ? "Review" : "Sync settings") { model.openLibrarySyncSettings() }
+                        .fixedSize()
+                        .accessibilityIdentifier("wilted-sync-hold-settings")
+                }
+                .padding(WiltedTheme.Spacing.small)
+                .foregroundStyle(WiltedTheme.color(.degraded, scheme: colorScheme))
             }
-            .frame(width: sidebarColumnWidth)
-            Divider()
-            detail
+            if showsMiniPlayer { EmptyView() }
+            else if model.hasCurrentPlayback || model.isAutomaticAdvancing || model.currentListenNextStory != nil {
+                WiltedMacCompactPlayer(model: model, presentation: reader, focusRequest: playerFocusRequest)
+                Divider()
+            } else {
+                WiltedMacPlaybackStartResult(model: model)
+            }
+            ZStack {
+                destination
+                    .opacity(reader.wrappedValue == nil ? 1 : 0)
+                    .allowsHitTesting(reader.wrappedValue == nil)
+                    .accessibilityHidden(reader.wrappedValue != nil)
+                    .disabled(reader.wrappedValue != nil)
+                if let target = reader.wrappedValue {
+                    WiltedMacQueueReader(model: model, section: target) { reader.wrappedValue = nil }
+                        .id(model.queueUI.ownerGeneration)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .modifier(WiltedMacUndoToastHost(center: model.undoToast))
         }
-        // Kept mounted, so growing the window returns to the same place.
+        .background(WiltedTheme.color(.page, scheme: colorScheme))
+        .onChange(of: model.selectedNavigation) { _, destination in
+            playerPresentation = nil
+            if model.navigationState.reader?.destination != destination.rawValue { model.setReader(nil) }
+            model.queueUI.pickerPresented = false
+        }
+        .onChange(of: model.playerSubjectID) { previous, current in
+            guard previous != nil, current != previous else { return }
+            playerPresentation = nil
+            model.setReader(nil)
+        }
+        .task { if !model.playlists.isLoaded { await model.loadPlaylists() } }
+        .modifier(WiltedMacPlaylistPrompts(model: model))
+    }
+
+    private var splitView: some View {
+        detail
         .opacity(showsMiniPlayer ? 0 : 1)
         .allowsHitTesting(!showsMiniPlayer)
         .accessibilityHidden(showsMiniPlayer)
         .disabled(showsMiniPlayer)
         .overlay { if showsMiniPlayer { WiltedMacMiniPlayer(model: model) } }
         .tint(WiltedTheme.color(.wiltedLeaf, scheme: colorScheme))
-        .toolbar { wordmark; sidebarToggle; addButton }
+        .toolbar {
+            if !showsMiniPlayer {
+                if shell.sidebar == .full { wordmark }
+                ToolbarItem(placement: .navigation) { sidebarToggleContent }
+                if shell.sidebar == .full {
+                    ToolbarItem(placement: .principal) { WiltedMacQueueDestinations(model: model) }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    WiltedMacQueueUtilities(model: model, compact: shell.sidebar == .rail)
+                }
+                addButton
+                ToolbarItem(placement: .primaryAction) {
+                    settingsButtonContent
+                }
+            }
+        }
         .sheet(isPresented: $model.isPresentingAddSheet) {
             WiltedMacAddSheet(model: model)
         }
@@ -471,24 +450,59 @@ struct WiltedMacRootView: View {
         .accessibilityIdentifier(WiltedMacStartupAccessibility.recovery)
     }
 
-    /// Collapse or expand sidebar labels. ⌃⌘S does the same from the View menu.
-    @ToolbarContentBuilder
-    private var sidebarToggle: some ToolbarContent {
-        ToolbarItem(placement: .navigation) {
-            sidebarToggleContent
+    /// The same picker is available from View > Choose Destination at every width.
+    var sidebarToggleContent: some View { destinationButton(compact: shell.sidebar == .rail) }
+
+    func destinationButton(compact: Bool) -> some View {
+        @Bindable var ui = model.queueUI
+        return Button {
+            ui.pickerPresented.toggle()
+        } label: {
+            HStack {
+                Image(systemName: "line.3.horizontal")
+                if compact {
+                    Text(model.selectedNavigation.title)
+                    if let count = model.sidebarCount(for: model.selectedNavigation) {
+                        Text("\(count)").monospacedDigit()
+                    }
+                }
+            }
+        }
+        .help("Choose destination (⌃⌘S)")
+        .accessibilityLabel("Choose destination")
+        .accessibilityValue(model.sidebarCount(for: model.selectedNavigation).map {
+            WiltedMacModel.sidebarCountPhrase($0, for: model.selectedNavigation)
+        } ?? model.selectedNavigation.title)
+        .accessibilityIdentifier("wilted-sidebar-toggle")
+        .popover(isPresented: $ui.pickerPresented) { destinationPicker }
+    }
+
+    /// The picker retains a full-width device status footer even when toolbar labels collapse.
+    var destinationPicker: some View {
+        VStack(alignment: .leading) {
+            WiltedMacSidebar(model: model, mode: .full) {
+                model.setReader(nil)
+                model.selectedNavigation = $0
+                model.queueUI.pickerPresented = false
+            }
+            .frame(width: WiltedTheme.scaled(264, scale: model.textScale), height: 380)
+            Button(model.sidebarToggleTitle) {
+                model.queueUI.pickerPresented = false
+                model.toggleSidebar()
+            }
+            .accessibilityIdentifier("wilted-navigation-layout")
+            .accessibilityLabel(model.sidebarToggleTitle)
+            .padding(WiltedTheme.Spacing.small)
         }
     }
 
-    /// Shipping toolbar contents also render without AppKit chrome in headless tests.
-    var sidebarToggleContent: some View {
-        Button {
-            model.toggleSidebar()
-        } label: {
-            Image(systemName: "sidebar.leading")
+    var settingsButtonContent: some View {
+        Button { model.toggleSettingsTask() } label: {
+            Image(systemName: model.selectedNavigation == .settings ? "xmark" : "gearshape")
         }
-        .help(model.sidebarToggleTitle)
-        .accessibilityLabel(model.sidebarToggleTitle)
-        .accessibilityIdentifier("wilted-sidebar-toggle")
+        .help(model.selectedNavigation == .settings ? "Close Settings" : "Settings")
+        .accessibilityLabel(model.selectedNavigation == .settings ? "Close Settings" : "Settings")
+        .accessibilityIdentifier("wilted-open-settings")
     }
 
     /// The one way in for anything new: a podcast search, a feed, an article.

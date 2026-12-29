@@ -50,6 +50,16 @@ final class WiltedMacAdFeedbackTests: XCTestCase {
         XCTAssertEqual(saved.itemID, episode.id)
         XCTAssertEqual(saved.revisionID, revisionID.rawValue)
         XCTAssertEqual(saved.playedSeconds, 7.25)
+        XCTAssertEqual(model.adFeedback.acknowledgement?.text, "Ad here marked at 0:07")
+        XCTAssertTrue(model.offersQueueClip)
+        model.startPlayback()
+        await model.waitForPlaybackOperationForTesting()
+        XCTAssertTrue(backend.isPlaying)
+        model.setReader(.transcript)
+        model.navigationState.reader?.follows = false
+        model.pausePlayback()
+        XCTAssertFalse(backend.isPlaying)
+        XCTAssertEqual(model.navigationState.reader?.follows, false)
         XCTAssertEqual(saved.mapping, .unmapped)
         XCTAssertNil(saved.originalSeconds)
         XCTAssertNil(saved.nearestCut)
@@ -79,18 +89,16 @@ final class WiltedMacAdFeedbackTests: XCTestCase {
         add(attachment)
     }
 
-    /// A narrow window has no side pane: the rail and the full-window player are then the only
-    /// players on screen, and each must offer Ad here.
+    /// Ad feedback stays visible when the reader replaces the current task.
     func testNarrowWindowPlayersOfferAdHere() async throws {
         let (model, _, episode) = makePlaybackCommandModel()
         addTeardownBlock { await model.close() }
         await loadPausedThroughOwner(model, episode)
         await model.waitForPlaybackPresentationForTesting()
-        let width = WiltedMacShellLayout.windowMinimumWidth() - WiltedMacShellLayout.railWidth
+        let width = WiltedMacShellLayout.windowMinimumWidth() + 48
         let players: [(String, AnyView, CGFloat)] = [
             ("rail", AnyView(WiltedMacCompactPlayer(model: model)), 300),
-            ("full-window", AnyView(WiltedMacFullWindowPlayer(
-                model: model, presentation: .constant(.transcript), onSelect: { _ in }, onCollapse: { _ in })), 700),
+            ("full-window", AnyView(WiltedMacHeadless.playerTask(model, .transcript)), 700),
         ]
         for (name, player, height) in players {
             // One render feeds both the text check and the attachment; the margin keeps Vision off the edge.

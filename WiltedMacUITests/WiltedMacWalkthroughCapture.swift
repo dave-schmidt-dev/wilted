@@ -84,7 +84,7 @@ final class WiltedMacWalkthroughCapture: XCTestCase {
     /// evidenced by the model tests, not by a pixel here.
     private func captureFeeds(into root: URL) throws {
         let app = launch(["--wilted-ui-fixture-ready", "--wilted-ui-fixture-podcasts"])
-        let navigate = element(app, "wilted-navigation-feeds")
+        let navigate = app.queueDestination("feeds")
         XCTAssertTrue(navigate.waitForExistence(timeout: 15))
         navigate.click()
         XCTAssertTrue(element(app, "wilted-mac-feeds-detail").waitForExistence(timeout: 15))
@@ -163,7 +163,7 @@ final class WiltedMacWalkthroughCapture: XCTestCase {
     /// full-window overlay.
     private func captureLarder(into root: URL) throws {
         let app = launch(["--wilted-ui-fixture-ready", "--wilted-ui-fixture-podcasts"])
-        XCTAssertTrue(element(app, "wilted-compact-player").waitForExistence(timeout: 15))
+        XCTAssertFalse(element(app, "wilted-compact-player").exists)
         XCTAssertTrue(element(app, "wilted-mac-larder-detail").waitForExistence(timeout: 10))
 
         // `groupList` (`WiltedMacRootView.swift`) draws only
@@ -173,15 +173,16 @@ final class WiltedMacWalkthroughCapture: XCTestCase {
         // inbox (see the Keep step in the prepared-episode block below), so
         // it has to be kept here too or this frame would show an empty
         // Larder under a caption describing groups that are not on screen.
-        element(app, "wilted-navigation-feeds").click()
+        app.queueDestination("feeds").click()
         XCTAssertTrue(element(app, "wilted-mac-feeds-detail").waitForExistence(timeout: 15))
         let keepIdle = app.buttons.matching(
             NSPredicate(format: "identifier BEGINSWITH 'wilted-feeds-keep-'")
         ).firstMatch
         XCTAssertTrue(keepIdle.waitForExistence(timeout: 10))
         keepIdle.click()
-        element(app, "wilted-navigation-larder").click()
+        app.queueDestination("larder").click()
         XCTAssertTrue(element(app, "wilted-mac-larder-detail").waitForExistence(timeout: 10))
+        app.openWaitingGroup("Available")
         let idleRow = app.descendants(matching: .any).matching(
             NSPredicate(format: "identifier BEGINSWITH 'wilted-larder-row-'")
         ).firstMatch
@@ -191,8 +192,8 @@ final class WiltedMacWalkthroughCapture: XCTestCase {
         XCTAssertEqual(sort.label, "Sort Larder: Custom")
         try write(app, "5.1-larder-idle", into: root)
 
-        // The empty Larder's Add button opens the same Add sheet as the toolbar.
-        element(app, "wilted-larder-add-button").click()
+        // Add stays in the toolbar.
+        element(app, "wilted-add-button").click()
         XCTAssertTrue(element(app, "wilted-add-field").waitForExistence(timeout: 10))
         try write(popover: app.sheets.firstMatch, "5.2-larder-add-article", into: root)
         app.typeKey(.escape, modifierFlags: [])
@@ -222,14 +223,14 @@ final class WiltedMacWalkthroughCapture: XCTestCase {
         // the Larder at all -- confirmed against
         // `WiltedMacPlaybackJourneyTests.testPodcastPlaybackJourneyAcrossDestinations`,
         // which drives this same keep sequence headlessly.
-        element(prepared, "wilted-navigation-feeds").click()
+        prepared.queueDestination("feeds").click()
         XCTAssertTrue(element(prepared, "wilted-mac-feeds-detail").waitForExistence(timeout: 15))
         let keep = prepared.buttons.matching(
             NSPredicate(format: "identifier BEGINSWITH 'wilted-feeds-keep-'")
         ).firstMatch
         XCTAssertTrue(keep.waitForExistence(timeout: 10))
         keep.click()
-        element(prepared, "wilted-navigation-larder").click()
+        prepared.queueDestination("larder").click()
 
         let preparedRow = prepared.descendants(matching: .any).matching(
             NSPredicate(format: "identifier BEGINSWITH 'wilted-larder-row-'")
@@ -261,16 +262,16 @@ final class WiltedMacWalkthroughCapture: XCTestCase {
             "--wilted-ui-fixture-ready", "--wilted-ui-fixture-podcasts", "--wilted-ui-fixture-deferred"
         ])
         XCTAssertTrue(element(deferred, "wilted-mac-larder-detail").waitForExistence(timeout: 15))
-        element(deferred, "wilted-navigation-feeds").click()
+        deferred.queueDestination("feeds").click()
         XCTAssertTrue(element(deferred, "wilted-mac-feeds-detail").waitForExistence(timeout: 15))
         let keepDeferred = deferred.buttons.matching(
             NSPredicate(format: "identifier BEGINSWITH 'wilted-feeds-keep-'")
         ).firstMatch
         XCTAssertTrue(keepDeferred.waitForExistence(timeout: 10))
         keepDeferred.click()
-        element(deferred, "wilted-navigation-larder").click()
+        deferred.queueDestination("larder").click()
         XCTAssertTrue(element(deferred, "wilted-mac-larder-detail").waitForExistence(timeout: 10))
-        XCTAssertTrue(element(deferred, "wilted-larder-group-downloaded").waitForExistence(timeout: 10))
+        deferred.openWaitingGroup("Downloaded")
         let waitingForOffPeak = deferred.staticTexts["Waiting for off-peak"]
         XCTAssertTrue(waitingForOffPeak.waitForExistence(timeout: 10))
         XCTAssertTrue(waitingForOffPeak.isHittable)
@@ -288,31 +289,25 @@ final class WiltedMacWalkthroughCapture: XCTestCase {
         deferred.terminate()
     }
 
-    /// Playback: the always-visible bottom rail, and the full-window
-    /// overlay Transcript/Notes/the Larder shortcut open into everywhere
-    /// except Larder itself.
+    /// Capture the fixed player and the reader, then return to the underlying task.
+    /// The numbered output names remain stable for walkthrough tooling.
     private func capturePlayback(into root: URL) throws {
-        // The full-window player only appears off Larder, so this drives it
-        // from Settings. The article fixture plays immediately at launch.
         let app = launch(["--wilted-ui-fixture-playing", "--wilted-ui-fixture-podcasts"])
         XCTAssertTrue(element(app, "wilted-mac-larder-detail").waitForExistence(timeout: 15))
-        element(app, "wilted-navigation-settings").click()
+        app.queueDestination("settings").click()
         XCTAssertTrue(element(app, "wilted-compact-player").waitForExistence(timeout: 10))
         try write(app, "6.1-playback-rail", into: root)
 
         let transcript = element(app, "wilted-player-transcript")
         XCTAssertTrue(transcript.waitForExistence(timeout: 10))
         transcript.click()
-        XCTAssertTrue(element(app, "wilted-player-full-window").waitForExistence(timeout: 10))
+        XCTAssertTrue(element(app, "wilted-player-collapse").waitForExistence(timeout: 10))
         XCTAssertTrue(element(app, "wilted-player-transcript-expanded").waitForExistence(timeout: 10))
         try write(app, "6.2-playback-fullwindow-transcript", into: root)
 
-        // The full-window player's own Larder shortcut is only drawn while
-        // off Larder; pressing it is the one control that both dismisses
-        // the overlay and changes the selected destination at once.
-        let openMenu = element(app, "wilted-player-menu")
-        XCTAssertTrue(openMenu.waitForExistence(timeout: 10))
-        openMenu.click()
+        element(app, "wilted-player-collapse").click()
+        XCTAssertTrue(element(app, "wilted-mac-settings").waitForExistence(timeout: 10))
+        app.queueDestination("larder").click()
         XCTAssertTrue(element(app, "wilted-mac-larder-detail").waitForExistence(timeout: 10))
         try write(app, "6.3-playback-larder-from-player", into: root)
         app.terminate()
@@ -329,14 +324,14 @@ final class WiltedMacWalkthroughCapture: XCTestCase {
         // Same reason as the Larder scenario above: the podcast fixture
         // episode starts in the Feeds inbox, and only Feeds' Keep puts it
         // on the Larder where `wilted-larder-play-` can find it.
-        element(episodeApp, "wilted-navigation-feeds").click()
+        episodeApp.queueDestination("feeds").click()
         XCTAssertTrue(element(episodeApp, "wilted-mac-feeds-detail").waitForExistence(timeout: 15))
         let keepEpisode = episodeApp.buttons.matching(
             NSPredicate(format: "identifier BEGINSWITH 'wilted-feeds-keep-'")
         ).firstMatch
         XCTAssertTrue(keepEpisode.waitForExistence(timeout: 10))
         keepEpisode.click()
-        element(episodeApp, "wilted-navigation-larder").click()
+        episodeApp.queueDestination("larder").click()
         XCTAssertTrue(element(episodeApp, "wilted-mac-larder-detail").waitForExistence(timeout: 10))
 
         let playEpisode = episodeApp.descendants(matching: .any).matching(
@@ -344,14 +339,15 @@ final class WiltedMacWalkthroughCapture: XCTestCase {
         ).firstMatch
         XCTAssertTrue(playEpisode.waitForExistence(timeout: 10))
         playEpisode.click()
-        element(episodeApp, "wilted-navigation-settings").click()
+        episodeApp.queueDestination("settings").click()
 
+        element(episodeApp, "wilted-player-menu").click()
         let notes = element(episodeApp, "wilted-player-notes")
         XCTAssertTrue(notes.waitForExistence(timeout: 10))
         notes.click()
         XCTAssertTrue(element(episodeApp, "wilted-player-notes-expanded").waitForExistence(timeout: 10))
         try write(episodeApp, "6.4-playback-fullwindow-notes", into: root)
-        notes.click()
+        element(episodeApp, "wilted-player-collapse").click()
 
         // The episode's transcript is the publisher's own, so it is the one
         // surface that names who is speaking. The article fixture cannot show

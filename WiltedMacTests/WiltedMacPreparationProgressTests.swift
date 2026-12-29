@@ -1,11 +1,152 @@
+import AppKit
 import Foundation
+import SwiftUI
 import XCTest
 import WiltedDomain
+import WiltedLibrary
 import WiltedProducer
 @testable import WiltedMac
 
 @MainActor
 final class WiltedMacPreparationProgressTests: XCTestCase {
+    func testFailedWorkAndReceiptsExposeTypedCauseActionsAndDurableRemoval() async throws {
+        let (model, id) = try await makeModel(runner: HeldPreparationProgressRunner())
+        let index = try XCTUnwrap(model.episodes.firstIndex { $0.id == id.rawValue })
+        model.episodes[index].preparationState = .failed("private diagnostic")
+        model.preparationFailureCauses[id.rawValue] = "Speech unavailable"
+        let failed = model.episodes[index]
+        model.navigationState.kept = [.init(failed)]
+        let larder = WiltedMacLarderView(model: model, paneMode: .side)
+        let work = WiltedMacWorkRow(model: model, episode: failed, parent: larder)
+        XCTAssertTrue(work.canReplaceDownload(failed))
+        XCTAssertEqual(work.status(larder), "Speech unavailable · Download kept")
+        model.preparationFailureCauses[id.rawValue] = nil
+        XCTAssertEqual(work.status(larder), "Preparation failed · Download kept")
+        model.preparationFailureCauses[id.rawValue] = "Timed out"
+        let snapshot = model.queuePresentation
+        XCTAssertEqual(snapshot.failures.map(\.id), [failed.id])
+        XCTAssertEqual(snapshot.count(for: .downloaded), 0)
+        XCTAssertEqual(snapshot.workCount, 1)
+        func paint<V: View>(_ view: V, _ name: String, width: CGFloat = 354, height: CGFloat = 260) throws -> String {
+            let bitmap = try WiltedMacHeadless.render(view.padding(12).background(Color.white),
+                size: CGSize(width: width, height: height), scale: 2)
+            let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+            let image = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+            image.name = name
+            image.lifetime = .keepAlways
+            add(image)
+            return try WiltedMacHeadless.recognizedLines(in: bitmap, readEnglish: true).map(\.text).joined(separator: " ")
+        }
+        for receipt in [false, true] {
+            let row = WiltedMacWorkRow(model: model, episode: failed, receipt: receipt ? .init(failed) : nil)
+            let words = try paint(row, receipt ? "receipt-timeout" : "work-timeout")
+            for word in ["Timed out", "Download kept", "Retry", "More"] { XCTAssertTrue(words.contains(word), words) }
+            XCTAssertFalse(words.contains("private diagnostic"))
+        }
+        let actions = try paint(VStack { work.managementActions }, "work-recovery-actions")
+        XCTAssertTrue(actions.contains("Remove from Larder"), actions)
+        XCTAssertTrue(actions.contains("Download again"), actions)
+        XCTAssertFalse(actions.contains("and prepare"), actions)
+        XCTAssertFalse(actions.contains("Mark completed"), actions)
+        var started = failed
+        started.playbackSeconds = 30
+        let startedRow = WiltedMacWorkRow(model: model, episode: started, parent: larder)
+        let startedActions = try paint(VStack { startedRow.managementActions }, "work-started-actions")
+        XCTAssertTrue(startedActions.contains("Mark completed"), startedActions)
+        var download = failed
+        download.downloadState = .failed
+        download.preparationState = .notPrepared
+        let transfer = WiltedMacWorkRow(model: model, episode: download)
+        XCTAssertEqual(transfer.status(larder), "Download failed")
+        XCTAssertFalse(transfer.canReplaceDownload(download))
+        let filters = try paint(larder.filterPopover(snapshot), "work-only-filters", width: 430, height: 360)
+        XCTAssertTrue(filters.contains("Downloaded"), filters)
+        model.revealQueuedItem(failed.id)
+        let compact = WiltedMacLarderView(model: model, paneMode: .bottom)
+        for stored in [false, true] {
+            if stored { model.larderFilter = .playable }
+            let screen = try paint(compact, stored ? "ready-empty-restored" : "ready-empty-reveal",
+                                   width: 576, height: 592)
+            XCTAssertTrue(screen.contains("Open Work to download or prepare an item"), screen)
+            XCTAssertFalse(screen.contains("Show Ready"), screen)
+            let pane = try paint(compact.workList(model.queuePresentation),
+                                 stored ? "work-restored" : "work-after-reveal", width: 384, height: 400)
+            XCTAssertTrue(pane.contains("Needs attention"), pane)
+            XCTAssertFalse(pane.contains("Show Ready"), pane)
+        }
+        work.removeFromLarder()
+        await model.waitForPodcastOperations()
+        let store = try XCTUnwrap(model.store)
+        let durable = try await store.podcastQueueState()
+        XCTAssertFalse(durable.episodeIDs.contains(id))
+        XCTAssertTrue(model.queuePresentation.failures.isEmpty)
+        XCTAssertTrue(model.keptRows.isEmpty)
+    }
+
+    func testLinkedLarderFailureRetriesTheQueuedBackingAndKeepsReceiptsPinned() async throws {
+        let runner = HeldPreparationProgressRunner()
+        let (model, raw) = try await makeModel(runner: runner)
+        let index = try XCTUnwrap(model.episodes.firstIndex { $0.id == raw.rawValue })
+        model.episodes[index].preparationState = .failed("private detail")
+        let backing = model.episodes[index]
+        let key = try ItemID(rawValue: "legacy-representative")
+        var representative = WiltedMacEpisode(id: key.rawValue, title: "Harbor walk", feedTitle: backing.feedTitle,
+            summary: "", artworkURL: nil, releasedAt: backing.releasedAt, durationSeconds: 90, playbackSeconds: 0,
+            retiredAt: Date(), downloadState: .notDownloaded)
+        representative.feedID = backing.feedID
+        model.episodes.append(representative)
+        let group = LibraryEpisodeAssociation(groupID: UUID(), representativeID: key,
+            memberIDs: [raw, key].sorted { $0.rawValue < $1.rawValue }, associationVersion: 1, isTerminal: false)
+        XCTAssertTrue(group.isSupported)
+        model.episodeAssociations = [key.rawValue: group, raw.rawValue: group]
+        model.preparationFailureCauses = [backing.id: "Speech unavailable", representative.id: "Wrong source"]
+        XCTAssertEqual(model.podcastQueueIDs, [backing.id])
+        let failures = model.queuePresentation.failures
+        XCTAssertEqual(failures.map(\.id), [representative.id])
+        guard case let .episode(shown) = try XCTUnwrap(failures.first) else {
+            return XCTFail("expected a folded podcast")
+        }
+        let larder = WiltedMacLarderView(model: model, paneMode: .side)
+        let row = WiltedMacWorkRow(model: model, episode: shown, parent: larder)
+        let target = row.actionTarget
+        XCTAssertEqual(target, backing)
+        XCTAssertNotEqual(shown.id, target.id)
+        XCTAssertEqual(row.status(larder), "Speech unavailable · Download kept")
+        XCTAssertTrue(row.canReplaceDownload(target))
+        XCTAssertFalse(row.canReplaceDownload(shown))
+        let bitmap = try WiltedMacHeadless.render(
+            VStack { row; Divider(); row.managementActions }.padding(12).background(Color.white),
+            size: CGSize(width: 420, height: 440), scale: 2)
+        let image = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])),
+                                  uniformTypeIdentifier: "public.png")
+        image.name = "work-linked-backing"
+        image.lifetime = .keepAlways
+        add(image)
+        let words = try WiltedMacHeadless.recognizedLines(in: bitmap, readEnglish: true).map(\.text).joined(separator: " ")
+        for text in ["Harbor walk", "Speech unavailable", "Download kept", "Retry", "Download again", "Remove from Larder"] {
+            XCTAssertTrue(words.contains(text), words)
+        }
+        XCTAssertFalse(words.contains("Wrong source") || words.contains("private detail"), words)
+        let receipt = WiltedMacWorkRow(model: model, episode: shown, receipt: .init(shown))
+        XCTAssertEqual(receipt.actionTarget.id, shown.id)
+        receipt.retry(receipt.actionTarget)
+        XCTAssertTrue(model.podcastPreparationTasks.isEmpty)
+        let otherIndex = try XCTUnwrap(model.episodes.firstIndex { $0.id == representative.id })
+        model.episodes[otherIndex].retiredAt = nil
+        XCTAssertEqual(row.actionTarget.id, representative.id)
+        row.retry(target)
+        XCTAssertFalse(row.canReplaceDownload(target))
+        XCTAssertTrue(model.podcastPreparationTasks.isEmpty, "an old button cannot retry another copy")
+        model.episodes[otherIndex].retiredAt = representative.retiredAt
+        row.retry(row.actionTarget)
+        XCTAssertEqual(Set(model.podcastPreparationTasks.keys), [backing.id])
+        try await waitFor("queued source worker") { await runner.count == 1 }
+        XCTAssertNotNil(model.preparationPublicationRequests[backing.id])
+        XCTAssertNil(model.preparationPublicationRequests[representative.id])
+        model.cancelEpisodePreparation(backing)
+        await model.waitForPodcastPreparationOperationsForTesting()
+    }
+
     func testLiveLarderProgressSurvivesRetryAndYieldsToCurrentJournal() async throws {
         let runner = HeldPreparationProgressRunner()
         let (model, itemID) = try await makeModel(runner: runner)
@@ -56,7 +197,15 @@ final class WiltedMacPreparationProgressTests: XCTestCase {
         model.cancelEpisodePreparation(try episode())
         await model.waitForPodcastPreparationOperationsForTesting()
         await model.processorRunsRefreshTask?.value
-        XCTAssertTrue(model.prepareEpisode(try episode(), policySnapshot: policy))
+        let index = try XCTUnwrap(model.episodes.firstIndex { $0.id == itemID.rawValue })
+        model.episodes[index].preparationState = .failed("Interrupted")
+        let failed = try episode()
+        model.navigationState.kept = [.init(failed)]
+        XCTAssertEqual(model.keptRows.filter(\.failed).count, 1)
+        model.retryKeptPreparation(failed)
+        model.retryKeptPreparation(failed)
+        XCTAssertEqual(model.podcastPreparationTasks.count, 1)
+        XCTAssertEqual(model.keptRows.count, 1)
         try await waitFor("replacement worker entered") { await runner.count == 2 }
         let second = try attempt()
         XCTAssertNotEqual(first, second)

@@ -310,12 +310,7 @@ final class WiltedPixelSnapshotTests: XCTestCase {
         )
         if let article = model.articles.first { model.openNowPlaying(for: article) }
         let image = render(
-            WiltedMacFullWindowPlayer(
-                model: model,
-                presentation: .constant(.transcript),
-                onSelect: { _ in },
-                onCollapse: { _ in }
-            ),
+            WiltedMacHeadless.playerTask(model, .transcript),
             variant: WiltedVisualVariant(appearance: .dark, dynamicType: .standard, reduceMotion: false),
             size: windowCanvas
         )

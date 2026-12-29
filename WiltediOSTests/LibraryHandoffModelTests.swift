@@ -178,7 +178,7 @@ final class LibraryHandoffModelTests: XCTestCase {
             mediaType: "audio/mp4", durationSeconds: 3_600))
     }
 
-    private func macPublishMedia(_ revision: RevisionID) async throws {
+    func macPublishMedia(_ revision: RevisionID) async throws {
         let file = scratch.appendingPathComponent(UUID().uuidString)
         try payload.write(to: file)
         try await mac.publishMedia(offer: offer(revision), fileURL: file)
@@ -190,6 +190,7 @@ final class LibraryHandoffModelTests: XCTestCase {
         transport: (any LibraryTransport)? = nil,
         ownPositionsURL: URL? = nil,
         mirrorURL: URL? = nil,
+        notebookOutboxURL: URL? = nil,
         seedLibrary: Bool = true,
         bootstrap: Bool = true,
         refresh: Bool = true
@@ -227,7 +228,7 @@ final class LibraryHandoffModelTests: XCTestCase {
             mediaTiming: LibraryMediaTiming(pollInterval: .milliseconds(5), offerTimeout: .seconds(5), watchdog: .seconds(30)),
             handoffTiming: LibraryHandoffTiming(
                 observeInterval: SyncCadence.phoneObserveInterval, sleep: { try await sleeper.sleep($0) }, settleSleep: { _ in }),
-            ownPositionsURL: ownPositionsURL,
+            ownPositionsURL: ownPositionsURL, notebookOutboxURL: notebookOutboxURL,
             now: { clock.now }, timeZone: TimeZone(identifier: "UTC")!)
         model.attachPlayer(player)
         if refresh {
@@ -266,7 +267,7 @@ final class LibraryHandoffModelTests: XCTestCase {
         return try XCTUnwrap(records.nowPlaying.first { $0.record.deviceID == "phone" }?.record)
     }
 
-    private func eventually(_ what: String, timeout: Duration = .seconds(5), _ condition: @MainActor () async -> Bool) async throws {
+    func eventually(_ what: String, timeout: Duration = .seconds(5), _ condition: @MainActor () async -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: timeout)
         while await !condition() {
             if ContinuousClock.now >= deadline { return XCTFail("timed out waiting for \(what)") }
@@ -545,6 +546,7 @@ final class LibraryHandoffModelTests: XCTestCase {
         let source = try XCTUnwrap(records.nowPlaying.first { $0.record.deviceID == "mac" })
         XCTAssertEqual(rig.model.continuation, .needsAudio(entryID: entryID, revision: rev1, source: source))
 
+        rig.model.deviceLinked = true
         let resumed = Task { await rig.model.continueFromMac() }
         try await eventually("media request") {
             ((try? await self.mac.listIntents()) ?? []).contains { $0.action == .requestMedia(entryID: self.entryID) }

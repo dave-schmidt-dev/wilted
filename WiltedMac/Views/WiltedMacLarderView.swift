@@ -4,19 +4,13 @@ import WiltedDomain
 
 // MARK: - Larder
 
-/// The one place episodes wait: the retired Larder and Larder were the same
-/// idea twice. Rows read in a fixed order -- Ready, Downloaded, Available --
-/// because an episode can be downloaded, then prepared, then played, and the
-/// list says which step is next. Filters and bulk actions read through the
-/// same group accessor the rows do, so no count can label a list it does not
-/// match.
+/// The list and the work area consume the same projection. The current
+/// episode keeps its durable queue index while the transport owns its row.
 struct WiltedMacLarderView: View {
     static let readyActionSlotWidth: CGFloat = 64
     static let trailingActionSlotsWidth: CGFloat = 58
 
     @Bindable var model: WiltedMacModel
-    /// Where the Now Playing pane sits, decided from the window's width by
-    /// the root: beside the list, or in the bar the root draws beneath it.
     let paneMode: WiltedMacPaneMode
     let sidebarMode: WiltedMacSidebarMode
 
@@ -40,25 +34,72 @@ struct WiltedMacLarderView: View {
     @State var feedPolicyBoard: WiltedMacFeedPolicyBoard
     @State private var searchFocusAction: (() -> Void)?
 
+    @FocusState var focusedRow: String?
+    @State var showingFilters = false
+    @State private var showingSearch = false
+
     var body: some View {
-        WiltedMacDestination(
-            title: "Larder",
-            identifier: "wilted-mac-larder-detail",
-            contentWidth: paneMode == .side ? nil : 760,
-            inset: paneMode == .side ? WiltedTheme.Spacing.large : WiltedTheme.Spacing.section,
-            watermark: true,
-            scrollAnchor: model.scrollAnchor(for: .larder)
-        ) {
-            if paneMode == .bottom { bottomModeHeader }
-            larderList
-        }
-        .toolbar {
-            ToolbarItem(placement: .automatic) {
-                WiltedMacLarderSearchField(query: $model.librarySearchQuery) { searchFocusAction = $0 }
-                    .frame(width: 160)
+        GeometryReader { proxy in
+            let snapshot = model.queuePresentation
+            let wide = proxy.size.width >= WiltedMacShellLayout.sidePaneMinimumWidth(scale: model.textScale)
+            let showWork = wide && (snapshot.workCount > 0 || model.isSearchingLarder)
+            VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
+                if model.queueUI.returnToFeeds {
+                    Button {
+                        model.queueUI.returnToFeeds = false
+                        model.selectedNavigation = .feeds
+                    } label: { Label("Back to Feeds", systemImage: "chevron.left") }
+                }
+                messages
+                if model.larderWaitingEpisodes.isEmpty && model.articles.isEmpty && !model.isSearchingLarder {
+                    emptyQueue
+                } else {
+                    HStack(alignment: .top, spacing: WiltedTheme.Spacing.xLarge) {
+                        VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
+                            queueHeader(snapshot, wide: wide)
+                            if snapshot.nextOutsideFilter, let id = snapshot.nextID {
+                                HStack {
+                                    Text("Next outside filter").wiltedFont(.utility)
+                                    Button("Reveal") { model.revealQueuedItem(id); focusedRow = id }
+                                }
+                                .accessibilityIdentifier("wilted-next-outside-filter")
+                            }
+                            queueRows(snapshot, scrollAnchor: model.scrollAnchor(for: .larder))
+                            if wide {
+                                HStack {
+                                    Text(model.larderAudioSummary.detailLabel)
+                                        .accessibilityIdentifier("wilted-larder-audio-total")
+                                    Spacer()
+                                    Text("Drag to reorder · ⌥↑ or ⌥↓")
+                                }
+                                .wiltedFont(.utility)
+                                .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        if showWork {
+                            Divider()
+                            workList(snapshot)
+                                .frame(width: WiltedMacLarderLayout.workWidth(proxy.size.width, scale: model.textScale))
+                        }
+                    }
+                }
             }
+            .padding(.horizontal, wide ? WiltedTheme.Spacing.xLarge : WiltedTheme.Spacing.medium)
+            .padding(.vertical, WiltedTheme.Spacing.small)
         }
-        .focusedSceneValue(\.wiltedLarderSearchFocus, searchFocusAction)
+        .background(WiltedTheme.color(.page, scheme: colorScheme))
+        .accessibilityIdentifier("wilted-mac-larder-detail")
+        .focusedSceneValue(\.wiltedLarderSearchFocus, {
+            showingSearch = true
+            searchFocusAction?()
+        })
+        .onChange(of: searchFocusAction != nil) { _, ready in
+            if ready && showingSearch { searchFocusAction?() }
+        }
+        .onChange(of: focusedRow) { _, id in
+            if let id { model.navigationState.queueFocus = id }
+        }
         .confirmationDialog(
             pendingGroupClear.map { "\($0.clearLabel)?" } ?? "",
             isPresented: Binding(get: { pendingGroupClear != nil }, set: { if !$0 { pendingGroupClear = nil } }),
@@ -107,8 +148,103 @@ struct WiltedMacLarderView: View {
             "Playback follows Ready episodes from top to bottom and skips rows that are not ready. Needs preparation has downloaded audio; Not downloaded needs downloading.")
     }
 
-    @ViewBuilder private var bottomModeHeader: some View {
-        WiltedMacHelpButton(content: playbackHelp, identifier: "wilted-larder-playback-help")
+    @ViewBuilder private var emptyQueue: some View {
+        ScrollView {
+            VStack(spacing: WiltedTheme.Spacing.large) {
+                Image(symbol: WiltedMacNavigation.larder.symbolName).font(.system(size: 64)).accessibilityHidden(true)
+                Text("Nothing in the queue yet").wiltedFont(.title)
+                Text("Keep an episode or add something to listen to.").wiltedFont(.body)
+                WiltedMacFlowLayout {
+                    Button { model.selectedNavigation = .feeds } label: {
+                        Label("New episodes", symbol: WiltedMacNavigation.feeds.symbolName)
+                    }.buttonStyle(.borderedProminent)
+                    Button { model.presentAddSheet() } label: { Label("Add", systemImage: "plus") }
+                }
+                Divider()
+                WiltedMacFlowLayout {
+                    Button("Add article") { model.presentAddSheet() }
+                    Button("Import book…") { model.presentAddSheet() }
+                }
+                lastRefreshed
+            }
+            .padding(WiltedTheme.Spacing.section)
+            .frame(maxWidth: .infinity)
+        }
+        .accessibilityIdentifier("wilted-larder-empty")
+    }
+
+    @ViewBuilder private var lastRefreshed: some View {
+        if model.lastPodcastRefreshAt != nil || model.automaticRefreshProblem != nil {
+            WiltedMacLastRefreshedLabel(model: model, identifier: "wilted-larder-last-refreshed")
+        }
+    }
+
+    private func queueHeader(_ snapshot: WiltedMacQueuePresentation, wide: Bool) -> some View {
+        let popover = Binding(get: { !wide && model.navigationState.sideList == .work },
+                              set: { model.navigationState.sideList = $0 ? .work : nil })
+        return VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
+            HStack(spacing: WiltedTheme.Spacing.small) {
+                let group = model.larderFilter ?? .playable
+                Text(group.displayName).wiltedFont(.title).fixedSize().accessibilityAddTraits(.isHeader)
+                if wide {
+                    let count = snapshot.primarySections(filter: group).reduce(0) { $0 + $1.items.count }
+                    Text("\(count)").wiltedFont(.utility).monospacedDigit()
+                }
+                WiltedMacEpisodeListSortControls(label: "Larder", identifierPrefix: "wilted-larder",
+                                                  sort: $model.larderSort, direction: $model.larderSortDirection)
+                Spacer(minLength: 0)
+                if !wide {
+                    Button("Work \(snapshot.workCount)") { popover.wrappedValue.toggle() }
+                        .accessibilityIdentifier("wilted-queue-work")
+                        .popover(isPresented: popover) { workPopover(snapshot) }
+                    Button { showingSearch.toggle() } label: { Image(systemName: "magnifyingglass") }
+                        .help("Search Larder (⌘F)").accessibilityLabel("Search Larder")
+                }
+                Button { showingFilters.toggle() } label: { Image(systemName: "slider.horizontal.3") }
+                    .help("Group, filter, or manage this list")
+                    .accessibilityLabel("Group and filter Larder")
+                    .accessibilityIdentifier("wilted-larder-filters")
+                    .popover(isPresented: $showingFilters) { filterPopover(snapshot) }
+                if wide { searchField.frame(width: WiltedTheme.scaled(205, scale: model.textScale)) }
+            }
+            if !wide && (showingSearch || model.isSearchingLarder) { searchField }
+        }
+    }
+
+    func workPopover(_ snapshot: WiltedMacQueuePresentation) -> some View {
+        workList(snapshot)
+            .padding(WiltedTheme.Spacing.medium)
+            .frame(width: WiltedTheme.scaled(384, scale: model.textScale), height: 400)
+    }
+
+    func filterPopover(_ snapshot: WiltedMacQueuePresentation) -> some View {
+        let group = model.larderFilter ?? .playable
+        return VStack(alignment: .leading, spacing: WiltedTheme.Spacing.medium) {
+            groupingMenu
+            kindMenu
+            filterBar(snapshot, colorScheme: colorScheme)
+            if let section = snapshot.primarySections(filter: group).first, section.statusGroup == group {
+                groupActions(group, section: section)
+            }
+            lastRefreshed
+        }
+        .padding(WiltedTheme.Spacing.large)
+        .frame(width: WiltedTheme.scaled(392, scale: model.textScale))
+    }
+
+    private var searchField: some View {
+        HStack(spacing: WiltedTheme.Spacing.small) {
+            Text("Search").wiltedFont(.utility).fixedSize()
+            WiltedMacLarderSearchField(query: $model.librarySearchQuery) { searchFocusAction = $0 }
+        }
+        .frame(height: WiltedTheme.scaled(28, scale: model.textScale))
+    }
+
+    private var groupingMenu: some View {
+        Picker("Group by", selection: $model.larderGrouping) {
+            ForEach(WiltedMacLarderGrouping.allCases) { Text($0.rawValue).tag($0) }
+        }
+        .accessibilityIdentifier("wilted-larder-grouping")
     }
 
     /// The kind filter: everything, or only podcasts, articles or audiobooks. It narrows the one
@@ -136,23 +272,7 @@ struct WiltedMacLarderView: View {
         .accessibilityIdentifier("wilted-larder-kind")
     }
 
-    /// Totals, grouping and sort, filters and the grouped rows of episodes, audiobooks and
-    /// articles: the Larder itself, shared by both compositions.
-    @ViewBuilder private var larderList: some View {
-        VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
-            VStack(alignment: .leading, spacing: WiltedTheme.Spacing.xSmall) {
-                if sidebarMode != .full {
-                    Text("Audio in Larder: \(model.larderAudioSummary.detailLabel)")
-                        .wiltedFont(.utility)
-                        .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                        .accessibilityIdentifier("wilted-larder-audio-total")
-                }
-                // Absent before the first refresh, so a Larder that has never refreshed reads as it did.
-                if model.lastPodcastRefreshAt != nil || model.automaticRefreshProblem != nil {
-                    WiltedMacLastRefreshedLabel(model: model, identifier: "wilted-larder-last-refreshed")
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+    @ViewBuilder private var messages: some View {
             // One operation message for the whole list: reorder, download,
             // preparation and completion all report where the owner is
             // looking, never once per row. Undo is the window's toast.
@@ -195,37 +315,6 @@ struct WiltedMacLarderView: View {
                 WiltedMacPodcastOperationMessage(model: model)
             }
             WiltedMacLarderArticlePreparationRow(model: model)
-            WiltedMacFlowLayout {
-                Menu {
-                    ForEach(Array(WiltedMacLarderGrouping.allCases), id: \.id) { option in
-                        Button {
-                            model.larderGrouping = option
-                        } label: {
-                            if model.larderGrouping == option {
-                                Label(option.rawValue, systemImage: "checkmark")
-                            } else {
-                                Text(option.rawValue)
-                            }
-                        }
-                    }
-                } label: {
-                    Label("Group by: \(model.larderGrouping.rawValue)", systemImage: "rectangle.3.group")
-                        .wiltedFont(.utility)
-                }
-                .menuStyle(.button)
-                .controlSize(.regular)
-                .accessibilityLabel("Group Larder by: \(model.larderGrouping.rawValue)")
-                .accessibilityIdentifier("wilted-larder-grouping")
-                WiltedMacEpisodeListSortControls(
-                    label: "Larder", identifierPrefix: "wilted-larder",
-                    sort: $model.larderSort, direction: $model.larderSortDirection
-                )
-                kindMenu
-            }
-        }
-
-        filterBar(colorScheme: colorScheme)
-        groupList.wiltedMarksRowsTop()
     }
 }
 

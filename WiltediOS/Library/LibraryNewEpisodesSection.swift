@@ -2,12 +2,18 @@ import SwiftUI
 import WiltedDomain
 import WiltedLibrary
 
+struct LibraryNewEpisodePage {
+    private(set) var limit = 25
+    func hasMore(_ count: Int) -> Bool { count > limit }
+    mutating func showMore() { limit += 25 }
+}
+
 struct LibraryNewEpisodesSection: View {
     @ObservedObject var model: LibraryAppModel
     @Environment(\.colorScheme) private var colorScheme
-    @State private var visibleCount = 25
+    @State private var page = LibraryNewEpisodePage()
 
-    private var rows: [LibraryUndecidedEpisode] { Array(model.newEpisodeRows.prefix(visibleCount)) }
+    private var rows: [LibraryUndecidedEpisode] { Array(model.newEpisodeRows.prefix(page.limit)) }
 
     @ViewBuilder
     var body: some View {
@@ -24,8 +30,9 @@ struct LibraryNewEpisodesSection: View {
                         episode(row)
                             .listRowSeparator(.visible)
                     }
-                    if visibleCount < model.newEpisodeRows.count {
-                        Button("Show 25 more new episodes") { visibleCount += 25 }
+                    if page.hasMore(model.newEpisodeRows.count) {
+                        Button("Show 25 more new episodes") { page.showMore() }
+                            .frame(minHeight: WiltedTheme.Spacing.minimumTouchTarget)
                             .accessibilityIdentifier("wilted-library-new-episodes-more")
                     }
                 } header: {

@@ -78,8 +78,10 @@ final class LibraryHandoffState {
     var lastLocalSave: Double?
     /// A newer save supersedes only an older save for the same episode.
     var localSaveTokens: [ItemID: UInt64] = [:]
+    /// A local choice outranks this observation, even if a sync repeats it
+    /// before the phone's own playback checkpoint has been published.
+    var supersededOffer: ObservedPlayback?
     var refusedRevisions: [ItemID: RevisionID] = [:]
-    var continueInFlight = false
     /// Completed observations; lets tests wait for a cycle.
     var observeCycles = 0
     /// Stable forward sequence captured at manual start to prevent autoContinue from wrapping backwards.
@@ -183,6 +185,11 @@ extension LibraryAppModel {
         }.store(in: &handoffState.subscriptions)
         // Any transport command given meanwhile (lock screen, headset, a seek) replaces a pending start.
         player.onCommand = { [weak self] in self?.playerCommandArrived() }
+        player.onExplicitPlay = { [weak self, weak player] id in
+            guard let self, let player, self.handoffState.player === player,
+                  player.item?.entryID == id, !self.accountQuarantined else { return }
+            self.choosePhoneEntry(id)
+        }
         player.onStoryQueueRearm = { [weak self] epoch in self?.rearmStoryQueueAfterExplicitStart(at: epoch) }
         player.restoreStoryAutoStartEpoch(preferences.object(forKey: Self.listenNextPlaybackHoldKey) as? UInt64 ?? 0)
         player.onStoryQueueHold = { [weak self] epoch in self?.persistStoryQueueHold(at: epoch) }

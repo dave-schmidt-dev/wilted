@@ -5,16 +5,25 @@ import XCTest
 import WiltedLibrary
 @testable import WiltedMac
 
-/// The Now Playing pane's controls as the owner chose them (B7c-2.10: mockup A, with speed beside the
-/// reader's tabs). Speed is a visible pull-down at the end of the Transcript/Notes row; Restart and,
-/// during an audio route fault, Recover audio sit in a labelled More menu after Mark completed.
+extension WiltedMacHeadless {
+    /// These synthetic players have no store to bootstrap. Mount the same root
+    /// and reader that handle normal navigation once the store is ready.
+    static func playerTask(_ model: WiltedMacModel, _ section: WiltedMacPlayerSection?) -> WiltedMacRootView {
+        model.startupState = .ready
+        return WiltedMacRootView(model: model, initialPlayerPresentation: section)
+    }
+
+    static func playerActions(_ model: WiltedMacModel) -> some View {
+        WiltedMacPlaybackActions(model: model, showingMore: .constant(true)) {}
+    }
+}
+
 @MainActor
 final class WiltedMacNowPlayingControlsTests: XCTestCase {
-    /// The narrowest pane, and a width past the content's 720-point cap.
-    private let widths: [CGFloat] = [WiltedMacLarderLayout.paneWidth.lowerBound, 760]
+    private let widths: [CGFloat] = [WiltedMacShellLayout.windowMinimumWidth(), 1280]
     private let height: CGFloat = 740
 
-    func testSpeedEndsTheReaderRowAndMoreStaysClosedAtNarrowAndWideWidths() async throws {
+    func testSpeedStaysAboveTheReaderAndMoreStaysClosedAtNarrowAndWideWidths() async throws {
         let model = paneModel()
         var pageBrightness: [String: CGFloat] = [:]
         for fault in [false, true] {
@@ -22,7 +31,7 @@ final class WiltedMacNowPlayingControlsTests: XCTestCase {
             for width in widths {
                 for scheme in [ColorScheme.light, .dark] {
                     let name = "now-playing-controls-\(Int(width))-\(fault ? "fault" : "rest")-\(scheme == .dark ? "dark" : "light")"
-                    let pane = WiltedMacNowPlayingPane(model: model, state: .constant(WiltedMacPaneState()))
+                    let pane = WiltedMacHeadless.playerTask(model, .transcript)
                         .environment(\.colorScheme, scheme)
                     let size = CGSize(width: width, height: height)
                     let bitmap = try WiltedMacHeadless.render(pane, size: size)
@@ -30,52 +39,26 @@ final class WiltedMacNowPlayingControlsTests: XCTestCase {
                     let corner = try XCTUnwrap(bitmap.colorAt(x: 0, y: 0)?.usingColorSpace(.deviceRGB))
                     pageBrightness[name] = (corner.redComponent + corner.greenComponent + corner.blueComponent) / 3
                     try keep(bitmap, name: name)
-                    // The colour scheme does not move anything, so OCR lays the pane out once, in light.
-                    // Dark keeps its render, colour count and page-brightness check above.
                     guard scheme == .light else { continue }
-
                     let lines = try recognizedFrames(pane, size: size)
                     let context = "\(name): \(lines.map(\.text))"
-                    func line(_ match: (String) -> Bool) throws -> (text: String, frame: CGRect) {
-                        try XCTUnwrap(lines.first { match($0.text) }, context)
+                    func line(_ label: String) throws -> CGRect {
+                        try XCTUnwrap(lines.first {
+                            $0.text.replacingOccurrences(of: " ", with: "").contains(label)
+                        }, context).frame
                     }
-                    let words = { (text: String) in text.split(separator: " ").map(String.init) }
-                    let title = try line { $0.contains("Quiet Machines") }
-                    // OCR sometimes drops the space in this bordered label.
-                    let completion = try line { $0.replacingOccurrences(of: " ", with: "").contains("Markcompleted") }
-                    let more = try line { words($0).contains("More") }
-                    let transcript = try line { $0.contains("Transcript") }
-                    let speed = try line { $0.contains("Speed") }
-                    let rate = try line { $0.contains("1.25") }
-                    let notes = try XCTUnwrap(lines.first {
-                        $0.text == "Notes" && abs($0.frame.midY - transcript.frame.midY) < 6
-                    }, context)
-
-                    // The header is artwork, title and show only; the controls follow it.
-                    XCTAssertLessThan(title.frame.minY, 72, context)
-                    XCTAssertGreaterThan(speed.frame.minY, title.frame.maxY + 60, "Speed is not in the header: \(context)")
-                    // Mark completed and More share the transport row, fully on screen.
-                    XCTAssertLessThan(completion.frame.minY, 130, context)
-                    XCTAssertLessThan(abs(more.frame.midY - completion.frame.midY), 6, context)
-                    XCTAssertGreaterThanOrEqual(more.frame.minX, completion.frame.minX, context)
-                    XCTAssertGreaterThan(completion.frame.minX, 12, context)
-                    XCTAssertLessThan(more.frame.maxX, width - 12, context)
-                    // Speed and its rate read on one line with Transcript and Notes, after Notes, unclipped.
-                    for part in [notes, speed, rate] {
-                        XCTAssertLessThan(abs(part.frame.midY - transcript.frame.midY), 6, "same row: \(context)")
+                    let back = try line("Returnto")
+                    let completion = try line("Markcompleted")
+                    let more = try line("More")
+                    for frame in [try line("QuietMachines"), completion, more, try line("Transcript"), try line("1.25")] {
+                        XCTAssertGreaterThanOrEqual(frame.minX, 0, context)
+                        XCTAssertLessThanOrEqual(frame.maxX, width, context)
+                        XCTAssertLessThan(frame.maxY, back.minY, context)
                     }
-                    if speed.text == notes.text {
-                        let order = speed.text
-                        XCTAssertLessThan(try XCTUnwrap(order.range(of: "Notes")).lowerBound,
-                                          try XCTUnwrap(order.range(of: "Speed")).lowerBound, context)
-                    } else {
-                        XCTAssertGreaterThan(speed.frame.minX, notes.frame.maxX, context)
-                    }
-                    XCTAssertGreaterThan(rate.frame.minX, width / 2, "Speed ends the row: \(context)")
-                    XCTAssertLessThan(rate.frame.maxX, width - 12, context)
-                    XCTAssertLessThan(transcript.frame.minY, 225, "the controls leave the reader its height: \(context)")
+                    XCTAssertLessThan(abs(more.midY - completion.midY), 6, context)
+                    XCTAssertGreaterThanOrEqual(more.minX, completion.minX, context)
+                    XCTAssertLessThan(back.minY, height / 2, context)
                     XCTAssertTrue(lines.contains { $0.text.contains("garden") }, context)
-                    // The More menu is closed: its items are not drawn, fault or not.
                     XCTAssertFalse(lines.contains { $0.text.contains("Restart") || $0.text.contains("Recover audio") }, context)
                 }
             }
@@ -92,13 +75,11 @@ final class WiltedMacNowPlayingControlsTests: XCTestCase {
         for fault in [false, true] {
             setFault(fault, on: model)
             for scheme in [ColorScheme.light, .dark] {
-                let pane = WiltedMacNowPlayingPane(model: model, state: .constant(WiltedMacPaneState()))
-                let items = VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) { pane.playbackActions }
-                    .padding(WiltedTheme.Spacing.large)
+                let items = WiltedMacHeadless.playerActions(model)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .background(WiltedTheme.color(.page, scheme: scheme))
                     .environment(\.colorScheme, scheme)
-                let size = CGSize(width: 300, height: 160)
+                let size = CGSize(width: 410, height: 490)
                 let lines = try WiltedMacHeadless.recognizedText(items, size: size)
                 let context = "\(scheme)/fault=\(fault): \(lines)"
                 XCTAssertTrue(lines.contains { $0.contains("Restart") }, context)
@@ -106,27 +87,24 @@ final class WiltedMacNowPlayingControlsTests: XCTestCase {
                 XCTAssertFalse(lines.contains { $0.contains("Speed") || $0.replacingOccurrences(of: " ", with: "").contains("Markcompleted") }, context)
                 try keep(WiltedMacHeadless.render(items, size: size),
                          name: "now-playing-more-items-\(fault ? "fault" : "rest")-\(scheme == .dark ? "dark" : "light")")
-                // Share lives in the header, not the menu; it still renders as a unit.
-                let share = pane.share.environment(\.colorScheme, scheme)
-                    .background(WiltedTheme.color(.page, scheme: scheme))
-                XCTAssertGreaterThan(WiltedMacHeadless.distinctColorCount(
-                    in: try WiltedMacHeadless.render(share, size: CGSize(width: 120, height: 80))), 8, context)
+                XCTAssertTrue(lines.contains { $0.contains("Notes") }, context)
+                XCTAssertTrue(lines.contains { $0.contains("Share") }, context)
             }
         }
         await model.close()
     }
 
-    /// Cmd-R restarts the loaded episode exactly once without the More menu ever being opened. A shortcut
-    /// on a closed SwiftUI menu's item never fires, so the binding is the pane's hidden Restart button.
+    /// Host the app's actual command beside the live transport to catch duplicate dispatch.
     func testCommandRRestartsOnceWhileTheMoreMenuIsClosed() async throws {
         let (model, _, episode) = makePlaybackCommandModel()
         await loadPausedThroughOwner(model, episode)
         let log = WiltedMacCommandLog()
         model.installPlaybackCommandHookForTesting { log.kinds.append($0.kind) }
-        let window = offscreenWindow(for: WiltedMacNowPlayingPane(model: model, state: .constant(WiltedMacPaneState())))
+        let window = offscreenWindow(for: VStack {
+            WiltedMacRestartCommand(model: model)
+            WiltedMacCompactPlayer(model: model)
+        })
         let issued = model.playbackCommands.generation
-        // The hidden Restart button joins the window once SwiftUI has laid the pane out, and a key sent
-        // before that is not handled and does nothing, so retry until it is handled.
         let keyDown = try commandR(window)
         let deadline = ContinuousClock.now + .seconds(5)
         var handled = window.performKeyEquivalent(with: keyDown)
@@ -216,13 +194,30 @@ final class WiltedMacNowPlayingControlsTests: XCTestCase {
         request.recognitionLanguages = ["en-US"]
         request.usesLanguageCorrection = false
         request.minimumTextHeight = 0.004
-        try VNImageRequestHandler(cgImage: XCTUnwrap(bitmap.cgImage)).perform([request])
-        return (request.results ?? []).compactMap { observation in
-            guard let text = observation.topCandidates(1).first?.string else { return nil }
-            let box = observation.boundingBox
-            let frame = CGRect(x: box.minX * canvas.width - margin, y: (1 - box.maxY) * canvas.height - margin,
-                               width: box.width * canvas.width, height: box.height * canvas.height)
-            return (text, frame)
+        let handler = VNImageRequestHandler(cgImage: try XCTUnwrap(bitmap.cgImage))
+        var requests = [request]
+        if size.width >= 1280 {
+            // The transport icons can merge with the adjacent rate into one OCR token.
+            let rate = VNRecognizeTextRequest()
+            rate.recognitionLevel = .accurate
+            rate.usesLanguageCorrection = false
+            rate.minimumTextHeight = 0.004
+            rate.regionOfInterest = CGRect(x: 0.535, y: 0.86, width: 0.081, height: 0.12)
+            requests.append(rate)
+        }
+        try handler.perform(requests)
+        return requests.flatMap { request in
+            let region = request.regionOfInterest
+            return (request.results ?? []).compactMap { observation -> (String, CGRect)? in
+                guard let text = observation.topCandidates(1).first?.string else { return nil }
+                let box = observation.boundingBox
+                let x = region.minX + region.width * box.minX
+                let y = region.minY + region.height * box.maxY
+                let frame = CGRect(x: x * canvas.width - margin, y: (1 - y) * canvas.height - margin,
+                                   width: box.width * region.width * canvas.width,
+                                   height: box.height * region.height * canvas.height)
+                return (text, frame)
+            }
         }
     }
 

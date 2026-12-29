@@ -162,9 +162,13 @@ extension WiltedPixelSnapshotTests {
                 episode: book, isPlaying: false, position: 5_400, duration: book.durationSeconds ?? 0,
                 queue: model.podcastQueueIDs)
             XCTAssertEqual(model.currentChapterTitle, "Book Two: Muad'Dib")
+            let scheme: ColorScheme = appearance == .dark ? .dark : .light
             let image = render(
-                WiltedMacFullWindowPlayer(
-                    model: model, presentation: .constant(nil), onSelect: { _ in }, onCollapse: { _ in }),
+                WiltedMacHeadless.playerActions(model)
+                    .frame(width: 460)
+                    .background(WiltedTheme.color(.card, scheme: scheme))
+                    .frame(width: 900, height: 480)
+                    .background(WiltedTheme.color(.page, scheme: scheme)),
                 variant: .init(appearance: appearance, dynamicType: .standard, reduceMotion: false),
                 size: CGSize(width: 900, height: 480))
             let bitmap = try XCTUnwrap(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))

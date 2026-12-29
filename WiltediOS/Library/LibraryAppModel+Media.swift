@@ -96,6 +96,10 @@ enum LibraryMediaState: Equatable, Sendable {
         case let .requested(_, retry?, _):
             retry.notice.flatMap { $0.isEmpty ? nil : $0 } ?? "Retrying (\(retry.attempt) of \(retry.attempts))"
         case let .requested(_, _, stage): "\(stage.text) · \(LibraryClockFormat.duration(elapsed))"
+        case let .downloading(bytes, total, _) where total <= 0:
+            bytes > 0 ? "Downloaded \(Self.size(bytes))" : "Downloading…"
+        case let .downloadingFromMac(bytes, total, _) where total <= 0:
+            bytes > 0 ? "Downloading from your Mac · \(Self.size(bytes))" : "Downloading from your Mac…"
         case let .downloading(bytes, total, _):
             "Downloading \(Self.size(bytes)) of \(Self.size(total)) · \(LibraryClockFormat.duration(elapsed))\(Self.rateSuffix(bytes: bytes, total: total, elapsed: elapsed))"
         case let .downloadingFromMac(bytes, total, _):

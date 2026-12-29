@@ -11,6 +11,10 @@ struct LibraryMiniPlayer: View {
     var command: LibraryPlaybackCommandStatus? = nil
     /// Retries a failed start; nil hides Retry.
     var onRetry: (() -> Void)? = nil
+    var model: LibraryAppModel?
+    var expanded = false
+    var onDetails: (() -> Void)?
+    var onOtherDevice: (() -> Void)?
     @State private var scrubPosition: Double?
     @Environment(\.colorScheme) private var colorScheme
 
@@ -30,12 +34,13 @@ struct LibraryMiniPlayer: View {
                         }
                     }
             }
-            HStack(spacing: WiltedTheme.Spacing.medium) {
+            HStack(spacing: WiltedTheme.Spacing.small) {
+                if expanded { LibraryArtwork(url: player.item?.artworkURL, side: 48) }
                 Button(action: onExpand) {
                     VStack(alignment: .leading, spacing: WiltedTheme.Spacing.xSmall) {
                         Text(command?.title ?? player.speechHold?.title ?? player.item?.title ?? "Nothing playing")
                             .wiltedFont(.body)
-                            .lineLimit(1)
+                            .lineLimit(expanded ? 2 : 1)
                         Text(summary)
                             .wiltedFont(.utility)
                             .foregroundStyle(LibraryPlayerText.tone(for: player.status, command: command).color(colorScheme))
@@ -46,9 +51,22 @@ struct LibraryMiniPlayer: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Open player")
-                .accessibilityValue(summary)
+                .accessibilityValue("\(command?.title ?? player.item?.title ?? ""). \(summary)")
                 .accessibilityIdentifier("wilted-player-expand")
 
+                if let onDetails {
+                    Button(action: onDetails) { Image(systemName: "info.circle") }
+                        .accessibilityLabel("Episode details")
+                        .accessibilityIdentifier("wilted-listening-details")
+                        .buttonStyle(LibraryPlayerButtonStyle())
+                }
+                Button { player.stop() } label: { Image(systemName: "xmark") }
+                    .accessibilityLabel("Close player")
+                    .accessibilityIdentifier("wilted-player-mini-close")
+                    .buttonStyle(LibraryPlayerButtonStyle())
+            }
+            .padding(.horizontal, WiltedTheme.Spacing.medium)
+            HStack(spacing: WiltedTheme.Spacing.small) {
                 if player.speechHold != nil {
                     HStack(spacing: WiltedTheme.Spacing.small) {
                         Image(systemName: "speaker.wave.2.fill").accessibilityHidden(true)
@@ -60,7 +78,7 @@ struct LibraryMiniPlayer: View {
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("wilted-player-bulletin")
                 }
-                if command?.isFailure == true, let onRetry {
+                else if command?.isFailure == true, let onRetry {
                     Button(action: onRetry) { Image(systemName: "arrow.clockwise") }
                         .accessibilityLabel(LibraryPlayerText.retry)
                         .accessibilityIdentifier("wilted-player-mini-retry")
@@ -72,13 +90,23 @@ struct LibraryMiniPlayer: View {
                     }
                     .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
                     .accessibilityIdentifier("wilted-player-mini-toggle")
+                    LibraryHeldSkipButton(player: player, direction: .forward, symbol: "goforward.\(player.skipForwardSeconds)")
+                        .accessibilityIdentifier("wilted-player-mini-forward")
                 }
-                Button { player.stop() } label: { Image(systemName: "xmark") }
-                    .accessibilityLabel("Close player")
-                    .accessibilityIdentifier("wilted-player-mini-close")
+                if let model, command == nil, player.speechHold == nil, model.canCaptureNotebook(player.item) {
+                    LibraryQuickClip(model: model, player: player, state: model.notebookPhoneState)
+                }
+                if let onOtherDevice {
+                    Button(action: onOtherDevice) { Image(systemName: "laptopcomputer") }
+                        .accessibilityLabel("Other device")
+                        .accessibilityIdentifier("wilted-listening-other")
+                }
             }
             .buttonStyle(LibraryPlayerButtonStyle())
             .padding(.horizontal, WiltedTheme.Spacing.large)
+            if let model, command == nil, player.speechHold == nil, model.canCaptureNotebook(player.item) {
+                LibraryQuickClipFeedback(model: model, state: model.notebookPhoneState)
+            }
         }
         .background(WiltedTheme.color(.card, scheme: colorScheme))
         .overlay(alignment: .top) { Divider() }

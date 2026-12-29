@@ -161,10 +161,10 @@ extension WiltedVisualSystemTests {
         let views: [(String, AnyView, CGSize)] = [
             ("rail-min", AnyView(WiltedMacCompactPlayer(model: model)), CGSize(width: 800, height: 300)),
             ("rail-normal", AnyView(WiltedMacCompactPlayer(model: model)), CGSize(width: 1100, height: 300)),
-            ("pane-min", AnyView(WiltedMacNowPlayingPane(model: model, state: .constant(WiltedMacPaneState()))), CGSize(width: 400, height: 700)),
-            ("pane-normal", AnyView(WiltedMacNowPlayingPane(model: model, state: .constant(WiltedMacPaneState()))), CGSize(width: 520, height: 700)),
-            ("full-min", AnyView(WiltedMacFullWindowPlayer(model: model, presentation: .constant(.transcript), onSelect: { _ in }, onCollapse: { _ in })), CGSize(width: 800, height: 700)),
-            ("full-normal", AnyView(WiltedMacFullWindowPlayer(model: model, presentation: .constant(.transcript), onSelect: { _ in }, onCollapse: { _ in })), CGSize(width: 1100, height: 700)),
+            ("reader-min", AnyView(WiltedMacHeadless.playerTask(model, .notes)), CGSize(width: 576, height: 700)),
+            ("reader-normal", AnyView(WiltedMacHeadless.playerTask(model, .notes)), CGSize(width: 1280, height: 700)),
+            ("full-min", AnyView(WiltedMacHeadless.playerTask(model, .transcript)), CGSize(width: 800, height: 700)),
+            ("full-normal", AnyView(WiltedMacHeadless.playerTask(model, .transcript)), CGSize(width: 1100, height: 700)),
             ("root-min", AnyView(WiltedMacRootView(model: model)), CGSize(width: 800, height: 700)),
             ("root-normal", AnyView(WiltedMacRootView(model: model)), CGSize(width: 1100, height: 700))
         ]
@@ -258,7 +258,7 @@ extension WiltedVisualSystemTests {
         backend.refusesPlay = true; model.togglePlayback(); await model.waitForPlaybackOperationForTesting()
         XCTAssertNil(model.playbackCommands.pending); XCTAssertTrue(model.canRetryPlayback)
         let fault = try WiltedMacHeadless.recognizedText(
-            WiltedMacNowPlayingPane(model: model, state: .constant(WiltedMacPaneState())), size: CGSize(width: 520, height: 700)).joined(separator: " ")
+            WiltedMacCompactPlayer(model: model), size: CGSize(width: 576, height: 700)).joined(separator: " ")
         XCTAssertTrue(fault.contains("Playback refused"), fault); XCTAssertTrue(fault.contains("Retry playback"), fault)
     }
 
@@ -277,7 +277,9 @@ extension WiltedVisualSystemTests {
                 let lines = try WiltedMacHeadless.recognizedLines(view, size: size)
                 let text = lines.map(\.text).joined(separator: " ")
                 XCTAssertFalse(text.contains("Opening"), "Opening feedback belongs to the clicked row's button")
-                let anchor = try XCTUnwrap(lines.first { $0.text == "Nothing is playing" })
+                XCTAssertFalse(text.contains("Nothing is playing"), text)
+                XCTAssertFalse(text.contains("Mark completed"), text)
+                let anchor = try XCTUnwrap(lines.first { $0.text.contains(episode.title) }, text)
                 let bitmap = try WiltedMacHeadless.render(view, size: size)
                 let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])), uniformTypeIdentifier: "public.png")
                 attachment.name = "in-button-first-selection-root-\(Int(width))-\(phase)"; attachment.lifetime = .keepAlways; add(attachment)

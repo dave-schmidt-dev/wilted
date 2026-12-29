@@ -175,7 +175,11 @@ final class WiltedMacLibraryAccountFixture: @unchecked Sendable {
 final class WiltedMacLibraryAccountController {
     let gate = WiltedMacLibraryAccountGate(open: false)
     private(set) var status: WiltedMacLibraryAccountStatus = .awaitingAccount
-    private(set) var binding: LocalLibraryAccountBinding?
+    private(set) var binding: LocalLibraryAccountBinding? {
+        didSet { if !stopped { onBinding?(binding) } }
+    }
+    // Hydration and a durable first bind can both leave status at awaitingAccount.
+    var onBinding: (@MainActor (LocalLibraryAccountBinding?) -> Void)?
     /// Runs before the gate reopens: resets the publisher's baseline for the account it now serves.
     var willOpen: (@MainActor () async -> Void)?
     /// Runs after the gate reopens: restarts the poller and republishes.

@@ -27,6 +27,22 @@ final class LibraryMediaAdmissionTests: XCTestCase {
         try await cache.bindOwner(ownerToken: "owner", libraryScope: LibraryAppModel.mediaLibraryScope, held: false)
         return (cache, offer, try await cache.adopt(verifiedFile: input, for: offer, admission: try await cacheAdmission(cache)))
     }
+    func testUnknownTransferTotalNeverReportsAnInventedSizeOrTimeRemaining() {
+        let now = Date()
+        let states: [LibraryMediaState] = [
+            .downloading(bytes: 0, total: 0, since: now),
+            .downloadingFromMac(bytes: 2100, total: -1, since: now)
+        ]
+        for state in states {
+            XCTAssertNil(state.fraction)
+            XCTAssertFalse(state.statusText(elapsed: 5).contains(" of "))
+            XCTAssertFalse(state.statusText(elapsed: 5).contains(" left"))
+        }
+        let known = LibraryMediaState.downloading(bytes: 200, total: 800, since: now)
+        XCTAssertEqual(known.fraction, 0.25)
+        XCTAssertTrue(known.statusText(elapsed: 5).contains(" of "))
+    }
+
     func testInventoryExcludesCanonicalLegacyBytesWithoutPreparationProof() async throws {
         let (cache, offer, file) = try await canonicalLegacyFixture()
         XCTAssertEqual(try MediaHash.sha256(fileAt: file), offer.contentHash)

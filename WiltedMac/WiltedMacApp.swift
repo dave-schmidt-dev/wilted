@@ -169,16 +169,14 @@ struct WiltedMacApp: App {
                 }
                 .disabled(model.episodesToPrepareAgain.isEmpty)
             }
-            // The sidebar is a column of the window, not a split view, so the
-            // system's Toggle Sidebar has nothing to act on: this is the
-            // command, with the same ⌃⌘S.
             CommandGroup(replacing: .sidebar) {
-                Button(model.sidebarToggleTitle) { model.toggleSidebar() }
+                Button("Choose Destination") { model.queueUI.pickerPresented.toggle() }
                     .keyboardShortcut("s", modifiers: [.control, .command])
             }
             // The accepted Clear for retained view state: forget the Feeds selection, the Larder
             // filter and search, scroll positions and drafts.
             CommandGroup(after: .sidebar) {
+                WiltedMacRestartCommand(model: model)
                 Button("Clear Saved View") { model.clearNavigationState() }
                     .disabled(!model.hasRetainedNavigationState)
             }
@@ -242,6 +240,17 @@ struct WiltedMacApp: App {
         WiltedMacAppDelegate.windowLifecycleTrace?.recordWindowLifecycle(
             "fixture-placement-succeeded", application: NSApplication.shared
         )
+    }
+}
+
+/// Available even when the playback actions popover is closed.
+struct WiltedMacRestartCommand: View {
+    let model: WiltedMacModel
+
+    var body: some View {
+        Button("Restart playback") { model.restartPlayback() }
+            .disabled(!model.hasCurrentPlayback)
+            .keyboardShortcut("r", modifiers: .command)
     }
 }
 

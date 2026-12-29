@@ -7,7 +7,7 @@ extension WiltedMacWalkthroughCapture {
         let app = launch(["--wilted-ui-fixture-playing", "--wilted-ui-fixture-podcasts",
                           "--wilted-ui-fixture-library-sync", "sent"])
         XCTAssertTrue(element(app, "wilted-mac-larder-detail").waitForExistence(timeout: 15))
-        element(app, "wilted-navigation-settings").click()
+        app.queueDestination("settings").click()
         XCTAssertTrue(element(app, "wilted-mac-settings").waitForExistence(timeout: 10))
         try write(app, "7.1-settings-with-playback", into: root)
 
@@ -40,14 +40,14 @@ extension WiltedMacWalkthroughCapture {
 
         // Same reason as the Larder and Playback scenarios: the fixture
         // episode starts in the Feeds inbox until Keep puts it on the Larder.
-        element(failure, "wilted-navigation-feeds").click()
+        failure.queueDestination("feeds").click()
         XCTAssertTrue(element(failure, "wilted-mac-feeds-detail").waitForExistence(timeout: 15))
         let keepFailed = failure.buttons.matching(
             NSPredicate(format: "identifier BEGINSWITH 'wilted-feeds-keep-'")
         ).firstMatch
         XCTAssertTrue(keepFailed.waitForExistence(timeout: 10))
         keepFailed.click()
-        element(failure, "wilted-navigation-larder").click()
+        failure.queueDestination("larder").click()
         XCTAssertTrue(element(failure, "wilted-mac-larder-detail").waitForExistence(timeout: 10))
 
         // `testEpisodeDecisionJourneyFromFeedsToLarder`
@@ -69,7 +69,7 @@ extension WiltedMacWalkthroughCapture {
 
         // The library publisher holding a library after an account change, from its own fixture.
         let quarantined = launch(["--wilted-ui-fixture-ready", "--wilted-ui-fixture-library-sync", "switched"])
-        let settings = element(quarantined, "wilted-navigation-settings")
+        let settings = quarantined.queueDestination("settings")
         XCTAssertTrue(settings.waitForExistence(timeout: 15))
         settings.click()
         let settingsRoot = element(quarantined, "wilted-mac-settings")

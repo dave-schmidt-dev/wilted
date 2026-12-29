@@ -228,7 +228,7 @@ final class WiltedHigherContrastTests: XCTestCase {
                     id: index, startSeconds: Double(index * 75),
                     endSeconds: Double((index + 1) * 75), text: text, speaker: "Host")
             }, timingSource: "Synthetic fixture")
-        let pane = WiltedMacNowPlayingPane(model: model, state: .constant(WiltedMacPaneState()))
+        let pane = WiltedMacQueueReader(model: model, section: .transcript) {}
         let size = CGSize(width: 640, height: 740)
         let implicit = try WiltedMacHeadless.render(pane, size: size)
         let standard = try WiltedMacHeadless.render(

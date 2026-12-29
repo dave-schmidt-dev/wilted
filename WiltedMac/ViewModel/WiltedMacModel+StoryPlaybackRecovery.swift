@@ -57,7 +57,7 @@ extension WiltedMacModel {
         } catch { return false }
         currentListenNextStory = WiltedMacListenNextNowPlaying(
             requestID: snapshot.requestID, storyID: snapshot.storyID,
-            title: snapshot.story.title, publisherName: snapshot.story.publisherName)
+            title: snapshot.story.title, publisherName: snapshot.story.publisherName, continuation: entry.continuation)
         currentPodcastEpisodeID = nil
         selectedArticleID = nil
         isPodcastPlayback = false
@@ -209,7 +209,7 @@ extension WiltedMacModel {
         }
         currentListenNextStory = WiltedMacListenNextNowPlaying(
             requestID: snapshot.requestID, storyID: snapshot.storyID,
-            title: snapshot.story.title, publisherName: snapshot.story.publisherName)
+            title: snapshot.story.title, publisherName: snapshot.story.publisherName, continuation: continuation)
         currentPodcastEpisodeID = nil
         selectedArticleID = nil
         isPodcastPlayback = false

@@ -15,19 +15,22 @@ extension WiltedMacModel {
         set { navigationState.podcastFeedDraft = newValue }
     }
 
-    /// Collapse or expand labels: the toolbar button and ⌃⌘S both come here.
-    /// The existing false preference now retains the rail instead of hiding it.
+    /// The destination picker retains the old label preference.
     func toggleSidebar() {
         isSidebarVisible.toggle()
     }
 
     /// The label the toolbar button and the menu command carry.
     var sidebarToggleTitle: String {
-        isSidebarVisible ? "Collapse Sidebar" : "Expand Sidebar"
+        isSidebarVisible ? "Use compact navigation" : "Show destination labels"
     }
 
-    /// Episodes ready to play: the same set the sidebar's Ready total sums.
-    var sidebarReadyCount: Int { larderUnfilteredEpisodes(in: .playable).count }
+    /// Count all ready items independent of the temporary list filters.
+    var sidebarReadyCount: Int {
+        let loadedArticle = isNowPlaying && !isPodcastPlayback ? currentArticle?.id : nil
+        return larderUnfilteredEpisodes(in: .playable).count
+            + articles.count { $0.isReady && $0.id != loadedArticle }
+    }
 
     /// Everything Feeds asks Keep or Skip about, matching the Feeds header count.
     var feedsDecisionCount: Int { feedsEpisodeCandidates.count + feedsOfferedArticles.count }
@@ -75,11 +78,30 @@ extension WiltedMacModel {
         }
     }
 
-    /// Drops saved selections for episodes that left the library. Called after a store read, never
-    /// before the first one, so a relaunch does not prune against an empty list. Stale scroll anchors are left to
-    /// the view: an anchor that no longer exists scrolls nowhere.
+    /// Called only after a successful library read. Queue order and the user's
+    /// sort have separate owners, neither of which is written during restoration.
     func pruneNavigationState() {
-        let pruned = navigationState.pruned(knownEpisodeIDs: Set(episodes.map(\.id)))
+        let available = episodes.filter { $0.retiredAt == nil && !hiddenEpisodeIDs.contains($0.id) }
+        var pruned = navigationState.pruned(knownEpisodeIDs: Set(available.map(\.id)))
+        pruned.kept.removeAll { key in !available.contains(where: key.matches) }
+        let items = Set(available.map(\.id)).union(articles.map(\.id)).union(cloudLarderEpisodeIDs)
+        if let focus = pruned.queueFocus, !items.contains(focus) { pruned.queueFocus = nil }
+        func valid(_ anchor: String?) -> String? {
+            guard let anchor else { return nil }
+            for prefix in ["queue-row-", "decision-row-"] where anchor.hasPrefix(prefix) {
+                return items.contains(String(anchor.dropFirst(prefix.count))) ? anchor : nil
+            }
+            return anchor
+        }
+        pruned.scrollAnchors = pruned.scrollAnchors.compactMapValues(valid)
+        if let reader = pruned.reader,
+           !items.contains(reader.itemID) || WiltedMacPlayerSection(rawValue: reader.section) == nil
+            || WiltedMacNavigation(rawValue: reader.destination) == nil {
+            pruned.reader = nil
+        } else {
+            let anchor = valid(pruned.reader?.returnAnchor)
+            pruned.reader?.returnAnchor = anchor
+        }
         if pruned != navigationState { navigationState = pruned }
     }
 

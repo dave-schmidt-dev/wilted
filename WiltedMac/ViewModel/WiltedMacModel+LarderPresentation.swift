@@ -82,7 +82,10 @@ extension WiltedMacModel {
     /// reconstructed, live in the store instead.
     static let lastAutomationRefreshPreferenceKey = "wilted.automation.lastRefreshSuccess"
 
-    /// The selected Larder group filter, or nil for "All waiting".
+    /// Older navigation records may store an explicit Ready selection.
+    var showsReady: Bool { larderFilter == nil || larderFilter == .playable }
+
+    /// The selected Larder group filter, or nil for the default Ready view.
     var larderFilter: WiltedMacLarderGroup? {
         get { navigationState.larderFilter.flatMap(WiltedMacLarderGroup.init(rawValue:)) }
         set { navigationState.larderFilter = newValue?.rawValue }
@@ -195,5 +198,70 @@ extension WiltedMacModel {
         textScale = Self.loadTextScale(from: preferences)
         readingFont = Self.loadReadingFont(from: preferences)
         contrast = Self.loadContrast(from: preferences)
+    }
+}
+
+extension WiltedMacModel {
+    /// Only the final store read and media admission can veto these candidates.
+    /// Both the marker and EOF use this ordered, unsearched snapshot. A linked row
+    /// names its representative on screen and its actual prepared member at play.
+    func naturalSuccessors(in rows: [WiltedMacEpisode], excluding current: String?) -> [WiltedMacEpisode] {
+        rows.compactMap { row in
+            guard !row.isAudiobook, !row.isPlayed, Self.larderGroup(for: row) == .playable,
+                  current.map({ !logicalMemberIDs(row.id).contains($0) }) ?? true,
+                  let backing = backingEpisode(for: row), !backing.isPlayed,
+                  canPlayEpisode(backing) else { return nil }
+            return backing
+        }
+    }
+
+    /// A reading resumes its captured suffix, even after a reorder. Articles
+    /// and books have no podcast EOF handler. An idle queue previews its first start.
+    func nextQueuePodcast(in rows: [WiltedMacEpisode]) -> WiltedMacEpisode? {
+        guard !playlistSessionIsCurrent else { return nil }
+        if let story = currentListenNextStory {
+            guard let saved = story.continuation, saved.kind == .macReadyLarder,
+                  saved.shouldAutomaticallyContinue else { return nil }
+            let eligible = Dictionary(naturalSuccessors(in: rows, excluding: nil).map { ($0.id, $0) },
+                                      uniquingKeysWith: { first, _ in first })
+            for id in saved.remainingEntryIDs {
+                if let episode = eligible[id.rawValue] { return episode }
+            }
+            return nil
+        }
+        guard !isNowPlaying || isPodcastPlayback, !isPodcastPlayback || currentEpisode?.isAudiobook != true else { return nil }
+        return naturalSuccessors(in: rows, excluding: isPodcastPlayback ? currentPodcastEpisodeID : nil).first
+    }
+
+    var queuePresentation: WiltedMacQueuePresentation {
+        let rows = larderWaitingEpisodes
+        let next = nextQueuePodcast(in: rows)
+        let query = trimmedSearchQuery
+        let matches = transcriptSearchMatches
+        var visible = rows.filter { larderKind.includes($0) }.map(WiltedMacLibraryItem.init(episode:))
+        if larderKind.includesArticles {
+            let loadedArticle = isNowPlaying && !isPodcastPlayback ? currentArticle?.id : nil
+            visible += articles.filter { $0.id != loadedArticle }.map(WiltedMacLibraryItem.article)
+        }
+        if !query.isEmpty {
+            visible.removeAll { !Self.matches($0, query: query, transcriptMatches: matches) }
+        }
+        let parked = Set(deferredAutomaticPreparations.filter(\.speechWait).map(\.episodeID))
+        return WiltedMacQueuePresentation(
+            items: visible, nextID: next.map { logicalRepresentativeID($0.id) },
+            grouping: larderGrouping, sort: larderSort, direction: larderSortDirection,
+            filter: larderFilter, isDeferred: {
+                self.isDeferredForOffPeak($0) || parked.contains($0)
+            })
+    }
+
+    /// Reveal changes only the view. Never re-sort or start playback here.
+    func revealQueuedItem(_ id: String) {
+        librarySearchQuery = ""
+        larderKind = .all
+        larderFilter = nil
+        navigationState.sideList = nil
+        navigationState.queueFocus = id
+        navigationState.scrollAnchors[WiltedMacNavigation.larder.rawValue] = "queue-row-\(id)"
     }
 }

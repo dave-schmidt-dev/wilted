@@ -76,6 +76,30 @@ extension WiltedMacModel {
 #endif
     }
 
+    /// Validate both ends against the current presentation, never drag-time
+    /// offsets. The existing durable move still resolves every linked member.
+    var movableQueueIDs: [String] {
+        queuePresentation.primarySections(filter: larderFilter).flatMap(\.episodes).map(\.id)
+    }
+
+    @discardableResult
+    func dropVisibleQueueRows(_ payload: [String], before id: String?) -> Bool {
+        let visible = Set(movableQueueIDs)
+        guard payload.allSatisfy(visible.contains), id.map(visible.contains) ?? true else { return false }
+        return dropLarderEpisodes(payload, before: id)
+    }
+
+    func moveVisibleQueueRow(_ id: String, by offset: Int) {
+        let rows = movableQueueIDs
+        guard let source = rows.firstIndex(of: id), offset == -1 || offset == 1,
+              rows.indices.contains(source + offset) else { return }
+        if offset < 0 {
+            _ = moveLarderEpisode(id, before: rows[source - 1])
+        } else {
+            startLarderReorder(moving: id, after: rows[source + 1])
+        }
+    }
+
     /// The one drop entry point for the Larder: a row passes its own ID, the
     /// strip after the last row passes nil. A drop is accepted only when every
     /// payload is a queued episode (or a group with a queued member) and they

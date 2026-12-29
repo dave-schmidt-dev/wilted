@@ -13,25 +13,28 @@ import WiltedProducer
 final class WiltedMacPlaybackCommandTests: XCTestCase {
     func testHeldFirstOpeningRendersOnlyCommandAnswerAndSettledControls() async throws {
         let (model, backend, episode) = makePlaybackCommandModel()
+        await model.waitForFixturePodcastInstallForTesting()
+        model.setTextScale(.standard)
+        model.podcastQueueIDs = [episode.id]
+        model.selectedNavigation = .larder
         let gate = WiltedMacCommandGate()
         model.installPlaybackCommandHookForTesting { await gate.hold($0) }
+        defer { gate.release() }
         gate.arm(); model.playLarderEpisode(episode); await gate.waitUntilHeld()
         XCTAssertNotNil(model.playbackCommands.pending)
         XCTAssertFalse(model.hasCurrentPlayback); XCTAssertEqual(backend.loadCount, 0)
         func inspect(_ pending: Bool, _ suffix: String) throws {
             for (name, view, size) in [
-                ("side", AnyView(WiltedMacNowPlayingPane(model: model, state: .constant(WiltedMacPaneState()))), CGSize(width: 520, height: 650)),
-                ("compact", AnyView(WiltedMacCompactPlayer(model: model)), CGSize(width: 700, height: 300)),
-                ("full-player", AnyView(WiltedMacFullWindowPlayer(model: model, presentation: .constant(.transcript), onSelect: { _ in }, onCollapse: { _ in })), CGSize(width: 1100, height: 700))
+                ("compact", AnyView(WiltedMacHeadless.playerTask(model, nil)), CGSize(width: 576, height: 650)),
+                ("wide", AnyView(WiltedMacHeadless.playerTask(model, nil)), CGSize(width: 1280, height: 700))
             ] {
                 let bitmap = try WiltedMacHeadless.render(view, size: size)
                 let text = try WiltedMacHeadless.recognizedLines(in: bitmap, readEnglish: true)
                     .map(\.text).joined(separator: " ")
-                if pending {
-                    XCTAssertFalse(text.contains("Opening"), text)
-                    XCTAssertTrue(text.contains("Nothing is playing"), text)
-                } else if !model.hasCurrentPlayback {
-                    XCTAssertTrue(text.contains("Nothing is playing"), text)
+                if pending || !model.hasCurrentPlayback {
+                    XCTAssertFalse(text.contains("Nothing is playing"), text)
+                    XCTAssertFalse(text.contains("Mark completed"), text)
+                    XCTAssertTrue(text.contains(episode.title), text)
                 }
                 else if model.canRetryPlayback { XCTAssertTrue(text.contains("Retry playback"), text) }
                 else { XCTAssertTrue(text.contains(episode.title), text) }

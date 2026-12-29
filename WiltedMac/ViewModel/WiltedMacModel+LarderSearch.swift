@@ -201,6 +201,12 @@ extension WiltedMacModel {
                     lastWritten = written
                     expected = written
                 } catch {
+                    // A failed write owns only the request it tried. The latest
+                    // picker change still has to be saved against the same order.
+                    if settled != (larderSort, larderSortDirection), larderSort != .custom {
+                        settled = (larderSort, larderSortDirection)
+                        continue
+                    }
                     podcastOperationMessage = "The Larder order could not be saved."
                     larderSort = .custom
                     await refreshPodcastQueueState()

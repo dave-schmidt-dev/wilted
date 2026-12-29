@@ -67,6 +67,9 @@ extension WiltedMacModel {
 
     func updateListenNextPresentation(_ snapshot: LibraryListenNextRequestSnapshot) {
         guard snapshot.requesterDeviceID == libraryDeviceID() else { return }
+        queueUI.storyGeneration += 1
+        if snapshot.status == .ready { queueUI.readyStories.insert(snapshot.requestID) }
+        else { queueUI.readyStories.remove(snapshot.requestID) }
         let presentation = listenNextPresentation
         switch snapshot.status {
         case .pending, .sent, .preparing:

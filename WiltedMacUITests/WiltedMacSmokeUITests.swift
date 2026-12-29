@@ -4,14 +4,7 @@ import XCTest
 extension WiltedMacJourneyUITests {
     func test02ShowSettingsUsesTheSameFeedIDFromFeedsLarderAndAllShows() throws {
         let app = try launch(arguments: ["--wilted-ui-fixture-ready", "--wilted-ui-fixture-podcasts"])
-        let navFeeds = app.descendants(matching: .any)["wilted-navigation-feeds"]
-        let navLarder = app.descendants(matching: .any)["wilted-navigation-larder"]
-        let navSettings = app.descendants(matching: .any)["wilted-navigation-settings"]
-        XCTAssertTrue(navFeeds.waitForExistence(timeout: 5))
-        XCTAssertTrue(navLarder.waitForExistence(timeout: 5))
-        XCTAssertTrue(navSettings.waitForExistence(timeout: 5))
-
-        navFeeds.click()
+        app.queueDestination("feeds").click()
         let feedName = app.buttons.matching(
             NSPredicate(format: "identifier BEGINSWITH 'wilted-podcast-feed-name-' AND label == 'Settings for Field Notes'")
         ).firstMatch
@@ -33,7 +26,8 @@ extension WiltedMacJourneyUITests {
         XCTAssertTrue(keep.waitForExistence(timeout: 5))
         keep.click()
 
-        navLarder.click()
+        app.queueDestination("larder").click()
+        app.openWaitingGroup("Available")
         let larderRow = app.descendants(matching: .any)["wilted-larder-row-\(episodeID)"]
         XCTAssertTrue(larderRow.waitForExistence(timeout: 5))
         larderRow.rightClick()
@@ -44,7 +38,7 @@ extension WiltedMacJourneyUITests {
         app.buttons["wilted-feed-sheet-done"].click()
         XCTAssertTrue(page.waitForNonExistence(timeout: 5))
 
-        navSettings.click()
+        app.queueDestination("settings").click()
         element(app, "wilted-settings-tab-ads-providers").click()
         let consentSummary = app.buttons["wilted-ad-finding-consent-summary"]
         XCTAssertTrue(consentSummary.waitForExistence(timeout: 5))
@@ -64,24 +58,16 @@ extension WiltedMacJourneyUITests {
     func test01IntakeJourneyAcrossLarderFeedsAndSettings() throws {
         let app = try launch(arguments: ["--wilted-ui-fixture-ready", "--wilted-ui-fixture-podcasts", "--wilted-ui-fixture-window-width", "900"])
 
-        let navFeeds = app.descendants(matching: .any)["wilted-navigation-feeds"]
-        let navLarder = app.descendants(matching: .any)["wilted-navigation-larder"]
-        let navSettings = app.descendants(matching: .any)["wilted-navigation-settings"]
-        XCTAssertTrue(navFeeds.waitForExistence(timeout: 5))
-        XCTAssertTrue(navLarder.waitForExistence(timeout: 5))
-        XCTAssertTrue(navSettings.waitForExistence(timeout: 5))
-        XCTAssertEqual(navLarder.label, "Larder")
-        XCTAssertEqual(navFeeds.label, "Feeds")
-        XCTAssertEqual(navSettings.label, "Settings")
-        XCTAssertFalse(app.descendants(matching: .any)["wilted-navigation-nowPlaying"].exists)
-
-        // macOS exposes the real minimized idle content rather than its SwiftUI wrapper.
-        let compact = app.descendants(matching: .any)["wilted-player-idle"]
-        XCTAssertTrue(compact.waitForExistence(timeout: 5))
-        XCTAssertEqual(compact.value as? String, "Minimized")
-        let idle = compact
-        XCTAssertTrue(idle.waitForExistence(timeout: 5))
-        XCTAssertEqual(idle.label, "Nothing is playing")
+        app.openDestinationPicker()
+        for (key, label) in [("larder", "Larder"), ("feeds", "Feeds"), ("notebook", "Notebook"), ("settings", "Settings")] {
+            XCTAssertEqual(element(app, "wilted-navigation-\(key)").label, label)
+        }
+        XCTAssertFalse(element(app, "wilted-navigation-nowPlaying").exists)
+        XCTAssertFalse(element(app, "wilted-mac-sidebar").descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH 'wilted-sidebar-article-'")).firstMatch.exists)
+        app.closeDestinationPicker()
+        let compact = element(app, "wilted-compact-player")
+        XCTAssertFalse(compact.exists, "An idle queue gives its space to the task")
         XCTAssertFalse(app.descendants(matching: .any)["wilted-player-play-pause"].exists)
         XCTAssertFalse(app.descendants(matching: .any)["wilted-player-scrubber"].exists)
         XCTAssertFalse(app.descendants(matching: .any)["wilted-player-speed"].exists)
@@ -97,11 +83,11 @@ extension WiltedMacJourneyUITests {
         XCTAssertTrue(seededArticle.waitForExistence(timeout: 5), "the ready fixture seeds an article")
         XCTAssertFalse(larderEmpty.exists, "a seeded article makes the initial Larder nonempty")
         XCTAssertFalse(removedAddHint.exists, "the redundant Add hint must remain absent")
+        app.typeKey("f", modifierFlags: .command)
         let search = app.textFields["wilted-larder-search"]
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         XCTAssertEqual(search.label, "Search episodes")
         XCTAssertEqual(search.placeholderValue ?? "", "")
-        app.typeKey("f", modifierFlags: .command)
         app.typeText("garden")
         XCTAssertEqual(search.value as? String, "garden", "Find focuses the visible toolbar search field")
         app.typeKey("a", modifierFlags: .command)
@@ -168,11 +154,11 @@ extension WiltedMacJourneyUITests {
         XCTAssertTrue(trigger.isEnabled)
         XCTAssertTrue(trigger.isHittable, "The real Add entry point remains reachable after deletion")
 
-        navFeeds.click()
+        app.queueDestination("feeds").click()
         let card = app.descendants(matching: .any)["wilted-podcast-feeds"]
         XCTAssertTrue(card.waitForExistence(timeout: 5), "navigation opens the podcast feeds card")
         XCTAssertTrue(card.exists)
-        XCTAssertTrue(compact.exists)
+        XCTAssertFalse(compact.exists)
         XCTAssertFalse(removedAddHint.exists)
         XCTAssertFalse(larderEmpty.exists)
         XCTAssertTrue(card.waitForExistence(timeout: 8))
@@ -293,7 +279,7 @@ extension WiltedMacJourneyUITests {
         )
         app.typeKey(.escape, modifierFlags: [])
 
-        navSettings.click()
+        app.queueDestination("settings").click()
         XCTAssertTrue(element(app, "wilted-settings-tab-listening").waitForExistence(timeout: 5))
         let tabs = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'wilted-settings-tab-'"))
         XCTAssertEqual(tabs.count, 4)
@@ -364,14 +350,14 @@ extension WiltedMacJourneyUITests {
         }
         XCTAssertTrue(syncControls.waitForExistence(timeout: 5))
         XCTAssertFalse(removedAddHint.exists)
-        XCTAssertTrue(compact.exists)
+        XCTAssertFalse(compact.exists)
         app.scrollViews.firstMatch.scroll(byDeltaX: 0, deltaY: -600)
         XCTAssertFalse(app.descendants(matching: .any)["wilted-mac-feeds-detail"].exists)
 
-        navLarder.click()
+        app.queueDestination("larder").click()
         XCTAssertTrue(larderEmpty.waitForExistence(timeout: 5))
         XCTAssertFalse(removedAddHint.exists, "Returning to the Larder must not restore the removed Add hint")
-        XCTAssertTrue(compact.exists)
+        XCTAssertFalse(compact.exists)
         XCTAssertFalse(syncControls.exists)
         XCTAssertFalse(app.descendants(matching: .any)["wilted-podcast-feeds"].exists)
 
@@ -398,9 +384,7 @@ extension WiltedMacJourneyUITests {
             "--wilted-ui-fixture-window-width", "1200"
         ])
 
-        let navFeeds = app.descendants(matching: .any)["wilted-navigation-feeds"]
-        XCTAssertTrue(navFeeds.waitForExistence(timeout: 8))
-        navFeeds.click()
+        app.queueDestination("feeds").click()
 
         let feedRow = app.descendants(matching: .any).matching(
             NSPredicate(format: "identifier BEGINSWITH 'wilted-feeds-row-'")
@@ -477,8 +461,8 @@ extension WiltedMacJourneyUITests {
         keep.click()
 
         // The Larder waits the kept row with its one next step.
-        let navLarder = app.descendants(matching: .any)["wilted-navigation-larder"]
-        navLarder.click()
+        app.queueDestination("larder").click()
+        app.openWaitingGroup("Available")
         let larderRow = app.descendants(matching: .any).matching(
             NSPredicate(format: "identifier BEGINSWITH 'wilted-larder-row-'")
         ).firstMatch
@@ -498,6 +482,7 @@ extension WiltedMacJourneyUITests {
         ).firstMatch.exists)
 
         // Search narrows the Larder and never the queue.
+        app.typeKey("f", modifierFlags: .command)
         let search = app.textFields["wilted-larder-search"]
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         search.click()
@@ -511,7 +496,16 @@ extension WiltedMacJourneyUITests {
         XCTAssertTrue(larderRow.waitForExistence(timeout: 5))
 
         // The group action captures the Articles filter. Cancel leaves the row available for a retry.
-        let kinds = app.descendants(matching: .any)["wilted-larder-kind"]
+        let filters = element(app, "wilted-larder-filters")
+        filters.click()
+        let ready = element(app, "wilted-larder-filter-ready")
+        XCTAssertTrue(ready.waitForExistence(timeout: 5))
+        ready.click()
+        XCTAssertTrue(ready.waitForNonExistence(timeout: 5))
+        filters.click()
+        let kinds = element(app, "wilted-larder-kind")
+        XCTAssertTrue(kinds.waitForExistence(timeout: 5))
+        XCTAssertTrue(ready.isSelected)
         kinds.click()
         app.menuItems["Articles"].click()
         let clear = app.buttons["wilted-larder-clear-ready"]
@@ -522,13 +516,18 @@ extension WiltedMacJourneyUITests {
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         app.typeKey(.escape, modifierFlags: [])
         XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(clear.exists)
+        if !kinds.exists { filters.click() }
+        XCTAssertTrue(clear.waitForExistence(timeout: 5))
         clear.click()
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         confirm.click()
         XCTAssertTrue(clear.waitForNonExistence(timeout: 5))
+        if !kinds.exists { filters.click() }
+        XCTAssertTrue(kinds.waitForExistence(timeout: 5))
         kinds.click()
         app.menuItems["All"].click()
+        if kinds.exists { app.typeKey(.escape, modifierFlags: []) }
+        app.openWaitingGroup("Available")
         XCTAssertTrue(app.buttons["wilted-larder-show-notes-\(episodeID)"].waitForExistence(timeout: 5),
                       "the hidden podcast is still in Larder after the article is deleted")
 
@@ -544,13 +543,13 @@ extension WiltedMacJourneyUITests {
         XCTAssertTrue(completion.isHittable, "completion stays visible beside transport")
         XCTAssertTrue(playing.buttons["wilted-player-play-pause"].isHittable)
         let speed = playing.descendants(matching: .any)["wilted-player-speed"]
-        XCTAssertTrue(speed.waitForExistence(timeout: 5), "speed sits in the Transcript and Notes row")
+        XCTAssertTrue(speed.waitForExistence(timeout: 5), "speed stays visible above the task")
         XCTAssertTrue(speed.isHittable)
         // By identifier: the Apple menu carries its own hidden "Restart" item.
-        let restartItem = playing.menuItems["wilted-player-restart"]
+        let restartItem = playing.buttons["wilted-player-restart"]
         XCTAssertFalse(restartItem.exists, "Restart stays inside the closed More menu")
         playing.descendants(matching: .any)["wilted-player-menu"].click()
-        XCTAssertTrue(restartItem.waitForExistence(timeout: 5), "More opens the native menu with Restart")
+        XCTAssertTrue(restartItem.waitForExistence(timeout: 5), "More opens playback actions with Restart")
         playing.typeKey(.escape, modifierFlags: [])
         XCTAssertTrue(restartItem.waitForNonExistence(timeout: 5))
         XCTAssertTrue(completion.isHittable)

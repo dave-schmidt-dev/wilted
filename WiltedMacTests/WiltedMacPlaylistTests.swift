@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import WiltedDomain
 import WiltedLibrary
@@ -239,11 +240,44 @@ final class WiltedMacPlaylistTests: XCTestCase {
         XCTAssertEqual(queueAfter.currentEpisodeID, queueBefore.currentEpisodeID)
     }
 
+    func testWideChooserOffersOnlyMissingMembersAndAddsToThisPlaylist() async throws {
+        let fixture = try await fixture("coast", count: 3)
+        let model = fixture.model
+        addTeardownBlock { await model.close() }
+        model.installPlaybackBackendForTesting(WiltedMacScriptedBackend())
+        let playlist = try await created(model, .manual, "Morning Walk")
+        model.selectedNavigation = .playlist(playlist.id)
+        await model.addToPlaylist(playlist.id, entryID: fixture.ids[0].rawValue)
+        let choices = model.playlistChoices(for: playlist, query: "")
+        XCTAssertEqual(choices.map(\.id), [fixture.ids[1].rawValue])
+        let host = WiltedMacHeadless.hosted(WiltedMacRootView(model: model), size: CGSize(width: 1280, height: 752))
+        defer { host.window.contentView = nil }
+        try await Task.sleep(for: .milliseconds(120))
+        let image = try WiltedMacHeadless.snapshot(of: host.view)
+        let frame = XCTAttachment(data: try XCTUnwrap(image.representation(using: .png, properties: [:])),
+                                  uniformTypeIdentifier: "public.png")
+        frame.name = "playlist-chooser-1280"
+        frame.lifetime = .keepAlways
+        add(frame)
+        let painted = try WiltedMacHeadless.recognizedLines(in: image).map(\.text).joined(separator: " ")
+        for label in ["Morning Walk", "Add from Larder", "coast-0", "coast-1"] {
+            XCTAssertTrue(painted.localizedCaseInsensitiveContains(label), painted)
+        }
+        await model.addToPlaylist(playlist.id, entryID: try XCTUnwrap(choices.first).id)
+        XCTAssertTrue(model.playlistChoices(for: playlist, query: "").isEmpty)
+        XCTAssertEqual(model.playlists.entryIDs[playlist.id], fixture.ids.prefix(2).map(\.rawValue))
+        XCTAssertEqual(model.podcastQueueIDs, fixture.ids.prefix(2).map(\.rawValue))
+    }
+
     func testReorderAndRemoveEditOnlyTheManualPlaylist() async throws {
         let f = try await fixture("manual-edit", count: 3)
         let model = f.model
         let playlist = try await created(model, .manual, "Edit")
+        let available = model.playlistChoices(for: playlist, query: "")
+        XCTAssertEqual(Set(available.map(\.id)), Set(f.ids.prefix(2).map(\.rawValue)))
+        XCTAssertTrue(model.playlistChoices(for: playlist, query: "not in the library").isEmpty)
         for id in f.ids { await model.addToPlaylist(playlist.id, entryID: id.rawValue) }
+        XCTAssertTrue(model.playlistChoices(for: playlist, query: "").isEmpty)
         let raw = f.ids.map(\.rawValue)
         XCTAssertEqual(model.playlists.entryIDs[playlist.id], raw)
 

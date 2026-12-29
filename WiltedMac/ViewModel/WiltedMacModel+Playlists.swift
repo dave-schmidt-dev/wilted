@@ -254,6 +254,21 @@ extension WiltedMacModel {
         )
     }
 
+    /// A manual chooser keeps an independent search and excludes even a
+    /// hidden member or a second feed's copy of an existing entry.
+    func playlistChoices(for playlist: Playlist, query: String) -> [WiltedMacLibraryItem] {
+        guard playlist.kind == .manual else { return [] }
+        let members = Set((playlists.entryIDs[playlist.id] ?? []).map { logicalRepresentativeID($0) })
+        let queued = Set(podcastQueueIDs)
+        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return larderEntries.filter { item in
+            guard !members.contains(logicalRepresentativeID(item.id)), canPlayPlaylistItem(item) else { return false }
+            if case .episode = item, logicalMemberIDs(item.id).isDisjoint(with: queued) { return false }
+            return search.isEmpty || item.title.localizedCaseInsensitiveContains(search)
+                || item.source.localizedCaseInsensitiveContains(search)
+        }
+    }
+
     /// Every candidate an automatic playlist evaluates today, newest first, carrying the same
     /// readiness the playlist page uses to decide Play. The rule editor's preview evaluates exactly
     /// this list, so preview and page cannot disagree.

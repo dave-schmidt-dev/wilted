@@ -1,11 +1,126 @@
 import Foundation
 import SwiftUI
+import Vision
+import WiltedDomain
 import WiltedLibrary
 import XCTest
 @testable import WiltediOS
 
 @MainActor
 final class LibraryNotebookViewTests: XCTestCase {
+    func testNewShowsTwentyFiveMoreAndResetsForANewList() {
+        var page = LibraryNewEpisodePage()
+        XCTAssertFalse(page.hasMore(0))
+        XCTAssertFalse(page.hasMore(25))
+        XCTAssertTrue(page.hasMore(26))
+        page.showMore()
+        XCTAssertFalse(page.hasMore(50))
+        XCTAssertTrue(page.hasMore(51))
+        XCTAssertEqual(LibraryNewEpisodePage().limit, 25)
+    }
+
+    func testQueueTabsKeepOnePlayerAndReachableTransportAtPhoneWidths() async throws {
+        await HostedAccessibility.prepare()
+        let fixture = try LibraryViewFixture(writableNotebook: true)
+        defer { fixture.tearDown() }
+        let player = fixture.makePlayer()
+        fixture.model.attachPlayer(player)
+        let mac = InMemoryLibraryTransport(deviceID: "mac", server: fixture.server, verifiedOwnerToken: "fixture-owner")
+        try await mac.publishStats(LibraryStats(supportedIntentActions: ["decideNewEpisode"]))
+        let entries = try ["The night ferry", "Rebuilding a lighthouse", "First light"].enumerated().map { offset, title in
+            let entry = try LibraryEntry(id: fixture.id("new-\(offset)"), kind: .podcastEpisode,
+                sourceID: fixture.id("show"), title: title, summary: "Field notes from the coast.",
+                publishedAt: Date(timeIntervalSince1970: 1_800_000_000 - Double(offset)), durationSeconds: 1520)
+            return PendingLibraryChange(localSeq: UInt64(120 + offset), change: .entry(entry), baseVersion: 0)
+        }
+        let push = try await mac.push(changes: entries)
+        XCTAssertTrue(push.failures.isEmpty)
+        try await fixture.seed(["one", "two", "three", "four", "five"])
+        XCTAssertEqual(fixture.model.newEpisodeRows.count, 3)
+        XCTAssertEqual(fixture.model.visibleRows.count, 5)
+        let note = try LibraryNotebookEntry(id: fixture.id("note"), createdAt: Date(timeIntervalSince1970: 1_800_000_000),
+            sourceItemID: fixture.id("one"), sourceRevision: RevisionID(rawValue: "rev-1"),
+            sourceTitle: "The night ferry", sourceURL: XCTUnwrap(URL(string: "https://example.test/ferry")),
+            startSeconds: 90, endSeconds: 120, textExcerpt: "A bell across the water.",
+            note: "Check the old chart.", capturedOn: .iphone)
+        XCTAssertTrue(fixture.model.notebookPhoneState.store(note, serverVersion: 1))
+        let settings = LibrarySettingsStore(defaults: fixture.defaults)
+        await fixture.model.playCached(try XCTUnwrap(fixture.model.queued.first))
+        let before = player.transportCount
+        for (width, height, dark) in [(320, 568, true), (390, 844, false)] {
+            for destination in [LibraryQueueTabs.Destination.larder, .new, .notebook] {
+                var opened = false
+                let tabs = LibraryQueueTabs(model: fixture.model, player: player, settings: settings,
+                    destination: .constant(destination.rawValue), onExpand: { opened = true }, onSettings: {}, onAdd: {})
+                    .tint(WiltedTheme.color(.wiltedLeaf, scheme: dark ? .dark : .light))
+                let hosted = HostedView(tabs, size: CGSize(width: width, height: height), dark: dark)
+                let bounds = hosted.window.bounds
+                let content = switch destination {
+                case .larder: ["Title two"]
+                case .new: ["The night ferry", "Keep", "Skip"]
+                case .notebook: ["The night ferry", "Check the old chart"]
+                }
+                try await retainPhoneMount(hosted, "tabs-\(destination.rawValue)-\(width)", labels: content)
+                switch destination {
+                case .larder:
+                    XCTAssertNotNil(hosted.element("wilted-library-title-two"))
+                    XCTAssertNil(hosted.element("wilted-library-title-one"))
+                    let play = try XCTUnwrap(hosted.element("wilted-library-play-two"))
+                    XCTAssertLessThanOrEqual(play.frame.maxY, bounds.height - hosted.controller.view.safeAreaInsets.bottom)
+                    XCTAssertGreaterThanOrEqual(play.frame.height, 43.5)
+                case .new:
+                    for action in ["keep", "skip"] {
+                        let button = hosted.element("wilted-library-new-episode-\(action)-new-0")
+                        XCTAssertNotNil(button)
+                        if let button { XCTAssertTrue(bounds.contains(button.frame)) }
+                    }
+                case .notebook:
+                    XCTAssertNotNil(hosted.element("wilted-notebook-note-note"))
+                }
+                XCTAssertTrue(try XCTUnwrap(hosted.element("wilted-player-expand")).activate())
+                XCTAssertTrue(opened)
+                let elements = hosted.elements()
+                for key in ["toggle", "back", "forward", "save-clip"] {
+                    let targets = elements.filter { $0.identifier == "wilted-player-mini-\(key)" }
+                    XCTAssertEqual(targets.count, 1, "\(destination) \(key)")
+                    if let frame = targets.first?.frame {
+                        XCTAssertTrue(bounds.insetBy(dx: -1, dy: -1).contains(frame), "\(key) \(frame) in \(bounds)")
+                        XCTAssertGreaterThanOrEqual(frame.height, 43.5)
+                    }
+                }
+                if destination == .notebook {
+                    let inset: CGFloat = width == 320 ? 216 : 290
+                    let editor = try XCTUnwrap(noteEditor(in: hosted.window))
+                    XCTAssertTrue(editor.becomeFirstResponder())
+                    hosted.controller.additionalSafeAreaInsets.bottom = inset
+                    hosted.settle()
+                    try await Task.sleep(for: .milliseconds(350))
+                    try await retainPhoneMount(hosted, "tabs-note-keyboard-inset-\(width)", labels: ["Check the old chart"])
+                    XCTAssertTrue(editor.isFirstResponder)
+                    let frame = try XCTUnwrap(hosted.element("wilted-player-mini-toggle")).frame
+                    XCTAssertLessThanOrEqual(frame.maxY, bounds.maxY - inset + 1)
+                    let field = try XCTUnwrap(hosted.element("wilted-notebook-note-note")).frame
+                    let top = try XCTUnwrap(hosted.element("wilted-player-mini-scrubber")).frame.minY
+                    XCTAssertLessThanOrEqual(field.maxY, top)
+                    XCTAssertGreaterThanOrEqual(field.minY, hosted.window.safeAreaInsets.top)
+                    editor.resignFirstResponder()
+                }
+                XCTAssertEqual(player.transportCount, before)
+                XCTAssertEqual(player.item?.entryID, fixture.id("one"))
+            }
+        }
+    }
+
+    // Restrict focus to the seeded note in this mount. No keyboard events or screen capture.
+    private func noteEditor(in view: UIView) -> UIView? {
+        if let text = view as? UITextView, text.text == "Check the old chart." { return text }
+        if let text = view as? UITextField, text.text == "Check the old chart." { return text }
+        for child in view.subviews {
+            if let match = noteEditor(in: child) { return match }
+        }
+        return nil
+    }
+
     func testSavedHeadlinesShareNotebookAndRemainOwnerScoped() async throws {
         await HostedAccessibility.prepare()
         let fixture = try LibraryViewFixture()
@@ -148,6 +263,45 @@ final class LibraryNotebookViewTests: XCTestCase {
             XCTAssertEqual(emptyState.label, "Notebook is waiting to sync")
             XCTAssertEqual(emptyState.value, "Saved headlines appear after this library syncs.")
             XCTAssertNotNil(hosted.element("wilted-notebook-notice"), "read error has a visible status, dark=\(dark)")
+        }
+    }
+}
+
+extension XCTestCase {
+    /// Draw only this synthetic UIHostingController's view hierarchy, including native list cells.
+    @MainActor func retainPhoneMount<Content: View>(
+        _ hosted: HostedView<Content>, _ name: String, labels: [String] = []
+    ) async throws {
+        let bounds = hosted.window.bounds
+        if hosted.window.windowScene == nil,
+           let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+            .first(where: { $0.activationState == .foregroundActive }) {
+            hosted.window.windowScene = scene
+            hosted.window.frame = bounds
+            hosted.window.makeKeyAndVisible()
+        }
+        hosted.settle()
+        try await Task.sleep(for: .milliseconds(150))
+        hosted.window.layoutIfNeeded()
+        XCTAssertEqual(hosted.window.bounds.size, bounds.size)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2
+        let image = UIGraphicsImageRenderer(bounds: bounds, format: format).image { _ in
+            let drawn = hosted.window.drawHierarchy(in: bounds, afterScreenUpdates: true)
+            XCTAssertTrue(drawn, "\(name) scene attached \(hosted.window.windowScene != nil)")
+        }
+        let attachment = XCTAttachment(data: try XCTUnwrap(image.pngData()), uniformTypeIdentifier: "public.png")
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        guard !labels.isEmpty else { return }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.minimumTextHeight = 0.005
+        try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
+        let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        for label in labels {
+            XCTAssertTrue(lines.contains { $0.localizedCaseInsensitiveContains(label) }, "\(name) \(label): \(lines)")
         }
     }
 }

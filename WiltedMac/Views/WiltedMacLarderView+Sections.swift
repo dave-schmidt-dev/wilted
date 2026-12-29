@@ -4,34 +4,13 @@ import SwiftUI
 import WiltedDomain
 
 extension WiltedMacLarderView {
-    /// The group filter chips, each carrying the count of the rows it jumps
-    /// to. "All waiting" is the unfiltered selection when no search is active;
-    /// under a search it is the matching set, so the count and the rows agree.
-    func filterBar(colorScheme: ColorScheme) -> some View {
+    func filterBar(_ snapshot: WiltedMacQueuePresentation, colorScheme: ColorScheme) -> some View {
         VStack(alignment: .leading, spacing: WiltedTheme.Spacing.xSmall) {
             WiltedMacFlowLayout {
-                filterChip(nil, label: "All waiting", count: model.larderItemCount(in: nil), colorScheme: colorScheme)
                 ForEach(WiltedMacLarderGroup.allCases) { group in
-                    filterChip(group, label: group.displayName, count: model.larderEpisodes(in: group).count + model.larderArticles(in: group).count, colorScheme: colorScheme)
+                    filterChip(group, label: group.displayName, count: snapshot.count(for: group), colorScheme: colorScheme)
                 }
             }
-            WiltedMacFlowLayout {
-                bulkAction(
-                    "Download all new (\(model.larderDownloadableEpisodes.count))",
-                    identifier: "wilted-larder-download-all",
-                    actionable: model.larderDownloadableEpisodes,
-                    inFlight: model.larderDownloadsInFlight,
-                    inFlightVerb: "Downloading", colorScheme: colorScheme
-                ) { model.downloadAllAvailableLarderEpisodes() }
-                bulkAction(
-                    "Prepare all now (\(model.larderPreparableEpisodes.count))",
-                    identifier: "wilted-larder-prepare-all",
-                    actionable: model.larderPreparableEpisodes,
-                    inFlight: model.larderPreparationsInFlight,
-                    inFlightVerb: "Preparing", colorScheme: colorScheme
-                ) { model.prepareAllDownloadedLarderEpisodes() }
-            }
-            .buttonStyle(.bordered)
             // A bulk action that covered rows the reader cannot see would be
             // the same defect as Skip deleting media: the control says what it
             // will do, and while a search is on it says it will not run.
@@ -45,6 +24,38 @@ extension WiltedMacLarderView {
         .controlSize(.small)
     }
 
+    func workBatchActions(colorScheme: ColorScheme) -> some View {
+        VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
+            bulkAction(
+                "Download all new (\(model.larderDownloadableEpisodes.count))",
+                identifier: "wilted-larder-download-all",
+                actionable: model.larderDownloadableEpisodes,
+                inFlight: model.larderDownloadsInFlight,
+                batch: model.queueUI.downloadBatch, colorScheme: colorScheme
+            ) {
+                model.queueUI.downloadBatch.formUnion(model.larderDownloadableEpisodes.map(\.id))
+                model.downloadAllAvailableLarderEpisodes()
+            }
+            bulkAction(
+                "Prepare all now (\(model.larderPreparableEpisodes.count))",
+                identifier: "wilted-larder-prepare-all",
+                actionable: model.larderPreparableEpisodes,
+                inFlight: model.larderPreparationsInFlight,
+                batch: model.queueUI.prepareBatch, colorScheme: colorScheme
+            ) {
+                model.queueUI.prepareBatch.formUnion(model.larderPreparableEpisodes.map(\.id))
+                model.prepareAllDownloadedLarderEpisodes()
+            }
+        }
+        .buttonStyle(.bordered)
+        .onChange(of: model.larderDownloadsInFlight.map(\.id), initial: true) { _, ids in
+            model.queueUI.downloadBatch.formIntersection(ids)
+        }
+        .onChange(of: model.larderPreparationsInFlight.map(\.id), initial: true) { _, ids in
+            model.queueUI.prepareBatch.formIntersection(ids)
+        }
+    }
+
     // W-INV-001: a bulk press moves the rows it counted into the in-flight set, so the
     // control shows progress until the last of them settles. While rows remain that
     // nothing has started (new arrivals, failed downloads), the button stays beside the
@@ -52,12 +63,13 @@ extension WiltedMacLarderView {
     @ViewBuilder private func bulkAction(
         _ title: String, identifier: String,
         actionable: [WiltedMacEpisode], inFlight: [WiltedMacEpisode],
-        inFlightVerb: String, colorScheme: ColorScheme, action: @escaping () -> Void
+        batch: Set<String>, colorScheme: ColorScheme, action: @escaping () -> Void
     ) -> some View {
-        if !inFlight.isEmpty {
+        let remaining = batch.intersection(inFlight.map(\.id)).count
+        if remaining > 0 {
             HStack(spacing: WiltedTheme.Spacing.xSmall) {
                 WiltedLoadingMotif(size: .compact)
-                Text("\(inFlightVerb) \(inFlight.count)…")
+                Text("\(title.hasPrefix("Download") ? "Download" : "Preparation") batch · \(remaining) left")
                     .wiltedFont(.utility)
                     .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
                     .fixedSize()
@@ -76,17 +88,17 @@ extension WiltedMacLarderView {
         }
     }
 
-    private func filterChip(_ group: WiltedMacLarderGroup?, label: String, count: Int, colorScheme: ColorScheme) -> some View {
-        let selected = model.larderFilter == group
+    private func filterChip(_ group: WiltedMacLarderGroup, label: String, count: Int, colorScheme: ColorScheme) -> some View {
+        let selected = (model.larderFilter ?? .playable) == group
         return Button {
-            model.larderFilter = group
+            model.larderFilter = group == .playable ? nil : group
+            model.navigationState.sideList = nil
+            showingFilters = false
         } label: {
             HStack(spacing: WiltedTheme.Spacing.xSmall) {
                 Text(label)
                 Text("\(count)")
-                    .accessibilityIdentifier(group.map { group in
-                        "wilted-larder-\(group.rawValue.lowercased())-count"
-                    } ?? "wilted-larder-all-count")
+                    .accessibilityIdentifier("wilted-larder-\(group.rawValue.lowercased())-count")
             }
                 .wiltedFont(.utility)
                 .lineLimit(1)
@@ -104,12 +116,12 @@ extension WiltedMacLarderView {
             selected ? WiltedTheme.color(.wiltedLeaf, scheme: colorScheme).opacity(0.24) : Color.clear,
             in: Capsule()
         )
-        .accessibilityIdentifier("wilted-larder-filter-\(group?.rawValue.lowercased() ?? "all")")
+        .accessibilityIdentifier("wilted-larder-filter-\(group.rawValue.lowercased())")
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
     /// Actions belong to the displayed section, including its exact removal targets.
-    @ViewBuilder private func groupActions(_ group: WiltedMacLarderGroup, section: WiltedMacLarderSection) -> some View {
+    @ViewBuilder func groupActions(_ group: WiltedMacLarderGroup, section: WiltedMacLarderSection) -> some View {
         switch group {
         case .playable:
             Button("Play the first") {
@@ -150,64 +162,109 @@ extension WiltedMacLarderView {
         WiltedMacHelpContent(title: section.title, text: detail)
     }
 
-    /// The selected presentation sections. Status owns the lifecycle actions;
-    /// Feed and Date are neutral views over the same durable listening order.
-    @ViewBuilder var groupList: some View {
-        let sections = WiltedMacEpisodePresentationSections.displaySections(
-            model.larderSections(),
-            grouping: model.larderGrouping,
-            sort: model.larderSort,
-            direction: model.larderSortDirection,
-            statusGroups: keptEmptyStatusGroups,
-            isDeferredForOffPeak: { model.isDeferredForOffPeak($0) }
-        )
+    func queueRows(_ snapshot: WiltedMacQueuePresentation, scrollAnchor: Binding<String?>) -> some View {
+        let sections = snapshot.primarySections(filter: model.larderFilter)
         let numbering = WiltedMacEpisodePresentationSections.visibleNumbering(sections)
-        let total = numbering.count
-        // A selected status chip keeps its heading and help even when empty; with no chip, an
-        // empty Larder shows one whole-list line instead of three empty headings.
-        if model.larderFilteredItems.isEmpty && (model.larderFilter == nil || sections.isEmpty) {
-            Label(model.isSearchingLarder
-                  ? (model.isSearchingTranscripts ? "Still reading transcripts…" : "Nothing matches this search.")
-                  : emptyLarderCopy, symbol: .larder)
-                .wiltedFont(.body)
-                .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                .padding(.vertical, WiltedTheme.Spacing.small)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("wilted-larder-empty")
-        } else {
-            VStack(alignment: .leading, spacing: WiltedTheme.Spacing.large) {
-                ForEach(sections) { section in
-                    VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
-                        groupHeader(section, colorScheme: colorScheme)
-                        if section.items.isEmpty {
-                            Text(model.larderFilter == nil ? Self.emptyGroupCopy : emptyLarderCopy)
-                                .wiltedFont(.body)
-                                .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                                .accessibilityIdentifier("\(larderSectionIdentifier(section))-empty")
-                        } else {
-                            VStack(alignment: .leading, spacing: 0) {
-                                ForEach(Array(section.items.enumerated()), id: \.element.id) { index, item in
-                                    if index > 0 { Divider() }
-                                    itemRow(item, index: index, section: section, numbering: numbering, total: total)
-                                }
-                            }
-                            .wiltedCard(colorScheme)
-                        }
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if sections.isEmpty {
+                    Text(model.isSearchingLarder
+                         ? (model.isSearchingTranscripts ? "Still reading transcripts…" : "Nothing matches this search.")
+                         : emptyLarderCopy)
+                        .wiltedFont(.body)
+                        .padding(WiltedTheme.Spacing.medium)
+                        .accessibilityIdentifier("wilted-larder-empty")
+                    if snapshot.workCount > 0, model.showsReady, paneMode == .bottom {
+                        Text("Open Work to download or prepare an item.").wiltedFont(.utility)
                     }
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier(larderSectionIdentifier(section))
-                    .id("larder-section-\(section.id)")
+                    if !model.showsReady { Button("Show Ready") { model.larderFilter = nil } }
                 }
-                tailDropTarget
+                ForEach(sections) { section in
+                    if section.statusGroup == nil {
+                        groupHeader(section, colorScheme: colorScheme)
+                            .padding(.vertical, WiltedTheme.Spacing.small)
+                    }
+                    ForEach(Array(section.items.enumerated()), id: \.element.id) { index, item in
+                        itemRow(item, index: index, section: section, numbering: numbering,
+                                total: numbering.count, nextID: snapshot.nextID)
+                            .padding(.horizontal, WiltedTheme.Spacing.medium)
+                            .background(WiltedTheme.color(.card, scheme: colorScheme))
+                            .overlay(alignment: .bottom) { Divider() }
+                            .id("queue-row-\(item.id)")
+                    }
+                }
+                if numbering.count > 0 { tailDropTarget }
             }
             .scrollTargetLayout()
+            .wiltedMarksRowsTop()
+        }
+        .scrollPosition(id: scrollAnchor, anchor: .top)
+        .overlay { LibraryWatermark(fitting: true, topInset: 0) }
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .onAppear {
+            if let id = model.navigationState.queueFocus, numbering.positions[id] != nil { focusedRow = id }
+        }
+        .onChange(of: snapshot.readyIDs) { old, new in
+            guard let id = focusedRow, let index = old.firstIndex(of: id), !new.contains(id) else { return }
+            focusedRow = new.isEmpty ? nil : new[min(index, new.count - 1)]
+        }
+    }
+
+    func workList(_ snapshot: WiltedMacQueuePresentation) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: WiltedTheme.Spacing.medium) {
+                if !model.showsReady {
+                    Button("Show Ready") { model.larderFilter = nil; model.navigationState.sideList = nil }
+                }
+                if !snapshot.failures.isEmpty {
+                    Text("Needs attention · \(snapshot.failures.count)").wiltedFont(.title)
+                    ForEach(snapshot.failures) { workItem($0) }
+                }
+                if !snapshot.active.isEmpty {
+                    Text("Active work · \(snapshot.active.count)").wiltedFont(.title)
+                    ForEach(snapshot.active) { workItem($0) }
+                }
+                Text("Waiting").wiltedFont(.title)
+                ForEach(snapshot.waiting) { section in
+                    let group = section.statusGroup
+                    Button {
+                        model.larderFilter = group
+                        model.navigationState.sideList = nil
+                    } label: {
+                        HStack {
+                            Text(group == .downloaded ? "Needs preparation" : section.title)
+                            Spacer()
+                            Text("\(section.items.count)").monospacedDigit()
+                            Image(systemName: "chevron.right")
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("wilted-work-\(section.id)")
+                    Divider()
+                }
+                workBatchActions(colorScheme: colorScheme)
+                if model.isSearchingLarder {
+                    Text("Clear search for bulk actions.").wiltedFont(.utility)
+                }
+            }
+            .padding(.vertical, WiltedTheme.Spacing.small)
+        }
+        .accessibilityIdentifier("wilted-work-list")
+    }
+
+    @ViewBuilder private func workItem(_ item: WiltedMacLibraryItem) -> some View {
+        switch item {
+        case .article(let article): WiltedMacArticleRow(model: model, article: article)
+        case .episode(let episode), .audiobook(let episode):
+            WiltedMacWorkRow(model: model, episode: episode, parent: self)
         }
     }
 
     /// One row of the grouped list: an article, or an episode or book with its queue position.
     @ViewBuilder private func itemRow(
         _ item: WiltedMacLibraryItem, index: Int, section: WiltedMacLarderSection,
-        numbering: WiltedMacEpisodePresentationSections.VisibleNumbering, total: Int
+        numbering: WiltedMacEpisodePresentationSections.VisibleNumbering, total: Int, nextID: String?
     ) -> some View {
         switch item {
         case .article(let article):
@@ -221,8 +278,16 @@ extension WiltedMacLarderView {
                 episode,
                 position: numbering.positions[episode.id, default: index + 1],
                 count: total,
-                showsGroupName: section.statusGroup == nil
+                showsGroupName: section.statusGroup == nil,
+                nextLabel: nextID == episode.id ? (model.queueUI.readyStories.isEmpty ? "Plays next" : "Next podcast") : nil
             )
+            .focusable()
+            .focused($focusedRow, equals: episode.id)
+            .onKeyPress(keys: [.upArrow, .downArrow]) { key in
+                guard key.modifiers.contains(.option) else { return .ignored }
+                model.moveVisibleQueueRow(episode.id, by: key.key == .upArrow ? -1 : 1)
+                return .handled
+            }
         }
     }
 
@@ -236,16 +301,9 @@ extension WiltedMacLarderView {
     }
 
     private var emptyLarderCopy: String {
-        if model.larderKind != .all && model.larderFilter == nil { return "Nothing of this kind is in Larder." }
+        if model.larderKind != .all && model.showsReady { return "Nothing of this kind is in Larder." }
         if model.larderFilter == .downloaded { return emptyDownloadedCopy }
         return model.larderWaitingEpisodes.isEmpty ? emptyLarderPolicyCopy : Self.emptyGroupCopy
-    }
-
-    /// Every group the status filter admits keeps its heading and help, even when empty. A search
-    /// or an Articles or Audiobooks view shows only groups with rows: those empties are noise.
-    private var keptEmptyStatusGroups: [WiltedMacLarderGroup] {
-        guard !model.isSearchingLarder, [.all, .podcasts].contains(model.larderKind) else { return [] }
-        return model.larderFilter.map { [$0] } ?? WiltedMacLarderGroup.allCases
     }
 
     /// The line a group with no rows shows, in the whole-list empty state and under an empty
@@ -337,7 +395,7 @@ extension WiltedMacLarderView {
         .frame(maxWidth: .infinity, minHeight: 28)
         .contentShape(Rectangle())
         .dropDestination(for: String.self) { draggedIDs, _ in
-            model.dropLarderEpisodes(draggedIDs, before: nil)
+            model.dropVisibleQueueRows(draggedIDs, before: nil)
         } isTargeted: { targeted in
             dropTargetID = targeted ? Self.tailDropTargetID : nil
         }

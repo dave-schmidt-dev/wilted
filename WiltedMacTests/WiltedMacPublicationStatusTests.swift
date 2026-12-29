@@ -36,6 +36,12 @@ final class WiltedMacPublicationStatusTests: XCTestCase {
     func testShippingRootHasNoFullWidthPublicationBand() throws {
         let root = try WiltedMacHeadless.viewSource("WiltedMacRootView.swift")
         XCTAssertFalse(root.contains("WiltedPublicationNotice("))
+        XCTAssertTrue(root.contains("ToolbarItem(placement: .navigation) { sidebarToggleContent }"))
+        XCTAssertTrue(root.contains(".popover(isPresented: $ui.pickerPresented) { destinationPicker }"))
+        XCTAssertTrue(root.contains("WiltedMacQueueUtilities(model: model, compact: shell.sidebar == .rail)"))
+        let toolbar = try WiltedMacHeadless.viewSource("WiltedMacQueueToolbar.swift")
+        XCTAssertTrue(toolbar.contains(".accessibilityValue(activity.publicationSummary)"))
+        XCTAssertTrue(toolbar.contains(".help(activity.publicationHelp)"))
         let sidebar = try WiltedMacHeadless.viewSource("WiltedMacSidebar.swift")
         XCTAssertTrue(sidebar.contains("wilted-sidebar-publication-status"))
     }
@@ -54,7 +60,7 @@ final class WiltedMacPublicationStatusTests: XCTestCase {
         await WiltedMacHeadless.eventually("binding hydrated") { model.libraryAccount?.binding != nil }
         await model.librarySyncController?.publicationHydration?.value
         XCTAssertEqual(model.librarySyncActivity.publication, receipt)
-        let text = try capturePublicationEvidence(WiltedMacRootView(model: model), model: model, size: CGSize(width: 1400, height: 900), name: "root-cold").text.lowercased()
+        let text = try captureRootAndPicker(model, width: 1400, scheme: .light, name: "root-cold").lowercased()
         XCTAssertTrue(text.contains("sync activity"), text)
         XCTAssertTrue(model.libraryPublicationQualifier?.contains("unverified") == true)
         XCTAssertFalse(model.libraryAccount?.gate.isOpen ?? true)
@@ -118,16 +124,13 @@ final class WiltedMacPublicationStatusTests: XCTestCase {
             for (scale, width) in [(WiltedTheme.TextScale.standard, CGFloat(576)), (.large, 672), (.large, 1400)] {
                 model.textScale = scale
                 for scheme in [ColorScheme.light, .dark] {
-                    let root = WiltedMacRootView(model: model).environment(\.colorScheme, scheme)
-                    // One render per state: the helper's PNG attachment and its bitmap serve the width check below.
-                    let evidence = try capturePublicationEvidence(root, model: model, size: CGSize(width: width, height: 900), name: "root-\(context)-\(scale)-\(Int(width))-\(scheme)", fullSidebar: width == 1400)
-                    let text = evidence.text.lowercased()
+                    let text = try captureRootAndPicker(
+                        model, width: width, scheme: scheme,
+                        name: "root-\(context)-\(scale)-\(Int(width))-\(scheme)").lowercased()
                     let expected = WiltedPublicationAge.macSidebarSummary(
                         model.librarySyncActivity.publication?.publishedAt, verified: model.libraryPublicationVerified,
                         held: model.libraryAccountStatus?.needsReview == true).lowercased()
-                    // The icon rail has a status glyph; native help and accessibility retain the exact status.
-                    if width == 1400 { XCTAssertTrue(text.contains(expected), text) }
-                    XCTAssertEqual(evidence.bitmap.pixelsWide, Int(width))
+                    XCTAssertTrue(text.contains(expected), text)
                     if context == "pending" { XCTAssertTrue(model.libraryPublicationQualifier?.contains("refresh pending") == true) }
                     if context == "failed" { XCTAssertTrue(model.libraryPublicationQualifier?.contains("refresh failed") == true) }
                     if context == "held" { XCTAssertTrue(model.libraryPublicationQualifier?.contains("account review required") == true) }
@@ -171,19 +174,41 @@ final class WiltedMacPublicationStatusTests: XCTestCase {
         XCTAssertTrue(summary.contains("Some ads may remain"), summary)
     }
 
+    /// NSHostingView omits native toolbar popovers. Capture the root and its actual
+    /// Choose destination content separately, at the popover's own fitted size.
+    private func captureRootAndPicker(_ model: WiltedMacModel, width: CGFloat, scheme: ColorScheme,
+                                      name: String) throws -> String {
+        let root = WiltedMacRootView(model: model)
+        let bitmap = try WiltedMacHeadless.render(
+            root.environment(\.colorScheme, scheme), size: CGSize(width: width, height: 900))
+        XCTAssertEqual(bitmap.pixelsWide, Int(width))
+        let image = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])),
+                                  uniformTypeIdentifier: "public.png")
+        image.name = "window-\(name)"
+        image.lifetime = .keepAlways
+        add(image)
+        let picker = root.destinationPicker.environment(\.colorScheme, scheme)
+            .environment(\.wiltedTextScale, model.textScale)
+            .background(WiltedTheme.color(.page, scheme: scheme))
+        let fitted = NSHostingView(rootView: picker).fittingSize
+        XCTAssertLessThanOrEqual(fitted.width, width)
+        XCTAssertLessThanOrEqual(fitted.height, bitmap.size.height)
+        return try capturePublicationEvidence(picker, model: model, size: fitted, name: "picker-\(name)").text
+    }
+
     /// Uses the actual content proposal. The general OCR helper's 24-point internal margin
     /// would turn a 168-point sidebar into a 120-point sidebar and create test-only clipping.
     private func capturePublicationEvidence<V: View>(
-        _ view: V, model: WiltedMacModel, size: CGSize, name: String, fullSidebar: Bool = true
+        _ view: V, model: WiltedMacModel, size: CGSize, name: String
     ) throws -> (text: String, bitmap: NSBitmapImageRep) {
         let content = view.frame(width: size.width, height: size.height)
-        let bitmap = try WiltedMacHeadless.render(content, size: size)
+        let mounted = WiltedMacHeadless.hosted(content, size: size)
+        defer { mounted.window.contentView = nil }
+        let bitmap = try WiltedMacHeadless.snapshot(of: mounted.view)
         let image = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])), uniformTypeIdentifier: "public.png")
         image.name = "footer-native-\(name)"; image.lifetime = .keepAlways; add(image)
 
-        let host = NSHostingView(rootView: content)
-        host.frame = NSRect(origin: .zero, size: size)
-        host.layoutSubtreeIfNeeded()
+        let host = mounted.view
         let nodes = nativeAccessibilityNodes(host)
         let footer = nodes.first { $0.identifier == "wilted-sidebar-publication-status" }
         let summary = WiltedPublicationAge.macSidebarSummary(
@@ -192,39 +217,28 @@ final class WiltedMacPublicationStatusTests: XCTestCase {
         let pointSize = WiltedTheme.scaled(NSFont.preferredFont(forTextStyle: .caption1).pointSize, scale: model.textScale)
         let font = NSFont.systemFont(ofSize: pointSize)
         let textWidth = (summary as NSString).size(withAttributes: [.font: font]).width
-        let sidebarWidth = WiltedTheme.scaled(WiltedMacShellLayout.sidebarIdealWidth, scale: model.textScale)
+        let sidebarWidth = size.width
         let available = sidebarWidth - 2 * WiltedTheme.Spacing.small
-        if fullSidebar {
-            XCTAssertLessThanOrEqual(textWidth, available, "Native font must fit without shrinking or ellipsis")
-            if let footer {
-                XCTAssertTrue(footer.label.hasPrefix(summary), "Native AX must preserve the exact footer text")
-                // Offscreen screen coordinates can differ; a vended footer still needs real extent.
-                XCTAssertFalse(footer.frame.isEmpty, "A native AX footer must have a nonempty frame")
-                XCTAssertGreaterThanOrEqual(footer.frame.width, textWidth)
-            }
+        XCTAssertLessThanOrEqual(textWidth, available, "Native font must fit without shrinking or ellipsis")
+        if let footer {
+            XCTAssertTrue(footer.label.hasPrefix(summary), "Native AX must preserve the exact footer text")
+            // Offscreen screen coordinates can differ; a vended footer still needs real extent.
+            XCTAssertFalse(footer.frame.isEmpty, "A native AX footer must have a nonempty frame")
+            XCTAssertGreaterThanOrEqual(footer.frame.width, textWidth)
         }
         let metrics = XCTAttachment(string: "hostBounds=\(host.bounds) sidebarWidth=\(sidebarWidth) footerAvailable=\(available) font=\(font.fontName) pointSize=\(pointSize) textWidth=\(textWidth) AXFooter=\(String(describing: footer)) AXNodes=\(nodes)")
         metrics.name = "footer-measurements-\(name)"; metrics.lifetime = .keepAlways; add(metrics)
 
-        // Only the full-sidebar capture asserts on the recognized text, so the doubled render and OCR
-        // pass is skipped for the narrower widths, where nothing reads its result.
-        guard fullSidebar else { return ("", bitmap) }
-        // Upscale only the drawing; the shipping view still receives its actual point dimensions.
-        // English language correction distinguishes a low-resolution y from v without changing UI.
-        let doubled = try WiltedMacHeadless.render(
-            content.scaleEffect(2, anchor: .topLeading)
-                .frame(width: size.width * 2, height: size.height * 2, alignment: .topLeading),
-            size: CGSize(width: size.width * 2, height: size.height * 2))
+        // Rasterize the short native caption at high resolution without scaling the layout.
+        let detail = try WiltedMacHeadless.render(content, size: size, scale: 4)
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate; request.usesLanguageCorrection = true
         request.recognitionLanguages = ["en-US"]; request.minimumTextHeight = 0.004
-        try VNImageRequestHandler(cgImage: XCTUnwrap(doubled.cgImage)).perform([request])
+        try VNImageRequestHandler(cgImage: XCTUnwrap(detail.cgImage)).perform([request])
         let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-        if fullSidebar {
-            let line = try XCTUnwrap(lines.first(where: { $0.localizedCaseInsensitiveContains(summary) }),
-                                     "The actual full sidebar must draw a recognized device sync footer line: \(lines)")
-            XCTAssertFalse(line.contains("...") || line.contains("…"), "Actual pixels must not truncate the footer: \(line)")
-        }
+        let line = try XCTUnwrap(lines.first(where: { $0.localizedCaseInsensitiveContains(summary) }),
+                                 "The actual full sidebar must draw a recognized device sync footer line: \(lines)")
+        XCTAssertFalse(line.contains("...") || line.contains("…"), "Actual pixels must not truncate the footer: \(line)")
         let ocr = XCTAttachment(string: lines.joined(separator: "\n"))
         ocr.name = "footer-OCR-\(name)"; ocr.lifetime = .keepAlways; add(ocr)
         // Where AppKit vends the native tree, AX establishes exact spelling. Pixel capture and

@@ -19,8 +19,9 @@ final class WiltedMacIconHelpTests: XCTestCase {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let source = try String(contentsOf: root.appendingPathComponent(
             "WiltedMac/Views/WiltedMacRootView.swift"), encoding: .utf8)
-        let help = ".help(model.sidebarToggleTitle)"
-        XCTAssertTrue(source.contains(help), "The causal fixture must still name the actual sidebar button")
+        let help = #".help(model.selectedNavigation == .settings ? "Close Settings" : "Settings")"#
+        XCTAssertEqual(source.components(separatedBy: help).count, 2,
+                       "The causal fixture must name exactly one toolbar Settings button")
         let mutated = source.replacingOccurrences(of: help, with: "")
         XCTAssertEqual(IconButtonHelpAudit.missingHelpLines(in: mutated).count,
                        IconButtonHelpAudit.missingHelpLines(in: source).count + 1)

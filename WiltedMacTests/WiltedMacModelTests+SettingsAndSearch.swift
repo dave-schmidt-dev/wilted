@@ -278,7 +278,9 @@ extension WiltedMacModelTests {
         XCTAssertTrue(view.contains("setAccessibilityLabel(\"Search episodes\")"))
         XCTAssertTrue(view.contains("field.placeholderString = \"\""))
         XCTAssertTrue(view.contains("window.makeFirstResponder(field)"))
-        XCTAssertTrue(view.contains(".focusedSceneValue(\\.wiltedLarderSearchFocus, searchFocusAction)"))
+        XCTAssertTrue(view.contains(".focusedSceneValue(\\.wiltedLarderSearchFocus, {"))
+        XCTAssertTrue(view.contains("searchFocusAction?()"))
+        XCTAssertTrue(view.contains("Text(\"Search\")"), "Keep a visible label when the query is empty")
         XCTAssertTrue(view.contains("field.windowChanged = { [weak self] field in self?.windowChanged(field) }"))
         XCTAssertTrue(view.contains("registerFocusAction(nil)"))
     }
