@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-30
+
 ### Fixed
 
 - On Mac, marking a playing episode complete keeps the player visible and shows the next episode as it opens. Playback can start before the full library refresh.
