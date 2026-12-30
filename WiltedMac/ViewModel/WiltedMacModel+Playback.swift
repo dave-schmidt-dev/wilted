@@ -84,7 +84,7 @@ extension WiltedMacModel {
 
     /// Whether an automatic advance is actively loading the next item.
     var isAutomaticAdvancing: Bool {
-        playbackCommands.automaticAdvance != nil && playbackCommands.pending == nil
+        playbackCommands.pending?.followsCompletion ?? (playbackCommands.automaticAdvance != nil)
     }
 
     /// Retires the loaded episode without playing the rest of it.
@@ -92,12 +92,11 @@ extension WiltedMacModel {
     /// The listener who is finished at 91% has no other way to close an
     /// episode out: progress is written from where the audio is, so an
     /// abandoned episode stays at 91% for good and the Larder goes on offering
-    /// it. Nothing advances — the press says "I am done with this", not "play
-    /// the next thing".
+    /// it. A paused player stays stopped.
     ///
     /// The library is reloaded rather than patched in memory, because the row
     /// reads its played state from the same durable record the player just
-    /// wrote, and the two disagreeing is worse than the reload costs. A
+    /// wrote. Only the queue refresh needs to precede the next selection. A
     /// finished podcast episode is then retired from the Larder, the same as
     /// one that ran out on its own.
     ///
@@ -115,24 +114,26 @@ extension WiltedMacModel {
             let advance = wasPlaying ? beginAutomaticAdvance() : nil
             trackSubscriptionWrite { [weak self] in
                 guard let self else { return }
-                let finished = await self.finishCurrentPodcast(episode)
+                let refreshAfterStart = advance != nil && !self.isCloudLarderEpisode(episode.id)
+                let finished = await self.finishCurrentPodcast(episode, reloadRows: !refreshAfterStart)
                 guard let advance else { return }
-                guard finished else {
-                    if self.playbackCommands.automaticAdvance == advance.serial {
-                        self.playbackCommands.automaticAdvance = nil
+                if finished, self.claimAutomaticAdvance(advance) == .owns, let next = self.nextLarderEpisodeToPlay() {
+                    self.playEpisode(next)
+                    if self.playbackCommands.generation != advance.generation {
+                        self.playbackCommands.pending?.followsCompletion = true
                     }
-                    return
+                } else if self.playbackCommands.automaticAdvance == advance.serial {
+                    self.playbackCommands.automaticAdvance = nil
                 }
-                let claim = self.claimAutomaticAdvance(advance)
-                guard claim == .owns else {
-                    if self.playbackCommands.automaticAdvance == advance.serial {
-                        self.playbackCommands.automaticAdvance = nil
+                // The durable completion and fresh queue already chose the successor.
+                // Keep the full library read off its path, including on a slow store.
+                if finished && refreshAfterStart {
+                    let selection = self.playbackCommands.tail
+                    self.libraryFollowUps.enqueue { [weak self] in
+                        await selection?.value
+                        await self?.reloadLibraryRows()
                     }
-                    return
                 }
-                // Finishing withdrew the current podcast selection. Use the
-                // shared Ready selector after durable success and ownership.
-                if let next = self.nextLarderEpisodeToPlay() { self.playEpisode(next) }
             }
             return
         }

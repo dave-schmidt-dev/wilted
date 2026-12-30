@@ -161,10 +161,9 @@ extension WiltedMacModel {
     /// identity and order. A remembered podcast marker during article playback
     /// is not active podcast playback and therefore stays visible.
     var larderPresentationEpisodes: [WiltedMacEpisode] {
-        guard isPodcastPlayback, let currentPodcastEpisodeID else {
-            return larderVisibleEpisodes
-        }
-        return larderVisibleEpisodes.filter { !logicalMemberIDs($0.id).contains(currentPodcastEpisodeID) }
+        let opening = playbackCommands.pending?.followsCompletion == true ? playbackCommands.pending?.command.itemID : nil
+        guard let playerID = opening ?? (isPodcastPlayback ? currentPodcastEpisodeID : nil) else { return larderVisibleEpisodes }
+        return larderVisibleEpisodes.filter { !logicalMemberIDs($0.id).contains(playerID) }
     }
 
     /// How many rows one feed contributes to the Larder, counted against the

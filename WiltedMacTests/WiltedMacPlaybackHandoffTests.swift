@@ -162,10 +162,37 @@ final class WiltedMacPlaybackHandoffTests: XCTestCase {
         let paneText = paneLines.joined(separator: " ").replacingOccurrences(of: "...", with: "…")
         XCTAssertTrue(paneText.contains("Loading next episode…"), paneText)
 
-        // Release queue barrier: next starts and loading clears.
+        // Hold the real selection after the advance has been claimed. A full
+        // library read may follow that selection, but must not delay its start.
+        let opening = QueueBarrierGate()
+        addTeardownBlock { await opening.release() }
+        let nextID = second.id
+        let reload = expectation(description: "The library still refreshes after playback starts")
+        reload.assertForOverFulfill = false
+        model.playbackCommands.beforeEffectForTesting = { command in
+            if command.kind == .select { await opening.holdUntilReleased() }
+        }
+        model.librarySnapshotReadBarrierForTesting = {
+            await MainActor.run {
+                XCTAssertEqual(sink.published.last?.episodeID, nextID, "The player must advance before the library refresh")
+                reload.fulfill()
+            }
+        }
         await queueGate.release()
+        try await waitUntilHeld(opening)
+        XCTAssertFalse(model.hasCurrentPlayback)
+        XCTAssertTrue(model.isAutomaticAdvancing)
+        XCTAssertEqual(model.playbackCommands.pending?.command.itemID, second.id)
+        XCTAssertTrue(model.podcastQueueIDs.contains(second.id))
+        XCTAssertFalse(model.larderWaitingEpisodes.contains { $0.id == second.id }, "The opening episode is only in the player")
+        try assertOpeningPlayer(WiltedMacRootView(model: model), size: CGSize(width: 880, height: 650), name: "rail")
+        try assertOpeningPlayer(WiltedMacMiniPlayer(model: model), size: CGSize(width: 460, height: 72), name: "mini")
+        await opening.release()
         try await waitUntil { model.currentPodcastEpisodeID == second.id }
         await model.waitForPlaybackOperationForTesting()
+        await fulfillment(of: [reload], timeout: 5)
+        model.librarySnapshotReadBarrierForTesting = nil
+        model.playbackCommands.beforeEffectForTesting = nil
 
         XCTAssertEqual(model.currentPodcastEpisodeID, second.id)
         XCTAssertFalse(model.isAutomaticAdvancing)
@@ -173,6 +200,48 @@ final class WiltedMacPlaybackHandoffTests: XCTestCase {
         XCTAssertEqual(sink.published.last?.episodeID, second.id)
         let isSinkPlaying = sink.published.last?.isPlaying ?? false
         XCTAssertTrue(isSinkPlaying)
+    }
+
+    private func assertOpeningPlayer<V: View>(_ view: V, size: CGSize, name: String) throws {
+        let frame = try WiltedMacHeadless.render(view, size: size)
+        let png = try XCTUnwrap(frame.representation(using: .png, properties: [:]))
+        let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+        attachment.name = "completion-opening-\(name)"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        let text = try WiltedMacHeadless.recognizedText(view, size: size).joined(separator: " ")
+        XCTAssertTrue(text.contains("Opening Second handoff episode"), text)
+        XCTAssertFalse(text.contains("Nothing is playing"), text)
+    }
+
+    func testPauseDuringSuccessorSelectionReturnsItToReadyWithoutStarting() async throws {
+        let (model, _, directory) = makeModel()
+        let first = try await addReadyEpisode(after: XCTUnwrap(model.episodes.first), to: model, in: directory,
+                                              suffix: "before-pause", durationSeconds: 10)
+        let next = try await addReadyEpisode(after: first, to: model, in: directory)
+        model.playEpisode(first)
+        await model.waitForPlaybackOperationForTesting()
+        model.addEpisodeToUpNext(next)
+        try await waitUntil { model.podcastQueueIDs.contains(next.id) }
+
+        let opening = QueueBarrierGate()
+        addTeardownBlock { await opening.release() }
+        model.playbackCommands.beforeEffectForTesting = { command in
+            if command.kind == .select { await opening.holdUntilReleased() }
+        }
+        model.markCurrentPlaybackCompleted()
+        try await waitUntilHeld(opening)
+        XCTAssertTrue(model.isAutomaticAdvancing)
+        XCTAssertFalse(model.larderWaitingEpisodes.contains { $0.id == next.id })
+        model.pausePlayback()
+        XCTAssertFalse(model.isAutomaticAdvancing)
+        XCTAssertTrue(model.larderWaitingEpisodes.contains { $0.id == next.id })
+        await opening.release()
+        await model.waitForPlaybackOperationForTesting()
+        XCTAssertFalse(model.isPlaying)
+        XCTAssertNotEqual(model.currentPodcastEpisodeID, next.id)
+        XCTAssertTrue(model.podcastQueueIDs.contains(next.id))
+        await model.close()
     }
 
     func testPauseDuringAutomaticAdvanceCancelsLoaderAndBlocksRestart() async throws {
@@ -375,7 +444,7 @@ final class WiltedMacPlaybackHandoffTests: XCTestCase {
         let deadline = ContinuousClock.now + .seconds(10)
         while !(await gate.isHeld()) {
             guard ContinuousClock.now < deadline else {
-                XCTFail("Completion never reached the held queue refresh")
+                XCTFail("Completion never reached the expected handoff stage")
                 throw HandoffWaitTimeout()
             }
             try await Task.sleep(for: .milliseconds(10))

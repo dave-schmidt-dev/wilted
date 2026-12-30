@@ -54,7 +54,9 @@ struct WiltedMacPlayerContent: View {
 
     var body: some View {
         VStack(spacing: WiltedTheme.Spacing.small) {
-            if layout == .mini {
+            if model.isAutomaticAdvancing && !model.hasCurrentPlayback {
+                minimizedIdlePlayer
+            } else if layout == .mini {
                 miniRow
             } else if model.hasCurrentPlayback || model.currentListenNextStory != nil {
                 #if canImport(WiltedProducer)

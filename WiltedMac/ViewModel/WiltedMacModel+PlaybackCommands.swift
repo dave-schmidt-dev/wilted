@@ -28,6 +28,7 @@ struct WiltedMacPlaybackCommand: Equatable, Sendable {
 struct WiltedMacPlaybackPending: Equatable, Sendable {
     let command: WiltedMacPlaybackCommand
     let message: String
+    var followsCompletion = false
 }
 
 enum WiltedMacPlaybackFailureKind: Equatable, Sendable {

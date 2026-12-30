@@ -45,19 +45,22 @@ extension WiltedMacPlayerContent {
             VStack(alignment: .leading, spacing: 2) {
                 Text(model.isAutomaticAdvancing ? model.playbackStatusMessage : "Nothing is playing")
                     .wiltedFont(.body)
-                Text(model.isAutomaticAdvancing ? "Opening the next eligible episode from Larder." : "Choose an episode or article from Larder to start playback.")
+                    .lineLimit(1)
+                Text(model.isAutomaticAdvancing ? "Up next in Larder" : "Choose an episode or article from Larder to start playback.")
                     .wiltedFont(.utility)
                     .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Text("Minimized")
-                .wiltedFont(.utility)
-                .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+            if !model.isAutomaticAdvancing {
+                Text("Minimized")
+                    .wiltedFont(.utility)
+                    .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+            }
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(model.isAutomaticAdvancing ? model.playbackStatusMessage : "Nothing is playing")
-        .accessibilityValue("Minimized")
-        .accessibilityIdentifier("wilted-player-idle")
+        .accessibilityValue(model.isAutomaticAdvancing ? "Up next in Larder" : "Minimized")
+        .accessibilityIdentifier(model.isAutomaticAdvancing ? "wilted-player-loading" : "wilted-player-idle")
     }
 
     @ViewBuilder

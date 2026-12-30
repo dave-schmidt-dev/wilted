@@ -106,7 +106,7 @@ extension WiltedMacModel {
     }
 
     /// Awaitable pane path keeps automatic advance behind durable success.
-    func finishCurrentPodcast(_ episode: WiltedMacEpisode) async -> Bool {
+    func finishCurrentPodcast(_ episode: WiltedMacEpisode, reloadRows: Bool) async -> Bool {
 #if canImport(WiltedProducer)
         if isCloudLarderEpisode(episode.id) {
             defer { episodeCompletionProjections[episode.id] = nil }
@@ -115,7 +115,8 @@ extension WiltedMacModel {
 #endif
         guard let store, !isClosingTemporaryState, !episode.isAudiobook else { return false }
         if episodeCompletionProjections[episode.id] == nil { projectEpisodeCompletions([episode]) }
-        let committed = await persistEpisodeCompletions([episode], store: store, at: nil, localNow: manualCompletionNow())
+        let committed = await persistEpisodeCompletions(
+            [episode], store: store, at: nil, localNow: manualCompletionNow(), reloadRows: reloadRows)
         return committed == [episode.id]
     }
 
@@ -179,7 +180,7 @@ extension WiltedMacModel {
 
     /// Reports committed raw IDs for accounting and keeps Undo bound to the durable receipt.
     func persistEpisodeCompletions(_ candidates: [WiltedMacEpisode], store: LocalLibraryStore, at: Timestamp?,
-                                   localNow: Date, displayed: [WiltedMacEpisode]? = nil) async -> Set<String> {
+                                   localNow: Date, displayed: [WiltedMacEpisode]? = nil, reloadRows: Bool = true) async -> Set<String> {
         do {
             try await subscriptionWriteHookForTesting?()
             let result = try await store.manuallyCompleteEpisodes(candidates.compactMap { try? ItemID(rawValue: $0.id) }, at: at, localNow: localNow)
@@ -205,7 +206,7 @@ extension WiltedMacModel {
             // Pause checkpoints real audio position; manual finish never seeks to EOF.
             if let current = currentPodcastEpisodeID, committed.contains(current) { await stopPlaybackForRemovedEpisode() }
             await refreshPodcastQueueState()
-            await reloadLibraryRows()
+            if reloadRows { await reloadLibraryRows() }
             // The toast says what happened and carries its Undo, so the list's own line clears
             // rather than say it twice.
             podcastOperationMessage = nil
