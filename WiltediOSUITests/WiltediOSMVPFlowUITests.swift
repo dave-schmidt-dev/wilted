@@ -317,7 +317,7 @@ final class WiltediOSMVPFlowUITests: XCTestCase {
         // the window is judged.
         let pendingValue = expand.value as? String
         if Date().timeIntervalSince(tappedAt) < Self.pendingCheckWindow {
-            XCTAssertEqual(pendingValue, Self.starting, "the pending start is shown while the file is looked up")
+            XCTAssertEqual(pendingValue, "\(Self.firstTitle). \(Self.starting)", "the pending start names the episode")
         }
         XCTAssertTrue(waitForLabel("Pause", on: app.buttons["wilted-player-mini-toggle"], timeout: 15))
         let startedAfter = Date().timeIntervalSince(tappedAt)
@@ -332,14 +332,15 @@ final class WiltediOSMVPFlowUITests: XCTestCase {
         let app = launchLibraryRoot(.delayedStart)
         let play = app.buttons["wilted-library-play-\(Self.firstEpisode)"]
         XCTAssertTrue(play.waitForExistence(timeout: 20))
-        play.tap()
-        play.tap()
+        // The first press moves this row into the player. Send both taps at its original position.
+        play.doubleTap()
 
         let toggle = app.buttons["wilted-player-mini-toggle"]
         XCTAssertTrue(waitForLabel("Pause", on: toggle, timeout: 15))
         // Past any second lookup the old code would have made, it never flips to paused.
         XCTAssertFalse(waitForLabel("Play", on: toggle, timeout: 4), "a duplicate start toggled the episode off")
         XCTAssertEqual(fullPlayerStatus(in: app), "Playing")
+        XCTAssertEqual(app.staticTexts["wilted-player-title"].label, Self.firstTitle)
         assertNoLiveTransport(in: app)
     }
 
@@ -353,12 +354,13 @@ final class WiltediOSMVPFlowUITests: XCTestCase {
 
         let expand = app.buttons["wilted-player-expand"]
         XCTAssertTrue(expand.waitForExistence(timeout: 5))
-        XCTAssertTrue(waitForValue(Self.refused, on: expand), String(describing: expand.value))
+        let failure = "\(Self.firstTitle). \(Self.refused)"
+        XCTAssertTrue(waitForValue(failure, on: expand), String(describing: expand.value))
         let retry = app.buttons["wilted-player-mini-retry"]
         XCTAssertTrue(retry.waitForExistence(timeout: 5))
         XCTAssertEqual(retry.label, "Retry playback")
         retry.tap()
-        XCTAssertTrue(waitForValue(Self.refused, on: expand), "the fixture engine refuses every play")
+        XCTAssertTrue(waitForValue(failure, on: expand), "the fixture engine refuses every play")
         XCTAssertEqual(fullPlayerStatus(in: app), Self.refused)
         XCTAssertTrue(app.buttons["wilted-player-retry"].waitForExistence(timeout: 5))
         assertNoLiveTransport(in: app)
@@ -485,6 +487,7 @@ final class WiltediOSMVPFlowUITests: XCTestCase {
     }
 
     private static let firstEpisode = "fixture-episode-1"
+    private static let firstTitle = "Fixture Episode 1"
     private static let transcriptCuePrefix = "wilted-library-transcript-cue-"
     /// `LibraryUITestFixture.startDelay` (3 s) less a margin for the two processes' clocks.
     private static let delayedStartHold: TimeInterval = 2.5
@@ -524,11 +527,16 @@ final class WiltediOSMVPFlowUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["wilted-library-title-\(Self.firstEpisode)"].exists)
         XCTAssertTrue(app.descendants(matching: .any)["wilted-library-count"].exists)
 
-        // The retired listener root's status line and tab bar are absent.
+        // The queue opens on Larder. The retired status line and separate player tab stay absent.
         XCTAssertFalse(app.descendants(matching: .any)["wilted-library"].exists)
         XCTAssertFalse(app.descendants(matching: .any)["wilted-listener-status"].exists)
-        XCTAssertFalse(app.tabBars.buttons["Larder"].exists)
-        XCTAssertFalse(app.tabBars.buttons["Now Playing"].exists)
+        let tabs = app.tabBars.firstMatch
+        XCTAssertTrue(tabs.waitForExistence(timeout: 5))
+        for name in ["Larder", "New", "Notebook"] {
+            XCTAssertTrue(tabs.buttons[name].isHittable, name)
+        }
+        XCTAssertTrue(tabs.buttons["Larder"].isSelected)
+        XCTAssertFalse(tabs.buttons["Now Playing"].exists)
         assertNoLiveTransport(in: app)
         return app
     }

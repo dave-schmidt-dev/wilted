@@ -40,6 +40,8 @@ final class AutomaticWorkGateEnumerationTests: XCTestCase {
         "WiltedMacModel+LarderBulkWork.swift|prepareDeferredEpisodeNow": 1,
         // Retry from the activity list.
         "WiltedMacModel+PreparationDispatch.swift|prepareEpisode": 1,
+        // Work > Retry revalidates the failed queued episode before the explicit restart.
+        "WiltedMacModel+PreparationProgress.swift|prepareEpisode": 1,
         "WiltedMacModel+PrepareAgain.swift|prepareEpisode": 1,
         // The owner's Prepare on a kept episode with no local audio; `prepareEpisode` only comes
         // here when the call is not automatic.
