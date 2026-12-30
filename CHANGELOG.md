@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-29
+
 ### Changed
 
 - Keep playback and the actual next item in view across Mac tasks. Open Work, track a newly kept episode, add to a playlist or read a transcript and return to the same queue position.
