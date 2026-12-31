@@ -323,8 +323,16 @@ final class WiltedMacFeedsStructureTests: XCTestCase {
         let larder = WiltedMacLarderView(model: model, paneMode: .bottom)
         let compact = try WiltedMacHeadless.recognizedText(larder, size: CGSize(width: 740, height: 700))
         XCTAssertTrue(compact.contains { $0.contains("Work") }, "\(compact)")
-        let work = try WiltedMacHeadless.recognizedText(larder.workList(model.queuePresentation),
-                                                        size: CGSize(width: 400, height: 410))
+        XCTAssertEqual(model.queuePresentation.workCount, 0)
+        let bitmap = try WiltedMacHeadless.render(
+            larder.workPopover(model.queuePresentation).padding(24).background(Color.white),
+            size: CGSize(width: WiltedTheme.scaled(384, scale: model.textScale) + 48, height: 448), scale: 2)
+        let attachment = XCTAttachment(image: NSImage(cgImage: try XCTUnwrap(bitmap.cgImage), size: bitmap.size))
+        attachment.name = "compact-work-empty"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        let work = try WiltedMacHeadless.recognizedLines(in: bitmap, readEnglish: true).map(\.text)
+        XCTAssertFalse(work.contains { $0.contains("Download all") || $0.contains("Prepare all") }, "\(work)")
         XCTAssertTrue(work.contains { $0.contains("Needs preparation") }, "\(work)")
         XCTAssertTrue(work.contains { $0.contains("Not downloaded") }, "\(work)")
         model.librarySearchQuery = try XCTUnwrap(model.larderFilteredItems.first?.title)

@@ -237,8 +237,9 @@ extension WiltedMacLarderView {
                     Text("Active work · \(snapshot.active.count)").wiltedFont(.title)
                     ForEach(snapshot.active) { workItem($0) }
                 }
-                if snapshot.workCount > 0 {
-                    Text("Waiting").wiltedFont(.title)
+                // The compact Work popover is also a shortcut to each waiting group.
+                if snapshot.workCount > 0 || paneMode == .bottom {
+                    if snapshot.workCount > 0 { Text("Waiting").wiltedFont(.title) }
                     ForEach(snapshot.waiting) { section in
                         let group = section.statusGroup
                         Button {
@@ -257,6 +258,8 @@ extension WiltedMacLarderView {
                         .accessibilityIdentifier("wilted-work-\(section.id)")
                         Divider()
                     }
+                }
+                if snapshot.workCount > 0 {
                     workBatchActions(colorScheme: colorScheme)
                     if model.isSearchingLarder {
                         Text("Clear search for bulk actions.").wiltedFont(.utility)
