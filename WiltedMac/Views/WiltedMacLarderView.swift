@@ -13,16 +13,20 @@ struct WiltedMacLarderView: View {
     @Bindable var model: WiltedMacModel
     let paneMode: WiltedMacPaneMode
     let sidebarMode: WiltedMacSidebarMode
+    /// The full reader covers this view, so the side column builds no transcript beneath it.
+    let readerOpen: Bool
 
     init(
         model: WiltedMacModel,
         paneMode: WiltedMacPaneMode,
         sidebarMode: WiltedMacSidebarMode = .rail,
-        policyBoard: WiltedMacFeedPolicyBoard? = nil
+        policyBoard: WiltedMacFeedPolicyBoard? = nil,
+        readerOpen: Bool = false
     ) {
         self.model = model
         self.paneMode = paneMode
         self.sidebarMode = sidebarMode
+        self.readerOpen = readerOpen
         _feedPolicyBoard = State(initialValue: policyBoard ?? WiltedMacFeedPolicyBoard(model: model))
     }
     @Environment(\.colorScheme) var colorScheme
@@ -37,12 +41,22 @@ struct WiltedMacLarderView: View {
     @FocusState var focusedRow: String?
     @State var showingFilters = false
     @State private var showingSearch = false
+    @State private var follows = true
+    @State private var wasWide = false
 
     var body: some View {
         GeometryReader { proxy in
             let snapshot = model.queuePresentation
             let wide = proxy.size.width >= WiltedMacShellLayout.sidePaneMinimumWidth(scale: model.textScale)
-            let showWork = wide && (snapshot.workCount > 0 || model.isSearchingLarder)
+            let workRequested = model.navigationState.sideList == .work
+            let side = WiltedMacLarderSidePane.resolve(
+                wide: wide, playing: model.hasCurrentPlayback, workCount: snapshot.workCount,
+                hasAttention: !snapshot.active.isEmpty || !snapshot.failures.isEmpty,
+                searching: model.isSearchingLarder,
+                choice: workRequested ? .work : model.navigationState.larderPane,
+                readerOpen: readerOpen)
+            let queueIsEmpty = model.larderWaitingEpisodes.isEmpty && model.articles.isEmpty
+                && !model.isSearchingLarder
             VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
                 if model.queueUI.returnToFeeds {
                     Button {
@@ -51,45 +65,33 @@ struct WiltedMacLarderView: View {
                     } label: { Label("Back to Feeds", systemImage: "chevron.left") }
                 }
                 messages
-                if model.larderWaitingEpisodes.isEmpty && model.articles.isEmpty && !model.isSearchingLarder {
-                    emptyQueue
-                } else {
-                    HStack(alignment: .top, spacing: WiltedTheme.Spacing.xLarge) {
-                        VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
-                            queueHeader(snapshot, wide: wide)
-                            if snapshot.nextOutsideFilter, let id = snapshot.nextID {
-                                HStack {
-                                    Text("Next outside filter").wiltedFont(.utility)
-                                    Button("Reveal") { model.revealQueuedItem(id); focusedRow = id }
-                                }
-                                .accessibilityIdentifier("wilted-next-outside-filter")
-                            }
-                            queueRows(snapshot, scrollAnchor: model.scrollAnchor(for: .larder))
-                            if wide {
-                                HStack {
-                                    Text(model.larderAudioSummary.detailLabel)
-                                        .accessibilityIdentifier("wilted-larder-audio-total")
-                                    Spacer()
-                                    Text("Drag to reorder · ⌥↑ or ⌥↓")
-                                }
-                                .wiltedFont(.utility)
-                                .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
-                            }
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        if showWork {
-                            Divider()
-                            workList(snapshot)
-                                .frame(width: WiltedMacLarderLayout.workWidth(proxy.size.width, scale: model.textScale))
-                        }
+                HStack(alignment: .top, spacing: WiltedTheme.Spacing.xLarge) {
+                    if queueIsEmpty {
+                        emptyQueue.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    } else {
+                        queueColumn(snapshot, wide: wide)
+                    }
+                    if let side {
+                        Divider()
+                        sidePane(side, snapshot: snapshot, following: $follows)
+                            .frame(width: WiltedMacLarderLayout.workWidth(proxy.size.width, scale: model.textScale))
                     }
                 }
             }
             .padding(.horizontal, wide ? WiltedTheme.Spacing.xLarge : WiltedTheme.Spacing.medium)
             .padding(.vertical, WiltedTheme.Spacing.small)
+            // The job is already visible. Shrinking the window must not open another popover.
+            .onChange(of: wide, initial: true) { _, isWide in
+                if wasWide && !isWide && workRequested { model.navigationState.sideList = nil }
+                wasWide = isWide
+            }
+            .onDisappear {
+                if wide && model.navigationState.sideList == .work { model.navigationState.sideList = nil }
+            }
         }
         .background(WiltedTheme.color(.page, scheme: colorScheme))
         .accessibilityIdentifier("wilted-mac-larder-detail")
+        .onChange(of: model.playerSubjectID) { follows = true }
         .focusedSceneValue(\.wiltedLarderSearchFocus, {
             showingSearch = true
             searchFocusAction?()
@@ -139,6 +141,75 @@ struct WiltedMacLarderView: View {
         }
     }
 
+    private func queueColumn(_ snapshot: WiltedMacQueuePresentation, wide: Bool) -> some View {
+        VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
+            queueHeader(snapshot, wide: wide)
+            if snapshot.nextOutsideFilter, let id = snapshot.nextID {
+                HStack {
+                    Text("Next outside filter").wiltedFont(.utility)
+                    Button("Reveal") { model.revealQueuedItem(id); focusedRow = id }
+                }
+                .accessibilityIdentifier("wilted-next-outside-filter")
+            }
+            queueRows(snapshot, scrollAnchor: model.scrollAnchor(for: .larder))
+            if wide {
+                HStack {
+                    Text(model.larderAudioSummary.detailLabel)
+                        .accessibilityIdentifier("wilted-larder-audio-total")
+                    Spacer()
+                    Text("Drag to reorder · ⌥↑ or ⌥↓")
+                }
+                .wiltedFont(.utility)
+                .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    /// The second column. Work alone keeps its list. While something plays,
+    /// one native switch chooses Work or the live transcript.
+    @ViewBuilder func sidePane(
+        _ pane: WiltedMacLarderSidePane, snapshot: WiltedMacQueuePresentation, following: Binding<Bool>
+    ) -> some View {
+        if !pane.offersSwitch {
+            workList(snapshot)
+        } else {
+            VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
+                WiltedMacFlowLayout {
+                    Picker("Larder side view", selection: Binding(
+                        get: { pane.content },
+                        set: { choosePane($0) }
+                    )) {
+                        Text("Work \(snapshot.workCount)").tag(WiltedMacNavigationState.LarderPane.work)
+                        Text("Transcript").tag(WiltedMacNavigationState.LarderPane.transcript)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .accessibilityIdentifier("wilted-larder-side-switch")
+                    if pane.mountsTranscript, model.currentTranscript?.isSynchronized == true {
+                        Button(following.wrappedValue ? "Pause follow" : "Follow playback") {
+                            following.wrappedValue.toggle()
+                        }
+                        .controlSize(.small)
+                        .accessibilityIdentifier("wilted-larder-transcript-follow")
+                    }
+                }
+                if pane.content == .work {
+                    workList(snapshot)
+                } else if pane.mountsTranscript {
+                    WiltedMacTranscriptPanel(model: model, viewportHeight: nil, following: following)
+                        .accessibilityIdentifier("wilted-larder-transcript")
+                }
+            }
+            .frame(maxHeight: .infinity, alignment: .top)
+        }
+    }
+
+    func choosePane(_ pane: WiltedMacNavigationState.LarderPane) {
+        model.navigationState.sideList = nil
+        model.navigationState.larderPane = pane
+    }
+
     func presentShowSettings(for feedID: String) {
         presentedShowSettings = LarderShowSettingsPresentation(feedID: feedID)
     }
@@ -179,9 +250,14 @@ struct WiltedMacLarderView: View {
         }
     }
 
+    /// On the first compact layout pass the previous inline request is still being dismissed.
+    func workPopoverBinding(wide: Bool, wasWide: Bool) -> Binding<Bool> {
+        Binding(get: { !wide && !wasWide && model.navigationState.sideList == .work },
+                set: { model.navigationState.sideList = $0 ? .work : nil })
+    }
+
     private func queueHeader(_ snapshot: WiltedMacQueuePresentation, wide: Bool) -> some View {
-        let popover = Binding(get: { !wide && model.navigationState.sideList == .work },
-                              set: { model.navigationState.sideList = $0 ? .work : nil })
+        let popover = workPopoverBinding(wide: wide, wasWide: wasWide)
         return VStack(alignment: .leading, spacing: WiltedTheme.Spacing.small) {
             HStack(spacing: WiltedTheme.Spacing.small) {
                 let group = model.larderFilter ?? .playable

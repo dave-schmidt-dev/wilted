@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- On Mac, switch between Work and Transcript beside the Larder queue. Read along or jump to a line without leaving the queue. Wilted remembers your choice.
+
 ## [0.17.1] - 2026-12-30
 
 ### Fixed

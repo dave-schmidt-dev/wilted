@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// The transport sits above the task. The second column is reserved for
-/// work only when it fits alongside a usable Ready list.
+/// Work and Transcript share the second column when it fits beside Ready.
 enum WiltedMacLarderLayout {
     static let listMinimumWidth: CGFloat = 480
     static let dividerWidth: CGFloat = 1
@@ -15,6 +14,31 @@ enum WiltedMacLarderLayout {
     }
     static func workWidth(_ window: CGFloat, scale: WiltedTheme.TextScale) -> CGFloat {
         max(WiltedTheme.scaled(320, scale: scale), paneColumnWidth(detailWidth: window - 96))
+    }
+}
+
+/// What the wide Larder's second column shows. Work alone keeps its list and
+/// offers no switch. While something plays the column always offers Work and
+/// the live transcript. Quiet queues open on the transcript. Active jobs,
+/// failures and a Larder search open on Work. An explicit choice wins.
+struct WiltedMacLarderSidePane: Equatable {
+    let content: WiltedMacNavigationState.LarderPane
+    let offersSwitch: Bool
+    /// False under the full reader, which already shows its own transcript.
+    let mountsTranscript: Bool
+
+    static func resolve(
+        wide: Bool, playing: Bool, workCount: Int, hasAttention: Bool, searching: Bool,
+        choice: WiltedMacNavigationState.LarderPane?, readerOpen: Bool
+    ) -> WiltedMacLarderSidePane? {
+        guard wide else { return nil }
+        guard playing else {
+            guard workCount > 0 || searching else { return nil }
+            return WiltedMacLarderSidePane(content: .work, offersSwitch: false, mountsTranscript: false)
+        }
+        let content = choice ?? (hasAttention || searching ? .work : .transcript)
+        return WiltedMacLarderSidePane(
+            content: content, offersSwitch: true, mountsTranscript: content == .transcript && !readerOpen)
     }
 }
 

@@ -246,7 +246,7 @@ struct WiltedMacRootView: View {
         case .notebook: WiltedMacNotebookView(model: model).id(model.queueUI.ownerGeneration)
         case .larder:
             WiltedMacLarderView(model: model, paneMode: shell.pane, sidebarMode: shell.sidebar,
-                                policyBoard: feedPolicyBoard)
+                                policyBoard: feedPolicyBoard, readerOpen: reader.wrappedValue != nil)
         case .settings: WiltedMacSettingsView(model: model, policyBoard: feedPolicyBoard)
         case .playlist(let id): WiltedMacPlaylistView(model: model, playlistID: id)
         }
@@ -295,6 +295,7 @@ struct WiltedMacRootView: View {
         }
         .onChange(of: model.playerSubjectID) { previous, current in
             guard previous != nil, current != previous else { return }
+            model.currentTranscriptSearch.setQuery("")
             playerPresentation = nil
             model.setReader(nil)
         }

@@ -8,6 +8,8 @@ struct WiltedMacNavigationState: Codable, Equatable {
     static let empty = WiltedMacNavigationState()
 
     enum SideList: String, Codable { case work, kept, chooser }
+    /// The wide Larder's second column. Nil means the automatic choice.
+    enum LarderPane: String, Codable { case work, transcript }
     struct Receipt: Codable, Equatable, Hashable, Identifiable {
         let feedID: String?
         let episodeID: String
@@ -29,6 +31,7 @@ struct WiltedMacNavigationState: Codable, Equatable {
         var follows = true
     }
     var sideList: SideList?
+    var larderPane: LarderPane?
     var kept: [Receipt] = []
     var reader: Reader?
     var lastFeedFocus: String?
@@ -47,7 +50,7 @@ struct WiltedMacNavigationState: Codable, Equatable {
 
     /// `larderFilter` is stored under `menuFilter`, the name it had before the Menu became the Larder.
     private enum CodingKeys: String, CodingKey {
-        case sideList, kept, reader, lastFeedFocus, queueFocus
+        case sideList, larderPane, kept, reader, lastFeedFocus, queueFocus
         case selectedFeedEpisodeIDs, isOffListExpanded, scrollAnchors
         case larderFilter = "menuFilter"
         case librarySearchQuery, urlDraft, podcastFeedDraft
@@ -58,6 +61,7 @@ struct WiltedMacNavigationState: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         sideList = try? values.decode(SideList.self, forKey: .sideList)
+        larderPane = try? values.decode(LarderPane.self, forKey: .larderPane)
         kept = (try? values.decode([Receipt].self, forKey: .kept)) ?? []
         reader = try? values.decode(Reader.self, forKey: .reader)
         lastFeedFocus = try values.decodeIfPresent(String.self, forKey: .lastFeedFocus)

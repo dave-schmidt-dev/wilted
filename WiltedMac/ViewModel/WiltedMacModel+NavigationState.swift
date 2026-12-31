@@ -71,9 +71,12 @@ extension WiltedMacModel {
     }
 
     func persistNavigationState() {
-        if navigationState == .empty {
+        var saved = navigationState
+        // A job opened from Feeds belongs to that visit. Restore the listener's tab on relaunch.
+        if queueUI.returnToFeeds && saved.sideList == .work { saved.sideList = nil }
+        if saved == .empty {
             preferences.removeObject(forKey: Self.navigationStatePreferenceKey)
-        } else if let data = try? JSONEncoder().encode(navigationState) {
+        } else if let data = try? JSONEncoder().encode(saved) {
             preferences.set(data, forKey: Self.navigationStatePreferenceKey)
         }
     }

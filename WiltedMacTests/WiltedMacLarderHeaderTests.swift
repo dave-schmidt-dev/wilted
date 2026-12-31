@@ -249,4 +249,251 @@ final class WiltedMacLarderHeaderTests: XCTestCase {
         }
         await model.close()
     }
+
+    // MARK: Wide side column
+
+    private let cueText = "Words stay readable."
+    private let cueFragment = "Words stay readable"
+
+    private func startPlaying(_ model: WiltedMacModel) {
+        let episode = WiltedMacEpisode(
+            id: "pane-playing", title: "Playing beside the queue", feedTitle: "Synthetic show", summary: "",
+            artworkURL: nil, releasedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            durationSeconds: 1_800, playbackSeconds: 0,
+            downloadState: .completed, preparationState: .prepared(summary: "Ready"))
+        model.episodes.append(episode)
+        model.currentPodcastEpisodeID = episode.id
+        model.isPodcastPlayback = true
+        model.currentTranscript = WiltedMacTranscript(
+            availability: .available, text: cueText,
+            cues: [.init(id: 0, startSeconds: 0, endSeconds: 10, text: cueText, speaker: nil)])
+        model.selectedNavigation = .larder
+    }
+
+    private func idleModel(_ name: String) -> WiltedMacModel {
+        let model = WiltedMacRealSizeLarderFixture.make(self, name)
+        model.episodes = []
+        model.podcastQueueIDs = []
+        model.larderFilter = nil
+        startPlaying(model)
+        return model
+    }
+
+    /// The shared 64-row fixture. Nine rows download unless `active` is false, which leaves them waiting.
+    private func mixedModel(_ name: String, active: Bool) -> WiltedMacModel {
+        let model = WiltedMacRealSizeLarderFixture.make(self, name)
+        model.larderFilter = nil
+        if !active {
+            for index in model.episodes.indices where model.episodes[index].downloadState.isInFlight {
+                model.episodes[index].downloadState = .notDownloaded
+            }
+        }
+        startPlaying(model)
+        return model
+    }
+
+    private func larderText(
+        _ model: WiltedMacModel, width: CGFloat = 1400, scale: WiltedTheme.TextScale = .standard,
+        readerOpen: Bool = false, name: String
+    ) throws -> String {
+        model.setTextScale(scale)
+        let wide = width >= WiltedMacShellLayout.sidePaneMinimumWidth(scale: scale)
+        let bitmap = try WiltedMacHeadless.render(
+            WiltedMacLarderView(model: model, paneMode: wide ? .side : .bottom, readerOpen: readerOpen)
+                .environment(\.wiltedTextScale, scale)
+                .background(WiltedTheme.color(.page, scheme: .light)),
+            size: CGSize(width: width, height: 800), scale: 2)
+        try attach(bitmap, named: name)
+        return try lines(in: bitmap).joined(separator: " ")
+    }
+
+    private func resolved(
+        wide: Bool = true, playing: Bool = true, workCount: Int = 0, attention: Bool = false,
+        searching: Bool = false, choice: WiltedMacNavigationState.LarderPane? = nil, readerOpen: Bool = false
+    ) -> WiltedMacLarderSidePane? {
+        WiltedMacLarderSidePane.resolve(
+            wide: wide, playing: playing, workCount: workCount, hasAttention: attention,
+            searching: searching, choice: choice, readerOpen: readerOpen)
+    }
+
+    func testSidePaneChoiceIsQuietByDefaultAndAnExplicitChoiceWins() {
+        XCTAssertNil(resolved(playing: false), "no empty column while nothing plays and no work exists")
+        XCTAssertNil(resolved(wide: false, workCount: 5, attention: true), "narrow keeps the popover")
+        XCTAssertEqual(
+            resolved(playing: false, workCount: 3, choice: .transcript),
+            WiltedMacLarderSidePane(content: .work, offersSwitch: false, mountsTranscript: false),
+                       "without playback only Work makes sense, whatever was chosen")
+        XCTAssertEqual(resolved(playing: false, searching: true)?.content, .work)
+        XCTAssertEqual(
+            resolved(workCount: 54),
+            WiltedMacLarderSidePane(content: .transcript, offersSwitch: true, mountsTranscript: true),
+                       "waiting items alone do not pull the reader away from the transcript")
+        XCTAssertEqual(resolved(workCount: 0)?.offersSwitch, true, "the switch is offered with no work")
+        XCTAssertEqual(resolved(workCount: 9, attention: true)?.content, .work)
+        XCTAssertEqual(resolved(workCount: 9, searching: true)?.content, .work)
+        XCTAssertEqual(resolved(workCount: 9, attention: true, choice: .transcript)?.content, .transcript)
+        XCTAssertEqual(resolved(workCount: 0, choice: .work)?.content, .work)
+        XCTAssertEqual(resolved(workCount: 9, searching: true, choice: .transcript)?.offersSwitch, true,
+                       "search results stay one click away")
+        let covered = resolved(workCount: 0, readerOpen: true)
+        XCTAssertEqual(covered?.content, .transcript)
+        XCTAssertEqual(covered?.mountsTranscript, false, "the full reader owns the only transcript")
+        XCTAssertEqual(resolved(choice: .work, readerOpen: true)?.mountsTranscript, false)
+    }
+
+    func testSidePaneChoiceIsOptionalCodableAndToleratesOldOrUnknownData() throws {
+        XCTAssertNil(WiltedMacNavigationState.restored(from: Data("{}".utf8)).larderPane)
+        XCTAssertNil(WiltedMacNavigationState.restored(from: Data(#"{"larderPane":"sideways"}"#.utf8)).larderPane)
+        let stored = try XCTUnwrap(#"{"larderPane":"transcript","menuFilter":"Ready"}"#.data(using: .utf8))
+        XCTAssertEqual(WiltedMacNavigationState.restored(from: stored).larderPane, .transcript)
+        var state = WiltedMacNavigationState()
+        state.larderPane = .work
+        let again = WiltedMacNavigationState.restored(from: try JSONEncoder().encode(state))
+        XCTAssertEqual(again.larderPane, .work)
+        XCTAssertEqual(again, state)
+    }
+
+    func testWideIdleLarderOffersWorkAndTranscriptAndKeepsEmptyQueueCopyLeft() async throws {
+        let model = idleModel("pane-idle")
+        XCTAssertEqual(model.queuePresentation.workCount, 0)
+        XCTAssertTrue(model.hasCurrentPlayback)
+        let text = try larderText(model, name: "pane-idle-transcript-1400")
+        XCTAssertEqual(try matches(#"Work\s+(0|O)\b"#, in: text), 1, text)
+        XCTAssertTrue(text.contains(cueFragment), "the live transcript opens beside the empty queue: \(text)")
+        XCTAssertTrue(text.contains("Nothing in the queue yet"), "empty queue copy stays in the left column: \(text)")
+        WiltedMacLarderView(model: model, paneMode: .side).choosePane(.work)
+        let work = try larderText(model, name: "pane-idle-work-1400")
+        XCTAssertTrue(work.contains("No jobs are running or waiting"), "an empty Work pane says so: \(work)")
+        XCTAssertFalse(work.contains(cueFragment), "only one view is mounted: \(work)")
+        XCTAssertFalse(work.contains("Download all") || work.contains("Prepare all"), work)
+        XCTAssertEqual(try matches(#"Work\s+(0|O)\b"#, in: work), 1, work)
+        await model.close()
+    }
+
+    func testWideMixedLarderSwitchesWorkAndTranscriptAndKeepsTheChoice() async throws {
+        let active = mixedModel("pane-mixed-active", active: true)
+        XCTAssertEqual(active.queuePresentation.workCount, 54)
+        let work = try larderText(active, name: "pane-mixed-active-work-1400")
+        XCTAssertEqual(try matches(#"Active work\D+9(?![0-9])"#, in: work), 1, work)
+        XCTAssertEqual(try matches(#"Work\s+54(?![0-9])"#, in: work), 1, work)
+        XCTAssertFalse(work.contains(cueFragment), work)
+        let view = WiltedMacLarderView(model: active, paneMode: .side)
+        view.choosePane(.transcript)
+        let transcript = try larderText(active, name: "pane-mixed-active-transcript-1400")
+        XCTAssertTrue(transcript.contains(cueFragment), "an explicit choice survives active work: \(transcript)")
+        XCTAssertFalse(transcript.contains("Active work"), transcript)
+        XCTAssertEqual(try matches(#"Work\s+54(?![0-9])"#, in: transcript), 1, transcript)
+        // A direct Work reveal from Feeds arrives as the popover request and overrides the preference.
+        active.queueUI.returnToFeeds = true
+        active.navigationState.sideList = .work
+        let saved = active.preferences.data(forKey: WiltedMacModel.navigationStatePreferenceKey)
+        XCTAssertNil(WiltedMacNavigationState.restored(from: saved).sideList)
+        let reveal = try larderText(active, name: "pane-mixed-reveal-work-1400")
+        XCTAssertEqual(try matches(#"Active work\D+9(?![0-9])"#, in: reveal), 1, reveal)
+        XCTAssertFalse(reveal.contains(cueFragment), reveal)
+        XCTAssertEqual(active.navigationState.larderPane, .transcript, "opening a job leaves the preference alone")
+        active.restoreNavigationState()
+        XCTAssertNil(active.navigationState.sideList)
+        XCTAssertEqual(active.navigationState.larderPane, .transcript)
+        active.navigationState.sideList = .work
+        XCTAssertFalse(view.workPopoverBinding(wide: false, wasWide: true).wrappedValue)
+        XCTAssertTrue(view.workPopoverBinding(wide: false, wasWide: false).wrappedValue)
+        view.choosePane(.transcript)
+        XCTAssertNil(active.navigationState.sideList)
+        active.larderKind = .articles
+        view.choosePane(.work)
+        let filtered = try larderText(active, name: "pane-filtered-work")
+        XCTAssertTrue(filtered.contains("No work matches this filter"), filtered)
+        await active.close()
+
+        let quiet = mixedModel("pane-mixed-quiet", active: false)
+        XCTAssertTrue(quiet.queuePresentation.active.isEmpty)
+        XCTAssertEqual(quiet.queuePresentation.workCount, 54)
+        let waiting = try larderText(quiet, name: "pane-mixed-quiet-transcript-1400")
+        XCTAssertTrue(waiting.contains(cueFragment), "waiting items alone keep the transcript: \(waiting)")
+        XCTAssertFalse(waiting.contains("Active work"), waiting)
+        await quiet.close()
+    }
+
+    func testFullReaderSuppressesTheUnderlyingTranscript() async throws {
+        let model = idleModel("pane-reader")
+        let covered = try larderText(model, readerOpen: true, name: "pane-reader-open-1400")
+        XCTAssertFalse(covered.contains(cueFragment), "no second transcript under the reader: \(covered)")
+        XCTAssertEqual(try matches(#"Work\s+(0|O)\b"#, in: covered), 1, "the layout keeps its place: \(covered)")
+        let root = try WiltedMacHeadless.viewSource("WiltedMacRootView.swift")
+        XCTAssertTrue(root.contains("readerOpen: reader.wrappedValue != nil"))
+        let larder = try WiltedMacHeadless.viewSource("WiltedMacLarderView.swift")
+        XCTAssertEqual(larder.components(separatedBy: "WiltedMacTranscriptPanel(").count - 1, 1)
+        XCTAssertTrue(larder.contains("else if pane.mountsTranscript"))
+        let body = try XCTUnwrap(larder.components(separatedBy: "private func queueColumn").first)
+        XCTAssertTrue(body.contains(".onChange(of: model.playerSubjectID) { follows = true }"))
+        XCTAssertEqual(larder.components(separatedBy: "onChange(of: model.playerSubjectID").count, 2)
+        let bitmap = try WiltedMacHeadless.render(
+            WiltedMacHeadless.playerTask(model, .transcript), size: CGSize(width: 1400, height: 800), scale: 2)
+        try attach(bitmap, named: "pane-reader-root-1400")
+        let shown = try lines(in: bitmap).joined(separator: " ")
+        XCTAssertEqual(WiltedMacHeadless.occurrences(of: cueFragment, in: shown), 1, shown)
+        await model.close()
+    }
+
+    func testSwitchingThePaneKeepsTheQueueAndClearsSearchOnlyForANewSubject() async throws {
+        let model = mixedModel("pane-live", active: false)
+        model.isSidebarVisible = false
+        let savedOrder = model.podcastQueueIDs
+        let larder = WiltedMacLarderView(model: model, paneMode: .side)
+        larder.choosePane(.transcript)
+        let host = WiltedMacHeadless.hosted(WiltedMacRootView(model: model), size: CGSize(width: 1280, height: 760))
+        defer { host.window.contentView = nil }
+        model.currentTranscriptSearch.setQuery("Words")
+        let image = try WiltedMacHeadless.snapshot(of: host.view)
+        try attach(image, named: "pane-mounted-queue-1280")
+        let text = try lines(in: image).joined(separator: " ")
+        XCTAssertTrue(text.contains(cueFragment), text)
+        larder.choosePane(.work)
+        let work = try WiltedMacHeadless.snapshot(of: host.view)
+        try attach(work, named: "pane-mounted-work-1280")
+        XCTAssertTrue(try lines(in: work).joined(separator: " ").contains("Waiting"))
+        XCTAssertEqual(model.currentTranscriptSearch.query, "Words")
+        XCTAssertEqual(model.podcastQueueIDs, savedOrder)
+        model.currentPodcastEpisodeID = try XCTUnwrap(savedOrder.first)
+        await WiltedMacHeadless.eventually("a new recording clears the previous transcript search") {
+            model.currentTranscriptSearch.query.isEmpty
+        }
+        await model.close()
+    }
+
+    func testNarrowLarderKeepsItsWorkButtonAndShowsNoSideColumn() async throws {
+        let model = mixedModel("pane-narrow", active: true)
+        let text = try larderText(model, width: 700, name: "pane-narrow-700")
+        XCTAssertEqual(try matches(#"Work\s+54(?![0-9])"#, in: text), 1, text)
+        XCTAssertFalse(text.contains(cueFragment), text)
+        XCTAssertFalse(text.contains("Active work"), text)
+        await model.close()
+    }
+
+    func testBothFollowControlsFitTheMinimumColumnWithTheWindowFont() async throws {
+        let model = mixedModel("pane-width", active: false)
+        let larder = WiltedMacLarderView(model: model, paneMode: .side)
+        let pane = WiltedMacLarderSidePane(content: .transcript, offersSwitch: true, mountsTranscript: true)
+        for scale in [WiltedTheme.TextScale.standard, .largest] {
+            model.setTextScale(scale)
+            let width = WiltedMacLarderLayout.workWidth(1000, scale: scale)
+            for follows in [true, false] {
+                let bitmap = try WiltedMacHeadless.render(
+                    larder.sidePane(pane, snapshot: model.queuePresentation, following: .constant(follows))
+                        .environment(\.wiltedTextScale, scale)
+                        .font(WiltedTheme.font(.body, scale: scale))
+                        .frame(width: width, height: 600, alignment: .topLeading)
+                        .padding(24).background(WiltedTheme.color(.page, scheme: .light)),
+                    size: CGSize(width: width + 48, height: 648), scale: 2)
+                try attach(bitmap, named: "pane-column-\(Int(width))-\(follows)")
+                let text = try lines(in: bitmap).joined(separator: " ")
+                XCTAssertEqual(try matches(#"Work\s+54(?![0-9])"#, in: text), 1, text)
+                XCTAssertTrue(text.contains("Transcript"), text)
+                XCTAssertTrue(text.contains(follows ? "Pause follow" : "Follow playback"), text)
+                XCTAssertTrue(text.contains(cueFragment), text)
+            }
+        }
+        await model.close()
+    }
 }

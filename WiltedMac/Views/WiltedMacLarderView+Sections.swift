@@ -210,11 +210,24 @@ extension WiltedMacLarderView {
         }
     }
 
+    private var emptyWorkCopy: String {
+        if model.isSearchingLarder { return "No work matches this search." }
+        if model.larderKind != .all { return "No work matches this filter." }
+        return "No jobs are running or waiting."
+    }
+
     func workList(_ snapshot: WiltedMacQueuePresentation) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: WiltedTheme.Spacing.medium) {
                 if !model.showsReady {
                     Button("Show Ready") { model.larderFilter = nil; model.navigationState.sideList = nil }
+                }
+                if snapshot.workCount == 0 {
+                    Text(emptyWorkCopy)
+                        .wiltedFont(.body)
+                        .foregroundStyle(WiltedTheme.color(.secondaryText, scheme: colorScheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("wilted-work-empty")
                 }
                 if !snapshot.failures.isEmpty {
                     Text("Needs attention · \(snapshot.failures.count)").wiltedFont(.title)
@@ -224,28 +237,30 @@ extension WiltedMacLarderView {
                     Text("Active work · \(snapshot.active.count)").wiltedFont(.title)
                     ForEach(snapshot.active) { workItem($0) }
                 }
-                Text("Waiting").wiltedFont(.title)
-                ForEach(snapshot.waiting) { section in
-                    let group = section.statusGroup
-                    Button {
-                        model.larderFilter = group
-                        model.navigationState.sideList = nil
-                    } label: {
-                        HStack {
-                            Text(group == .downloaded ? "Needs preparation" : section.title)
-                            Spacer()
-                            Text("\(section.items.count)").monospacedDigit()
-                            Image(systemName: "chevron.right")
+                if snapshot.workCount > 0 {
+                    Text("Waiting").wiltedFont(.title)
+                    ForEach(snapshot.waiting) { section in
+                        let group = section.statusGroup
+                        Button {
+                            model.larderFilter = group
+                            model.navigationState.sideList = nil
+                        } label: {
+                            HStack {
+                                Text(group == .downloaded ? "Needs preparation" : section.title)
+                                Spacer()
+                                Text("\(section.items.count)").monospacedDigit()
+                                Image(systemName: "chevron.right")
+                            }
+                            .contentShape(Rectangle())
                         }
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("wilted-work-\(section.id)")
+                        Divider()
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("wilted-work-\(section.id)")
-                    Divider()
-                }
-                workBatchActions(colorScheme: colorScheme)
-                if model.isSearchingLarder {
-                    Text("Clear search for bulk actions.").wiltedFont(.utility)
+                    workBatchActions(colorScheme: colorScheme)
+                    if model.isSearchingLarder {
+                        Text("Clear search for bulk actions.").wiltedFont(.utility)
+                    }
                 }
             }
             .padding(.vertical, WiltedTheme.Spacing.small)
